@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { homedir, hostname, platform, arch } from "node:os";
 import { join } from "node:path";
-import { HEARTBEAT_MS } from "../shared/protocol.ts";
+import { HEARTBEAT_MS, parseServerMsg } from "../shared/protocol.ts";
+import { Logger } from "./log.ts";
 
 const VERSION = "0.1.0";
 
@@ -51,23 +52,58 @@ async function enroll(serverArg: string) {
 function run() {
   const cfg = loadConfig();
   const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
+  const logger = new Logger(configDir());
   let attempt = 0;
+  let ws: WebSocket | null = null;
+  let inflightAt = 0;
+
+  // Last-resort crash handling: record the reason, then exit non-zero so the OS supervisor restarts us.
+  const die = (what: string) => (e: unknown) => { logger.error(`${what}: ${e instanceof Error ? e.stack : e}`); setTimeout(() => process.exit(1), 100); };
+  process.on("uncaughtException", die("uncaughtException"));
+  process.on("unhandledRejection", die("unhandledRejection"));
+  for (const sig of ["SIGINT", "SIGTERM"] as const)
+    process.on(sig, () => { logger.info(`received ${sig}, shutting down`); setTimeout(() => process.exit(0), 100); });
+
+  const flush = () => {
+    if (!ws || ws.readyState !== 1) return;
+    if (inflightAt && Date.now() - inflightAt < 10_000) return; // wait for ack (resend after 10s)
+    const batch = logger.nextBatch();
+    if (!batch.length) return;
+    inflightAt = Date.now();
+    ws.send(JSON.stringify({ t: "logs", entries: batch }));
+  };
+  logger.onEntry = flush;
+  setInterval(flush, 2000);
+
+  logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}`);
 
   const connect = () => {
-    const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } as any);
+    const sock = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } as any);
+    ws = sock;
     let beat: ReturnType<typeof setInterval> | undefined;
-    ws.onopen = () => {
-      attempt = 0;
-      ws.send(JSON.stringify({ t: "hello", version: VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
-      beat = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ t: "beat" })), HEARTBEAT_MS);
+    sock.onopen = () => {
+      attempt = 0; inflightAt = 0;
+      sock.send(JSON.stringify({ t: "hello", version: VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
+      beat = setInterval(() => sock.readyState === 1 && sock.send(JSON.stringify({ t: "beat" })), HEARTBEAT_MS);
     };
-    ws.onclose = () => {
+    sock.onmessage = (ev) => {
+      const m = parseServerMsg(ev.data);
+      if (!m) return;
+      if (m.t === "welcome") { logger.info("connected"); logger.resync(m.lastSeq); inflightAt = 0; flush(); }
+      else { logger.ack(m.seq); inflightAt = 0; flush(); }
+    };
+    sock.onclose = (ev) => {
       clearInterval(beat);
-      // Exponential backoff with jitter, capped at 60s.
+      if (ws === sock) ws = null;
+      if (ev.code === 4001) { // revoked from the dashboard: stop for good (exit 0 => supervisor won't restart)
+        logger.warn("device revoked by server; exiting");
+        return void setTimeout(() => process.exit(0), 200);
+      }
       const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempt++, 6)) * (0.5 + Math.random() / 2);
+      logger.warn(`disconnected (code ${ev.code}); retry in ${Math.round(delay / 1000)}s`);
       setTimeout(connect, delay);
     };
-    ws.onerror = () => {}; // onclose handles reconnect
+    sock.onerror = () => {}; // onclose handles reconnect
   };
   connect();
 }

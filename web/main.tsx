@@ -70,9 +70,22 @@ function AddDevice({ onClose }: { onClose: () => void }) {
   );
 }
 
+type LogRow = { seq: number; ts: number; level: string; msg: string };
+function Logs({ id }: { id: string }) {
+  const [rows, setRows] = useState<LogRow[] | null>(null);
+  useEffect(() => {
+    const load = async () => { const r = await api<LogRow[]>(`/api/devices/${id}/logs`); if (r.ok) setRows(r.data); };
+    load(); const t = setInterval(load, 5000); return () => clearInterval(t);
+  }, [id]);
+  if (!rows) return <p class="mute">Loading…</p>;
+  if (!rows.length) return <p class="mute">No logs yet.</p>;
+  return <pre class="logs">{rows.map((r) => `${new Date(r.ts).toLocaleTimeString()} ${r.level.toUpperCase().padEnd(5)} ${r.msg}`).join("\n")}</pre>;
+}
+
 function Dashboard({ user, onLogout }: { user: string; onLogout: () => void }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
   const load = async () => {
     const r = await api<Device[]>("/api/devices");
     if (r.status === 401) return onLogout();
@@ -99,8 +112,12 @@ function Dashboard({ user, onLogout }: { user: string; onLogout: () => void }) {
               <div class="name"><span class={"dot" + (d.online ? " on" : "")} />{d.name}</div>
               <div class="mute">{d.os}/{d.arch} · v{d.version || "?"} · {d.online ? "online" : d.last_seen ? "last seen " + new Date(d.last_seen).toLocaleString() : "never connected"}</div>
             </div>
-            <button class="danger" onClick={() => revoke(d)}>Revoke</button>
+            <div>
+              <button onClick={() => setOpen(open === d.id ? null : d.id)}>Logs</button>{" "}
+              <button class="danger" onClick={() => revoke(d)}>Revoke</button>
+            </div>
           </div>
+          {open === d.id && <Logs id={d.id} />}
         </div>
       ))}
     </main>

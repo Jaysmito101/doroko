@@ -42,3 +42,11 @@ db.run(`CREATE TABLE IF NOT EXISTS devices (
   created_at INTEGER NOT NULL,
   last_seen INTEGER NOT NULL DEFAULT 0
 )`);
+db.run(`CREATE TABLE IF NOT EXISTS device_logs (
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  ts INTEGER NOT NULL,
+  level TEXT NOT NULL,
+  msg TEXT NOT NULL,
+  PRIMARY KEY (device_id, seq)
+) WITHOUT ROWID`);

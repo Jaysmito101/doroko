@@ -173,6 +173,13 @@ async function handleApi(c: Ctx): Promise<Response> {
       : `curl -fsSL ${config.origin}/install.sh | DOROKO_TOKEN='${t}' sh`;
     return json({ command, expiresInSec: config.enrollTtlMs / 1000 });
   }
+  const lg = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/logs$/.exec(path);
+  if (lg && method === "GET") {
+    const rows = db.query<any, [string, number]>(
+      `SELECT l.seq, l.ts, l.level, l.msg FROM device_logs l JOIN devices d ON d.id = l.device_id
+       WHERE l.device_id = ? AND d.owner_id = ? ORDER BY l.seq DESC LIMIT 200`).all(lg[1]!, s.userId);
+    return json(rows.reverse());
+  }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
   if (del && method === "DELETE") {
     const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
@@ -242,10 +249,27 @@ const server = Bun.serve<WsData>({
       conns.get(ws.data.deviceId)?.close(4000, "replaced");
       conns.set(ws.data.deviceId, ws);
       db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
+      const last = db.query<{ s: number | null }, [string]>("SELECT MAX(seq) AS s FROM device_logs WHERE device_id = ?")
+        .get(ws.data.deviceId)?.s ?? 0;
+      ws.send(JSON.stringify({ t: "welcome", lastSeq: last }));
     },
     message(ws, raw) {
       const m = parseDeviceMsg(raw);
       if (!m) return ws.close(1008, "protocol error");
+      if (m.t === "logs") {
+        if (!hit(`logs:${ws.data.deviceId}`, 60, 60_000)) return ws.close(1008, "rate limit");
+        const id = ws.data.deviceId;
+        db.transaction(() => {
+          const ins = db.query("INSERT OR IGNORE INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
+          const now = Date.now();
+          for (const e of m.entries) // device clocks are untrusted: clamp absurd timestamps
+            ins.run(id, e.seq, Math.abs(e.ts - now) > 7 * 86400_000 ? now : e.ts, e.level, e.msg);
+          db.query(`DELETE FROM device_logs WHERE device_id = ? AND seq <=
+            (SELECT MAX(seq) FROM device_logs WHERE device_id = ?) - 5000`).run(id, id);
+        })();
+        ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
+        return;
+      }
       if (m.t === "hello")
         db.query("UPDATE devices SET version = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
           .run(m.version, m.os, m.arch, Date.now(), ws.data.deviceId);

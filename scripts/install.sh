@@ -51,7 +51,7 @@ if [ "$os" = darwin ]; then
 <plist version="1.0"><dict>
 <key>Label</key><string>dev.doroko.daemon</string>
 <key>ProgramArguments</key><array><string>$BIN</string><string>run</string></array>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict></plist>
 PL
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
@@ -63,7 +63,7 @@ Description=Doroko daemon
 After=network-online.target
 [Service]
 ExecStart=$BIN run
-Restart=always
+Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict

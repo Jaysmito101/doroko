@@ -20,3 +20,4 @@ label { font-size:.85rem; color:var(--mute); }
 .err { color:var(--bad); min-height:1.4em; }
 pre { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem; user-select:all; }
 button.block { width:100%; }
+pre.logs { max-height:50vh; overflow:auto; font-size:.75rem; }
