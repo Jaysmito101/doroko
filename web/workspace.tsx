@@ -249,7 +249,15 @@ function Viewer({ devId, wsId, base, tab, route }: { devId: string; wsId: string
   const err = view === "file" ? file.error : diff.error;
   return (
     <div class="viewer">
-      <Header title={title} sub={sub} onBack={close} />
+      <Header title={title} sub={sub} onBack={close}>
+        {view === "diff" && mode === "working" && path && (
+          <button class="sm danger" onClick={async () => {
+            if (!confirm(`Discard unstaged changes to ${path}? This cannot be undone.`)) return;
+            try { await rpc(devId, "git.discard", { ws: wsId, paths: [path] }); toast("Changes discarded"); close(); }
+            catch (e) { toast((e as Error).message, true); }
+          }}>Discard</button>
+        )}
+      </Header>
       <div class="viewbody">
         {err && <ErrorBox msg={err} />}
         {view === "file" && file.loading && <Spinner />}

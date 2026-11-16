@@ -86,7 +86,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { ws: w, mode: p.mode, ...(path ? { path } : {}), ...(commit ? { commit } : {}) };
     }
     case "git.stage":
-    case "git.unstage": {
+    case "git.unstage":
+    case "git.discard": {
       const w = ws();
       if (!w || !Array.isArray(p.paths) || p.paths.length < 1 || p.paths.length > 200) return null;
       const paths = p.paths.map((x) => relPath(x));

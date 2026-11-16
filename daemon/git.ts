@@ -151,6 +151,12 @@ export async function unstage(root: string, paths: string[]) {
   catch { await runGit(root, ["rm", "--cached", "-r", "--", ...paths]); } // no HEAD yet
   return {};
 }
+/** Revert unstaged edits of TRACKED files only (never deletes untracked files). */
+export async function discard(root: string, paths: string[]) {
+  await repo(root);
+  await runGit(root, ["restore", "--worktree", "--", ...paths]);
+  return {};
+}
 export async function commit(root: string, message: string) {
   await repo(root);
   const out = await runGit(root, ["commit", "--no-verify", "-m", message], { timeout: 60_000 });

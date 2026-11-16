@@ -111,6 +111,10 @@ try {
   ok((await rpc("git.branch.create", { ws, name: "feature/x" })).status === 200, "create branch");
   ok((await rpc("git.branches", { ws })).data.result.some((b: any) => b.name === "feature/x" && b.current), "branch list");
   ok((await rpc("git.checkout", { ws, branch: "main" })).status === 200, "checkout");
+  writeFileSync(join(repo, "a.txt"), "scribble\n");
+  ok((await rpc("git.discard", { ws, paths: ["a.txt"] })).status === 200, "discard unstaged changes");
+  ok((await Bun.file(join(repo, "a.txt")).text()).includes("three"), "discard restored the committed content");
+  ok((await rpc("git.discard", { ws, paths: ["../x"] })).status === 400, "discard validates paths");
 
   // ---- files ----
   const tr = (await rpc("fs.tree", { ws, path: "" })).data.result.entries.map((e: any) => e.name);

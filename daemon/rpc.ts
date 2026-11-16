@@ -41,6 +41,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.diff": return git.diff(root(), p as any);
     case "git.stage": return git.stage(root(), p.paths as string[]);
     case "git.unstage": return git.unstage(root(), p.paths as string[]);
+    case "git.discard": return git.discard(root(), p.paths as string[]);
     case "git.commit": return git.commit(root(), p.message as string);
     case "git.checkout": return git.checkout(root(), p.branch as string);
     case "git.branch.create": return git.createBranch(root(), p.name as string, p.from as string | undefined);
