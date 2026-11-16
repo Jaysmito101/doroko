@@ -93,6 +93,47 @@ try {
   ok(un.exitCode === 0 && /removed this device from the dashboard/.test(un.stdout.toString()), "cli uninstall removes the device from the dashboard", un.stdout.toString() + un.stderr.toString());
   ok((await countDevices()) === 1, "uninstalled device is gone from the dashboard");
 
+  // ---- force remove: the server deletes a device (online or offline) and the device's CLI says so ----
+  const enrollHome = async (name: string) => {
+    const h = join(tmp, name); mkdirSync(h, { recursive: true });
+    const env = { ...dEnv, HOME: h, USERPROFILE: h, LOCALAPPDATA: join(h, "AppData", "Local"), XDG_CONFIG_HOME: join(h, ".config") };
+    const t = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
+    Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...env, DOROKO_TOKEN: t } });
+    const list = (await call("/api/devices")).data as { id: string }[];
+    return { env, id: list.at(-1)!.id };
+  };
+  const waitExit = async (p: Bun.Subprocess, ms: number) => { const t0 = Date.now(); while (p.exitCode === null && Date.now() - t0 < ms) await Bun.sleep(200); return p.exitCode; };
+  const cliAs = (env: Record<string, string | undefined>, ...a: string[]) => Bun.spawnSync([process.execPath, "daemon/main.ts", ...a], { cwd: root, env: env as any });
+
+  // (a) removed while OFFLINE: the daemon is not running when the server deletes it
+  const offDev = await enrollHome("home-offDev");
+  ok((await call(`/api/devices/${offDev.id}`, "DELETE")).status === 200, "force remove works for an offline device");
+  const offProc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: offDev.env as any, stdout: "ignore", stderr: "ignore" });
+  procs.push(offProc);
+  ok((await waitExit(offProc, 20_000)) === 0, "daemon stops (exit 0) once it learns the server removed it");
+  const offSt = cliAs(offDev.env, "status", "--json");
+  ok(offSt.exitCode === 3 && JSON.parse(offSt.stdout.toString()).state === "revoked", "cli status --json reports revoked (exit 3)");
+  ok(/removed/i.test(cliAs(offDev.env, "status").stdout.toString()), "cli status tells the user the server removed the device");
+  const offStart = cliAs(offDev.env, "start");
+  ok(offStart.exitCode !== 0 && /removed/i.test(offStart.stderr.toString()), "cli start refuses for a removed device");
+
+  // (b) removed while ONLINE
+  const onDev = await enrollHome("home-onDev");
+  const onProc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: onDev.env as any, stdout: "ignore", stderr: "ignore" });
+  procs.push(onProc);
+  for (let i = 0; i < 60; i++) { const d = ((await call("/api/devices")).data as any[]).find((x) => x.id === onDev.id); if (d?.online) break; await Bun.sleep(150); }
+  ok((await call(`/api/devices/${onDev.id}`, "DELETE")).status === 200, "force remove works for an online device");
+  ok((await waitExit(onProc, 20_000)) === 0, "online daemon stops when removed");
+  ok(JSON.parse(cliAs(onDev.env, "status", "--json").stdout.toString()).state === "revoked", "online-removed device also reports revoked");
+
+  // re-enrolling clears the removed marker
+  const t2 = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
+  Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...onDev.env, DOROKO_TOKEN: t2 } as any });
+  ok(JSON.parse(cliAs(onDev.env, "status", "--json").stdout.toString()).state !== "revoked", "enrolling again clears the removed marker");
+  ok(((await call("/api/devices")).data as any[]).length === 2, "only the main device and the re-enrolled one remain");
+  const reId = ((await call("/api/devices")).data as any[]).find((x) => x.id !== devId)!.id;
+  await call(`/api/devices/${reId}`, "DELETE");
+
   // ---- rpc: allowlist + validation ----
   ok((await rpc("shell.exec", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
   ok((await rpc("git.checkout", { ws: "x", branch: "--upload-pack=calc" })).status === 400, "option-injection ref rejected");
