@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { ago, fmtSize, rpc, toast, useLoad } from "./api.ts";
 import { CodeView, type FileContent } from "./code.tsx";
+import { AgentPanel } from "./agent.tsx";
 import { DiffView } from "./diff.tsx";
 import { go, href, type Route } from "./router.ts";
 import { ErrorBox, Header, Spinner } from "./ui.tsx";
@@ -10,7 +11,7 @@ type Status = { branch: string; oid: string; upstream: string; ahead: number; be
 type Commit = { hash: string; author: string; at: number; subject: string; refs: string };
 type Branch = { name: string; current: boolean; upstream: string; oid: string; remote: boolean };
 
-const TABS = [["changes", "Changes"], ["files", "Files"], ["history", "History"], ["branches", "Branches"]] as const;
+const TABS = [["changes", "Changes"], ["files", "Files"], ["history", "History"], ["branches", "Branches"], ["agent", "Agent"]] as const;
 const LETTER: Record<string, string> = { M: "M", A: "A", D: "D", R: "R", C: "C", T: "T", U: "!", "?": "?" };
 
 export function WorkspacePage({ devId, wsId, tab, route }: { devId: string; wsId: string; tab: string; route: Route }) {
@@ -18,6 +19,7 @@ export function WorkspacePage({ devId, wsId, tab, route }: { devId: string; wsId
   const view = route.q.get("view"); // diff | file | commit
   const st = useLoad(() => rpc<Status>(devId, "git.status", { ws: wsId }), [devId, wsId], 8000);
   const [busy, setBusy] = useState("");
+  useEffect(() => { document.querySelector(".tab.on")?.scrollIntoView({ inline: "center", block: "nearest" }); }, [tab]);
 
   const run = async (label: string, method: string, params: Record<string, unknown> = {}) => {
     setBusy(label);
@@ -44,7 +46,7 @@ export function WorkspacePage({ devId, wsId, tab, route }: { devId: string; wsId
           </>}
         </Header>
         <nav class="tabs" role="tablist">
-          {TABS.filter(([t]) => isGit || t === "files").map(([t, label]) => (
+          {TABS.filter(([t]) => isGit || t === "files" || t === "agent").map(([t, label]) => (
             <a role="tab" aria-selected={tab === t} class={"tab" + (tab === t ? " on" : "")} href={href([...base, t])} key={t}>
               {label}{t === "changes" && s?.entries.length ? <span class="count">{s.entries.length}</span> : null}
             </a>
@@ -58,6 +60,7 @@ export function WorkspacePage({ devId, wsId, tab, route }: { devId: string; wsId
             <Changes devId={devId} wsId={wsId} base={base} status={s} loading={st.loading} run={run} busy={busy} route={route} />)}
           {tab === "files" && <Files devId={devId} wsId={wsId} base={base} route={route} />}
           {tab === "history" && <History devId={devId} wsId={wsId} base={base} route={route} />}
+          {tab === "agent" && <AgentPanel devId={devId} wsId={wsId} />}
           {tab === "branches" && <Branches devId={devId} base={base} wsId={wsId} run={run} busy={busy} />}
         </section>
         <section class="pane-view">

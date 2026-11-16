@@ -104,6 +104,20 @@ try {
   ok((await rpc("git.stage", { ws, paths: ["a.txt", "new.txt"] })).status === 200, "stage");
   ok((await rpc("git.diff", { ws, mode: "staged" })).data.result.diff.includes("+three"), "staged diff");
   ok((await rpc("git.commit", { ws, message: "second commit" })).status === 200, "commit");
+  // ---- agent sessions: opt-in, read-only, never run repo-supplied agent config ----
+  ok((await rpc("agent.run", { ws, agent: "bash", prompt: "hi" })).status === 400, "unknown agent id rejected");
+  ok((await rpc("agent.run", { ws, agent: "codex", prompt: "   " })).status === 400, "empty prompt rejected");
+  const off = await rpc("agent.run", { ws, agent: "codex", prompt: "hello" });
+  ok(off.status === 422 && /disabled/.test(off.data.error), "agent sessions are off by default");
+  const polDir = process.platform === "win32" ? join(dEnv.LOCALAPPDATA, "Doroko") : join(dEnv.XDG_CONFIG_HOME, "doroko");
+  mkdirSync(polDir, { recursive: true });
+  writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
+  mkdirSync(join(repo, ".claude"), { recursive: true });
+  const arc = await rpc("agent.run", { ws, agent: "claude-code", prompt: "hello" });
+  ok(arc.status === 422 && /agent config|not installed/.test(arc.data.error), "repo with agent config is refused");
+  rmSync(join(repo, ".claude"), { recursive: true, force: true });
+  rmSync(join(polDir, "policy.json"), { force: true });
+  ok((await rpc("agent.poll", { run: "deadbeef" })).status === 422, "poll of unknown run fails cleanly");
   const lg = (await rpc("git.log", { ws, limit: 5 })).data.result;
   ok(lg[0].subject === "second commit" && lg.length === 2, "log");
   const cd = (await rpc("git.diff", { ws, mode: "commit", commit: lg[0].hash })).data.result.diff;

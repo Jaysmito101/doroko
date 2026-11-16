@@ -26,6 +26,14 @@ export function allowedRoots(): string[] {
   return roots;
 }
 
+/** Agent sessions are OFF unless the device owner enables them in policy.json: {"agents":{"enabled":true,"trustRepoConfig":false}} */
+export function agentPolicy(): { enabled: boolean; trustRepoConfig: boolean } {
+  try {
+    const a = JSON.parse(readFileSync(join(configDir(), "policy.json"), "utf8")).agents;
+    return { enabled: a?.enabled === true, trustRepoConfig: a?.trustRepoConfig === true };
+  } catch { return { enabled: false, trustRepoConfig: false }; }
+}
+
 /** Directories that hold credentials / system state: never browsable, never usable as workspaces. */
 export function denyDirs(): string[] {
   const h = real(homedir());

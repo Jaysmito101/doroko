@@ -34,7 +34,7 @@ export const CONNECTORS: Connector[] = [
 
 const exts = win ? [".exe", ".cmd", ".bat", ""] : [""];
 
-function findBinary(c: Connector): string | null {
+export function findBinary(c: Connector): string | null {
   for (const b of c.bins) {
     const w = Bun.which(b);
     if (w) return w;

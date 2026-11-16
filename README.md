@@ -45,6 +45,21 @@ Add a device from the dashboard: it gives a one-time command (Windows PowerShell
 
 Not yet done: code-signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows, session-launching for agents.
 
+## Agent sessions (read-only, opt-in)
+
+The workspace **Agent** tab can run Claude Code, Codex or opencode against a workspace. It is off by default and can only be
+enabled on the device itself, by creating `policy.json` in the Doroko config dir
+(`%LOCALAPPDATA%\Doroko` on Windows, `~/.config/doroko` on Linux, `~/Library/Application Support/Doroko` on macOS):
+
+```json
+{ "agents": { "enabled": true, "trustRepoConfig": false } }
+```
+
+- Agents run in their read-only modes (Claude: plan mode with edit/shell tools disallowed; Codex: `--sandbox read-only`; opencode: `plan` agent). They can read and explain code, not change it.
+- The prompt is sent on stdin, never on a command line. The environment is minimal, output is capped, runs time out after 15 minutes, at most 2 run at once.
+- Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.mcp.json`, `opencode.json`) are refused unless `trustRepoConfig` is true.
+- Starting and stopping runs is written to the device log (the prompt text is not).
+
 ## Dev
 
 `bun run dev` (build web + watch server), `bun run typecheck`, `bun scripts/e2e.ts` (hermetic end-to-end test: real server + daemon + throwaway repo).

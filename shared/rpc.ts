@@ -124,6 +124,20 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const w = ws(); const path = relPath(p.path);
       return w && path ? { ws: w, path } : null;
     }
+    case "agent.run": {
+      const w = ws();
+      if (!w || !["claude-code", "codex", "opencode"].includes(p.agent as string)) return null;
+      // Prompt goes to the agent on stdin (never argv/shell). Newlines/tabs allowed, other control chars not.
+      if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim() };
+    }
+    case "agent.poll": {
+      if (typeof p.run !== "string" || !ID.test(p.run)) return null;
+      const from = int(p.from, 0, 10_000_000, 0);
+      return from === null ? null : { run: p.run, from };
+    }
+    case "agent.stop": return typeof p.run === "string" && ID.test(p.run) ? { run: p.run } : null;
+    case "agent.list": return {};
     default:
       return null;
   }
