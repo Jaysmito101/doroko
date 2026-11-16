@@ -121,6 +121,19 @@ function FolderPicker({ devId, onClose, onAdded }: { devId: string; onClose: () 
   );
 }
 
+type LogRow = { seq: number; ts: number; level: string; msg: string };
+function DeviceLogs({ id }: { id: string }) {
+  const { data, error } = useLoad(async () => {
+    const r = await api<LogRow[]>(`/api/devices/${id}/logs`);
+    if (!r.ok) throw new Error("failed to load logs");
+    return r.data;
+  }, [id], 5000);
+  if (error) return <ErrorBox msg={error} />;
+  if (!data) return <Spinner />;
+  if (!data.length) return <p class="mute">No logs yet.</p>;
+  return <pre class="logs">{data.map((r) => `${new Date(r.ts).toLocaleTimeString()} ${r.level.toUpperCase().padEnd(5)} ${r.msg}`).join("\n")}</pre>;
+}
+
 export function DevicePage({ id }: { id: string }) {
   const dev = useLoad(async () => {
     const r = await api<Device[]>("/api/devices");
@@ -131,6 +144,7 @@ export function DevicePage({ id }: { id: string }) {
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
   const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 4000);
   const [picking, setPicking] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
 
   const removeWs = async (w: Ws) => {
     if (!confirm(`Remove "${w.name}" from Doroko? Files on disk are not touched.`)) return;
@@ -190,6 +204,10 @@ export function DevicePage({ id }: { id: string }) {
           ))}
         </div>
         <p class="mute small">Detected automatically (PATH and common install locations). Session control is coming next.</p>
+
+        <h2>Activity log</h2>
+        <button class="block" onClick={() => setShowLogs(!showLogs)}>{showLogs ? "Hide log" : "Show daemon log"}</button>
+        {showLogs && <DeviceLogs id={id} />}
 
         <h2>Danger zone</h2>
         <button class="danger block" onClick={revoke}>Revoke this device</button>
