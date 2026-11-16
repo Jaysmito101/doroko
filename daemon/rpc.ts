@@ -33,7 +33,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   switch (m) {
     case "agents.detect": return detectAgents();
     case "ws.list": return ws.list();
-    case "ws.browse": return ws.browse(p.path as string);
+    case "ws.browse": return ws.browse(p.path as string, p.hidden === true);
     case "ws.add": return ws.add(p.path as string);
     case "ws.remove": ws.remove(p.ws as string); return {};
     case "ws.clone": return ws.clone(p.url as string, (x) => logger.info(x));

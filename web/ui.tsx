@@ -1,6 +1,6 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
 import type { ComponentChildren, JSX } from "preact";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
 
@@ -61,6 +61,28 @@ export const ErrorBox = ({ msg, retry }: { msg: string; retry?: () => void }) =>
   <Notice tone="danger" action={retry && <Button sm onClick={retry}>Retry</Button>}>{msg}</Notice>
 );
 
+// ---------------- disclosure / stats ----------------
+/** Collapsible block (native <details>): keeps screens compact and expands on demand. Children mount only when open. */
+export function Disclosure({ title, icon, meta, defaultOpen, flat, children }: {
+  title: ComponentChildren; icon?: IconName; meta?: ComponentChildren; defaultOpen?: boolean; flat?: boolean; children: ComponentChildren;
+}) {
+  const [open, setOpen] = useState(!!defaultOpen);
+  return (
+    <details class={cx("disc", flat && "disc-flat")} open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
+      <summary>
+        <span class="disc-title">{icon && <Icon name={icon} size={16} />}{title}</span>
+        <span class="disc-meta">{meta}<Icon name="chevron-right" size={16} class="disc-chev" /></span>
+      </summary>
+      {open && <div class="disc-body">{children}</div>}
+    </details>
+  );
+}
+
+export function Stat({ label, children }: { label: string; children: ComponentChildren }) {
+  return <div class="stat"><div class="stat-label">{label}</div><div class="stat-value">{children}</div></div>;
+}
+export const Stats = ({ children }: { children: ComponentChildren }) => <div class="stats">{children}</div>;
+
 // ---------------- lists ----------------
 export function List({ children }: { children: ComponentChildren }) { return <div class="list">{children}</div>; }
 
@@ -115,7 +137,7 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
 }
 
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
-export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ComponentChildren }) {
+export function Sheet({ title, onClose, children, large }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean }) {
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     addEventListener("keydown", k);
@@ -123,7 +145,7 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   }, []);
   return (
     <div class="backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class="sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <div class={cx("sheet", large && "sheet-lg")} role="dialog" aria-modal="true" aria-label={title}>
         <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={onClose} /></div>
         <div class="sheet-body">{children}</div>
       </div>

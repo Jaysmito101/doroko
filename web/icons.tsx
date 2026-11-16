@@ -23,6 +23,14 @@ const P: Record<string, string> = {
   sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   logout: "M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M16 8l4 4-4 4M10 12h10",
   alert: "M12 4 2.5 20h19zM12 10v4M12 17.5v.01",
+  home: "M4 11l8-7 8 7M6 9.5V20h4v-5h4v5h4V9.5",
+  drive: "M3 14h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 14l2.5-8h13L21 14M7 17h.01M11 17h.01",
+  trash: "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3",
+  pencil: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5v.01",
+  terminal: "M4 5h16v14H4zM7.5 10l3 2-3 2M12.5 15h4",
+  power: "M12 3v8M6.6 6.6a8 8 0 1 0 10.8 0",
+  settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6",
 };
 
 export type IconName = keyof typeof P;

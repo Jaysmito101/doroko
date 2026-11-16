@@ -1,8 +1,9 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
-import { Badge, Button, Card, Dot, Empty, ErrorBox, Field, Header, Item, List, Notice, Section, Sheet, Spinner } from "./ui.tsx";
+import { FolderBrowser } from "./folders.tsx";
+import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = { id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean };
 
@@ -78,16 +79,14 @@ export function DevicesPage() {
 // ---------------- device detail ----------------
 type Agent = { id: string; name: string; installed: boolean; path: string; version: string; hasConfig: boolean };
 type Ws = { id: string; name: string; path: string; isGit: boolean; state?: string };
-type Browse = { path: string; parent: string | null; dirs: { name: string; path: string; isGit: boolean }[] };
 
-function FolderPicker({ devId, onClose, onAdded }: { devId: string; onClose: () => void; onAdded: () => void }) {
-  const [path, setPath] = useState("");
+function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () => void; onAdded: () => void }) {
+  const [mode, setMode] = useState<"browse" | "clone">("browse");
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
-  const { data, error, loading } = useLoad(() => rpc<Browse>(devId, "ws.browse", { path }), [path]);
   const add = async (p: string) => {
     setBusy(true);
-    try { await rpc(devId, "ws.add", { path: p }); toast("Folder added"); onAdded(); onClose(); }
+    try { await rpc(devId, "ws.add", { path: p }); toast("Workspace added"); onAdded(); onClose(); }
     catch (e) { toast((e as Error).message, true); }
     setBusy(false);
   };
@@ -98,31 +97,18 @@ function FolderPicker({ devId, onClose, onAdded }: { devId: string; onClose: () 
     setBusy(false);
   };
   return (
-    <Sheet title="Add folder or repo" onClose={onClose}>
-      <Field label="Clone from URL" id="cl" hint="https only. Private repos work if the device already has git credentials configured.">
-        <div class="input-row">
-          <input id="cl" value={url} placeholder="https://github.com/owner/repo.git" inputMode="url" autocapitalize="none" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
-          <Button primary disabled={busy || !url} onClick={clone}>Clone</Button>
+    <Sheet title="Add workspace" onClose={onClose} large>
+      <Segmented label="Source" value={mode} onChange={setMode} options={[["browse", "Browse folders"], ["clone", "Clone from URL"]]} />
+      {mode === "browse" && <FolderBrowser devId={devId} busy={busy} actionLabel="Add workspace" onChoose={add} />}
+      {mode === "clone" && (
+        <div class="stack">
+          <Field label="Repository URL" id="cl" hint="https only. Private repos work if the device already has git credentials configured. It is cloned into ~/Doroko/repos.">
+            <input id="cl" value={url} placeholder="https://github.com/owner/repo.git" inputMode="url" autocapitalize="none" autocorrect="off"
+              onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
+          </Field>
+          <Button primary block disabled={busy || !url.trim()} onClick={clone}>Clone repository</Button>
         </div>
-      </Field>
-      <hr />
-      <div class="eyebrow">Or pick an existing folder</div>
-      {error && <ErrorBox msg={error} />}
-      {loading && !data && <Spinner />}
-      {data && <>
-        <div class="mono faint small">{data.path}</div>
-        <Button primary block disabled={busy} onClick={() => add(data.path)}>Use this folder</Button>
-        <List>
-          {data.parent && <Item onClick={() => setPath(data.parent!)}><span class="item-lead"><Icon name="chevron-left" size={16} />Parent folder</span></Item>}
-          {data.dirs.map((d) => (
-            <Item key={d.path} onClick={() => setPath(d.path)}>
-              <span class="item-lead"><Icon name="folder" size={16} />{d.name}</span>
-              {d.isGit && <Badge tone="accent">git</Badge>}
-            </Item>
-          ))}
-          {data.dirs.length === 0 && <p class="faint small pad">No subfolders.</p>}
-        </List>
-      </>}
+      )}
     </Sheet>
   );
 }
@@ -140,6 +126,53 @@ function DeviceLogs({ id }: { id: string }) {
   return <pre class="logbox">{data.map((r) => `${new Date(r.ts).toLocaleTimeString()} ${r.level.toUpperCase().padEnd(5)} ${r.msg}`).join("\n")}</pre>;
 }
 
+type WsStatus = { branch: string; ahead: number; behind: number; entries: unknown[] };
+
+/** One workspace row: name, branch and change count (loaded lazily, one at a time, so the daemon is never flooded). */
+function WorkspaceRow({ devId, w, index, onRemove }: { devId: string; w: Ws; index: number; onRemove: (w: Ws) => void }) {
+  const [st, setSt] = useState<WsStatus | null>(null);
+  useEffect(() => {
+    if (!w.isGit || w.state) return;
+    let dead = false;
+    const t = setTimeout(async () => {
+      try { const r = await rpc<WsStatus>(devId, "git.status", { ws: w.id }); if (!dead) setSt(r); } catch {}
+    }, 250 * index); // stagger: the daemon serves a few requests at a time
+    return () => { dead = true; clearTimeout(t); };
+  }, [devId, w.id, w.isGit, w.state]);
+  const open = w.state ? undefined : href(["d", devId, "w", w.id, "changes"]);
+  return (
+    <div class="item">
+      <a class="item-link" href={open} aria-disabled={!open}>
+        <span class="item-main">
+          <span class="item-title cluster"><Icon name={w.isGit ? "branch" : "folder"} size={16} />{w.name}</span>
+          <span class="item-sub mono truncate" title={w.path}>{w.state ? (w.state === "cloning" ? "Cloning…" : w.state) : w.path}</span>
+        </span>
+        <span class="item-end">
+          {st && <Badge tone="neutral" mono>{st.branch === "(detached)" ? "detached" : st.branch}</Badge>}
+          {st && st.entries.length > 0 && <Badge tone="warn">{st.entries.length} change{st.entries.length === 1 ? "" : "s"}</Badge>}
+          {st && st.ahead > 0 && <Badge tone="accent">↑{st.ahead}</Badge>}
+          {st && st.behind > 0 && <Badge tone="accent">↓{st.behind}</Badge>}
+          {open && <Icon name="chevron-right" size={16} />}
+        </span>
+      </a>
+      {!w.state && <IconButton icon="trash" label={`Remove ${w.name}`} onClick={() => onRemove(w)} />}
+    </div>
+  );
+}
+
+function RenameSheet({ current, onClose, onSave }: { current: string; onClose: () => void; onSave: (n: string) => Promise<void> }) {
+  const [name, setName] = useState(current);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Sheet title="Rename device" onClose={onClose}>
+      <form class="stack" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await onSave(name.trim()); setBusy(false); }}>
+        <Field label="Name" id="rn"><input id="rn" value={name} maxLength={64} autofocus onInput={(e) => setName((e.target as HTMLInputElement).value)} /></Field>
+        <Button primary block type="submit" disabled={busy || !name.trim() || name.trim() === current}>Save</Button>
+      </form>
+    </Sheet>
+  );
+}
+
 export function DevicePage({ id }: { id: string }) {
   const dev = useLoad(async () => {
     const r = await api<Device[]>("/api/devices");
@@ -148,20 +181,17 @@ export function DevicePage({ id }: { id: string }) {
   }, [id], 5000);
   const online = !!dev.data?.online;
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
-  const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 4000);
+  const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000);
   const [picking, setPicking] = useState(false);
-  const [showLogs, setShowLogs] = useState(false);
+  const [renaming, setRenaming] = useState(false);
 
   const removeWs = async (w: Ws) => {
     if (!confirm(`Remove "${w.name}" from Doroko? Files on disk are not touched.`)) return;
     try { await rpc(id, "ws.remove", { ws: w.id }); wss.reload(); } catch (e) { toast((e as Error).message, true); }
   };
-  const rename = async () => {
-    if (!dev.data) return;
-    const n = prompt("Device name", dev.data.name)?.trim();
-    if (!n || n === dev.data.name) return;
+  const rename = async (n: string) => {
     const r = await api(`/api/devices/${id}`, "PATCH", { name: n });
-    if (r.ok) dev.reload(); else toast("Could not rename", true);
+    if (r.ok) { setRenaming(false); dev.reload(); } else toast("Could not rename", true);
   };
   const uninstallDevice = async () => {
     if (!dev.data) return;
@@ -185,64 +215,77 @@ export function DevicePage({ id }: { id: string }) {
   if (dev.loading && !dev.data) return <><Header title="Device" showBack /><Spinner /></>;
   if (!dev.data) return <><Header title="Device" showBack /><div class="page"><ErrorBox msg="Device not found." /></div></>;
   const d = dev.data;
+  const installed = agents.data?.filter((a) => a.installed).length ?? 0;
   return (
     <>
-      <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack><Dot on={d.online} /></Header>
-      <div class="page">
-        {!d.online && <Notice tone="warn">Device is offline (last seen {ago(d.last_seen)}). It reconnects automatically.</Notice>}
+      <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack>
+        <Badge tone={d.online ? "ok" : "neutral"}><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Badge>
+        <IconButton icon="pencil" label="Rename device" onClick={() => setRenaming(true)} />
+      </Header>
+      <div class="page wide">
+        {!d.online && <Notice tone="warn">Offline since {ago(d.last_seen)}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
 
-        <Section title="Workspaces" action={d.online && <Button sm icon="plus" onClick={() => setPicking(true)}>Add</Button>}>
-          {wss.error && <ErrorBox msg={wss.error} retry={wss.reload} />}
-          {wss.data && wss.data.length > 0 && (
-            <List>
-              {wss.data.map((w) => (
-                <div class="item" key={w.id}>
-                  <a class="item-main" href={w.state === "cloning" ? undefined : href(["d", id, "w", w.id, "changes"])}>
-                    <div class="item-title cluster"><Icon name="folder" size={16} />{w.name}{w.isGit && <Badge tone="accent">git</Badge>}</div>
-                    <div class="item-sub mono truncate">{w.state ? (w.state === "cloning" ? "Cloning…" : w.state) : w.path}</div>
-                  </a>
-                  {!w.state && <Button sm ghost onClick={() => removeWs(w)}>Remove</Button>}
+        <Stats>
+          <Stat label="Status"><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Stat>
+          <Stat label="Workspaces">{d.online ? (wss.data?.length ?? "…") : "–"}</Stat>
+          <Stat label="Agents">{d.online ? (agents.data ? `${installed} of ${agents.data.length}` : "…") : "–"}</Stat>
+          <Stat label="Daemon">v{d.version || "?"}</Stat>
+        </Stats>
+
+        <div class="cols">
+          <div class="stack loose">
+            <Section title="Workspaces" action={d.online && <Button sm primary icon="plus" onClick={() => setPicking(true)}>Add workspace</Button>}>
+              {wss.error && <ErrorBox msg={wss.error} retry={wss.reload} />}
+              {wss.data && wss.data.length > 0 && <List>{wss.data.map((w, i) => <WorkspaceRow key={w.id} devId={id} w={w} index={i} onRemove={removeWs} />)}</List>}
+              {wss.data?.length === 0 && <Card><Empty icon="folder" title="No workspaces yet">
+                <p class="small">Add a folder or clone a repo to browse code and manage git from here.</p>
+                <Button primary icon="plus" onClick={() => setPicking(true)}>Add workspace</Button>
+              </Empty></Card>}
+              {!d.online && <p class="faint small">Workspaces are listed when the device is online.</p>}
+            </Section>
+
+            <Section title="Agents">
+              {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
+              {agents.data && (
+                <div class="list">
+                  {agents.data.map((a) => (
+                    <Disclosure flat key={a.id} icon="agent" title={a.name}
+                      meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span><Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
+                      {a.installed ? (
+                        <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd></dl>
+                      ) : <p class="faint small">Not detected on this device (PATH and common install locations were searched).</p>}
+                    </Disclosure>
+                  ))}
                 </div>
-              ))}
-            </List>
-          )}
-          {wss.data?.length === 0 && <Card><Empty icon="folder" title="No workspaces yet">
-            <p class="small">Add a folder or clone a repo to browse code and manage git from here.</p>
-          </Empty></Card>}
-        </Section>
-
-        <Section title="Agents">
-          {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
-          <List>
-            {agents.data?.map((a) => (
-              <div class="item" key={a.id}>
-                <div class="item-main">
-                  <div class="item-title cluster"><Icon name="agent" size={16} />{a.name}</div>
-                  <div class="item-sub">{a.installed ? <>{a.version || "Installed"}{a.hasConfig ? " · configured" : ""}</> : "Not detected on this device"}</div>
-                  {a.installed && <div class="item-sub mono truncate">{a.path}</div>}
-                </div>
-                <Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge>
-              </div>
-            ))}
-          </List>
-          <p class="faint xs">Detected from PATH and common install locations. Run read-only sessions from a workspace's Agent tab.</p>
-        </Section>
-
-        <Section title="Activity log">
-          <div><Button sm onClick={() => setShowLogs(!showLogs)}>{showLogs ? "Hide daemon log" : "Show daemon log"}</Button></div>
-          {showLogs && <DeviceLogs id={id} />}
-        </Section>
-
-        <Section title="Manage">
-          <div class="cluster">
-            <Button onClick={rename}>Rename device</Button>
-            <Button danger onClick={uninstallDevice}>Uninstall from device</Button>
-            <Button danger ghost onClick={forceRemove}>Force remove from server</Button>
+              )}
+              <p class="faint xs">Run read-only sessions from a workspace's Agent tab.</p>
+            </Section>
           </div>
-          <p class="faint xs"><span class="bold">Uninstall</span> removes Doroko from the machine itself (it must be online). <span class="bold">Force remove</span> deletes the device's access on the server right away, even when it is offline; the device is told the next time it connects (<code>doroko status</code> shows it) and can finish with <code>doroko uninstall</code>.</p>
-        </Section>
+
+          <aside class="stack">
+            <Disclosure icon="info" title="Device details" defaultOpen>
+              <dl class="kv">
+                <dt>Name</dt><dd>{d.name}</dd>
+                <dt>System</dt><dd>{d.os}/{d.arch}</dd>
+                <dt>Daemon</dt><dd>v{d.version || "?"}</dd>
+                <dt>Last seen</dt><dd>{d.online ? "now" : ago(d.last_seen) + " ago"}</dd>
+                <dt>ID</dt><dd class="mono">{d.id}</dd>
+              </dl>
+            </Disclosure>
+            <Disclosure icon="terminal" title="Daemon log"><DeviceLogs id={id} /></Disclosure>
+            <Disclosure icon="settings" title="Manage device">
+              <div class="stack tight">
+                <Button block icon="pencil" onClick={() => setRenaming(true)}>Rename</Button>
+                <Button block danger icon="power" onClick={uninstallDevice} disabled={!d.online}>Uninstall from device</Button>
+                <Button block danger ghost icon="trash" onClick={forceRemove}>Force remove from server</Button>
+              </div>
+              <p class="faint xs"><span class="bold">Uninstall</span> removes Doroko from the machine itself (it must be online). <span class="bold">Force remove</span> deletes the device's access on the server right away, even when it is offline; the device learns about it the next time it connects (<code>doroko status</code> shows it) and can finish with <code>doroko uninstall</code>.</p>
+            </Disclosure>
+          </aside>
+        </div>
       </div>
-      {picking && <FolderPicker devId={id} onClose={() => setPicking(false)} onAdded={wss.reload} />}
+      {picking && <AddWorkspace devId={id} onClose={() => setPicking(false)} onAdded={wss.reload} />}
+      {renaming && <RenameSheet current={d.name} onClose={() => setRenaming(false)} onSave={rename} />}
     </>
   );
 }

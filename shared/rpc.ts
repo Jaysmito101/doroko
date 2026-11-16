@@ -52,7 +52,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "ws.browse": {
       const path = p.path === undefined ? "" : p.path;
       if (typeof path !== "string" || path.length > 1024 || CTRL.test(path)) return null;
-      return { path };
+      if (p.hidden !== undefined && typeof p.hidden !== "boolean") return null;
+      return { path, hidden: p.hidden === true };
     }
     case "ws.add": {
       if (typeof p.path !== "string" || !p.path || p.path.length > 1024 || CTRL.test(p.path)) return null;
