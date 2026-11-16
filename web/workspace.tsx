@@ -162,8 +162,10 @@ function Files({ devId, wsId, base, route }: { devId: string; wsId: string; base
       {lines && <div class="list">
         {lines.map((h, i) => (
           <a class="item" key={i} href={href([...base, "files"], { view: "file", path: h.path, dir: h.path.includes("/") ? h.path.slice(0, h.path.lastIndexOf("/")) : undefined })}>
-            <div class="mono small">{h.path}:{h.line}</div>
-            <div class="mute small clip">{h.text.trim()}</div>
+            <div style="min-width:0;width:100%">
+              <div class="mono small">{h.path}:{h.line}</div>
+              <div class="mute small clip">{h.text.trim()}</div>
+            </div>
           </a>))}
         {lines.length === 0 && <p class="mute pad">No matches.</p>}
         {more && <p class="mute small pad">Showing the first 200 matches.</p>}
