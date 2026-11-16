@@ -1,7 +1,7 @@
 import { db } from "./db.ts";
 import { hit } from "./ratelimit.ts";
 import { err, json, readJson } from "./http.ts";
-import type { Session } from "./auth.ts";
+import { newRecoveryCodes, type Session } from "./auth.ts";
 import { open, seal } from "./secrets.ts";
 import { newSecret, otpauth, verify } from "./totp.ts";
 
@@ -53,7 +53,7 @@ export async function handleAccount(req: Request, s: Session, path: string): Pro
     if (step === null) return err(403, "wrong code");
     db.query("UPDATE users SET totp_secret = ?, totp_step = ?, totp_pending = NULL WHERE id = ?").run(user.totp_pending, step, s.userId);
     db.query("DELETE FROM sessions WHERE user_id = ? AND id_hash != ?").run(s.userId, s.idHash);
-    return json({ ok: true });
+    return json({ ok: true, recoveryCodes: newRecoveryCodes(s.userId) });
   }
   if (path === "/api/account/totp/disable") {
     if (!hit(`totp:${s.userId}`, 10, 15 * 60_000)) return err(429, "too many attempts");
@@ -61,7 +61,7 @@ export async function handleAccount(req: Request, s: Session, path: string): Pro
     if (!(await Bun.password.verify(b.password, user.pw_hash))) return err(403, "password is wrong");
     const step = verify(open(user.totp_secret), b.code, user.totp_step);
     if (step === null) return err(403, "wrong code");
-    db.query("UPDATE users SET totp_secret = NULL, totp_step = 0 WHERE id = ?").run(s.userId);
+    db.query("UPDATE users SET totp_secret = NULL, totp_step = 0, recovery = '[]' WHERE id = ?").run(s.userId);
     return json({ ok: true });
   }
   return null;

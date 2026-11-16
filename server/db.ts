@@ -56,6 +56,7 @@ for (const sql of [
   "ALTER TABLE users ADD COLUMN totp_secret TEXT",
   "ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE users ADD COLUMN totp_pending TEXT",
+  "ALTER TABLE users ADD COLUMN recovery TEXT NOT NULL DEFAULT '[]'", // JSON array of sha256 hashes of unused recovery codes
   "ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE sessions ADD COLUMN ua TEXT NOT NULL DEFAULT ''",
 ]) { try { db.run(sql); } catch {} }

@@ -39,13 +39,14 @@ function Totp({ enabled, onChange }: { enabled: boolean; onChange: () => void })
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
   const [code, setCode] = useState("");
   const [pw, setPw] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
   const start = async () => {
     const r = await api("/api/account/totp/setup", "POST");
     if (r.ok) setSetup(r.data); else toast(r.data?.error ?? "Failed", true);
   };
   const enable = async () => {
     const r = await api("/api/account/totp/enable", "POST", { code: code.replace(/\s/g, "") });
-    if (r.ok) { toast("Two-factor enabled"); setSetup(null); setCode(""); onChange(); } else toast(r.data?.error ?? "Failed", true);
+    if (r.ok) { toast("Two-factor enabled"); setSetup(null); setCode(""); setCodes(r.data.recoveryCodes); onChange(); } else toast(r.data?.error ?? "Failed", true);
   };
   const disable = async () => {
     const r = await api("/api/account/totp/disable", "POST", { password: pw, code: code.replace(/\s/g, "") });
@@ -64,7 +65,12 @@ function Totp({ enabled, onChange }: { enabled: boolean; onChange: () => void })
         <input id="tc" inputMode="numeric" autocomplete="one-time-code" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} />
         <button class="primary block" disabled={code.replace(/\s/g, "").length !== 6} onClick={enable}>Verify and enable</button>
       </>}
-      {enabled && <>
+      {codes && <>
+        <p><strong>Save these recovery codes now.</strong> Each works once if you lose your authenticator. They won't be shown again.</p>
+        <pre class="cmd">{codes.join("\n")}</pre>
+        <button class="primary block" onClick={() => setCodes(null)}>I saved them</button>
+      </>}
+      {enabled && !codes && <>
         <label for="dp">Password</label>
         <input id="dp" type="password" value={pw} autocomplete="current-password" onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
         <label for="dc">Current code</label>

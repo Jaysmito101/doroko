@@ -26,8 +26,8 @@ export function Login({ onDone }: { onDone: (u: string) => void }) {
         <label for="p">Password</label>
         <input id="p" name="password" type="password" autocomplete="current-password" required maxLength={256} />
         {needTotp && <>
-          <label for="c">Authenticator code</label>
-          <input id="c" name="code" inputMode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} required autofocus />
+          <label for="c">Authenticator or recovery code</label>
+          <input id="c" name="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" maxLength={16} required autofocus />
         </>}
         <div class="err" role="alert">{error}</div>
         <button class="primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>

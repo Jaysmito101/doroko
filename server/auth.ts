@@ -1,6 +1,7 @@
 import { db } from "./db.ts";
 import { config } from "./config.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
+import { randomBytes } from "node:crypto";
 import { open } from "./secrets.ts";
 import { verify as totpVerify } from "./totp.ts";
 
@@ -19,6 +20,25 @@ function recordFailure(id: number, failed: number) {
   db.query("UPDATE users SET failed = ?, locked_until = ? WHERE id = ?").run(failed, lock, id);
 }
 
+/** Generate 8 single-use recovery codes; stores only their hashes and returns the plaintext once. */
+export function newRecoveryCodes(userId: number): string[] {
+  const codes = Array.from({ length: 8 }, () => { const t = randomBytes(6).toString("hex"); return `${t.slice(0, 6)}-${t.slice(6)}`; });
+  db.query("UPDATE users SET recovery = ? WHERE id = ?").run(JSON.stringify(codes.map((c) => sha256(c))), userId);
+  return codes;
+}
+
+function useRecoveryCode(userId: number, input: string): boolean {
+  const h = sha256(input.trim().toLowerCase());
+  const row = db.query<{ recovery: string }, [number]>("SELECT recovery FROM users WHERE id = ?").get(userId);
+  const list: string[] = JSON.parse(row?.recovery ?? "[]");
+  let match = -1;
+  list.forEach((x, i) => { if (safeEqual(x, h)) match = i; }); // scan all entries, no early exit
+  if (match < 0) return false;
+  list.splice(match, 1);
+  db.query("UPDATE users SET recovery = ? WHERE id = ?").run(JSON.stringify(list), userId);
+  return true;
+}
+
 export async function login(username: string, password: string, code?: string): Promise<LoginResult> {
   const u = db.query<{ id: number; pw_hash: string; failed: number; locked_until: number; totp_secret: string | null; totp_step: number }, [string]>(
     "SELECT id, pw_hash, failed, locked_until, totp_secret, totp_step FROM users WHERE username = ?").get(username);
@@ -27,9 +47,11 @@ export async function login(username: string, password: string, code?: string): 
   if (!ok) { recordFailure(u.id, u.failed); return { status: "fail" }; }
   if (u.totp_secret) {
     if (!code) return { status: "totp" };
-    const step = totpVerify(open(u.totp_secret), code, u.totp_step);
-    if (step === null) { recordFailure(u.id, u.failed); return { status: "fail" }; }
-    db.query("UPDATE users SET totp_step = ? WHERE id = ?").run(step, u.id); // one-time use: blocks replay
+    if (/^[0-9]{6}$/.test(code)) {
+      const step = totpVerify(open(u.totp_secret), code, u.totp_step);
+      if (step === null) { recordFailure(u.id, u.failed); return { status: "fail" }; }
+      db.query("UPDATE users SET totp_step = ? WHERE id = ?").run(step, u.id); // one-time use: blocks replay
+    } else if (!useRecoveryCode(u.id, code)) { recordFailure(u.id, u.failed); return { status: "fail" }; }
   }
   db.query("UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?").run(u.id);
   return { status: "ok", uid: u.id };
