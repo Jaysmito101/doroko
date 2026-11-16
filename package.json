@@ -9,7 +9,8 @@
     "start": "bun server/index.ts",
     "dev": "bun run build:web && bun --watch server/index.ts",
     "cli": "bun server/cli.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test shared && bun scripts/e2e.ts"
   },
   "dependencies": {
     "preact": "^11.2.0"
