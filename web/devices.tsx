@@ -163,6 +163,15 @@ export function DevicePage({ id }: { id: string }) {
     const r = await api(`/api/devices/${id}`, "PATCH", { name: n });
     if (r.ok) dev.reload(); else toast("Could not rename", true);
   };
+  const uninstallDevice = async () => {
+    if (!dev.data) return;
+    if (!dev.data.online) { toast("The device is offline. Run `doroko uninstall` on it, or revoke it here.", true); return; }
+    if (!confirm(`Uninstall Doroko from "${dev.data.name}"? This stops the daemon and removes it, its settings and its logs from that machine, and removes the device from the dashboard. Your repos are not touched.`)) return;
+    try { await rpc(id, "daemon.uninstall"); } catch (e) { toast((e as Error).message, true); return; }
+    await api(`/api/devices/${id}`, "DELETE");
+    toast("Doroko is being removed from the device");
+    go([]);
+  };
   const revoke = async () => {
     if (!dev.data || !confirm(`Revoke "${dev.data.name}"? It will disconnect and must be re-enrolled.`)) return;
     await api(`/api/devices/${id}`, "DELETE");
@@ -223,8 +232,10 @@ export function DevicePage({ id }: { id: string }) {
         <Section title="Manage">
           <div class="cluster">
             <Button onClick={rename}>Rename device</Button>
-            <Button danger onClick={revoke}>Revoke device</Button>
+            <Button danger onClick={uninstallDevice}>Uninstall from device</Button>
+            <Button danger ghost onClick={revoke}>Revoke only</Button>
           </div>
+          <p class="faint xs">Uninstall removes Doroko from the machine itself (it must be online). Revoke only disconnects it here; the software stays installed. You can also run <code>doroko uninstall</code> on the device.</p>
         </Section>
       </div>
       {picking && <FolderPicker devId={id} onClose={() => setPicking(false)} onAdded={wss.reload} />}
