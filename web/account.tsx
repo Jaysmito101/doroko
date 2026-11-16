@@ -23,7 +23,7 @@ function Password() {
   };
   return (
     <form class="card" onSubmit={submit}>
-      <strong>Change password</strong>
+      <div><strong>Change password</strong></div>
       <label for="cp">Current password</label>
       <input id="cp" name="current" type="password" autocomplete="current-password" required />
       <label for="np">New password (12+ characters)</label>
