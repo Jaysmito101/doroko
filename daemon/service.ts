@@ -18,8 +18,12 @@ const norm = (p: string) => (win || mac ? p.toLowerCase() : p);
 /** Running from source (`bun daemon/main.ts`) rather than the installed single-file binary. */
 export const isDev = /(^|[\\/])bun(\.exe)?$/i.test(process.execPath);
 /** True only for the real installed binary (…/Doroko/doroko[.exe]). Dev runs never touch OS service state. */
-export const isInstalledBinary = () => !isDev && norm(join(dirname(process.execPath), basename(process.execPath))) === norm(join(configDir(), exeName));
-const selfCmd = () => (isDev ? [process.execPath, Bun.main] : [process.execPath]);
+// Captured at load: on Windows a running exe that gets renamed (self-update) reports its NEW name as its path, so anything
+// that relaunches us must use the installed path, never process.execPath after an update.
+const BOOT_EXE = process.execPath;
+export const installedExe = () => join(configDir(), exeName);
+export const isInstalledBinary = () => !isDev && norm(BOOT_EXE) === norm(installedExe());
+const selfCmd = () => (isDev ? [process.execPath, Bun.main] : isInstalledBinary() ? [installedExe()] : [BOOT_EXE]);
 
 function sh(cmd: string[]): { code: number; out: string } {
   try {
@@ -46,6 +50,12 @@ export function spawnDetached() {
     env: { ...process.env, DOROKO_UNSUPERVISED: "1" },
   } as any);
   p.unref();
+}
+
+/** Restart this very process: exit non-zero so the OS supervisor relaunches it, or relaunch ourselves if unsupervised. */
+export function restartProcess() {
+  if (process.env.DOROKO_UNSUPERVISED === "1") { try { spawnDetached(); } catch {} setTimeout(() => process.exit(0), 400); }
+  else setTimeout(() => process.exit(75), 400);
 }
 
 /** Start the daemon in the background, preferably via the OS supervisor so it is restarted on crashes. */

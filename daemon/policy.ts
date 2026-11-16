@@ -34,6 +34,14 @@ export function agentPolicy(): { enabled: boolean; trustRepoConfig: boolean } {
   } catch { return { enabled: false, trustRepoConfig: false }; }
 }
 
+/** Updates: `allowRemote` (default true) lets the dashboard/server trigger a daemon update; `auto` (default false) updates by itself. */
+export function updatePolicy(): { allowRemote: boolean; auto: boolean } {
+  try {
+    const u = JSON.parse(readFileSync(join(configDir(), "policy.json"), "utf8")).updates;
+    return { allowRemote: u?.allowRemote !== false, auto: u?.auto === true };
+  } catch { return { allowRemote: true, auto: false }; }
+}
+
 /** Directories that hold credentials / system state: never browsable, never usable as workspaces. */
 export function denyDirs(): string[] {
   const h = real(homedir());

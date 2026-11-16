@@ -1,33 +1,18 @@
-import { mkdirSync, readFileSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
 import { HEARTBEAT_MS, parseServerMsg } from "../shared/protocol.ts";
+import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
+import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { Logger, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
+import { updatePolicy } from "./policy.ts";
 import { handleRpc } from "./rpc.ts";
-import { isInstalledBinary, serviceInstalled, spawnDetached, startDaemon, stopDaemon, uninstall } from "./service.ts";
-import { readStatus, runningDaemon, writeStatus, type DaemonStatus } from "./status.ts";
+import { isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
+import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
+import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 
-export const VERSION = "0.2.0";
-
-type Config = { server: string; deviceId: string; secret: string };
-
-// Security: refuse cleartext transport to anything but loopback.
-function checkServer(raw: string): URL {
-  const u = new URL(raw);
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
-  if (u.protocol !== "https:" && !(u.protocol === "http:" && local))
-    throw new Error("server URL must be https:// (http:// allowed for localhost only)");
-  return u;
-}
-
-const enrolled = () => existsSync(configPath());
-function loadConfig(): Config {
-  if (!enrolled()) throw new Error("not enrolled; run `enroll` first");
-  const c = JSON.parse(readFileSync(configPath(), "utf8")) as Config;
-  checkServer(c.server);
-  return c;
-}
+export const VERSION = DAEMON_VERSION;
 
 async function enroll(serverArg: string) {
   const server = checkServer(serverArg).origin;
@@ -55,11 +40,7 @@ async function enroll(serverArg: string) {
 const RECYCLE_AFTER_FAILURES = 4;
 const REMOVED_MSG = "This device was removed from the server, so its access no longer works. Run `doroko uninstall` to clean up, or generate a new install command in the dashboard to enroll again.";
 
-/** Restart this process: exit non-zero so the OS service restarts us, or re-launch ourselves if unsupervised. */
-function recycle() {
-  if (process.env.DOROKO_UNSUPERVISED === "1") { try { spawnDetached(); } catch {} setTimeout(() => process.exit(0), 400); }
-  else setTimeout(() => process.exit(75), 400);
-}
+const recycle = restartProcess;
 
 // ---------------- the daemon (foreground; started by the OS service or `doroko start`) ----------------
 function run() {
@@ -70,13 +51,9 @@ function run() {
   let ws: WebSocket | null = null;
   let inflightAt = 0;
 
-  const status: DaemonStatus = { pid: process.pid, version: VERSION, state: "starting", startedAt: Date.now(), since: Date.now(), updatedAt: 0, lastError: "", attempt: 0, nextRetryAt: 0 };
-  const setStatus = (patch: Partial<DaemonStatus>) => {
-    if (patch.state && patch.state !== status.state) status.since = Date.now();
-    Object.assign(status, patch, { updatedAt: Date.now() });
-    writeStatus(status);
-  };
-  setStatus({});
+  const setStatus = patchStatus;
+  initStatus({ pid: process.pid, version: VERSION, state: "starting", startedAt: Date.now(), since: Date.now(), updatedAt: 0, lastError: "", attempt: 0, nextRetryAt: 0, serverVersion: "", serverProtocol: 0, latest: "" });
+  cleanupOldBinary(); // leftover from a Windows self-update
   setInterval(() => setStatus({}), 30_000); // freshness heartbeat for `status`
 
   // Last-resort crash handling: record the reason, then exit non-zero so the OS supervisor restarts us.
@@ -123,13 +100,33 @@ function run() {
     let welcomed = false;
     sock.onopen = () => {
       inflightAt = 0;
-      sock.send(JSON.stringify({ t: "hello", version: VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
+      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
       beat = setInterval(() => sock.readyState === 1 && sock.send(JSON.stringify({ t: "beat" })), HEARTBEAT_MS);
     };
     sock.onmessage = (ev) => {
       const m = parseServerMsg(ev.data);
       if (!m) return;
-      if (m.t === "welcome") { welcomed = true; attempt = 0; setStatus({ state: "connected", lastError: "", attempt: 0 }); logger.info("connected"); logger.resync(m.lastSeq); inflightAt = 0; flush(); }
+      if (m.t === "welcome") {
+        welcomed = true; attempt = 0;
+        if (!protocolOk(m.protocol, MIN_PEER_PROTOCOL)) { // the SERVER is too old for this daemon
+          const msg = `the server is too old for this daemon (server protocol ${m.protocol}, need ${MIN_PEER_PROTOCOL}+). Ask the server admin to update it.`;
+          logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
+          sock.close(1000, "server too old"); return;
+        }
+        setStatus({ state: "connected", lastError: "", attempt: 0, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
+        logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
+        if (m.protocol < PROTOCOL_VERSION) logger.warn(`the server is older than this daemon (protocol ${m.protocol} < ${PROTOCOL_VERSION}); some features may be unavailable until the server is updated`);
+        logger.resync(m.lastSeq); inflightAt = 0; flush();
+        if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
+          logger.info(`update available: ${VERSION} -> ${m.latest}`);
+          if (updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update");
+        }
+      }
+      else if (m.t === "incompatible") { // the server refuses us until we update
+        const msg = `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})${m.latest ? `; latest is ${m.latest}` : ""}. Run \`doroko update\`.`;
+        logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, latest: m.latest });
+        if (updatePolicy().allowRemote) void updateAndRestart(logger, cfg, "the server requires a newer daemon", true);
+      }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
@@ -199,11 +196,14 @@ async function status(opts: { wait: number; json: boolean }): Promise<number> {
   }
   const connected = st?.state === "connected";
   const revoked = st?.state === "revoked";
-  if (opts.json) { console.log(JSON.stringify({ version: VERSION, running: !!st && !revoked, state: st?.state ?? "stopped", lastError: st?.lastError ?? "", server: cfg.server, deviceId: cfg.deviceId })); return connected ? 0 : revoked ? 3 : 2; }
+  if (opts.json) { console.log(JSON.stringify({ version: VERSION, protocol: PROTOCOL_VERSION, serverVersion: st?.serverVersion ?? "", serverProtocol: st?.serverProtocol ?? 0, latest: st?.latest ?? "", running: !!st && !revoked, state: st?.state ?? "stopped", lastError: st?.lastError ?? "", server: cfg.server, deviceId: cfg.deviceId })); return connected ? 0 : revoked ? 3 : 2; }
   console.log(`Doroko ${VERSION}`);
   console.log(`  Daemon   ${st && !revoked ? `running (pid ${st.pid}, up ${ago(st.startedAt)})` : revoked ? "stopped (the server removed this device)" : "NOT RUNNING"}${serviceInstalled() ? "" : isInstalledBinary() ? "  [no system service installed]" : ""}`);
   console.log(`  Link     ${describe(st)}`);
-  console.log(`  Server   ${cfg.server}`);
+  const srvInfo = st?.serverVersion ? ` (v${st.serverVersion}, protocol ${st.serverProtocol})` : "";
+  console.log(`  Version  ${VERSION} (protocol ${PROTOCOL_VERSION})${st?.latest && cmpVersion(st.latest, VERSION) > 0 ? `   UPDATE AVAILABLE: ${st.latest}, run \`doroko update\`` : ""}`);
+  console.log(`  Server   ${cfg.server}${srvInfo}`);
+  if (st?.serverProtocol && st.serverProtocol < PROTOCOL_VERSION) console.log(`  Notice   the server is older than this daemon (protocol ${st.serverProtocol} < ${PROTOCOL_VERSION}); ask the admin to update the server`);
   if (!connected && !revoked) console.log(`  Reach    ${await probeServer(cfg.server)}`);
   if (st?.lastError) console.log(`  Problem  ${st.lastError}`);
   console.log(`  Device   ${cfg.deviceId}`);
@@ -229,12 +229,33 @@ async function logs(args: string[]) {
   }
 }
 
+async function updateCmd(args: string[]): Promise<number> {
+  const cfg = loadConfig();
+  const chk = await checkUpdate(cfg);
+  console.log(`  Installed  v${chk.current}  (protocol ${chk.protocol})`);
+  console.log(`  Server     v${chk.latest}  (protocol ${chk.serverProtocol})  ${cfg.server}`);
+  if (chk.state === "ahead") { console.log("\nThis daemon is NEWER than the server. Update the server instead."); return 11; }
+  if (args.includes("--check")) {
+    console.log(chk.state === "outdated" ? "\nUpdate available. Run: doroko update" : "\nUp to date.");
+    return chk.state === "outdated" ? 10 : 0;
+  }
+  if (chk.state === "current" && !args.includes("--force")) { console.log("\nAlready up to date."); return 0; }
+  const wasRunning = !!runningDaemon();
+  console.log("");
+  const r = await applyUpdate(cfg, { force: args.includes("--force"), log: (m) => console.log("  " + m) });
+  if (!r) { console.log("Already up to date."); return 0; }
+  if (wasRunning) { console.log("  restarting the daemon"); await stopDaemon(); console.log("  " + startDaemon()); return status({ wait: 40, json: false }); }
+  console.log(`Updated to v${r.to}. The daemon was not running; start it with: doroko start`);
+  return 0;
+}
+
 const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
 
   doroko                    make sure the daemon is running, then show its status
   doroko status [--wait S]  connection state (--wait S: wait up to S seconds to connect; --json for scripts)
   doroko start | stop | restart
   doroko logs [-f] [-n N]   daemon log (-f to follow)
+  doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
   (internal) run, enroll --server URL`;
@@ -259,6 +280,7 @@ async function main() {
     case "stop": console.log(await stopDaemon()); return;
     case "restart": console.log(await stopDaemon()); console.log(startDaemon()); return;
     case "logs": return logs(rest);
+    case "update": process.exit(await updateCmd(rest));
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);

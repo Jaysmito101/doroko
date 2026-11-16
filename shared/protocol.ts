@@ -3,7 +3,7 @@ export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
 
-export type DeviceHello = { t: "hello"; version: string; hostname: string; os: string; arch: string };
+export type DeviceHello = { t: "hello"; version: string; protocol: number; hostname: string; os: string; arch: string };
 export type DeviceBeat = { t: "beat" };
 export const MAX_LOG_MSG = 500;
 export const MAX_LOG_BATCH = 20;
@@ -13,7 +13,12 @@ export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unk
 export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes;
 // server -> device
 export type ServerMsg =
-  | { t: "welcome"; lastSeq: number } | { t: "ack"; seq: number }
+  // welcome also tells the daemon what the server is: its protocol, its software version and the newest daemon it serves.
+  // (Servers older than protocol 2 send only lastSeq: treat missing fields as protocol 1 / unknown version.)
+  | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string }
+  // the server refuses this daemon because it is too old to talk to; `latest` is what to update to
+  | { t: "incompatible"; minProtocol: number; latest: string }
+  | { t: "ack"; seq: number }
   | { t: "rpc"; id: string; method: string; params: unknown };
 export function parseServerMsg(raw: unknown): ServerMsg | null {
   if (typeof raw !== "string" || raw.length > 16 * 1024) return null;
@@ -21,7 +26,12 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     const m = JSON.parse(raw);
     if (m?.t === "rpc" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && m.method.length < 64)
       return { t: "rpc", id: m.id, method: m.method, params: m.params };
-    if ((m?.t === "welcome" && Number.isSafeInteger(m.lastSeq) && m.lastSeq >= 0)) return { t: "welcome", lastSeq: m.lastSeq };
+    if ((m?.t === "welcome" && Number.isSafeInteger(m.lastSeq) && m.lastSeq >= 0)) {
+      const ver = (v: unknown) => (typeof v === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(v) ? v : "");
+      return { t: "welcome", lastSeq: m.lastSeq, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 ? m.protocol : 1, version: ver(m.version), latest: ver(m.latest) };
+    }
+    if (m?.t === "incompatible" && Number.isSafeInteger(m.minProtocol) && m.minProtocol > 0)
+      return { t: "incompatible", minProtocol: m.minProtocol, latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "" };
     if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
   } catch {}
   return null;
@@ -49,7 +59,8 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
     return { t: "logs", entries };
   }
   if (m.t === "hello" && short(m.version, 32) && short(m.hostname, 128) && short(m.os, 32) && short(m.arch, 32))
-    return { t: "hello", version: m.version, hostname: m.hostname, os: m.os, arch: m.arch };
+    // `protocol` is absent from daemons older than protocol 2: they speak protocol 1
+    return { t: "hello", version: m.version, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 && m.protocol < 1000 ? m.protocol : 1, hostname: m.hostname, os: m.os, arch: m.arch };
   return null;
 }
 

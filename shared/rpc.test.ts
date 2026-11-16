@@ -56,6 +56,12 @@ describe("validateRpc", () => {
     expect(validateRpc("git.log", { ws, limit: 10, ref: "--all" })).toBeNull();
     expect(validateRpc("git.log", { ws })).toEqual({ ws, limit: 30, skip: 0 });
   });
+  test("daemon.update takes only an optional boolean force", () => {
+    expect(validateRpc("daemon.update", {})).toEqual({ force: false });
+    expect(validateRpc("daemon.update", { force: true })).toEqual({ force: true });
+    expect(validateRpc("daemon.update", { force: "yes" })).toBeNull();
+    expect(validateRpc("daemon.update", { url: "https://evil.example/x.exe" })).toEqual({ force: false }); // unknown keys are dropped
+  });
   test("git.stash actions", () => {
     expect(validateRpc("git.stash", { ws, action: "push" })).toEqual({ ws, action: "push" });
     for (const a of ["drop", "clear", "--all", "", undefined]) expect(validateRpc("git.stash", { ws, action: a })).toBeNull();

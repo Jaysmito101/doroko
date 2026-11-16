@@ -1,7 +1,7 @@
 // Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
 // Run: bun scripts/e2e.ts
 import { createHmac } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,6 +26,18 @@ git("add", "-A"); git("commit", "-qm", "init");
 process.env.DOROKO_DATA = data; process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
 const { db } = await import("../server/db.ts");
 db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
+
+// The server serves daemon builds from DOROKO_DIST. Build a throwaway dist holding the CURRENT daemon for this platform
+// (and an "old" 0.0.1 build to update from), so the self-update path is tested with real compiled binaries.
+const HOST_KEY = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
+const DAEMON_FILE: Record<string, string> = { "windows-x64": "doroko-daemon-windows-x64.exe", "linux-x64": "doroko-daemon-linux-x64", "linux-arm64": "doroko-daemon-linux-arm64", "darwin-x64": "doroko-daemon-darwin-x64", "darwin-arm64": "doroko-daemon-darwin-arm64" };
+const tmpDist = join(tmp, "dist");
+mkdirSync(join(tmpDist, "daemon"), { recursive: true });
+cpSync(join(root, "dist", "web"), join(tmpDist, "web"), { recursive: true });
+const compile = (out: string, version?: string) => Bun.spawnSync([process.execPath, "build", "daemon/main.ts", "--compile", "--minify", "--outfile", out,
+  ...(version ? ["--define", `process.env.DOROKO_BUILD_VERSION=${JSON.stringify(version)}`] : [])], { cwd: root, stdout: "ignore", stderr: "pipe" }).exitCode === 0;
+const haveBuilds = !!DAEMON_FILE[HOST_KEY] && compile(join(tmpDist, "daemon", DAEMON_FILE[HOST_KEY]!)) && compile(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), "0.0.1");
+process.env.DOROKO_DIST = tmpDist;
 
 const procs: Bun.Subprocess[] = [];
 const srv = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
@@ -256,6 +268,76 @@ try {
   ok((await call("/api/account/totp/disable", "POST", { password: "wrong-password", code: totp(setup.data.secret, now + 1) })).status === 403, "disable 2FA needs the password");
   ok((await call("/api/account/totp/disable", "POST", { password: "correct-horse-battery", code: totp(setup.data.secret, now + 1) })).status === 200, "disable 2FA");
   ok((await login()).status === 200, "login without 2FA after disable");
+
+  // ---- versioning + self-update (real compiled binaries) ----
+  const pkgVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version as string;
+  ok(haveBuilds, "built a current and an 'old' daemon binary for the update test");
+  if (haveBuilds) {
+    const exeName = process.platform === "win32" ? "doroko.exe" : "doroko";
+    const hu = join(tmp, "home-upd"); mkdirSync(hu, { recursive: true });
+    const uEnv = { ...dEnv, HOME: hu, USERPROFILE: hu, LOCALAPPDATA: join(hu, "AppData", "Local"), XDG_CONFIG_HOME: join(hu, ".config"),
+      DOROKO_TASK: "DorokoE2eNoSuchTask", DOROKO_UNSUPERVISED: "1" } as Record<string, string>; // never touches a real service
+    const instDir = process.platform === "win32" ? join(uEnv.LOCALAPPDATA!, "Doroko") : process.platform === "darwin" ? join(hu, "Library", "Application Support", "Doroko") : join(uEnv.XDG_CONFIG_HOME!, "doroko");
+    const inst = join(instDir, exeName);
+    mkdirSync(instDir, { recursive: true });
+    copyFileSync(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
+    const run = (...a: string[]) => Bun.spawnSync([inst, ...a], { env: { ...uEnv, DOROKO_TOKEN: "" } as any, cwd: tmp });
+    const tokU = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
+    ok(Bun.spawnSync([inst, "enroll", "--server", B], { env: { ...uEnv, DOROKO_TOKEN: tokU } as any, cwd: tmp }).exitCode === 0, "old daemon enrolls");
+    const updDev = async () => ((await call("/api/devices")).data as any[]).find((d) => d.name !== undefined && d.version !== undefined && d.id !== devId && d.id !== undefined);
+    const waitDev = async (pred: (d: any) => boolean, ms: number) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const d = await updDev(); if (d && pred(d)) return d; await Bun.sleep(400); } return null; };
+    const oldProc = Bun.spawn([inst, "run"], { env: uEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
+    procs.push(oldProc);
+
+    const d0 = await waitDev((d) => d.online && d.version === "0.0.1", 30_000);
+    const updId = d0?.id as string;
+    const rpcTo = (id: string, method: string, params: any = {}) => call(`/api/devices/${id}/rpc`, "POST", { method, params });
+    ok(!!d0, "old daemon connects and reports its version");
+    ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === 2, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
+    const rel = await fetch(`${B}/api/device/release`, { headers: { authorization: "Bearer nope" } });
+    ok(rel.status === 401, "release info requires device credentials");
+    const chk = run("update", "--check");
+    ok(chk.exitCode === 10 && new RegExp(`v${pkgVersion.replace(/\./g, "\\.")}`).test(chk.stdout.toString()), "cli update --check reports an update (exit 10)");
+    const st0 = JSON.parse(run("status", "--json").stdout.toString());
+    ok(st0.serverVersion === pkgVersion && st0.serverProtocol === 2 && st0.latest === pkgVersion, "cli status knows the server's version, protocol and latest daemon");
+
+    // (a) triggered from the dashboard
+    const upd = await rpcTo(updId, "daemon.update", {});
+    ok(upd.status === 200 && upd.data.result.updating === true && upd.data.result.to === pkgVersion, "dashboard can trigger a daemon update");
+    const d1 = await waitDev((d) => d.online && d.version === pkgVersion, 90_000);
+    const nl0 = String.fromCharCode(10);
+    ok(!!d1 && d1.freshness === "current", "daemon came back online on the new version after a dashboard-triggered update",
+      (() => { try { return readFileSync(join(instDir, "daemon.log"), "utf8").trim().split(nl0).slice(-12).join(nl0); } catch (e) { return String(e); } })());
+    ok(run("version").stdout.toString().trim() === pkgVersion, "the installed binary on disk is now the new version");
+    ok((await rpcTo(updId, "daemon.update", {})).data.result?.updating === false, "a current daemon reports 'already up to date'");
+
+    // (b) triggered from the CLI: put the old binary back first
+    const stNow = JSON.parse(run("status", "--json").stdout.toString());
+    try { if (stNow.running) { const sf = JSON.parse(readFileSync(join(instDir, "status.json"), "utf8")); process.kill(sf.pid); } } catch {}
+    await Bun.sleep(1500);
+    rmSync(inst + ".old", { force: true });
+    copyFileSync(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
+    const oldProc2 = Bun.spawn([inst, "run"], { env: uEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
+    procs.push(oldProc2);
+    ok(!!(await waitDev((d) => d.online && d.version === "0.0.1", 30_000)), "old daemon is back for the CLI update test");
+    const cu = run("update");
+    const nl = String.fromCharCode(10);
+    const logTail = (() => { try { return readFileSync(join(instDir, "daemon.log"), "utf8").trim().split(nl).slice(-8).join(nl); } catch (e) { return String(e); } })();
+    ok(cu.exitCode === 0 && /connected/.test(cu.stdout.toString()), "cli update downloads, verifies, installs, restarts and reconnects", cu.stdout.toString() + cu.stderr.toString() + nl + "--- daemon.log tail:" + nl + logTail);
+    ok(run("version").stdout.toString().trim() === pkgVersion, "cli update replaced the binary");
+    ok(!!(await waitDev((d) => d.online && d.version === pkgVersion, 30_000)), "device reports the new version after cli update");
+    ok(run("update", "--check").exitCode === 0, "cli update --check says up to date (exit 0)");
+
+    // (c) the device owner can disable remote (server-triggered) updates
+    mkdirSync(instDir, { recursive: true });
+    writeFileSync(join(instDir, "policy.json"), JSON.stringify({ updates: { allowRemote: false } }));
+    const blocked = await rpcTo(updId, "daemon.update", { force: true });
+    ok(blocked.status === 422 && /disabled/.test(blocked.data.error), "policy updates.allowRemote=false blocks server-triggered updates");
+
+    // cleanup: stop the daemon we started, forget the device
+    try { const sf = JSON.parse(readFileSync(join(instDir, "status.json"), "utf8")); process.kill(sf.pid); } catch {}
+    const ud = await updDev(); if (ud) await call(`/api/devices/${ud.id}`, "DELETE");
+  }
 
   // ---- uninstall from the dashboard: the daemon removes itself, then the device is deleted (what the UI does) ----
   const cfgFile = join(process.platform === "win32" ? dEnv.LOCALAPPDATA : dEnv.XDG_CONFIG_HOME, process.platform === "win32" ? "Doroko" : "doroko", "config.json");

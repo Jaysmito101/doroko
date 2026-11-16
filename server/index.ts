@@ -12,6 +12,7 @@ import {
 } from "./auth.ts";
 import { parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS } from "../shared/protocol.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
+import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
 const assets = new Map<string, { body: Uint8Array; type: string }>();
@@ -83,9 +84,10 @@ const PLATFORMS = {
 type Platform = keyof typeof PLATFORMS;
 // Binaries are hashed once at startup (restart the server after rebuilding the daemon).
 const hashes = new Map<Platform, string>();
+const sizes = new Map<Platform, number>();
 for (const [p, f] of Object.entries(PLATFORMS) as [Platform, string][]) {
   const file = join(config.distDir, "daemon", f);
-  if (existsSync(file)) hashes.set(p, new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex"));
+  if (existsSync(file)) { const buf = readFileSync(file); hashes.set(p, new Bun.CryptoHasher("sha256").update(buf).digest("hex")); sizes.set(p, buf.length); }
 }
 if (hashes.size === 0) console.warn("warning: no daemon builds in dist/daemon - run `bun run build:daemon`");
 const tpl = (n: string) => readFileSync(join(import.meta.dir, "..", "scripts", n), "utf8");
@@ -154,6 +156,16 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ ok: true });
   }
 
+  // What the server currently offers, for `doroko update` and server-triggered updates. Stable across protocol versions:
+  // an old daemon must always be able to read this to find its way forward.
+  if (path === "/api/device/release" && method === "GET") {
+    if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
+    if (!authDevice(req)) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unauthorized"); }
+    const platforms: Record<string, { sha256: string; size: number }> = {};
+    for (const [p, h] of hashes) platforms[p] = { sha256: h, size: sizes.get(p) ?? 0 };
+    return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms });
+  }
+
   // A device removing itself (`doroko uninstall`). Authenticated by its own bearer secret, never by a browser cookie.
   if (path === "/api/device/self-remove" && method === "POST") {
     if (!hit(`selfrm:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
@@ -192,8 +204,12 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [number]>(
-      "SELECT id, name, os, arch, version, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name").all(s.userId);
-    return json(rows.map((d) => ({ ...d, online: conns.has(d.id) })));
+      "SELECT id, name, os, arch, version, protocol, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name").all(s.userId);
+    return json(rows.map((d) => ({
+      ...d, online: conns.has(d.id), latest: DAEMON_VERSION,
+      // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
+      freshness: freshness(d.version || "0.0.0", DAEMON_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
+    })));
   }
   if (path === "/api/enroll" && method === "POST") {
     if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
@@ -292,7 +308,7 @@ const server = Bun.serve<WsData>({
       db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
       const last = db.query<{ s: number | null }, [string]>("SELECT MAX(seq) AS s FROM device_logs WHERE device_id = ?")
         .get(ws.data.deviceId)?.s ?? 0;
-      ws.send(JSON.stringify({ t: "welcome", lastSeq: last }));
+      ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
     },
     message(ws, raw) {
       const m = parseDeviceMsg(raw);
@@ -318,9 +334,14 @@ const server = Bun.serve<WsData>({
         ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
         return;
       }
-      if (m.t === "hello")
-        db.query("UPDATE devices SET version = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
-          .run(m.version, m.os, m.arch, Date.now(), ws.data.deviceId);
+      if (m.t === "hello") {
+        db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
+          .run(m.version, m.protocol, m.os, m.arch, Date.now(), ws.data.deviceId);
+        if (!protocolOk(m.protocol, config.minDaemonProtocol)) { // too old to talk to: tell it why and what to update to
+          ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION }));
+          return ws.close(4002, "daemon too old");
+        }
+      }
       else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
     },
     close(ws) {

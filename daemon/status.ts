@@ -6,16 +6,29 @@ import { configDir } from "./paths.ts";
 export type DaemonStatus = {
   pid: number;
   version: string;
-  state: "starting" | "connecting" | "connected" | "disconnected" | "stopping" | "revoked";
+  state: "starting" | "connecting" | "connected" | "disconnected" | "stopping" | "revoked" | "updating";
   startedAt: number;      // process start
   since: number;          // when `state` last changed
   updatedAt: number;      // last write (staleness check)
   lastError: string;      // most recent connection problem, "" if none
   attempt: number;        // reconnect attempts since last success
   nextRetryAt: number;    // 0 when not waiting to retry
+  serverVersion: string;  // what the server reported on connect ("" = unknown / older server)
+  serverProtocol: number; // 0 = not connected yet
+  latest: string;         // newest daemon version the server offers ("" = unknown)
 };
 
 const file = () => join(configDir(), "status.json");
+
+// The running daemon owns one live status object; anything in the process can patch it (it is persisted on each change).
+let live: DaemonStatus | null = null;
+export function initStatus(s: DaemonStatus) { live = s; patchStatus({}); }
+export function patchStatus(patch: Partial<DaemonStatus>) {
+  if (!live) return;
+  if (patch.state && patch.state !== live.state) live.since = Date.now();
+  Object.assign(live, patch, { updatedAt: Date.now() });
+  writeStatus(live);
+}
 
 export function writeStatus(s: DaemonStatus) {
   try {

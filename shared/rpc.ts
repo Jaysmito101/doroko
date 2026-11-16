@@ -149,6 +149,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "agent.stop": return typeof p.run === "string" && ID.test(p.run) ? { run: p.run } : null;
     case "agent.list": return {};
     case "daemon.uninstall": return {};
+    case "daemon.update": {
+      if (p.force !== undefined && typeof p.force !== "boolean") return null;
+      return { force: p.force === true };
+    }
     default:
       return null;
   }

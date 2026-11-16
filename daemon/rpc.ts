@@ -3,7 +3,9 @@ import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
 import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
+import { loadConfig } from "./config.ts";
 import { uninstall } from "./service.ts";
+import { checkUpdate, remoteUpdatesAllowed, updateAndRestart } from "./update.ts";
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 
@@ -52,6 +54,15 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.fetch": return git.fetch(root());
     case "git.pull": return git.pull(root());
     case "git.push": return git.push(root());
+    case "daemon.update": {
+      if (!remoteUpdatesAllowed()) throw new Error("remote updates are disabled on this device (policy.json: updates.allowRemote)");
+      const cfg = loadConfig();
+      const chk = await checkUpdate(cfg);
+      if (chk.state !== "outdated" && p.force !== true) return { updating: false, current: chk.current, latest: chk.latest, reason: chk.state === "ahead" ? "this daemon is newer than the server" : "already up to date" };
+      if (!chk.available && p.force !== true) throw new Error("the server has no build for this platform");
+      setTimeout(() => void updateAndRestart(logger, cfg, "requested from the dashboard", p.force === true), 500);
+      return { updating: true, from: chk.current, to: chk.latest };
+    }
     case "daemon.uninstall": {
       // Reply first, then remove ourselves (service, PATH entry, files) and exit with code 0 so nothing restarts us.
       setTimeout(async () => {

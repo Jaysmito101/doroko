@@ -1,5 +1,6 @@
 import { mkdirSync, chmodSync } from "node:fs";
 import { resolve } from "node:path";
+import { MIN_PEER_PROTOCOL } from "../shared/version.ts";
 
 const publicUrl = new URL(process.env.DOROKO_PUBLIC_URL ?? "http://localhost:8787");
 const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(publicUrl.hostname);
@@ -18,7 +19,9 @@ export const config = {
   port: Number(process.env.DOROKO_PORT ?? process.env.PORT ?? 8787),
   trustProxy: process.env.DOROKO_TRUST_PROXY === "1",
   dataDir: resolve(process.env.DOROKO_DATA ?? "./data"),
-  distDir: resolve("./dist"),
+  distDir: resolve(process.env.DOROKO_DIST ?? "./dist"),
+  // Oldest daemon protocol accepted. Raise it (DOROKO_MIN_DAEMON_PROTOCOL) to force every daemon to update before it can connect.
+  minDaemonProtocol: Math.max(MIN_PEER_PROTOCOL, Number(process.env.DOROKO_MIN_DAEMON_PROTOCOL) || 0),
   sessionAbsoluteMs: 12 * 3600_000,
   sessionIdleMs: 30 * 60_000,
   enrollTtlMs: 15 * 60_000,
