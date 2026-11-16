@@ -1,4 +1,5 @@
-import { chmodSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { arch, platform } from "node:os";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, type Freshness } from "../shared/version.ts";
 import type { Config } from "./config.ts";
@@ -48,7 +49,7 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
   if (!opts.force && cmpVersion(chk.latest, DAEMON_VERSION) <= 0) return null;
   const asset = chk.release.platforms[chk.platform]!;
 
-  const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new", old = exe + ".old"; // Windows only runs files that end in .exe
+  const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new", old = `${exe}.old-${Date.now()}`; // Windows only runs files that end in .exe
   rmSync(next, { force: true });
   log(`downloading ${chk.latest} for ${chk.platform} (${(asset.size / 1048576).toFixed(0)} MB)`);
   const res = await fetch(`${cfg.server}/dl/${chk.platform}`, { redirect: "error", signal: AbortSignal.timeout(15 * 60_000) });
@@ -70,8 +71,7 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
   log("self-check passed; swapping the binary");
   // swap. Unix: atomic rename over the running file. Windows: a running exe can be renamed but not overwritten.
   if (platform() === "win32") {
-    rmSync(old, { force: true });
-    renameSync(exe, old);
+    renameSync(exe, old); // unique name: an earlier leftover may still be locked
     try { renameSync(next, exe); } catch (e) { renameSync(old, exe); throw e; } // roll back
   } else renameSync(next, exe);
   log(`installed ${chk.latest} (was ${DAEMON_VERSION})`);
@@ -79,7 +79,15 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
 }
 
 /** Removes the previous binary left behind by a Windows update. Call at daemon start. */
-export function cleanupOldBinary() { if (isInstalledBinary()) rmSync(exePath() + ".old", { force: true }); }
+export function cleanupOldBinary() {
+  // Best effort: right after an update the previous binary can still be locked by the process that is exiting (Windows).
+  // This must never throw: it runs at startup, before the crash handlers are installed. Leftovers go on a later start.
+  try {
+    if (!isInstalledBinary()) return;
+    const exe = exePath(), dir = dirname(exe), prefix = basename(exe) + ".old";
+    for (const f of readdirSync(dir)) if (f.startsWith(prefix)) { try { rmSync(join(dir, f), { force: true }); } catch {} }
+  } catch {}
+}
 
 let busy = false;
 /** Daemon-side: update, then restart the process (exit 75 under a supervisor, or re-launch if unsupervised). */

@@ -51,6 +51,27 @@ shows the last error. **Uninstall from the dashboard**: device page, *Uninstall 
 it removes the service, the PATH entry and all of Doroko's files and secrets on that machine. *Revoke only* just disconnects it.
 Cloned repos under `~/Doroko` are never deleted.
 
+### Versions and updates
+
+Both ends know each other's version. The daemon says its software version and **protocol** when it connects; the server answers
+with its own, plus the newest daemon it serves. Either side can be the outdated one:
+
+- **Daemon behind the server**: the dashboard shows *Update available*, `doroko status` shows `UPDATE AVAILABLE`.
+- **Daemon ahead of the server** (e.g. you updated a device but not the server): the dashboard says to update the server, and
+  the daemon logs that the server is older than it.
+- **Too old to talk** (`DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a future protocol break): the server refuses the connection
+  with a clear reason, and the daemon updates itself and reconnects (unless remote updates are disabled).
+
+Update from either side: `doroko update` on the device (`--check` only reports, exit code 10 = update available), or **Update daemon**
+on the device's page. The daemon downloads the build for its platform from your server, verifies the published SHA-256, runs the new
+binary once as a self-check, swaps it in, restarts and reconnects. Daemons from before protocol 2 can't self-update: re-run the install
+command once (the dashboard shows it). The release version always comes from `package.json`, so bump it when you ship a new daemon.
+
+Device-owner controls in `policy.json`: `{"updates": {"allowRemote": true, "auto": false}}`. `allowRemote: false` makes the device
+ignore server-triggered updates (the CLI still works); `auto: true` makes it update itself whenever the server has a newer build.
+Trust model: updates are pulled from *your* server over TLS, so a compromised server could ship a bad binary; keep the server secure
+(code signing of daemon builds is a planned hardening step).
+
 ## Security model
 
 - **No self-signup.** Users exist only via the server CLI. Passwords are argon2id; lockout + per-IP rate limits; constant-time login for unknown users.

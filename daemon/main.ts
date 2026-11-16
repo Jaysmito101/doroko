@@ -125,7 +125,8 @@ function run() {
       else if (m.t === "incompatible") { // the server refuses us until we update
         const msg = `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})${m.latest ? `; latest is ${m.latest}` : ""}. Run \`doroko update\`.`;
         logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, latest: m.latest });
-        if (updatePolicy().allowRemote) void updateAndRestart(logger, cfg, "the server requires a newer daemon", true);
+        // only update when the server really offers something newer; otherwise (server misconfigured) we would loop on downloads
+        if (updatePolicy().allowRemote && m.latest && cmpVersion(m.latest, VERSION) > 0) void updateAndRestart(logger, cfg, "the server requires a newer daemon");
       }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "rpc") {
@@ -138,6 +139,12 @@ function run() {
       clearInterval(beat);
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
+      if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
+        logger.warn("the server refused this daemon as too old; retrying in 60s");
+        setStatus({ state: "disconnected", nextRetryAt: Date.now() + 60_000 });
+        setTimeout(connect, 60_000);
+        return;
+      }
       const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempt++, 6)) * (0.5 + Math.random() / 2);
       const why = errMsg || `closed (code ${ev.code}${ev.reason ? ": " + String(ev.reason).slice(0, 80) : ""})`;
       void (async () => {

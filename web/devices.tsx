@@ -5,7 +5,13 @@ import { go, href } from "./router.ts";
 import { FolderBrowser } from "./folders.tsx";
 import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
-export type Device = { id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean };
+export type Device = {
+  id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
+  protocol?: number; latest?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
+};
+/** Daemons older than protocol 2 predate remote updates: they must be updated by re-running the install command. */
+const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
+const updateCommand = (os: string) => (os === "win32" ? `irm ${location.origin}/install.ps1 | iex` : `curl -fsSL ${location.origin}/install.sh | sh`);
 
 function AddDevice({ onClose }: { onClose: () => void }) {
   const [cmd, setCmd] = useState("");
@@ -63,7 +69,9 @@ export function DevicesPage() {
               <div class="row">
                 <div class="grow stack tight">
                   <div class="card-title row"><span class="cluster"><Dot on={d.online} />{d.name}</span></div>
-                  <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span></div>
+                  <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
+                    {d.freshness === "outdated" && <Badge tone="warn">Update available</Badge>}
+                    {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
                 <Icon name="chevron-right" class="faint" />
               </div>
@@ -184,6 +192,17 @@ export function DevicePage({ id }: { id: string }) {
   const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000);
   const [picking, setPicking] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [updating, setUpdating] = useState(0); // time the update was requested; the device restarts, so this shows "Updating…" until its version changes
+  useEffect(() => { setUpdating(0); }, [dev.data?.version]);
+  useEffect(() => { if (!updating) return; const t = setTimeout(() => setUpdating(0), 4 * 60_000); return () => clearTimeout(t); }, [updating]);
+
+  const updateDaemon = async (force = false) => {
+    try {
+      const r = await rpc<{ updating: boolean; to?: string; reason?: string }>(id, "daemon.update", { force });
+      if (r.updating) { setUpdating(Date.now()); toast(`Updating to v${r.to}. The device restarts and reconnects shortly.`); }
+      else toast(r.reason ? r.reason.charAt(0).toUpperCase() + r.reason.slice(1) : "Nothing to update");
+    } catch (e) { toast((e as Error).message, true); }
+  };
 
   const removeWs = async (w: Ws) => {
     if (!confirm(`Remove "${w.name}" from Doroko? Files on disk are not touched.`)) return;
@@ -225,11 +244,22 @@ export function DevicePage({ id }: { id: string }) {
       <div class="page wide">
         {!d.online && <Notice tone="warn">Offline since {ago(d.last_seen)}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
 
+        {d.freshness === "outdated" && (
+          <Notice tone="warn" action={d.online && canUpdateRemotely(d) && <Button sm primary disabled={!!updating} onClick={() => updateDaemon()}>{updating ? "Updating…" : `Update to v${d.latest}`}</Button>}>
+            {updating ? <>Updating to v{d.latest}… the device will restart and reconnect.</> : <>This device runs daemon <b>v{d.version || "?"}</b>; <b>v{d.latest}</b> is available.</>}
+            {!updating && !canUpdateRemotely(d) && <> This daemon is too old to update from here. Re-run the install command on the device (without a token):<pre class="codeblock">{updateCommand(d.os)}</pre></>}
+            {!updating && canUpdateRemotely(d) && !d.online && <> It is offline: update it with <code>doroko update</code> on the device, or here once it is back.</>}
+          </Notice>
+        )}
+        {(d.freshness === "ahead" || d.protocolAhead) && (
+          <Notice tone="accent">This device runs a newer daemon (v{d.version}, protocol {d.protocol}) than the server (v{d.latest}). Update the server to match.</Notice>
+        )}
+
         <Stats>
           <Stat label="Status"><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Stat>
           <Stat label="Workspaces">{d.online ? (wss.data?.length ?? "…") : "–"}</Stat>
           <Stat label="Agents">{d.online ? (agents.data ? `${installed} of ${agents.data.length}` : "…") : "–"}</Stat>
-          <Stat label="Daemon">v{d.version || "?"}</Stat>
+          <Stat label="Daemon">v{d.version || "?"}{d.freshness === "outdated" && <Badge tone="warn">Update</Badge>}</Stat>
         </Stats>
 
         <div class="cols">
@@ -267,7 +297,8 @@ export function DevicePage({ id }: { id: string }) {
               <dl class="kv">
                 <dt>Name</dt><dd>{d.name}</dd>
                 <dt>System</dt><dd>{d.os}/{d.arch}</dd>
-                <dt>Daemon</dt><dd>v{d.version || "?"}</dd>
+                <dt>Daemon</dt><dd>v{d.version || "?"} <span class="faint">(protocol {d.protocol ?? 1})</span></dd>
+                <dt>Server offers</dt><dd>v{d.latest ?? "?"}</dd>
                 <dt>Last seen</dt><dd>{d.online ? "now" : ago(d.last_seen) + " ago"}</dd>
                 <dt>ID</dt><dd class="mono">{d.id}</dd>
               </dl>
@@ -276,6 +307,9 @@ export function DevicePage({ id }: { id: string }) {
             <Disclosure icon="settings" title="Manage device">
               <div class="stack tight">
                 <Button block icon="pencil" onClick={() => setRenaming(true)}>Rename</Button>
+                <Button block icon="check" disabled={!d.online || !canUpdateRemotely(d) || !!updating} onClick={() => updateDaemon(d.freshness === "current")}>
+                  {d.freshness === "current" ? "Reinstall daemon" : "Update daemon"}
+                </Button>
                 <Button block danger icon="power" onClick={uninstallDevice} disabled={!d.online}>Uninstall from device</Button>
                 <Button block danger ghost icon="trash" onClick={forceRemove}>Force remove from server</Button>
               </div>

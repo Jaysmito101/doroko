@@ -334,6 +334,44 @@ try {
     const blocked = await rpcTo(updId, "daemon.update", { force: true });
     ok(blocked.status === 422 && /disabled/.test(blocked.data.error), "policy updates.allowRemote=false blocks server-triggered updates");
 
+    // (d) a server that raises the minimum protocol refuses an old daemon; the daemon reports why and updates itself ONCE (no loop)
+    {
+      const PORT2 = PORT + 1, B2 = `http://localhost:${PORT2}`, data2 = join(tmp, "data2");
+      mkdirSync(data2, { recursive: true });
+      const hash = await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" });
+      const seed = Bun.spawnSync([process.execPath, "-e", `import("${join(root, "server", "db.ts").replace(/\\/g, "/")}").then(({db}) => db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", process.env.PWH, Date.now()))`],
+        { cwd: root, env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, PWH: hash } as any });
+      const srv2 = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, stdout: "ignore", stderr: "ignore",
+        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: "3" } as any });
+      procs.push(srv2);
+      for (let i = 0; i < 60; i++) { try { await fetch(B2); break; } catch { await Bun.sleep(150); } }
+      const lg2 = await fetch(B2 + "/api/login", { method: "POST", headers: { origin: B2, "content-type": "application/json" }, body: JSON.stringify({ username: "tester", password: "correct-horse-battery" }) });
+      const ck2 = lg2.headers.get("set-cookie")!.split(";")[0]!, cs2 = (await lg2.json()).csrf;
+      const en2 = await (await fetch(B2 + "/api/enroll", { method: "POST", headers: { origin: B2, cookie: ck2, "x-csrf-token": cs2, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
+      const tok2 = /DOROKO_TOKEN='([^']+)'/.exec(en2.command)![1]!;
+
+      const hi = join(tmp, "home-inc"); mkdirSync(hi, { recursive: true });
+      const iEnv = { ...uEnv, HOME: hi, USERPROFILE: hi, LOCALAPPDATA: join(hi, "AppData", "Local"), XDG_CONFIG_HOME: join(hi, ".config") } as Record<string, string>;
+      const iDir = process.platform === "win32" ? join(iEnv.LOCALAPPDATA!, "Doroko") : process.platform === "darwin" ? join(hi, "Library", "Application Support", "Doroko") : join(iEnv.XDG_CONFIG_HOME!, "doroko");
+      mkdirSync(iDir, { recursive: true });
+      const iexe = join(iDir, exeName);
+      copyFileSync(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), iexe);
+      Bun.spawnSync([iexe, "enroll", "--server", B2], { env: { ...iEnv, DOROKO_TOKEN: tok2 } as any, cwd: tmp });
+      const ip = Bun.spawn([iexe, "run"], { env: iEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
+      procs.push(ip);
+      const istatus = () => { try { return JSON.parse(readFileSync(join(iDir, "status.json"), "utf8")); } catch { return null; } };
+      const iver = () => Bun.spawnSync([iexe, "version"], { env: iEnv as any }).stdout.toString().trim();
+      let stt: any = null;
+      for (let i = 0; i < 120 && iver() !== pkgVersion; i++) await Bun.sleep(500); // wait for the automatic update
+      ok(iver() === pkgVersion, "a daemon refused as too old updates itself to the server's latest build");
+      for (let i = 0; i < 60; i++) { stt = istatus(); if (stt?.version === pkgVersion && /requires a newer daemon/.test(stt?.lastError ?? "")) break; await Bun.sleep(500); }
+      ok(stt?.version === pkgVersion && /requires a newer daemon/.test(stt?.lastError ?? ""), "the new daemon reports that the server still requires a newer protocol (status lastError)");
+      const v1 = iver(); await Bun.sleep(4000);
+      ok(iver() === v1 && istatus()?.state !== "updating", "the daemon does not keep re-downloading when no newer build exists (no update loop)");
+      try { if (stt?.pid) process.kill(stt.pid); } catch {}
+      srv2.kill();
+    }
+
     // cleanup: stop the daemon we started, forget the device
     try { const sf = JSON.parse(readFileSync(join(instDir, "status.json"), "utf8")); process.kill(sf.pid); } catch {}
     const ud = await updDev(); if (ud) await call(`/api/devices/${ud.id}`, "DELETE");
@@ -356,7 +394,7 @@ try {
 } finally {
   for (const p of procs) { try { p.kill(); } catch {} }
   await Bun.sleep(300);
-  try { rmSync(tmp, { recursive: true, force: true }); } catch {}
+  if (process.env.E2E_KEEP) console.log("kept: " + tmp); else try { rmSync(tmp, { recursive: true, force: true }); } catch {}
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 }
