@@ -147,6 +147,16 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ deviceId, secret });
   }
 
+  // A device removing itself (`doroko uninstall`). Authenticated by its own bearer secret, never by a browser cookie.
+  if (path === "/api/device/self-remove" && method === "POST") {
+    if (!hit(`selfrm:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
+    const id = authDevice(req);
+    if (!id) return err(401, "unauthorized");
+    db.query("DELETE FROM devices WHERE id = ?").run(id);
+    conns.get(id)?.close(4001, "revoked");
+    return json({ ok: true });
+  }
+
   const s = needAuth(c);
   if (s instanceof Response) return s;
 
@@ -234,7 +244,7 @@ const server = Bun.serve<WsData>({
 
       if (path.startsWith("/api/")) {
         // Browser-originated state changes must come from our own origin.
-        if (req.method !== "GET" && path !== "/api/enroll/redeem" && req.headers.get("origin") !== config.origin)
+        if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && req.headers.get("origin") !== config.origin)
           return err(403, "bad origin");
         return await handleApi(c);
       }

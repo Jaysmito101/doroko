@@ -71,6 +71,28 @@ try {
   for (let i = 0; i < 60; i++) { const d = (await call("/api/devices")).data[0]; if (d?.online) { devId = d.id; break; } await Bun.sleep(150); }
   ok(!!devId, "daemon connects and shows online");
 
+  // ---- daemon CLI: status / logs ----
+  const cli = (...a: string[]) => Bun.spawnSync([process.execPath, "daemon/main.ts", ...a], { cwd: root, env: dEnv });
+  const stj = cli("status", "--json");
+  const stv = JSON.parse(stj.stdout.toString() || "{}");
+  ok(stj.exitCode === 0 && stv.running === true && stv.state === "connected", "cli status --json reports connected (exit 0)");
+  ok(/connected for/.test(cli("status").stdout.toString()), "cli status prints a human summary");
+  ok(/connected/.test(cli("logs", "-n", "10").stdout.toString()), "cli logs prints the daemon log");
+  ok(cli("bogus").exitCode !== 0, "cli rejects unknown commands");
+
+  // ---- a second device removed with `uninstall --yes` (CLI) disappears from the dashboard ----
+  const home2 = join(tmp, "home2");
+  mkdirSync(home2, { recursive: true });
+  const dEnv2 = { ...dEnv, HOME: home2, USERPROFILE: home2, LOCALAPPDATA: join(home2, "AppData", "Local"), XDG_CONFIG_HOME: join(home2, ".config") };
+  const en2 = await call("/api/enroll", "POST", { platform: "linux" });
+  const tok2 = /DOROKO_TOKEN='([^']+)'/.exec(en2.data.command)![1]!;
+  ok(Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv2, DOROKO_TOKEN: tok2 } }).exitCode === 0, "second device enrolls");
+  const countDevices = async () => (await call("/api/devices")).data.length;
+  ok((await countDevices()) === 2, "dashboard lists two devices");
+  const un = Bun.spawnSync([process.execPath, "daemon/main.ts", "uninstall", "--yes"], { cwd: root, env: dEnv2 });
+  ok(un.exitCode === 0 && /removed this device from the dashboard/.test(un.stdout.toString()), "cli uninstall removes the device from the dashboard", un.stdout.toString() + un.stderr.toString());
+  ok((await countDevices()) === 1, "uninstalled device is gone from the dashboard");
+
   // ---- rpc: allowlist + validation ----
   ok((await rpc("shell.exec", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
   ok((await rpc("git.checkout", { ws: "x", branch: "--upload-pack=calc" })).status === 400, "option-injection ref rejected");
@@ -183,10 +205,18 @@ try {
   ok((await call("/api/account/totp/disable", "POST", { password: "correct-horse-battery", code: totp(setup.data.secret, now + 1) })).status === 200, "disable 2FA");
   ok((await login()).status === 200, "login without 2FA after disable");
 
-  // ---- revoke ----
-  ok((await call(`/api/devices/${devId}`, "DELETE")).status === 200, "revoke device");
+  // ---- uninstall from the dashboard: the daemon removes itself, then the device is deleted (what the UI does) ----
+  const cfgFile = join(process.platform === "win32" ? dEnv.LOCALAPPDATA : dEnv.XDG_CONFIG_HOME, process.platform === "win32" ? "Doroko" : "doroko", "config.json");
+  ok(await Bun.file(cfgFile).exists(), "daemon config exists before uninstall");
+  ok((await rpc("daemon.uninstall")).status === 200, "daemon.uninstall rpc accepted");
+  let gone = false;
+  for (let i = 0; i < 40 && !gone; i++) { await Bun.sleep(250); gone = !(await Bun.file(cfgFile).exists()); }
+  ok(gone, "daemon removed its own config after uninstall");
+  const del = await call(`/api/devices/${devId}`, "DELETE"); // the daemon already removed itself, so 404 is fine here (the UI ignores it)
+  ok(del.status === 200 || del.status === 404, "dashboard delete after uninstall is harmless");
+  ok((await countDevices()) === 0, "uninstalled device is gone from the dashboard list");
   await Bun.sleep(500);
-  ok((await rpc("git.status", { ws })).status === 404, "revoked device is gone");
+  ok((await rpc("git.status", { ws })).status === 404, "removed device is gone");
 } catch (e) {
   fail++; console.error("E2E CRASH", e);
 } finally {

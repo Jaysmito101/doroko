@@ -27,6 +27,30 @@ CLI: `bun run cli user add|passwd|remove|list|totp-reset <name>`.
 
 Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). Re-running the same command without a token updates the daemon.
 
+## The device daemon and the `doroko` command
+
+The install command shows each step as it runs, installs a single `doroko` binary, puts it on your PATH, registers a
+background service, then **waits for the daemon to connect and tells you the result** (with the reason if it can't).
+
+| Platform | Where it lives | Background service |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\Doroko\doroko.exe` (added to your user PATH) | Scheduled task `DorokoDaemon` at logon, run hidden by a small supervisor script that restarts the daemon after a crash |
+| Linux | `~/.config/doroko/doroko`, linked as `~/.local/bin/doroko` | systemd user unit `doroko.service` (`Restart=on-failure`) |
+| macOS | `~/Library/Application Support/Doroko/doroko`, linked as `~/.local/bin/doroko` | LaunchAgent `dev.doroko.daemon` (`KeepAlive`) |
+
+```sh
+doroko                   # make sure the daemon runs in the background, then show its status
+doroko status [--wait S] # connection state, last error, whether the server is reachable (--json for scripts)
+doroko start | stop | restart
+doroko logs [-f] [-n N]  # the daemon's master log (the same log the dashboard shows)
+doroko uninstall [--yes] # stop it and remove it from this machine (also removes the device from the dashboard)
+```
+
+If the daemon can't reach the server five times in a row it restarts itself with a clean network state, and `doroko status`
+shows the last error. **Uninstall from the dashboard**: device page, *Uninstall from device* (the device must be online);
+it removes the service, the PATH entry and all of Doroko's files and secrets on that machine. *Revoke only* just disconnects it.
+Cloned repos under `~/Doroko` are never deleted.
+
 ## Security model
 
 - **No self-signup.** Users exist only via the server CLI. Passwords are argon2id; lockout + per-IP rate limits; constant-time login for unknown users.

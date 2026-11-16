@@ -3,6 +3,7 @@ import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
 import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
+import { uninstall } from "./service.ts";
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 
@@ -51,6 +52,14 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.fetch": return git.fetch(root());
     case "git.pull": return git.pull(root());
     case "git.push": return git.push(root());
+    case "daemon.uninstall": {
+      // Reply first, then remove ourselves (service, PATH entry, files) and exit with code 0 so nothing restarts us.
+      setTimeout(async () => {
+        try { for (const s of await uninstall({ fromDaemon: true })) logger.info("uninstall: " + s); } catch (e) { logger.error("uninstall failed: " + e); }
+        setTimeout(() => process.exit(0), 500);
+      }, 800);
+      return { ok: true };
+    }
     case "agent.run": return agentrun.start(logger, p.ws as string, p.agent as string, p.prompt as string);
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);

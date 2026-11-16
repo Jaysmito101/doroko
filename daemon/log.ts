@@ -62,3 +62,17 @@ export class Logger {
   ack(seq: number) { this.queue = this.queue.filter((e) => e.seq > seq); }
   nextBatch(n = 20): LogEntry[] { return this.queue.slice(0, n); }
 }
+
+/** Read-only access to the master log for the CLI (`doroko logs`); never creates or modifies files. */
+export function readLogEntries(dir: string): LogEntry[] {
+  const out: LogEntry[] = [];
+  for (const f of ["daemon.log.1", "daemon.log"]) {
+    let text = "";
+    try { text = readFileSync(join(dir, f), "utf8"); } catch { continue; }
+    for (const line of text.split(String.fromCharCode(10))) {
+      if (!line) continue;
+      try { const e = JSON.parse(line); if (Number.isSafeInteger(e.seq) && typeof e.msg === "string") out.push(e); } catch {}
+    }
+  }
+  return out;
+}
