@@ -56,6 +56,12 @@ describe("validateRpc", () => {
     expect(validateRpc("git.log", { ws, limit: 10, ref: "--all" })).toBeNull();
     expect(validateRpc("git.log", { ws })).toEqual({ ws, limit: 30, skip: 0 });
   });
+  test("git.grep length", () => {
+    expect(validateRpc("git.grep", { ws, q: "a" })).toBeNull();
+    expect(validateRpc("git.grep", { ws, q: "x".repeat(101) })).toBeNull();
+    expect(validateRpc("git.grep", { ws, q: "ab" + String.fromCharCode(10) + "cd" })).toBeNull();
+    expect(validateRpc("git.grep", { ws, q: "needle" })).toEqual({ ws, q: "needle" });
+  });
   test("fs.find length", () => {
     expect(validateRpc("fs.find", { ws, q: "" })).toBeNull();
     expect(validateRpc("fs.find", { ws, q: "x".repeat(101) })).toBeNull();

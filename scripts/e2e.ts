@@ -118,6 +118,11 @@ try {
   rmSync(join(repo, ".claude"), { recursive: true, force: true });
   rmSync(join(polDir, "policy.json"), { force: true });
   ok((await rpc("agent.poll", { run: "deadbeef" })).status === 422, "poll of unknown run fails cleanly");
+  const gr = (await rpc("git.grep", { ws, q: "THREE" })).data.result;
+  ok(gr.hits.some((h: any) => h.path === "a.txt" && h.line === 3), "content search finds text case-insensitively");
+  const gd = await rpc("git.grep", { ws, q: "--open-files-in-pager=calc" });
+  ok(gd.status === 200 && gd.data.result.hits.length === 0, "search term starting with dashes is treated as text, not an option");
+  ok((await rpc("git.grep", { ws, q: "x" })).status === 400, "too-short search rejected");
   const lg = (await rpc("git.log", { ws, limit: 5 })).data.result;
   ok(lg[0].subject === "second commit" && lg.length === 2, "log");
   const cd = (await rpc("git.diff", { ws, mode: "commit", commit: lg[0].hash })).data.result.diff;

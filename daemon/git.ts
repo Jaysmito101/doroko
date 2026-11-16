@@ -104,6 +104,21 @@ export async function log(root: string, a: { limit: number; skip: number; ref?: 
   });
 }
 
+/** Content search over tracked text files (fixed string, case-insensitive). Secret-looking files are excluded. */
+export async function grep(root: string, q: string) {
+  await repo(root);
+  const out = await runGit(root, ["grep", "-I", "-n", "-z", "--fixed-strings", "-i", "--no-color", "--max-count=5", "-e", q, "--", ".", ...DIFF_EXCLUDES], { allowFail: true });
+  const hits: { path: string; line: number; text: string }[] = [];
+  let truncated = false;
+  for (const row of out.split("\n")) {
+    const [path, line, ...rest] = row.split("\0");
+    if (!path || !line || !/^\d+$/.test(line) || path.split("/").some((p) => isSecretName(p))) continue;
+    if (hits.length >= 200) { truncated = true; break; }
+    hits.push({ path, line: +line, text: rest.join("\0").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").slice(0, 300) });
+  }
+  return { hits, truncated };
+}
+
 export async function branches(root: string) {
   await repo(root);
   const out = await runGit(root, ["for-each-ref", "--format=%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(objectname:short)%1f%(refname)", "refs/heads", "refs/remotes"]);

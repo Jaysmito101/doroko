@@ -8,7 +8,7 @@ import * as ws from "./workspaces.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
-const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "fs.tree", "fs.read", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "fs.tree", "fs.read", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -40,6 +40,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.log": return git.log(root(), p as any);
     case "git.branches": return git.branches(root());
     case "git.diff": return git.diff(root(), p as any);
+    case "git.grep": return git.grep(root(), p.q as string);
     case "git.stage": return git.stage(root(), p.paths as string[]);
     case "git.unstage": return git.unstage(root(), p.paths as string[]);
     case "git.discard": return git.discard(root(), p.paths as string[]);

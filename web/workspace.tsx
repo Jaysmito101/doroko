@@ -134,19 +134,40 @@ function Files({ devId, wsId, base, route }: { devId: string; wsId: string; base
   const { data, error, loading, reload } = useLoad(() => rpc<Tree>(devId, "fs.tree", { ws: wsId, path: dir }), [devId, wsId, dir]);
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<string[] | null>(null);
+  const [text, setText] = useState(false); // false = search file names, true = search file contents
+  const [lines, setLines] = useState<{ path: string; line: number; text: string }[] | null>(null);
+  const [more, setMore] = useState(false);
   useEffect(() => {
-    if (!q.trim()) { setHits(null); return; }
+    const term = q.trim();
+    if (!term || (text && term.length < 2)) { setHits(null); setLines(null); return; }
     const t = setTimeout(async () => {
-      try { setHits((await rpc<{ results: string[] }>(devId, "fs.find", { ws: wsId, q: q.trim() })).results); }
-      catch (e) { toast((e as Error).message, true); }
-    }, 250);
+      try {
+        if (text) {
+          const r = await rpc<{ hits: { path: string; line: number; text: string }[]; truncated: boolean }>(devId, "git.grep", { ws: wsId, q: term });
+          setLines(r.hits); setMore(r.truncated); setHits(null);
+        } else { setHits((await rpc<{ results: string[] }>(devId, "fs.find", { ws: wsId, q: term })).results); setLines(null); }
+      } catch (e) { toast((e as Error).message, true); }
+    }, 300);
     return () => clearTimeout(t);
-  }, [q, devId, wsId]);
+  }, [q, text, devId, wsId]);
   const parts = dir ? dir.split("/") : [];
   const join = (n: string) => (dir ? dir + "/" + n : n);
   return (
     <div>
-      <input type="search" placeholder="Search files by name" value={q} autocapitalize="none" autocorrect="off" onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
+      <input type="search" placeholder={text ? "Search inside files (2+ characters)" : "Search files by name"} value={q} autocapitalize="none" autocorrect="off" onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
+      <div class="inline" style="margin-bottom:8px">
+        <button class={"sm" + (!text ? " primary" : "")} onClick={() => setText(false)}>Names</button>
+        <button class={"sm" + (text ? " primary" : "")} onClick={() => setText(true)}>Contents</button>
+      </div>
+      {lines && <div class="list">
+        {lines.map((h, i) => (
+          <a class="item" key={i} href={href([...base, "files"], { view: "file", path: h.path, dir: h.path.includes("/") ? h.path.slice(0, h.path.lastIndexOf("/")) : undefined })}>
+            <div class="mono small">{h.path}:{h.line}</div>
+            <div class="mute small clip">{h.text.trim()}</div>
+          </a>))}
+        {lines.length === 0 && <p class="mute pad">No matches.</p>}
+        {more && <p class="mute small pad">Showing the first 200 matches.</p>}
+      </div>}
       {hits && <div class="list">
         {hits.map((p) => (
           <a class="item" key={p} href={href([...base, "files"], { view: "file", path: p, dir: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined })}>
@@ -154,7 +175,7 @@ function Files({ devId, wsId, base, route }: { devId: string; wsId: string; base
           </a>))}
         {hits.length === 0 && <p class="mute pad">No matches.</p>}
       </div>}
-      {!hits && <><div class="crumbs">
+      {!hits && !lines && <><div class="crumbs">
         <a href={href([...base, "files"])}>root</a>
         {parts.map((p, i) => <span key={i}> / <a href={href([...base, "files"], { dir: parts.slice(0, i + 1).join("/") })}>{p}</a></span>)}
       </div>

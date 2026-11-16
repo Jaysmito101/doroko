@@ -120,6 +120,11 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 100 || CTRL.test(p.q)) return null;
       return { ws: w, q: p.q };
     }
+    case "git.grep": {
+      const w = ws();
+      if (!w || typeof p.q !== "string" || p.q.length < 2 || p.q.length > 100 || CTRL.test(p.q)) return null;
+      return { ws: w, q: p.q };
+    }
     case "fs.read": {
       const w = ws(); const path = relPath(p.path);
       return w && path ? { ws: w, path } : null;
