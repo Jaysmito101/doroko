@@ -197,6 +197,14 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json(rows.reverse());
   }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  if (del && method === "PATCH") {
+    const name = (await readJson(req))?.name;
+    if (typeof name !== "string") return err(400, "invalid name");
+    const clean = name.trim();
+    if (clean.length < 1 || clean.length > 64 || /[\x00-\x1f\x7f<>]/.test(clean)) return err(400, "invalid name");
+    const r = db.query("UPDATE devices SET name = ? WHERE id = ? AND owner_id = ?").run(clean, del[1]!, s.userId);
+    return r.changes ? json({ ok: true }) : err(404, "not found");
+  }
   if (del && method === "DELETE") {
     const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
     if (r.changes) conns.get(del[1]!)?.close(4001, "revoked");

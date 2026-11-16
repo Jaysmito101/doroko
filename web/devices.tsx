@@ -150,6 +150,13 @@ export function DevicePage({ id }: { id: string }) {
     if (!confirm(`Remove "${w.name}" from Doroko? Files on disk are not touched.`)) return;
     try { await rpc(id, "ws.remove", { ws: w.id }); wss.reload(); } catch (e) { toast((e as Error).message, true); }
   };
+  const rename = async () => {
+    if (!dev.data) return;
+    const n = prompt("Device name", dev.data.name)?.trim();
+    if (!n || n === dev.data.name) return;
+    const r = await api(`/api/devices/${id}`, "PATCH", { name: n });
+    if (r.ok) dev.reload(); else toast("Could not rename", true);
+  };
   const revoke = async () => {
     if (!dev.data || !confirm(`Revoke "${dev.data.name}"? It will disconnect and must be re-enrolled.`)) return;
     await api(`/api/devices/${id}`, "DELETE");
@@ -208,6 +215,9 @@ export function DevicePage({ id }: { id: string }) {
         <h2>Activity log</h2>
         <button class="block" onClick={() => setShowLogs(!showLogs)}>{showLogs ? "Hide log" : "Show daemon log"}</button>
         {showLogs && <DeviceLogs id={id} />}
+
+        <h2>Manage</h2>
+        <button class="block" onClick={rename}>Rename device</button>
 
         <h2>Danger zone</h2>
         <button class="danger block" onClick={revoke}>Revoke this device</button>
