@@ -1,29 +1,118 @@
-import type { ComponentChildren } from "preact";
+// Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
+import type { ComponentChildren, JSX } from "preact";
 import { useEffect } from "preact/hooks";
+import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
 
+export type Tone = "neutral" | "ok" | "warn" | "danger" | "accent";
+const cx = (...p: (string | false | undefined | null)[]) => p.filter(Boolean).join(" ");
+
+// ---------------- actions ----------------
+type BtnProps = Omit<JSX.IntrinsicElements["button"], "size"> & {
+  primary?: boolean; danger?: boolean; ghost?: boolean; link?: boolean; sm?: boolean; block?: boolean; icon?: IconName;
+};
+export function Button({ primary, danger, ghost, link, sm, block, icon, class: cls, children, ...rest }: BtnProps) {
+  return (
+    <button type="button" {...rest}
+      class={cx("btn", primary && "btn-primary", danger && "btn-danger", ghost && "btn-ghost", link && "btn-link", sm && "btn-sm", block && "btn-block", cls as string)}>
+      {icon && <Icon name={icon} size={sm ? 15 : 16} />}{children}
+    </button>
+  );
+}
+
+export function IconButton({ icon, label, class: cls, ...rest }: Omit<JSX.IntrinsicElements["button"], "size"> & { icon: IconName; label: string }) {
+  return <button type="button" aria-label={label} title={label} {...rest} class={cx("btn btn-ghost btn-icon", cls as string)}><Icon name={icon} size={18} /></button>;
+}
+
+export function LinkButton({ block, children, ...rest }: JSX.IntrinsicElements["a"] & { block?: boolean }) {
+  return <a {...rest} class={cx("btn", block && "btn-block")}>{children}</a>;
+}
+
+// ---------------- surfaces ----------------
+export function Card({ tap, class: cls, children, ...rest }: JSX.IntrinsicElements["div"] & { tap?: boolean }) {
+  return <div {...rest} class={cx("card", tap && "card-tap", cls as string)}>{children}</div>;
+}
+
+export function Section({ title, action, children }: { title: string; action?: ComponentChildren; children: ComponentChildren }) {
+  return (
+    <section class="section">
+      <div class="section-head"><h2 class="eyebrow">{title}</h2>{action}</div>
+      {children}
+    </section>
+  );
+}
+
+export function Badge({ tone = "neutral", mono, class: cls, children }: { tone?: Tone; mono?: boolean; class?: string; children: ComponentChildren }) {
+  return <span class={cx("badge", tone !== "neutral" && `badge-${tone}`, mono && "badge-mono", cls)}>{children}</span>;
+}
+
+export const Dot = ({ on }: { on: boolean }) => <span class={cx("dot", on && "dot-on")} role="img" aria-label={on ? "online" : "offline"} />;
+
+export function Notice({ tone = "neutral", action, children }: { tone?: Tone; action?: ComponentChildren; children: ComponentChildren }) {
+  return <div class={cx("notice", tone !== "neutral" && `notice-${tone}`)} role={tone === "danger" ? "alert" : "status"}><div>{children}</div>{action}</div>;
+}
+
+export function Empty({ icon, title, children }: { icon: IconName; title: string; children?: ComponentChildren }) {
+  return <div class="empty"><Icon name={icon} size={28} /><div class="empty-title">{title}</div>{children}</div>;
+}
+
+export const Spinner = () => <p class="loading" role="status">Loading…</p>;
+export const ErrorBox = ({ msg, retry }: { msg: string; retry?: () => void }) => (
+  <Notice tone="danger" action={retry && <Button sm onClick={retry}>Retry</Button>}>{msg}</Notice>
+);
+
+// ---------------- lists ----------------
+export function List({ children }: { children: ComponentChildren }) { return <div class="list">{children}</div>; }
+
+type ItemProps = { href?: string; onClick?: () => void; selected?: boolean; col?: boolean; disabled?: boolean; children: ComponentChildren };
+/** A row in a List: link when `href`, button when `onClick`, plain row otherwise. */
+export function Item({ href, onClick, selected, col, disabled, children }: ItemProps) {
+  const c = cx("item", col && "item-col", selected && "sel");
+  if (href) return <a class={c} href={href} aria-current={selected ? "true" : undefined}>{children}</a>;
+  if (onClick) return <button type="button" class={c} onClick={onClick} disabled={disabled} aria-current={selected ? "true" : undefined}>{children}</button>;
+  return <div class={c}>{children}</div>;
+}
+
+// ---------------- forms ----------------
+export function Field({ label, id, hint, children }: { label: string; id?: string; hint?: string; children: ComponentChildren }) {
+  return <div class="field"><label for={id}>{label}</label>{children}{hint && <div class="hint">{hint}</div>}</div>;
+}
+
+export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
+  return (
+    <div class="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => <button type="button" key={v} aria-pressed={value === v} onClick={() => onChange(v)}>{text}</button>)}
+    </div>
+  );
+}
+
+// ---------------- navigation / overlays ----------------
 export function Header({ title, sub, onBack, showBack, children }: {
   title: string; sub?: string; onBack?: () => void; showBack?: boolean; children?: ComponentChildren;
 }) {
   return (
     <header class="top">
-      {(showBack || onBack) && <button class="icon" aria-label="Back" onClick={onBack ?? back}>‹</button>}
-      <div class="titles">
-        <h1>{title}</h1>
-        {sub && <div class="mute sub">{sub}</div>}
+      {(showBack || onBack) && <IconButton class="back" icon="chevron-left" label="Back" onClick={onBack ?? back} />}
+      <div class="top-titles">
+        <h1 class="top-title">{title}</h1>
+        {sub && <div class="top-sub">{sub}</div>}
       </div>
-      <div class="actions">{children}</div>
+      <div class="top-actions">{children}</div>
     </header>
   );
 }
 
-export const Spinner = () => <p class="mute pad">Loading…</p>;
-export const ErrorBox = ({ msg, retry }: { msg: string; retry?: () => void }) => (
-  <div class="card errbox" role="alert">
-    <div>{msg}</div>
-    {retry && <button class="sm" onClick={retry}>Retry</button>}
-  </div>
-);
+export function Tabs({ items, current }: { items: { id: string; label: string; href: string; count?: number }[]; current: string }) {
+  return (
+    <nav class="tabs tabs-sticky" role="tablist">
+      {items.map((t) => (
+        <a role="tab" key={t.id} class="tab" aria-selected={current === t.id} href={t.href}>
+          {t.label}{t.count ? <span class="count">{t.count}</span> : null}
+        </a>
+      ))}
+    </nav>
+  );
+}
 
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ComponentChildren }) {
@@ -35,11 +124,15 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   return (
     <div class="backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div class="sheet" role="dialog" aria-modal="true" aria-label={title}>
-        <div class="sheethead"><strong>{title}</strong><button class="sm" onClick={onClose}>Close</button></div>
-        <div class="sheetbody">{children}</div>
+        <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={onClose} /></div>
+        <div class="sheet-body">{children}</div>
       </div>
     </div>
   );
 }
 
-export const Dot = ({ on }: { on: boolean }) => <span class={"dot" + (on ? " on" : "")} aria-label={on ? "online" : "offline"} />;
+/** Shows a path as `name  dir/` so the part you care about leads. */
+export function FilePath({ path }: { path: string }) {
+  const i = path.lastIndexOf("/");
+  return <span class="fpath"><span class="fname">{path.slice(i + 1)}</span>{i > 0 && <span class="fdir">{path.slice(0, i)}</span>}</span>;
+}

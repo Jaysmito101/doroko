@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
-import { ErrorBox, Header, Spinner } from "./ui.tsx";
+import { getTheme, setTheme, type Theme } from "./theme.ts";
+import { Badge, Button, Card, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner } from "./ui.tsx";
 
 type Account = { username: string; totp: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
@@ -9,6 +10,22 @@ const shortUa = (ua: string) => {
   const os = /(Windows|Android|iPhone|iPad|Mac OS X|Linux)/.exec(ua)?.[1] ?? "";
   return `${b === "Edg" ? "Edge" : b}${os ? " on " + os.replace("Mac OS X", "macOS") : ""}`;
 };
+const clean = (s: string) => s.replace(/\s/g, "");
+
+function Appearance() {
+  const [theme, setT] = useState<Theme>(getTheme());
+  return (
+    <Section title="Appearance">
+      <Card>
+        <div class="row">
+          <div><div class="card-title">Theme</div><div class="faint small">Follows your device unless set here.</div></div>
+          <Segmented label="Theme" value={theme} onChange={(t) => { setTheme(t); setT(t); }}
+            options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
+        </div>
+      </Card>
+    </Section>
+  );
+}
 
 function Password() {
   const [busy, setBusy] = useState(false);
@@ -22,16 +39,16 @@ function Password() {
     if (r.ok) { toast("Password changed. Other sessions signed out."); form.reset(); } else toast(r.data?.error ?? "Failed", true);
   };
   return (
-    <form class="card" onSubmit={submit}>
-      <div><strong>Change password</strong></div>
-      <label for="cp">Current password</label>
-      <input id="cp" name="current" type="password" autocomplete="current-password" required />
-      <label for="np">New password (12+ characters)</label>
-      <input id="np" name="next" type="password" autocomplete="new-password" minLength={12} maxLength={256} required />
-      <label for="np2">Repeat new password</label>
-      <input id="np2" name="again" type="password" autocomplete="new-password" minLength={12} required />
-      <button class="primary block" disabled={busy}>Update password</button>
-    </form>
+    <Section title="Password">
+      <Card>
+        <form class="stack" onSubmit={submit}>
+          <Field label="Current password" id="cp"><input id="cp" name="current" type="password" autocomplete="current-password" required /></Field>
+          <Field label="New password" id="np" hint="At least 12 characters."><input id="np" name="next" type="password" autocomplete="new-password" minLength={12} maxLength={256} required /></Field>
+          <Field label="Repeat new password" id="np2"><input id="np2" name="again" type="password" autocomplete="new-password" minLength={12} required /></Field>
+          <Button primary block type="submit" disabled={busy}>Update password</Button>
+        </form>
+      </Card>
+    </Section>
   );
 }
 
@@ -45,39 +62,41 @@ function Totp({ enabled, onChange }: { enabled: boolean; onChange: () => void })
     if (r.ok) setSetup(r.data); else toast(r.data?.error ?? "Failed", true);
   };
   const enable = async () => {
-    const r = await api("/api/account/totp/enable", "POST", { code: code.replace(/\s/g, "") });
+    const r = await api("/api/account/totp/enable", "POST", { code: clean(code) });
     if (r.ok) { toast("Two-factor enabled"); setSetup(null); setCode(""); setCodes(r.data.recoveryCodes); onChange(); } else toast(r.data?.error ?? "Failed", true);
   };
   const disable = async () => {
-    const r = await api("/api/account/totp/disable", "POST", { password: pw, code: code.replace(/\s/g, "") });
+    const r = await api("/api/account/totp/disable", "POST", { password: pw, code: clean(code) });
     if (r.ok) { toast("Two-factor disabled"); setCode(""); setPw(""); onChange(); } else toast(r.data?.error ?? "Failed", true);
   };
   return (
-    <div class="card">
-      <div class="row"><strong>Two-factor authentication</strong><span class={"badge " + (enabled ? "added" : "deleted")}>{enabled ? "on" : "off"}</span></div>
-      {!enabled && !setup && <><p class="mute">Protect sign-in with an authenticator app (TOTP).</p><button class="primary" onClick={start}>Set up</button></>}
-      {!enabled && setup && <>
-        <p>Add this account in your authenticator app, then enter the 6-digit code.</p>
-        <a class="btnlink block" href={setup.uri}>Open in authenticator app</a>
-        <label>Or enter this key manually</label>
-        <pre class="cmd">{setup.secret}</pre>
-        <label for="tc">Code</label>
-        <input id="tc" inputMode="numeric" autocomplete="one-time-code" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} />
-        <button class="primary block" disabled={code.replace(/\s/g, "").length !== 6} onClick={enable}>Verify and enable</button>
-      </>}
-      {codes && <>
-        <p><strong>Save these recovery codes now.</strong> Each works once if you lose your authenticator. They won't be shown again.</p>
-        <pre class="cmd">{codes.join("\n")}</pre>
-        <button class="primary block" onClick={() => setCodes(null)}>I saved them</button>
-      </>}
-      {enabled && !codes && <>
-        <label for="dp">Password</label>
-        <input id="dp" type="password" value={pw} autocomplete="current-password" onInput={(e) => setPw((e.target as HTMLInputElement).value)} />
-        <label for="dc">Current code</label>
-        <input id="dc" inputMode="numeric" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} />
-        <button class="danger block" disabled={!pw || code.replace(/\s/g, "").length !== 6} onClick={disable}>Disable two-factor</button>
-      </>}
-    </div>
+    <Section title="Two-factor authentication" action={<Badge tone={enabled ? "ok" : "neutral"}>{enabled ? "On" : "Off"}</Badge>}>
+      <Card>
+        <div class="stack">
+          {!enabled && !setup && <>
+            <p class="muted small">Protect sign-in with an authenticator app (TOTP). You'll get recovery codes in case you lose it.</p>
+            <div><Button primary onClick={start}>Set up two-factor</Button></div>
+          </>}
+          {!enabled && setup && <>
+            <p class="small">Add this account in your authenticator app, then enter the 6-digit code.</p>
+            <LinkButton block href={setup.uri}>Open in authenticator app</LinkButton>
+            <Field label="Or enter this key manually"><pre class="codeblock">{setup.secret}</pre></Field>
+            <Field label="Code" id="tc"><input id="tc" inputMode="numeric" autocomplete="one-time-code" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} /></Field>
+            <Button primary block disabled={clean(code).length !== 6} onClick={enable}>Verify and enable</Button>
+          </>}
+          {codes && <>
+            <p class="small"><span class="bold">Save these recovery codes now.</span> Each works once if you lose your authenticator. They won't be shown again.</p>
+            <pre class="codeblock">{codes.join("\n")}</pre>
+            <Button primary block onClick={() => setCodes(null)}>I saved them</Button>
+          </>}
+          {enabled && !codes && <>
+            <Field label="Password" id="dp"><input id="dp" type="password" value={pw} autocomplete="current-password" onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
+            <Field label="Current code" id="dc"><input id="dc" inputMode="numeric" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} /></Field>
+            <Button danger block disabled={!pw || clean(code).length !== 6} onClick={disable}>Disable two-factor</Button>
+          </>}
+        </div>
+      </Card>
+    </Section>
   );
 }
 
@@ -92,27 +111,28 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
   return (
     <>
       <Header title="Account" sub={data?.username} />
-      <div class="content">
+      <div class="page">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
         {data && <>
+          <Appearance />
           <Password />
           <Totp enabled={data.totp} onChange={reload} />
-          <div class="card">
-            <div class="row"><strong>Active sessions</strong>
-              {data.sessions.length > 1 && <button class="sm danger" onClick={() => revoke("others")}>Sign out others</button>}</div>
-            {data.sessions.map((s) => (
-              <div class="row sess" key={s.id}>
-                <div>
-                  <div>{shortUa(s.ua)} {s.current && <span class="badge added">this device</span>}</div>
-                  <div class="mute small">{s.ip || "unknown ip"} · active {ago(s.lastSeen)}</div>
+          <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>
+            <div class="list">
+              {data.sessions.map((s) => (
+                <div class="item" key={s.id}>
+                  <div class="item-main">
+                    <div class="item-title">{shortUa(s.ua)} {s.current && <Badge tone="ok">This device</Badge>}</div>
+                    <div class="item-sub">{s.ip || "unknown ip"} · active {ago(s.lastSeen)}</div>
+                  </div>
+                  {!s.current && <Button sm danger onClick={() => revoke(s.id)}>Sign out</Button>}
                 </div>
-                {!s.current && <button class="sm danger" onClick={() => revoke(s.id)}>Sign out</button>}
-              </div>
-            ))}
-          </div>
-          <p class="mute small">New users are created on the server with <span class="mono">bun run cli user add</span>.</p>
-          <button class="block" onClick={logout}>Sign out</button>
+              ))}
+            </div>
+          </Section>
+          <p class="faint small">New users are created on the server with <code>bun run cli user add</code>.</p>
+          <Button block icon="logout" onClick={logout}>Sign out</Button>
         </>}
       </div>
     </>

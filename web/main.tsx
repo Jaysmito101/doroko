@@ -3,13 +3,17 @@ import { useEffect, useState } from "preact/hooks";
 import { AccountPage } from "./account.tsx";
 import { api, setCsrf, useToasts } from "./api.ts";
 import { DevicePage, DevicesPage } from "./devices.tsx";
+import { Icon, Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
 import { href, useRoute } from "./router.ts";
+import { applyTheme } from "./theme.ts";
 import { WorkspacePage } from "./workspace.tsx";
+
+applyTheme();
 
 function Toasts() {
   const list = useToasts();
-  return <div class="toasts" aria-live="polite">{list.map((t) => <div class={"toast" + (t.bad ? " bad" : "")} key={t.id}>{t.msg}</div>)}</div>;
+  return <div class="toasts" aria-live="polite">{list.map((t) => <div class={"toast" + (t.bad ? " toast-bad" : "")} key={t.id}>{t.msg}</div>)}</div>;
 }
 
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
@@ -24,10 +28,10 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   return (
     <div class="app">
       <nav class="nav" aria-label="Main">
-        <div class="brand navbrand">Doroko</div>
-        <a class={"navlink" + (!onAccount ? " on" : "")} href={href([])}><span class="ni">▣</span><span>Devices</span></a>
-        <a class={"navlink" + (onAccount ? " on" : "")} href={href(["account"])}><span class="ni">☺</span><span>Account</span></a>
-        <div class="navfoot mute small">{user}</div>
+        <div class="brand nav-brand"><Logo size={24} />Doroko</div>
+        <a class="nav-link" href={href([])} aria-current={!onAccount ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
+        <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
       <main class="main">{page}</main>
       <Toasts />

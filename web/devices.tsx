@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
+import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
-import { Dot, ErrorBox, Header, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Dot, Empty, ErrorBox, Field, Header, Item, List, Notice, Section, Sheet, Spinner } from "./ui.tsx";
 
 export type Device = { id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean };
 
@@ -19,17 +20,18 @@ function AddDevice({ onClose }: { onClose: () => void }) {
   return (
     <Sheet title="Add device" onClose={onClose}>
       {!cmd ? <>
-        <label for="plat">Target platform</label>
-        <select id="plat" value={plat} onChange={(e) => setPlat((e.target as HTMLSelectElement).value)}>
-          <option value="windows">Windows (PowerShell)</option>
-          <option value="linux">Linux (shell)</option>
-          <option value="macos">macOS (shell)</option>
-        </select>
-        <button class="primary block" disabled={busy} onClick={gen}>Generate install command</button>
+        <Field label="Target platform" id="plat">
+          <select id="plat" value={plat} onChange={(e) => setPlat((e.target as HTMLSelectElement).value)}>
+            <option value="windows">Windows (PowerShell)</option>
+            <option value="linux">Linux (shell)</option>
+            <option value="macos">macOS (shell)</option>
+          </select>
+        </Field>
+        <Button primary block disabled={busy} onClick={gen}>Generate install command</Button>
       </> : <>
-        <p class="mute">Run this on the device. It works once and expires in 15 minutes. Re-run the same command later to update.</p>
-        <pre class="cmd">{cmd}</pre>
-        <button class="primary block" onClick={copy}>Copy command</button>
+        <p class="muted small">Run this on the device. It works once and expires in 15 minutes. Re-run the same command later to update.</p>
+        <pre class="codeblock">{cmd}</pre>
+        <Button primary block icon="check" onClick={copy}>Copy command</Button>
       </>}
     </Sheet>
   );
@@ -44,22 +46,25 @@ export function DevicesPage() {
   const [adding, setAdding] = useState(false);
   return (
     <>
-      <Header title="Devices"><button class="primary sm" onClick={() => setAdding(true)}>+ Add</button></Header>
-      <div class="content">
+      <Header title="Devices"><Button primary sm icon="plus" onClick={() => setAdding(true)}>Add device</Button></Header>
+      <div class="page">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
         {data?.length === 0 && (
-          <div class="card empty"><p>No devices yet.</p><button class="primary" onClick={() => setAdding(true)}>Add your first device</button></div>
+          <Card><Empty icon="monitor" title="No devices yet">
+            <p class="small">Install the Doroko daemon on a machine to manage its repos and agents from here.</p>
+            <Button primary icon="plus" onClick={() => setAdding(true)}>Add your first device</Button>
+          </Empty></Card>
         )}
         <div class="grid">
           {data?.map((d) => (
-            <a class="card tap" href={href(["d", d.id])} key={d.id}>
+            <a class="card card-tap" href={href(["d", d.id])} key={d.id}>
               <div class="row">
-                <div>
-                  <div class="name"><Dot on={d.online} />{d.name}</div>
-                  <div class="mute">{d.os}/{d.arch} · v{d.version || "?"} · {d.online ? "online" : "last seen " + ago(d.last_seen)}</div>
+                <div class="grow stack tight">
+                  <div class="card-title row"><span class="cluster"><Dot on={d.online} />{d.name}</span></div>
+                  <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span></div>
                 </div>
-                <span class="chev">›</span>
+                <Icon name="chevron-right" class="faint" />
               </div>
             </a>
           ))}
@@ -94,28 +99,29 @@ function FolderPicker({ devId, onClose, onAdded }: { devId: string; onClose: () 
   };
   return (
     <Sheet title="Add folder or repo" onClose={onClose}>
-      <label for="cl">Clone from URL (https only)</label>
-      <div class="inline">
-        <input id="cl" value={url} placeholder="https://github.com/owner/repo.git" inputMode="url" autocapitalize="none" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
-        <button class="primary" disabled={busy || !url} onClick={clone}>Clone</button>
-      </div>
-      <div class="mute small">Private repos work if the device already has git credentials configured.</div>
+      <Field label="Clone from URL" id="cl" hint="https only. Private repos work if the device already has git credentials configured.">
+        <div class="input-row">
+          <input id="cl" value={url} placeholder="https://github.com/owner/repo.git" inputMode="url" autocapitalize="none" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
+          <Button primary disabled={busy || !url} onClick={clone}>Clone</Button>
+        </div>
+      </Field>
       <hr />
-      <strong>Or pick an existing folder</strong>
+      <div class="eyebrow">Or pick an existing folder</div>
       {error && <ErrorBox msg={error} />}
       {loading && !data && <Spinner />}
       {data && <>
-        <div class="crumb mono">{data.path}</div>
-        <button class="primary block" disabled={busy} onClick={() => add(data.path)}>Use this folder</button>
-        <div class="list">
-          {data.parent && <button class="row item" onClick={() => setPath(data.parent!)}>‹ ..</button>}
+        <div class="mono faint small">{data.path}</div>
+        <Button primary block disabled={busy} onClick={() => add(data.path)}>Use this folder</Button>
+        <List>
+          {data.parent && <Item onClick={() => setPath(data.parent!)}><span class="item-lead"><Icon name="chevron-left" size={16} />Parent folder</span></Item>}
           {data.dirs.map((d) => (
-            <button class="row item" key={d.path} onClick={() => setPath(d.path)}>
-              <span>📁 {d.name}</span>{d.isGit && <span class="badge added">git</span>}
-            </button>
+            <Item key={d.path} onClick={() => setPath(d.path)}>
+              <span class="item-lead"><Icon name="folder" size={16} />{d.name}</span>
+              {d.isGit && <Badge tone="accent">git</Badge>}
+            </Item>
           ))}
-          {data.dirs.length === 0 && <p class="mute pad">No subfolders.</p>}
-        </div>
+          {data.dirs.length === 0 && <p class="faint small pad">No subfolders.</p>}
+        </List>
       </>}
     </Sheet>
   );
@@ -130,8 +136,8 @@ function DeviceLogs({ id }: { id: string }) {
   }, [id], 5000);
   if (error) return <ErrorBox msg={error} />;
   if (!data) return <Spinner />;
-  if (!data.length) return <p class="mute">No logs yet.</p>;
-  return <pre class="logs">{data.map((r) => `${new Date(r.ts).toLocaleTimeString()} ${r.level.toUpperCase().padEnd(5)} ${r.msg}`).join("\n")}</pre>;
+  if (!data.length) return <p class="faint small">No logs yet.</p>;
+  return <pre class="logbox">{data.map((r) => `${new Date(r.ts).toLocaleTimeString()} ${r.level.toUpperCase().padEnd(5)} ${r.msg}`).join("\n")}</pre>;
 }
 
 export function DevicePage({ id }: { id: string }) {
@@ -164,63 +170,62 @@ export function DevicePage({ id }: { id: string }) {
   };
 
   if (dev.loading && !dev.data) return <><Header title="Device" showBack /><Spinner /></>;
-  if (!dev.data) return <><Header title="Device" showBack /><div class="content"><ErrorBox msg="Device not found." /></div></>;
+  if (!dev.data) return <><Header title="Device" showBack /><div class="page"><ErrorBox msg="Device not found." /></div></>;
   const d = dev.data;
   return (
     <>
-      <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack>
-        <Dot on={d.online} />
-      </Header>
-      <div class="content">
-        {!d.online && <div class="card warnbox">Device is offline (last seen {ago(d.last_seen)}). Reconnects automatically.</div>}
+      <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack><Dot on={d.online} /></Header>
+      <div class="page">
+        {!d.online && <Notice tone="warn">Device is offline (last seen {ago(d.last_seen)}). It reconnects automatically.</Notice>}
 
-        <h2>Workspaces</h2>
-        {wss.error && <ErrorBox msg={wss.error} retry={wss.reload} />}
-        <div class="grid">
-          {wss.data?.map((w) => (
-            <div class="card" key={w.id}>
-              <div class="row">
-                <a class="grow tap" href={w.state === "cloning" ? undefined : href(["d", id, "w", w.id, "changes"])}>
-                  <div class="name">{w.name} {w.isGit && <span class="badge added">git</span>}</div>
-                  <div class="mute mono small">{w.state ? (w.state === "cloning" ? "cloning…" : w.state) : w.path}</div>
-                </a>
-                {!w.state && <button class="sm danger" onClick={() => removeWs(w)}>Remove</button>}
-              </div>
-            </div>
-          ))}
-        </div>
-        {d.online && <button class="block" onClick={() => setPicking(true)}>+ Add folder or repo</button>}
-        {wss.data?.length === 0 && <p class="mute">No workspaces yet. Add a folder or clone a repo to browse code and manage git from here.</p>}
-
-        <h2>Agents</h2>
-        {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
-        <div class="grid">
-          {agents.data?.map((a) => (
-            <div class="card" key={a.id}>
-              <div class="row">
-                <div>
-                  <div class="name">{a.name}</div>
-                  <div class="mute small">
-                    {a.installed ? <>{a.version || "installed"}{a.hasConfig ? " · configured" : ""}</> : "Not detected on this device"}
-                  </div>
-                  {a.installed && <div class="mono mute small">{a.path}</div>}
+        <Section title="Workspaces" action={d.online && <Button sm icon="plus" onClick={() => setPicking(true)}>Add</Button>}>
+          {wss.error && <ErrorBox msg={wss.error} retry={wss.reload} />}
+          {wss.data && wss.data.length > 0 && (
+            <List>
+              {wss.data.map((w) => (
+                <div class="item" key={w.id}>
+                  <a class="item-main" href={w.state === "cloning" ? undefined : href(["d", id, "w", w.id, "changes"])}>
+                    <div class="item-title cluster"><Icon name="folder" size={16} />{w.name}{w.isGit && <Badge tone="accent">git</Badge>}</div>
+                    <div class="item-sub mono truncate">{w.state ? (w.state === "cloning" ? "Cloning…" : w.state) : w.path}</div>
+                  </a>
+                  {!w.state && <Button sm ghost onClick={() => removeWs(w)}>Remove</Button>}
                 </div>
-                <span class={"badge " + (a.installed ? "added" : "deleted")}>{a.installed ? "installed" : "missing"}</span>
+              ))}
+            </List>
+          )}
+          {wss.data?.length === 0 && <Card><Empty icon="folder" title="No workspaces yet">
+            <p class="small">Add a folder or clone a repo to browse code and manage git from here.</p>
+          </Empty></Card>}
+        </Section>
+
+        <Section title="Agents">
+          {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
+          <List>
+            {agents.data?.map((a) => (
+              <div class="item" key={a.id}>
+                <div class="item-main">
+                  <div class="item-title cluster"><Icon name="agent" size={16} />{a.name}</div>
+                  <div class="item-sub">{a.installed ? <>{a.version || "Installed"}{a.hasConfig ? " · configured" : ""}</> : "Not detected on this device"}</div>
+                  {a.installed && <div class="item-sub mono truncate">{a.path}</div>}
+                </div>
+                <Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge>
               </div>
-            </div>
-          ))}
-        </div>
-        <p class="mute small">Detected automatically (PATH and common install locations). Session control is coming next.</p>
+            ))}
+          </List>
+          <p class="faint xs">Detected from PATH and common install locations. Run read-only sessions from a workspace's Agent tab.</p>
+        </Section>
 
-        <h2>Activity log</h2>
-        <button class="block" onClick={() => setShowLogs(!showLogs)}>{showLogs ? "Hide log" : "Show daemon log"}</button>
-        {showLogs && <DeviceLogs id={id} />}
+        <Section title="Activity log">
+          <div><Button sm onClick={() => setShowLogs(!showLogs)}>{showLogs ? "Hide daemon log" : "Show daemon log"}</Button></div>
+          {showLogs && <DeviceLogs id={id} />}
+        </Section>
 
-        <h2>Manage</h2>
-        <button class="block" onClick={rename}>Rename device</button>
-
-        <h2>Danger zone</h2>
-        <button class="danger block" onClick={revoke}>Revoke this device</button>
+        <Section title="Manage">
+          <div class="cluster">
+            <Button onClick={rename}>Rename device</Button>
+            <Button danger onClick={revoke}>Revoke device</Button>
+          </div>
+        </Section>
       </div>
       {picking && <FolderPicker devId={id} onClose={() => setPicking(false)} onAdded={wss.reload} />}
     </>

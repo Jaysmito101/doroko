@@ -28,11 +28,11 @@ export type FileContent = { path: string; binary: boolean; size: number; truncat
 
 export function CodeView({ file }: { file: FileContent }) {
   const lines = useMemo(() => file.content.split("\n"), [file.content]);
-  if (file.binary) return <p class="mute pad">Binary file ({fmtSize(file.size)}) not shown.</p>;
+  if (file.binary) return <p class="faint small pad">Binary file ({fmtSize(file.size)}) not shown.</p>;
   const hl = lines.length <= 3000; // keep huge files snappy on phones
   return (
     <div class="code">
-      <div class="codemeta mute">{lines.length} lines · {fmtSize(file.size)}{file.truncated ? " · truncated" : ""}</div>
+      <div class="codemeta">{lines.length} lines · {fmtSize(file.size)}{file.truncated ? " · truncated" : ""}</div>
       <div class="dscroll">
         <div class="ctable">
           {lines.map((l, i) => (

@@ -1,0 +1,46 @@
+// One consistent icon set: 24px grid, 1.6 stroke, round caps, currentColor. No emoji or glyph icons anywhere in the UI.
+const P: Record<string, string> = {
+  monitor: "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 21h8M12 17v4",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-3.9 3.6-6 8-6s8 2.1 8 6",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  file: "M6 3h8l4 4v14H6zM14 3v4h4",
+  branch: "M6 4v12M6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 4a2 2 0 1 0 0 0zM18 8a2 2 0 1 0 0 0zM18 10c0 4-6 3-12 6",
+  commit: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 12h6M15 12h6",
+  changes: "M12 5v8M8 9h8M8 18h8",
+  history: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+  "chevron-right": "m9 6 6 6-6 6",
+  "chevron-left": "m15 6-6 6 6 6",
+  "chevron-down": "m6 9 6 6 6-6",
+  plus: "M12 5v14M5 12h14",
+  x: "M6 6l12 12M18 6 6 18",
+  check: "m5 12.5 4.5 4.5L19 7.5",
+  play: "M7 5v14l12-7z",
+  stop: "M7 7h10v10H7z",
+  agent: "M12 3v5M12 16v5M3 12h5M16 12h5M5.6 5.6l3.5 3.5M14.9 14.9l3.5 3.5M18.4 5.6l-3.5 3.5M9.1 14.9l-3.5 3.5",
+  shield: "M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z",
+  stash: "M4 7h16M6 7v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7M9 11h6",
+  sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+  logout: "M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M16 8l4 4-4 4M10 12h10",
+  alert: "M12 4 2.5 20h19zM12 10v4M12 17.5v.01",
+};
+
+export type IconName = keyof typeof P;
+
+export function Icon({ name, size = 18, class: cls }: { name: IconName; size?: number; class?: string }) {
+  return (
+    <svg class={cls} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={P[name]} /></svg>
+  );
+}
+
+/** The Doroko mark (kept in sync with icon.svg). */
+export function Logo({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 512 512" aria-hidden="true">
+      <rect width="512" height="512" rx="112" fill="#0a0b0d" />
+      <path d="M148 128h120c82 0 132 52 132 128s-50 128-132 128H148z" fill="none" stroke="#7b96ff" stroke-width="44" stroke-linejoin="round" />
+      <circle cx="256" cy="256" r="30" fill="#4cc38a" />
+    </svg>
+  );
+}

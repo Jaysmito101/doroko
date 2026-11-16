@@ -1,4 +1,6 @@
 import { useState } from "preact/hooks";
+import { Icon } from "./icons.tsx";
+import { Badge, Button, Notice, type Tone } from "./ui.tsx";
 
 type Line = { kind: "ctx" | "add" | "del" | "meta"; text: string; o?: number; n?: number };
 type Hunk = { header: string; lines: Line[] };
@@ -34,6 +36,7 @@ export function parseDiff(text: string): FileDiff[] {
 }
 
 const MAX_LINES = 4000;
+const STATUS_TONE: Record<string, Tone> = { added: "ok", deleted: "danger", renamed: "accent", modified: "warn" };
 
 function Unified({ hunks }: { hunks: Hunk[] }) {
   return (
@@ -95,16 +98,16 @@ export function DiffView({ diff, truncated, onOpenFile }: { diff: string; trunca
   const files = parseDiff(diff);
   const [split, setSplit] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  if (!diff.trim()) return <p class="mute pad">No changes.</p>;
+  if (!diff.trim()) return <p class="faint small pad">No changes.</p>;
   let budget = MAX_LINES;
   const adds = files.reduce((a, f) => a + f.adds, 0), dels = files.reduce((a, f) => a + f.dels, 0);
   return (
     <div class="diffview">
       <div class="dsummary">
-        <span>{files.length} file{files.length === 1 ? "" : "s"} <b class="addc">+{adds}</b> <b class="delc">-{dels}</b></span>
-        <button class="sm desk-only" onClick={() => setSplit(!split)}>{split ? "Unified" : "Split"}</button>
+        <span>{files.length} file{files.length === 1 ? "" : "s"} <b class="add-c">+{adds}</b> <b class="del-c">-{dels}</b></span>
+        <Button sm class="desk-only" onClick={() => setSplit(!split)}>{split ? "Unified" : "Split"}</Button>
       </div>
-      {truncated && <p class="warn pad">Diff was truncated (too large).</p>}
+      {truncated && <Notice tone="warn">Diff was truncated (too large).</Notice>}
       {files.map((f) => {
         const lines = f.hunks.reduce((a, h) => a + h.lines.length, 0);
         const show = !collapsed[f.path] && budget > 0;
@@ -112,16 +115,16 @@ export function DiffView({ diff, truncated, onOpenFile }: { diff: string; trunca
         return (
           <section class="dfile" key={f.path}>
             <header class="dfhead" onClick={() => setCollapsed({ ...collapsed, [f.path]: !collapsed[f.path] })}>
-              <span class="chev">{collapsed[f.path] ? "▸" : "▾"}</span>
+              <Icon name={collapsed[f.path] ? "chevron-right" : "chevron-down"} size={16} />
               <span class="dpath">{f.path}</span>
-              <span class={"badge " + f.status}>{f.status}</span>
-              <span class="dcount"><b class="addc">+{f.adds}</b> <b class="delc">-{f.dels}</b></span>
+              <Badge tone={STATUS_TONE[f.status] ?? "neutral"}>{f.status}</Badge>
+              <span class="dcount"><b class="add-c">+{f.adds}</b> <b class="del-c">-{f.dels}</b></span>
             </header>
-            {show && (f.binary ? <p class="mute pad">Binary or large file not shown.</p> : (
+            {show && (f.binary ? <p class="faint small pad">Binary or large file not shown.</p> : (
               <div class="dscroll">{split ? <Split hunks={f.hunks} /> : <Unified hunks={f.hunks} />}</div>
             ))}
-            {show && onOpenFile && f.status !== "deleted" && <button class="link sm" onClick={() => onOpenFile(f.path)}>View file</button>}
-            {!show && !collapsed[f.path] && <p class="mute pad">Hidden: diff is very large. Collapse other files to see this one.</p>}
+            {show && onOpenFile && f.status !== "deleted" && <Button sm link onClick={() => onOpenFile(f.path)}>View file</Button>}
+            {!show && !collapsed[f.path] && <p class="faint small pad">Hidden: diff is very large. Collapse other files to see this one.</p>}
           </section>
         );
       })}

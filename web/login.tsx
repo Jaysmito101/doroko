@@ -1,5 +1,7 @@
 import { useState } from "preact/hooks";
 import { api, setCsrf } from "./api.ts";
+import { Logo } from "./icons.tsx";
+import { Button, Card, Field } from "./ui.tsx";
 
 export function Login({ onDone }: { onDone: (u: string) => void }) {
   const [error, setError] = useState("");
@@ -19,20 +21,25 @@ export function Login({ onDone }: { onDone: (u: string) => void }) {
   };
   return (
     <main class="login">
-      <h1 class="brand">Doroko</h1>
-      <form class="card" onSubmit={submit}>
-        <label for="u">Username</label>
-        <input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" required maxLength={64} />
-        <label for="p">Password</label>
-        <input id="p" name="password" type="password" autocomplete="current-password" required maxLength={256} />
-        {needTotp && <>
-          <label for="c">Authenticator or recovery code</label>
-          <input id="c" name="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" maxLength={16} required autofocus />
-        </>}
-        <div class="err" role="alert">{error}</div>
-        <button class="primary block" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-      </form>
-      <p class="mute center">Accounts are created by the server admin.</p>
+      <div class="login-brand"><Logo size={44} /><h1>Doroko</h1></div>
+      <Card class="login-card">
+        <form class="stack" onSubmit={submit}>
+          <Field label="Username" id="u">
+            <input id="u" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" required maxLength={64} />
+          </Field>
+          <Field label="Password" id="p">
+            <input id="p" name="password" type="password" autocomplete="current-password" required maxLength={256} />
+          </Field>
+          {needTotp && (
+            <Field label="Authenticator or recovery code" id="c">
+              <input id="c" name="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" maxLength={16} required autofocus />
+            </Field>
+          )}
+          <div class="form-error" role="alert">{error}</div>
+          <Button primary block type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
+        </form>
+      </Card>
+      <p class="faint small center">Accounts are created by the server admin.</p>
     </main>
   );
 }
