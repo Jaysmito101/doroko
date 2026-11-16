@@ -1,19 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync, chmodSync, existsSync } from "node:fs";
-import { homedir, hostname, platform, arch } from "node:os";
-import { join } from "node:path";
+import { hostname, platform, arch } from "node:os";
 import { HEARTBEAT_MS, parseServerMsg } from "../shared/protocol.ts";
 import { Logger } from "./log.ts";
+import { configDir, configPath } from "./paths.ts";
+import { handleRpc } from "./rpc.ts";
 
 const VERSION = "0.1.0";
 
 type Config = { server: string; deviceId: string; secret: string };
 
-function configDir(): string {
-  if (platform() === "win32") return join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Doroko");
-  if (platform() === "darwin") return join(homedir(), "Library", "Application Support", "Doroko");
-  return join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "doroko");
-}
-const configPath = () => join(configDir(), "config.json");
 
 // Security: refuse cleartext transport to anything but loopback.
 function checkServer(raw: string): URL {
@@ -90,7 +85,12 @@ function run() {
       const m = parseServerMsg(ev.data);
       if (!m) return;
       if (m.t === "welcome") { logger.info("connected"); logger.resync(m.lastSeq); inflightAt = 0; flush(); }
-      else { logger.ack(m.seq); inflightAt = 0; flush(); }
+      else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
+      else if (m.t === "rpc") {
+        handleRpc(logger, m.method, m.params).then((r) => {
+          if (sock.readyState === 1) sock.send(JSON.stringify({ t: "rpc_res", id: m.id, ...r }));
+        });
+      }
     };
     sock.onclose = (ev) => {
       clearInterval(beat);

@@ -1,0 +1,167 @@
+import { readFileSync, statSync } from "node:fs";
+import { platform } from "node:os";
+import { DIFF_EXCLUDES, isSecretName, resolveIn } from "./policy.ts";
+
+const MAX_OUT = 2 * 1024 * 1024;
+
+/** Repo-local config keys that can make git execute programs or reach outside the repo. */
+const DANGEROUS =
+  /^(core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy|worktree)|credential\..*|diff\.external|diff\..+\.(command|textconv)|filter\..+\.(clean|smudge|process)|merge\..+\.driver|include\.path|includeif\..+|url\..+\.(insteadof|pushinsteadof)|http\.(proxy|.*sslcert.*)|gpg\..*program|remote\..+\.(uploadpack|receivepack|proxy|vcs)|sequence\.editor)$/i;
+
+function env(network: boolean): Record<string, string> {
+  const keep = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA",
+    "USER", "USERNAME", "LANG", "HOMEDRIVE", "HOMEPATH", "SSH_AUTH_SOCK", "ProgramData", "ProgramFiles", "COMSPEC", "PATHEXT"];
+  const e: Record<string, string> = {};
+  for (const k of keep) { const v = process.env[k]; if (v !== undefined) e[k] = v; }
+  e.GIT_TERMINAL_PROMPT = "0";
+  e.GIT_OPTIONAL_LOCKS = "0";
+  e.GCM_INTERACTIVE = "never";
+  e.GIT_EDITOR = "true";
+  e.LC_ALL = "C.UTF-8";
+  if (network) e.GIT_SSH_COMMAND = "ssh -o BatchMode=yes";
+  return e;
+}
+
+const BASE = [
+  "--no-pager",
+  "-c", "core.fsmonitor=false",
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.quotepath=off",
+  "-c", "core.autocrlf=false",
+  "-c", "protocol.ext.allow=never",
+  "-c", "protocol.file.allow=never",
+  "-c", "diff.external=",
+];
+
+type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean };
+export const runGit = (cwd: string, args: string[], opts: Opts = {}) => exec(cwd, args, opts).then((r) => r.text);
+async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; truncated: boolean }> {
+  const proc = Bun.spawn(["git", ...BASE, ...args], {
+    cwd, env: env(!!opts.network), stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true,
+  });
+  const timer = setTimeout(() => proc.kill(), opts.timeout ?? 30_000);
+  const read = async (s: ReadableStream<Uint8Array>) => {
+    const chunks: Uint8Array[] = []; let n = 0;
+    for await (const c of s) { n += c.length; if (n <= MAX_OUT) chunks.push(c); }
+    return { text: Buffer.concat(chunks).toString("utf8"), truncated: n > MAX_OUT };
+  };
+  const [out, err] = await Promise.all([read(proc.stdout), read(proc.stderr)]);
+  const code = await proc.exited;
+  clearTimeout(timer);
+  if (code !== 0 && !opts.allowFail) throw new Error((err.text.trim() || `git exited with ${code}`).slice(0, 400));
+  return out;
+}
+
+export async function isRepoRoot(root: string): Promise<boolean> {
+  try {
+    const top = (await runGit(root, ["rev-parse", "--show-toplevel"])).trim();
+    return norm(top.replace(/\//g, "\\")) === norm(root.replace(/\//g, "\\")) || norm(top) === norm(root);
+  } catch { return false; }
+}
+const norm = (s: string) => (platform() === "win32" || platform() === "darwin" ? s.toLowerCase() : s);
+
+export async function auditRepo(root: string) {
+  const out = await runGit(root, ["config", "--local", "--list", "--name-only"], { allowFail: true });
+  const bad = out.split("\n").map((l) => l.trim()).filter((k) => k && DANGEROUS.test(k));
+  if (bad.length) throw new Error(`repo config has unsafe settings (${[...new Set(bad)].slice(0, 3).join(", ")}); remove them locally to use this repo`);
+}
+
+async function repo(root: string) {
+  if (!(await isRepoRoot(root))) throw new Error("not a git repository");
+  await auditRepo(root);
+}
+
+export async function status(root: string) {
+  await repo(root);
+  const out = await runGit(root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"]);
+  const parts = out.split("\0");
+  let branch = "", oid = "", upstream = "", ahead = 0, behind = 0;
+  const entries: { path: string; index: string; worktree: string; orig?: string; untracked?: boolean; conflict?: boolean }[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const l = parts[i]!;
+    if (!l) continue;
+    if (l.startsWith("# branch.head ")) branch = l.slice(14);
+    else if (l.startsWith("# branch.oid ")) oid = l.slice(13);
+    else if (l.startsWith("# branch.upstream ")) upstream = l.slice(18);
+    else if (l.startsWith("# branch.ab ")) { const m = /\+(\d+) -(\d+)/.exec(l); if (m) { ahead = +m[1]!; behind = +m[2]!; } }
+    else if (l.startsWith("1 ")) { const f = l.split(" "); entries.push({ path: f.slice(8).join(" "), index: f[1]![0]!, worktree: f[1]![1]! }); }
+    else if (l.startsWith("2 ")) { const f = l.split(" "); entries.push({ path: f.slice(9).join(" "), index: f[1]![0]!, worktree: f[1]![1]!, orig: parts[++i] }); }
+    else if (l.startsWith("u ")) { const f = l.split(" "); entries.push({ path: f.slice(10).join(" "), index: "U", worktree: "U", conflict: true }); }
+    else if (l.startsWith("? ")) entries.push({ path: l.slice(2), index: ".", worktree: "?", untracked: true });
+  }
+  return { branch, oid, upstream, ahead, behind, entries: entries.filter((e) => !e.path.split("/").some((p) => isSecretName(p))) };
+}
+
+export async function log(root: string, a: { limit: number; skip: number; ref?: string }) {
+  await repo(root);
+  const args = ["log", `-n${a.limit}`, `--skip=${a.skip}`, "--format=%H%x1f%an%x1f%at%x1f%s%x1f%D%x1e"];
+  if (a.ref) args.push(a.ref);
+  args.push("--");
+  const out = await runGit(root, args, { allowFail: true });
+  return out.split("\x1e").map((r) => r.trim()).filter(Boolean).map((r) => {
+    const [hash, author, at, subject, refs] = r.split("\x1f");
+    return { hash, author, at: Number(at) * 1000, subject, refs: refs || "" };
+  });
+}
+
+export async function branches(root: string) {
+  await repo(root);
+  const out = await runGit(root, ["for-each-ref", "--format=%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(objectname:short)%1f%(refname)", "refs/heads", "refs/remotes"]);
+  return out.split("\n").filter(Boolean).map((l) => {
+    const [name, head, upstream, oid, full] = l.split("\x1f");
+    return { name, current: head === "*", upstream: upstream || "", oid, remote: full!.startsWith("refs/remotes/") };
+  }).filter((b) => !b.name!.endsWith("/HEAD"));
+}
+
+function newFileDiff(path: string, text: string): string {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n` +
+    lines.map((l) => "+" + l).join("\n") + "\n";
+}
+
+export async function diff(root: string, a: { mode: "working" | "staged" | "commit"; path?: string; commit?: string }) {
+  await repo(root);
+  if (a.path && a.path.split("/").some((p) => isSecretName(p))) throw new Error("file is protected (secret)");
+  const common = ["--no-ext-diff", "--no-textconv", "--no-color", "-U3", "--find-renames"];
+  const spec = a.path ? ["--", a.path] : ["--", ".", ...DIFF_EXCLUDES];
+  let text: string, truncated = false;
+  if (a.mode === "working") {
+    const r = await exec(root, ["diff", ...common, ...spec], {});
+    text = r.text; truncated = r.truncated;
+    if (a.path && !text) { // possibly an untracked file: synthesize an "added" diff (no git involved)
+      const st = await runGit(root, ["status", "--porcelain=v1", "-z", "--", a.path], { allowFail: true });
+      if (st.startsWith("??")) {
+        const f = resolveIn(root, a.path, { forRead: true });
+        if (statSync(f).size > 512 * 1024) text = `diff --git a/${a.path} b/${a.path}\nBinary or large file not shown\n`;
+        else { const buf = readFileSync(f); text = buf.includes(0) ? `diff --git a/${a.path} b/${a.path}\nBinary files differ\n` : newFileDiff(a.path, buf.toString("utf8")); }
+      }
+    }
+  } else {
+    const r = await exec(root, a.mode === "staged" ? ["diff", "--cached", ...common, ...spec] : ["show", "--format=", ...common, a.commit!, ...spec], {});
+    text = r.text; truncated = r.truncated;
+  }
+  return { diff: text, truncated };
+}
+
+export async function stage(root: string, paths: string[]) { await repo(root); await runGit(root, ["add", "--", ...paths]); return {}; }
+export async function unstage(root: string, paths: string[]) {
+  await repo(root);
+  try { await runGit(root, ["restore", "--staged", "--", ...paths]); }
+  catch { await runGit(root, ["rm", "--cached", "-r", "--", ...paths]); } // no HEAD yet
+  return {};
+}
+export async function commit(root: string, message: string) {
+  await repo(root);
+  const out = await runGit(root, ["commit", "--no-verify", "-m", message], { timeout: 60_000 });
+  return { output: out.slice(0, 500) };
+}
+export async function checkout(root: string, branch: string) { await repo(root); await runGit(root, ["switch", branch]); return {}; }
+export async function createBranch(root: string, name: string, from?: string) {
+  await repo(root);
+  await runGit(root, ["switch", "-c", name, ...(from ? [from] : [])]);
+  return {};
+}
+export async function fetch(root: string) { await repo(root); await runGit(root, ["fetch", "--prune"], { network: true, timeout: 90_000 }); return {}; }
+export async function pull(root: string) { await repo(root); return { output: (await runGit(root, ["pull", "--ff-only"], { network: true, timeout: 90_000 })).slice(0, 500) }; }
+export async function push(root: string) { await repo(root); return { output: (await runGit(root, ["push"], { network: true, timeout: 90_000 })).slice(0, 500) }; }

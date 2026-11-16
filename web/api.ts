@@ -1,0 +1,75 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+
+let csrf = "";
+export const setCsrf = (c: string) => { csrf = c; };
+
+export type ApiResult<T> = { ok: boolean; status: number; data: T };
+
+export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
+  const res = await fetch(path, {
+    method,
+    credentials: "same-origin",
+    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-csrf-token": csrf } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== "/api/login" && path !== "/api/me") window.dispatchEvent(new Event("doroko:unauth"));
+  return { ok: res.ok, status: res.status, data: data as T };
+}
+
+/** Call an allowlisted method on a device daemon. Throws Error(message) on failure. */
+export async function rpc<T = any>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
+  const r = await api<any>(`/api/devices/${deviceId}/rpc`, "POST", { method, params });
+  if (!r.ok) throw new Error(r.data?.error ?? `request failed (${r.status})`);
+  return r.data.result as T;
+}
+
+// ---------- toasts ----------
+type Toast = { id: number; msg: string; bad: boolean };
+let toasts: Toast[] = [], nextId = 1;
+const subs = new Set<() => void>();
+export function toast(msg: string, bad = false) {
+  const t = { id: nextId++, msg, bad };
+  toasts = [...toasts, t].slice(-3);
+  subs.forEach((f) => f());
+  setTimeout(() => { toasts = toasts.filter((x) => x !== t); subs.forEach((f) => f()); }, bad ? 6000 : 3000);
+}
+export function useToasts(): Toast[] {
+  const [, set] = useState(0);
+  useEffect(() => { const f = () => set((n) => n + 1); subs.add(f); return () => { subs.delete(f); }; }, []);
+  return toasts;
+}
+
+// ---------- data loading hook ----------
+/** Loads data, reloads on key change, optionally polls (paused while the tab is hidden). */
+export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], pollMs = 0) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const fnRef = useRef(fn); fnRef.current = fn;
+  const reload = useRef(async () => {});
+  reload.current = async () => {
+    try { setData(await fnRef.current()); setError(""); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    setLoading(false);
+  };
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    reload.current();
+    if (!pollMs) return;
+    const t = setInterval(() => { if (alive && !document.hidden) reload.current(); }, pollMs);
+    return () => { alive = false; clearInterval(t); };
+  }, deps);
+  return { data, error, loading, reload: () => reload.current(), setData };
+}
+
+export const ago = (ms: number) => {
+  if (!ms) return "never";
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
+  return new Date(ms).toLocaleDateString();
+};
+export const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);

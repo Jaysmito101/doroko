@@ -1,0 +1,31 @@
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { isSecretName, resolveIn } from "./policy.ts";
+
+const MAX_READ = 512 * 1024;
+
+export function tree(root: string, rel: string) {
+  const dir = rel ? resolveIn(root, rel) : root;
+  if (!statSync(dir).isDirectory()) throw new Error("not a directory");
+  const entries: { name: string; type: "dir" | "file"; size: number }[] = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === ".git" || isSecretName(e.name) || e.isSymbolicLink()) continue;
+    try {
+      const st = statSync(join(dir, e.name));
+      entries.push({ name: e.name, type: st.isDirectory() ? "dir" : "file", size: st.isDirectory() ? 0 : st.size });
+    } catch {}
+  }
+  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+  return { path: rel, entries: entries.slice(0, 2000) };
+}
+
+export function read(root: string, rel: string) {
+  const f = resolveIn(root, rel, { forRead: true });
+  const st = statSync(f);
+  if (!st.isFile()) throw new Error("not a file");
+  const buf = readFileSync(f);
+  const head = buf.subarray(0, 8000);
+  if (head.includes(0)) return { path: rel, binary: true, size: st.size, content: "" };
+  const truncated = buf.length > MAX_READ;
+  return { path: rel, binary: false, size: st.size, truncated, content: buf.subarray(0, MAX_READ).toString("utf8") };
+}

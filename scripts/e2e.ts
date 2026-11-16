@@ -1,0 +1,157 @@
+// Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
+// Run: bun scripts/e2e.ts
+import { createHmac } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = join(import.meta.dir, "..");
+const tmp = mkdtempSync(join(tmpdir(), "doroko-e2e-"));
+const home = join(tmp, "home"), data = join(tmp, "data"), repo = join(home, "proj");
+mkdirSync(repo, { recursive: true });
+const PORT = 8800 + Math.floor(Math.random() * 100);
+const B = `http://localhost:${PORT}`;
+
+let pass = 0, fail = 0;
+const ok = (cond: unknown, name: string, extra = "") => { cond ? pass++ : fail++; console.log(`${cond ? "PASS" : "FAIL"} ${name}${!cond && extra ? "  -> " + extra : ""}`); };
+const sh = (cwd: string, ...args: string[]) => Bun.spawnSync(args, { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") } });
+const git = (...a: string[]) => sh(repo, "git", "-c", "user.name=t", "-c", "user.email=t@t", ...a);
+
+writeFileSync(join(home, ".gitconfig"), ["[user]", "  name = t", "  email = t@t", ""].join("\n"));
+git("init", "-q", "-b", "main");
+writeFileSync(join(repo, "a.txt"), "one\ntwo\n");
+writeFileSync(join(repo, ".env"), "TOP_SECRET=1\n");
+git("add", "-A"); git("commit", "-qm", "init");
+
+process.env.DOROKO_DATA = data; process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
+const { db } = await import("../server/db.ts");
+db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
+
+const procs: Bun.Subprocess[] = [];
+const srv = Bun.spawn(["bun", "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
+procs.push(srv);
+const dEnv = { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
+
+let cookie = "", csrf = "";
+async function call(path: string, method = "GET", body?: unknown, hdr: Record<string, string> = {}) {
+  const r = await fetch(B + path, { method, headers: { origin: B, cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-csrf-token": csrf } : {}), ...hdr }, body: body !== undefined ? JSON.stringify(body) : undefined });
+  const sc = r.headers.get("set-cookie"); if (sc) cookie = sc.split(";")[0]!;
+  return { status: r.status, data: (await r.json().catch(() => ({}))) as any };
+}
+const login = async (code?: string) => { cookie = ""; const r = await call("/api/login", "POST", { username: "tester", password: "correct-horse-battery", ...(code ? { code } : {}) }); if (r.status === 200) csrf = r.data.csrf; return r; };
+let devId = "";
+const rpc = (method: string, params: any = {}) => call(`/api/devices/${devId}/rpc`, "POST", { method, params });
+
+function totp(secret: string, step = Math.floor(Date.now() / 30000)) {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = 0, v = 0; const key: number[] = [];
+  for (const ch of secret) { v = (v << 5) | A.indexOf(ch); bits += 5; if (bits >= 8) { key.push((v >>> (bits - 8)) & 255); bits -= 8; } }
+  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(step));
+  const h = createHmac("sha1", Buffer.from(key)).update(msg).digest(); const o = h[h.length - 1]! & 15;
+  return String((((h[o]! & 0x7f) << 24) | (h[o + 1]! << 16) | (h[o + 2]! << 8) | h[o + 3]!) % 1_000_000).padStart(6, "0");
+}
+
+try {
+  for (let i = 0; i < 50; i++) { try { if ((await fetch(B + "/")).status) break; } catch { await Bun.sleep(100); } }
+
+  // ---- auth basics ----
+  ok((await call("/api/devices", "GET", undefined, { cookie: "" })).status === 401, "unauthenticated is rejected");
+  ok((await call("/api/login", "POST", { username: "tester", password: "x" })).status === 401, "bad password rejected");
+  ok((await login()).status === 200, "login ok");
+  ok((await call("/api/enroll", "POST", {}, { origin: "http://evil.example" })).status === 403, "foreign Origin rejected");
+  const noCsrf = await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie } });
+  ok(noCsrf.status === 403, "missing CSRF token rejected");
+
+  // ---- enroll + connect daemon ----
+  const en = await call("/api/enroll", "POST", { platform: "linux" });
+  const tok = /DOROKO_TOKEN='([^']+)'/.exec(en.data.command)![1]!;
+  const enr = Bun.spawnSync(["bun", "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } });
+  ok(enr.exitCode === 0, "daemon enrolls", enr.stderr.toString());
+  ok(Bun.spawnSync(["bun", "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } }).exitCode !== 0, "enrollment token is single-use");
+  procs.push(Bun.spawn(["bun", "daemon/main.ts", "run"], { cwd: root, env: dEnv, stdout: "ignore", stderr: "inherit" }));
+  for (let i = 0; i < 60; i++) { const d = (await call("/api/devices")).data[0]; if (d?.online) { devId = d.id; break; } await Bun.sleep(150); }
+  ok(!!devId, "daemon connects and shows online");
+
+  // ---- rpc: allowlist + validation ----
+  ok((await rpc("shell.exec", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
+  ok((await rpc("git.checkout", { ws: "x", branch: "--upload-pack=calc" })).status === 400, "option-injection ref rejected");
+  ok((await rpc("fs.read", { ws: "x", path: "../../etc/passwd" })).status === 400, "path traversal rejected at the server");
+  const ag = await rpc("agents.detect");
+  ok(ag.status === 200 && ag.data.result.map((a: any) => a.id).join() === "claude-code,codex,opencode", "agent detection returns all connectors");
+
+  // ---- workspaces ----
+  ok((await rpc("ws.add", { path: home })).status === 422, "cannot expose the whole home dir");
+  ok((await rpc("ws.add", { path: join(home, ".ssh") })).status === 422, "cannot expose .ssh");
+  ok((await rpc("ws.add", { path: tmpdir() })).status === 422, "cannot expose paths outside allowed roots");
+  const br = await rpc("ws.browse", { path: "" });
+  ok(br.status === 200 && br.data.result.dirs.some((d: any) => d.name === "proj" && d.isGit), "folder browser lists repo");
+  const add = await rpc("ws.add", { path: repo });
+  ok(add.status === 200, "add workspace", JSON.stringify(add.data));
+  const ws = add.data.result.id;
+
+  // ---- git workflow ----
+  let st = (await rpc("git.status", { ws })).data.result;
+  ok(st.branch === "main" && st.entries.length === 0, "status clean");
+  writeFileSync(join(repo, "a.txt"), "one\nTWO\nthree\n"); writeFileSync(join(repo, "new.txt"), "hello\n"); writeFileSync(join(repo, "secret.pem"), "KEY");
+  st = (await rpc("git.status", { ws })).data.result;
+  ok(st.entries.some((e: any) => e.path === "a.txt" && e.worktree === "M") && st.entries.some((e: any) => e.path === "new.txt" && e.untracked), "status shows modified + untracked");
+  ok(!st.entries.some((e: any) => e.path === "secret.pem"), "secret files hidden from status");
+  const d1 = (await rpc("git.diff", { ws, mode: "working" })).data.result.diff;
+  ok(d1.includes("+TWO") && d1.includes("-two"), "working diff");
+  ok(!d1.includes("TOP_SECRET"), "diff never includes secret files");
+  const d2 = (await rpc("git.diff", { ws, mode: "working", path: "new.txt" })).data.result.diff;
+  ok(d2.includes("new file mode") && d2.includes("+hello"), "untracked file diff synthesized");
+  ok((await rpc("git.diff", { ws, mode: "working", path: ".env" })).status === 422, "diff of a secret file refused");
+  ok((await rpc("git.stage", { ws, paths: ["a.txt", "new.txt"] })).status === 200, "stage");
+  ok((await rpc("git.diff", { ws, mode: "staged" })).data.result.diff.includes("+three"), "staged diff");
+  ok((await rpc("git.commit", { ws, message: "second commit" })).status === 200, "commit");
+  const lg = (await rpc("git.log", { ws, limit: 5 })).data.result;
+  ok(lg[0].subject === "second commit" && lg.length === 2, "log");
+  const cd = (await rpc("git.diff", { ws, mode: "commit", commit: lg[0].hash })).data.result.diff;
+  ok(cd.includes("+three"), "commit diff");
+  ok((await rpc("git.branch.create", { ws, name: "feature/x" })).status === 200, "create branch");
+  ok((await rpc("git.branches", { ws })).data.result.some((b: any) => b.name === "feature/x" && b.current), "branch list");
+  ok((await rpc("git.checkout", { ws, branch: "main" })).status === 200, "checkout");
+
+  // ---- files ----
+  const tr = (await rpc("fs.tree", { ws, path: "" })).data.result.entries.map((e: any) => e.name);
+  ok(tr.includes("a.txt") && !tr.includes(".env") && !tr.includes(".git") && !tr.includes("secret.pem"), "tree hides .git and secrets");
+  ok((await rpc("fs.read", { ws, path: "a.txt" })).data.result.content.includes("three"), "read file");
+  ok((await rpc("fs.read", { ws, path: ".env" })).status === 422, "cannot read .env");
+  ok((await rpc("fs.read", { ws, path: ".git/config" })).status === 400, "cannot read .git internals");
+  // a malicious repo config must be refused
+  git("config", "core.fsmonitor", "calc");
+  ok((await rpc("git.status", { ws })).status === 422, "repo with dangerous local config refused");
+  git("config", "--unset", "core.fsmonitor");
+
+  // ---- account: password, 2FA, sessions ----
+  const acc = await call("/api/account");
+  ok(acc.status === 200 && acc.data.sessions.length >= 1, "account + sessions");
+  ok((await call("/api/account/password", "POST", { current: "wrong", next: "another-long-password" })).status === 403, "password change needs current password");
+  const setup = await call("/api/account/totp/setup", "POST", {});
+  ok(!!setup.data.secret && setup.data.uri.startsWith("otpauth://"), "totp setup");
+  ok((await call("/api/account/totp/enable", "POST", { code: "000000" })).status === 403, "totp enable rejects wrong code");
+  const now = Math.floor(Date.now() / 30000);
+  const c1 = totp(setup.data.secret, now - 1);
+  ok((await call("/api/account/totp/enable", "POST", { code: c1 })).status === 200, "totp enable");
+  const nc = await login();
+  ok(nc.status === 401 && nc.data.totp === true, "login now demands a 2FA code");
+  ok((await login("000000")).status === 401, "wrong 2FA code rejected");
+  ok((await login(c1)).status === 401, "replayed 2FA code rejected");
+  ok((await login(totp(setup.data.secret, now))).status === 200, "login with fresh 2FA code");
+  ok((await call("/api/account/totp/disable", "POST", { password: "wrong-password", code: totp(setup.data.secret, now + 1) })).status === 403, "disable 2FA needs the password");
+  ok((await call("/api/account/totp/disable", "POST", { password: "correct-horse-battery", code: totp(setup.data.secret, now + 1) })).status === 200, "disable 2FA");
+  ok((await login()).status === 200, "login without 2FA after disable");
+
+  // ---- revoke ----
+  ok((await call(`/api/devices/${devId}`, "DELETE")).status === 200, "revoke device");
+  await Bun.sleep(500);
+  ok((await rpc("git.status", { ws })).status === 404, "revoked device is gone");
+} catch (e) {
+  fail++; console.error("E2E CRASH", e);
+} finally {
+  for (const p of procs) { try { p.kill(); } catch {} }
+  await Bun.sleep(300);
+  try { rmSync(tmp, { recursive: true, force: true }); } catch {}
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}

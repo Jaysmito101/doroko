@@ -50,3 +50,12 @@ db.run(`CREATE TABLE IF NOT EXISTS device_logs (
   msg TEXT NOT NULL,
   PRIMARY KEY (device_id, seq)
 ) WITHOUT ROWID`);
+
+// ---- lightweight migrations (idempotent) ----
+for (const sql of [
+  "ALTER TABLE users ADD COLUMN totp_secret TEXT",
+  "ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN totp_pending TEXT",
+  "ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE sessions ADD COLUMN ua TEXT NOT NULL DEFAULT ''",
+]) { try { db.run(sql); } catch {} }

@@ -49,6 +49,11 @@ try {
     if (!r.changes) throw new Error("no such user");
     db.query("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?)").run(u);
     console.log("password updated; all sessions revoked");
+  } else if (group === "user" && cmd === "totp-reset") {
+    const r = db.query("UPDATE users SET totp_secret = NULL, totp_pending = NULL, totp_step = 0 WHERE username = ?").run(checkName(name));
+    if (!r.changes) throw new Error("no such user");
+    db.query("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?)").run(name!);
+    console.log("2FA disabled for user; all sessions revoked");
   } else if (group === "user" && cmd === "remove") {
     const r = db.query("DELETE FROM users WHERE username = ?").run(checkName(name));
     console.log(r.changes ? "user removed (with their sessions and devices)" : "no such user");

@@ -5,10 +5,13 @@ import { config } from "./config.ts";
 import { db } from "./db.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
+import { respond, json, err, readJson } from "./http.ts";
+import { handleAccount } from "./account.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
 import { parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS } from "../shared/protocol.ts";
+import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
 const assets = new Map<string, { body: Uint8Array; type: string }>();
@@ -31,25 +34,6 @@ if (existsSync(webDir)) loadAssets(webDir);
 else console.warn("warning: dist/web missing - run `bun run build:web`");
 
 // ---------- helpers ----------
-const SEC_HEADERS: Record<string, string> = {
-  "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
-    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
-  "Referrer-Policy": "no-referrer",
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Cross-Origin-Resource-Policy": "same-origin",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-  ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
-};
-function respond(body: BodyInit | null, status = 200, extra: Record<string, string> = {}) {
-  return new Response(body, { status, headers: { ...SEC_HEADERS, ...extra } });
-}
-const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
-  respond(JSON.stringify(data), status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra });
-const err = (status: number, msg: string, extra: Record<string, string> = {}) => json({ error: msg }, status, extra);
-
 function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   if (config.trustProxy) {
     const xff = req.headers.get("x-forwarded-for");
@@ -57,14 +41,27 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   }
   return srv.requestIP(req)?.address ?? "unknown";
 }
-async function readJson(req: Request): Promise<any | null> {
-  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
-  try { return await req.json(); } catch { return null; }
-}
-
 // ---------- device connections ----------
 type WsData = { deviceId: string };
 const conns = new Map<string, ServerWebSocket<WsData>>();
+
+// ---------- RPC relay (dashboard -> device) ----------
+type RpcResult = { ok: boolean; result?: unknown; error?: string };
+type Pending = { deviceId: string; resolve: (r: RpcResult) => void; timer: ReturnType<typeof setTimeout> };
+const pending = new Map<string, Pending>();
+function callDevice(deviceId: string, method: string, params: unknown, timeoutMs: number): Promise<RpcResult> {
+  const ws = conns.get(deviceId);
+  if (!ws) return Promise.resolve({ ok: false, error: "offline" });
+  return new Promise((resolve) => {
+    const id = token(9);
+    const timer = setTimeout(() => { pending.delete(id); resolve({ ok: false, error: "timeout" }); }, timeoutMs);
+    pending.set(id, { deviceId, resolve, timer });
+    ws.send(JSON.stringify({ t: "rpc", id, method, params }));
+  });
+}
+function failPending(deviceId: string) {
+  for (const [id, p] of pending) if (p.deviceId === deviceId) { clearTimeout(p.timer); pending.delete(id); p.resolve({ ok: false, error: "device disconnected" }); }
+}
 
 const DUMMY_HASH = sha256("x".repeat(43));
 function authDevice(req: Request): string | null {
@@ -117,15 +114,16 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/login" && method === "POST") {
     if (!peek(`login:ip:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
     const body = await readJson(req);
-    const u = body?.username, p = body?.password;
-    if (typeof u !== "string" || typeof p !== "string" || u.length > 64 || p.length > 256 || !u || !p)
+    const u = body?.username, p = body?.password, code = body?.code;
+    if (typeof u !== "string" || typeof p !== "string" || u.length > 64 || p.length > 256 || !u || !p || (code !== undefined && typeof code !== "string"))
       return err(400, "invalid request");
-    const uid = await login(u, p);
-    if (uid === null) {
+    const r = await login(u, p, code);
+    if (r.status === "totp") return err(401, "two-factor code required", { totp: true });
+    if (r.status === "fail") {
       hit(`login:ip:${ip}`, 10, 15 * 60_000); // only failures count toward the IP budget
       return err(401, "invalid credentials");
     }
-    const { sid, csrf } = createSession(uid);
+    const { sid, csrf } = createSession(r.uid, ip, req.headers.get("user-agent") ?? "");
     return json({ username: u, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
   }
 
@@ -153,6 +151,24 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (s instanceof Response) return s;
 
   if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
+  if (path.startsWith("/api/account")) {
+    const r = await handleAccount(req, s, path);
+    return r ?? err(404, "not found");
+  }
+  const rpc = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/rpc$/.exec(path);
+  if (rpc && method === "POST") {
+    if (!hit(`rpc:${s.userId}`, 240, 60_000)) return err(429, "slow down");
+    const dev = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(rpc[1]!, s.userId);
+    if (!dev) return err(404, "not found");
+    const b = await readJson(req);
+    const params = validateRpc(b?.method, b?.params);
+    if (!params) return err(400, "invalid rpc");
+    const r = await callDevice(dev.id, b.method, params, RPC_TIMEOUT_MS[b.method] ?? RPC_DEFAULT_TIMEOUT_MS);
+    if (r.ok) return json({ result: r.result });
+    if (r.error === "offline") return err(409, "device is offline");
+    if (r.error === "timeout") return err(504, "device did not respond in time");
+    return err(422, r.error ?? "device error");
+  }
   if (path === "/api/logout" && method === "POST") {
     destroySession(s.idHash);
     return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
@@ -256,6 +272,13 @@ const server = Bun.serve<WsData>({
     message(ws, raw) {
       const m = parseDeviceMsg(raw);
       if (!m) return ws.close(1008, "protocol error");
+      if (m.t === "rpc_res") {
+        const p = pending.get(m.id);
+        if (!p || p.deviceId !== ws.data.deviceId) return; // a device can only answer its own requests
+        clearTimeout(p.timer); pending.delete(m.id);
+        p.resolve(m.ok ? { ok: true, result: m.result } : { ok: false, error: m.error ?? "error" });
+        return;
+      }
       if (m.t === "logs") {
         if (!hit(`logs:${ws.data.deviceId}`, 60, 60_000)) return ws.close(1008, "rate limit");
         const id = ws.data.deviceId;
@@ -278,6 +301,7 @@ const server = Bun.serve<WsData>({
     close(ws) {
       if (conns.get(ws.data.deviceId) === ws) {
         conns.delete(ws.data.deviceId);
+        failPending(ws.data.deviceId);
         db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
       }
     },

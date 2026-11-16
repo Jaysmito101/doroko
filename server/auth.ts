@@ -1,6 +1,8 @@
 import { db } from "./db.ts";
 import { config } from "./config.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
+import { open } from "./secrets.ts";
+import { verify as totpVerify } from "./totp.ts";
 
 export const COOKIE = config.secureCookies ? "__Host-doroko_sid" : "doroko_sid";
 export type Session = { userId: number; username: string; csrf: string; idHash: string };
@@ -8,27 +10,35 @@ export type Session = { userId: number; username: string; csrf: string; idHash: 
 // Precomputed so unknown-user logins cost the same as real ones (no user enumeration by timing).
 const dummyHash = await Bun.password.hash("dummy-password-for-timing", { algorithm: "argon2id" });
 
-export async function login(username: string, password: string): Promise<number | null> {
-  const u = db.query<{ id: number; pw_hash: string; failed: number; locked_until: number }, [string]>(
-    "SELECT id, pw_hash, failed, locked_until FROM users WHERE username = ?").get(username);
-  const ok = await Bun.password.verify(password, u?.pw_hash ?? dummyHash);
-  if (!u) return null;
-  if (u.locked_until > Date.now()) return null; // locked: reject even correct passwords
-  if (!ok) {
-    const failed = u.failed + 1;
-    // Exponential lockout after 5 failures, capped at 1 hour.
-    const lock = failed >= 5 ? Date.now() + Math.min(3600_000, 30_000 * 2 ** (failed - 5)) : 0;
-    db.query("UPDATE users SET failed = ?, locked_until = ? WHERE id = ?").run(failed, lock, u.id);
-    return null;
-  }
-  db.query("UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?").run(u.id);
-  return u.id;
+export type LoginResult = { status: "ok"; uid: number } | { status: "totp" } | { status: "fail" };
+
+function recordFailure(id: number, failed: number) {
+  failed += 1;
+  // Exponential lockout after 5 failures, capped at 1 hour.
+  const lock = failed >= 5 ? Date.now() + Math.min(3600_000, 30_000 * 2 ** (failed - 5)) : 0;
+  db.query("UPDATE users SET failed = ?, locked_until = ? WHERE id = ?").run(failed, lock, id);
 }
 
-export function createSession(userId: number): { sid: string; csrf: string } {
+export async function login(username: string, password: string, code?: string): Promise<LoginResult> {
+  const u = db.query<{ id: number; pw_hash: string; failed: number; locked_until: number; totp_secret: string | null; totp_step: number }, [string]>(
+    "SELECT id, pw_hash, failed, locked_until, totp_secret, totp_step FROM users WHERE username = ?").get(username);
+  const ok = await Bun.password.verify(password, u?.pw_hash ?? dummyHash);
+  if (!u || u.locked_until > Date.now()) return { status: "fail" }; // locked: reject even correct passwords
+  if (!ok) { recordFailure(u.id, u.failed); return { status: "fail" }; }
+  if (u.totp_secret) {
+    if (!code) return { status: "totp" };
+    const step = totpVerify(open(u.totp_secret), code, u.totp_step);
+    if (step === null) { recordFailure(u.id, u.failed); return { status: "fail" }; }
+    db.query("UPDATE users SET totp_step = ? WHERE id = ?").run(step, u.id); // one-time use: blocks replay
+  }
+  db.query("UPDATE users SET failed = 0, locked_until = 0 WHERE id = ?").run(u.id);
+  return { status: "ok", uid: u.id };
+}
+
+export function createSession(userId: number, ip = "", ua = ""): { sid: string; csrf: string } {
   const sid = token(32), csrf = token(32), now = Date.now();
-  db.query("INSERT INTO sessions (id_hash, user_id, csrf, created_at, last_seen) VALUES (?,?,?,?,?)")
-    .run(sha256(sid), userId, csrf, now, now);
+  db.query("INSERT INTO sessions (id_hash, user_id, csrf, created_at, last_seen, ip, ua) VALUES (?,?,?,?,?,?,?)")
+    .run(sha256(sid), userId, csrf, now, now, ip.slice(0, 64), ua.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200));
   return { sid, csrf };
 }
 

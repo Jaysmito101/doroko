@@ -1,0 +1,54 @@
+import { validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
+import { detectAgents } from "./agents.ts";
+import * as fsx from "./fs.ts";
+import * as git from "./git.ts";
+import type { Logger } from "./log.ts";
+import * as ws from "./workspaces.ts";
+
+let active = 0;
+const MAX_ACTIVE = 4;
+const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "fs.tree", "fs.read"]);
+
+/** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
+export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
+  const p = validateRpc(method, raw);
+  if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
+  if (active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
+  active++;
+  // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.
+  if (!READONLY.has(method)) logger.info(`rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
+  try {
+    return { ok: true, result: await dispatch(logger, method, p) };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (!READONLY.has(method)) logger.warn(`rpc ${method} failed: ${msg.slice(0, 200)}`);
+    return { ok: false, error: msg.slice(0, 400) };
+  } finally { active--; }
+}
+
+async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknown> {
+  const root = () => ws.get(p.ws as string).path;
+  switch (m) {
+    case "agents.detect": return detectAgents();
+    case "ws.list": return ws.list();
+    case "ws.browse": return ws.browse(p.path as string);
+    case "ws.add": return ws.add(p.path as string);
+    case "ws.remove": ws.remove(p.ws as string); return {};
+    case "ws.clone": return ws.clone(p.url as string, (x) => logger.info(x));
+    case "git.status": return git.status(root());
+    case "git.log": return git.log(root(), p as any);
+    case "git.branches": return git.branches(root());
+    case "git.diff": return git.diff(root(), p as any);
+    case "git.stage": return git.stage(root(), p.paths as string[]);
+    case "git.unstage": return git.unstage(root(), p.paths as string[]);
+    case "git.commit": return git.commit(root(), p.message as string);
+    case "git.checkout": return git.checkout(root(), p.branch as string);
+    case "git.branch.create": return git.createBranch(root(), p.name as string, p.from as string | undefined);
+    case "git.fetch": return git.fetch(root());
+    case "git.pull": return git.pull(root());
+    case "git.push": return git.push(root());
+    case "fs.tree": return fsx.tree(root(), p.path as string);
+    case "fs.read": return fsx.read(root(), p.path as string);
+    default: throw new Error("unknown method");
+  }
+}
