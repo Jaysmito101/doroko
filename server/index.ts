@@ -1,0 +1,262 @@
+import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import type { ServerWebSocket } from "bun";
+import { config } from "./config.ts";
+import { db } from "./db.ts";
+import { sha256, token, safeEqual } from "./crypto.ts";
+import { hit, peek } from "./ratelimit.ts";
+import {
+  login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
+} from "./auth.ts";
+import { parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS } from "../shared/protocol.ts";
+
+// ---------- static assets (loaded once into memory => no path traversal surface) ----------
+const assets = new Map<string, { body: Uint8Array; type: string }>();
+const webDir = join(config.distDir, "web");
+const TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8", js: "text/javascript; charset=utf-8", css: "text/css; charset=utf-8",
+  svg: "image/svg+xml", png: "image/png", ico: "image/x-icon", json: "application/json", map: "application/json",
+};
+function loadAssets(dir: string) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) loadAssets(p);
+    else {
+      const url = "/" + relative(webDir, p).split(sep).join("/");
+      assets.set(url, { body: readFileSync(p), type: TYPES[e.name.split(".").pop() ?? ""] ?? "application/octet-stream" });
+    }
+  }
+}
+if (existsSync(webDir)) loadAssets(webDir);
+else console.warn("warning: dist/web missing - run `bun run build:web`");
+
+// ---------- helpers ----------
+const SEC_HEADERS: Record<string, string> = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
+};
+function respond(body: BodyInit | null, status = 200, extra: Record<string, string> = {}) {
+  return new Response(body, { status, headers: { ...SEC_HEADERS, ...extra } });
+}
+const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
+  respond(JSON.stringify(data), status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra });
+const err = (status: number, msg: string, extra: Record<string, string> = {}) => json({ error: msg }, status, extra);
+
+function clientIp(req: Request, srv: Bun.Server<WsData>): string {
+  if (config.trustProxy) {
+    const xff = req.headers.get("x-forwarded-for");
+    if (xff) return xff.split(",").pop()!.trim().slice(0, 64); // rightmost = appended by our own proxy
+  }
+  return srv.requestIP(req)?.address ?? "unknown";
+}
+async function readJson(req: Request): Promise<any | null> {
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
+  try { return await req.json(); } catch { return null; }
+}
+
+// ---------- device connections ----------
+type WsData = { deviceId: string };
+const conns = new Map<string, ServerWebSocket<WsData>>();
+
+const DUMMY_HASH = sha256("x".repeat(43));
+function authDevice(req: Request): string | null {
+  const m = /^Bearer ([A-Za-z0-9_-]{1,64})\.([A-Za-z0-9_-]{20,100})$/.exec(req.headers.get("authorization") ?? "");
+  if (!m) return null;
+  const row = db.query<{ secret_hash: string }, [string]>("SELECT secret_hash FROM devices WHERE id = ?").get(m[1]!);
+  const ok = safeEqual(sha256(m[2]!), row?.secret_hash ?? DUMMY_HASH);
+  return row && ok ? m[1]! : null;
+}
+
+// ---------- install script ----------
+const PLATFORMS = {
+  "windows-x64": "doroko-daemon-windows-x64.exe",
+  "linux-x64": "doroko-daemon-linux-x64",
+  "linux-arm64": "doroko-daemon-linux-arm64",
+  "darwin-x64": "doroko-daemon-darwin-x64",
+  "darwin-arm64": "doroko-daemon-darwin-arm64",
+} as const;
+type Platform = keyof typeof PLATFORMS;
+// Binaries are hashed once at startup (restart the server after rebuilding the daemon).
+const hashes = new Map<Platform, string>();
+for (const [p, f] of Object.entries(PLATFORMS) as [Platform, string][]) {
+  const file = join(config.distDir, "daemon", f);
+  if (existsSync(file)) hashes.set(p, new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex"));
+}
+if (hashes.size === 0) console.warn("warning: no daemon builds in dist/daemon - run `bun run build:daemon`");
+const tpl = (n: string) => readFileSync(join(import.meta.dir, "..", "scripts", n), "utf8");
+const scripts = {
+  "install.ps1": () => hashes.has("windows-x64")
+    ? tpl("install.ps1").replace("{{SERVER}}", config.origin).replace("{{SHA256}}", hashes.get("windows-x64")!) : null,
+  "install.sh": () => hashes.size
+    ? tpl("install.sh").replace("{{SERVER}}", config.origin)
+        .replace("{{HASHES}}", [...hashes].map(([p, h]) => `${p} ${h}`).join("\n")) : null,
+} as const;
+
+// ---------- routes ----------
+type Ctx = { req: Request; url: URL; ip: string };
+function needAuth(c: Ctx): Session | Response {
+  const s = getSession(c.req);
+  if (!s) return err(401, "unauthorized");
+  if (c.req.method !== "GET" && !csrfOk(c.req, s)) return err(403, "bad csrf token");
+  return s;
+}
+
+async function handleApi(c: Ctx): Promise<Response> {
+  const { req, url, ip } = c;
+  const path = url.pathname;
+  const method = req.method;
+
+  if (path === "/api/login" && method === "POST") {
+    if (!peek(`login:ip:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
+    const body = await readJson(req);
+    const u = body?.username, p = body?.password;
+    if (typeof u !== "string" || typeof p !== "string" || u.length > 64 || p.length > 256 || !u || !p)
+      return err(400, "invalid request");
+    const uid = await login(u, p);
+    if (uid === null) {
+      hit(`login:ip:${ip}`, 10, 15 * 60_000); // only failures count toward the IP budget
+      return err(401, "invalid credentials");
+    }
+    const { sid, csrf } = createSession(uid);
+    return json({ username: u, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
+  }
+
+  if (path === "/api/enroll/redeem" && method === "POST") {
+    if (!hit(`redeem:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
+    const b = await readJson(req);
+    if (typeof b?.token !== "string" || b.token.length > 100 || !validName(b.name) || !validOs(b.os) || !validOs(b.arch))
+      return err(400, "invalid request");
+    const th = sha256(b.token), now = Date.now();
+    const deviceId = token(12), secret = token(32);
+    const ok = db.transaction(() => {
+      // Atomic single-use consume: a token can never be redeemed twice.
+      const r = db.query("UPDATE enroll_tokens SET used = 1 WHERE hash = ? AND used = 0 AND expires_at > ?").run(th, now);
+      if (r.changes !== 1) return false;
+      const t = db.query<{ user_id: number }, [string]>("SELECT user_id FROM enroll_tokens WHERE hash = ?").get(th)!;
+      db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES (?,?,?,?,?,?,?)")
+        .run(deviceId, t.user_id, b.name, b.os, b.arch, sha256(secret), now);
+      return true;
+    })();
+    if (!ok) return err(401, "invalid or expired token");
+    return json({ deviceId, secret });
+  }
+
+  const s = needAuth(c);
+  if (s instanceof Response) return s;
+
+  if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
+  if (path === "/api/logout" && method === "POST") {
+    destroySession(s.idHash);
+    return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
+  }
+  if (path === "/api/devices" && method === "GET") {
+    const rows = db.query<any, [number]>(
+      "SELECT id, name, os, arch, version, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name").all(s.userId);
+    return json(rows.map((d) => ({ ...d, online: conns.has(d.id) })));
+  }
+  if (path === "/api/enroll" && method === "POST") {
+    if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
+    const t = token(32);
+    db.query("INSERT INTO enroll_tokens (hash, user_id, expires_at) VALUES (?,?,?)")
+      .run(sha256(t), s.userId, Date.now() + config.enrollTtlMs);
+    const win = (await readJson(req))?.platform === "windows";
+    const command = win
+      ? `$env:DOROKO_TOKEN='${t}'; irm ${config.origin}/install.ps1 | iex`
+      : `curl -fsSL ${config.origin}/install.sh | DOROKO_TOKEN='${t}' sh`;
+    return json({ command, expiresInSec: config.enrollTtlMs / 1000 });
+  }
+  const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+  if (del && method === "DELETE") {
+    const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
+    if (r.changes) conns.get(del[1]!)?.close(4001, "revoked");
+    return r.changes ? json({ ok: true }) : err(404, "not found");
+  }
+  return err(404, "not found");
+}
+
+const server = Bun.serve<WsData>({
+  hostname: config.host,
+  port: config.port,
+  maxRequestBodySize: 16 * 1024,
+  async fetch(req, srv) {
+    try {
+      const url = new URL(req.url);
+      if (url.host !== config.publicUrl.host && !config.trustProxy) return respond("bad host", 421);
+      const ip = clientIp(req, srv);
+      const c: Ctx = { req, url, ip };
+      const path = url.pathname;
+
+      if (path === "/ws/device") {
+        if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return respond("too many attempts", 429);
+        const id = authDevice(req);
+        if (!id) { hit(`devauth:${ip}`, 20, 15 * 60_000); return respond("unauthorized", 401); }
+        return srv.upgrade(req, { data: { deviceId: id } }) ? undefined : respond("upgrade failed", 400);
+      }
+
+      if (path.startsWith("/api/")) {
+        // Browser-originated state changes must come from our own origin.
+        if (req.method !== "GET" && path !== "/api/enroll/redeem" && req.headers.get("origin") !== config.origin)
+          return err(403, "bad origin");
+        return await handleApi(c);
+      }
+
+      if (req.method !== "GET" && req.method !== "HEAD") return respond("method not allowed", 405);
+
+      if (path === "/install.ps1" || path === "/install.sh") {
+        if (!hit(`install:${ip}`, 30, 60_000)) return respond("slow down", 429);
+        const s = scripts[path.slice(1) as keyof typeof scripts]();
+        return s ? respond(s, 200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
+                 : respond("daemon build not available", 503);
+      }
+      const dl = /^\/dl\/([a-z0-9-]+)$/.exec(path);
+      if (dl && Object.hasOwn(PLATFORMS, dl[1]!)) {
+        const f = join(config.distDir, "daemon", PLATFORMS[dl[1]! as keyof typeof PLATFORMS]);
+        if (!existsSync(f) || !statSync(f).isFile()) return respond("not found", 404);
+        return respond(Bun.file(f), 200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
+      }
+
+      const a = assets.get(path === "/" ? "/index.html" : path);
+      if (!a) return respond("not found", 404);
+      return respond(a.body as unknown as BodyInit, 200, {
+        "Content-Type": a.type,
+        "Cache-Control": path === "/" || path.endsWith(".html") ? "no-store" : "public, max-age=3600",
+      });
+    } catch (e) {
+      console.error("request error", e instanceof Error ? e.message : e);
+      return respond("internal error", 500);
+    }
+  },
+  websocket: {
+    maxPayloadLength: MAX_WS_BYTES,
+    idleTimeout: Math.ceil((HEARTBEAT_MS * 3) / 1000) + 5,
+    sendPings: true,
+    open(ws) {
+      conns.get(ws.data.deviceId)?.close(4000, "replaced");
+      conns.set(ws.data.deviceId, ws);
+      db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
+    },
+    message(ws, raw) {
+      const m = parseDeviceMsg(raw);
+      if (!m) return ws.close(1008, "protocol error");
+      if (m.t === "hello")
+        db.query("UPDATE devices SET version = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
+          .run(m.version, m.os, m.arch, Date.now(), ws.data.deviceId);
+      else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
+    },
+    close(ws) {
+      if (conns.get(ws.data.deviceId) === ws) {
+        conns.delete(ws.data.deviceId);
+        db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
+      }
+    },
+  },
+});
+console.log(`doroko server listening on http://${server.hostname}:${server.port} (public: ${config.origin})`);

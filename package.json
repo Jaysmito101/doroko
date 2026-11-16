@@ -1,0 +1,21 @@
+{
+  "name": "doroko",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:web": "bun build web/index.html --outdir dist/web --minify",
+    "build:daemon": "bun scripts/build-daemon.ts",
+    "build": "bun run build:web && bun run build:daemon",
+    "start": "bun server/index.ts",
+    "dev": "bun run build:web && bun --watch server/index.ts",
+    "cli": "bun server/cli.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "preact": "^11.2.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.4",
+    "typescript": "^7.0.2"
+  }
+}

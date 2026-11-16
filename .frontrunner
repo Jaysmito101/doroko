@@ -1,0 +1,9 @@
+# Frontrunner deploy config for Doroko
+# Required env (set via POST /api/apps/:id/env, mark secret where relevant):
+#   DOROKO_PUBLIC_URL   https://<public host for doroko>   (must be https)
+#   DOROKO_DATA         absolute path OUTSIDE the repo dir, so data survives updates/redeploys
+#   DOROKO_TRUST_PROXY  1   (when behind Frontrunner's/your TLS reverse proxy)
+port=8787
+onupdate=bun install --frozen-lockfile
+onbuild=bun run build
+onstart=bun server/index.ts
