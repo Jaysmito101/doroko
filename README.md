@@ -43,7 +43,7 @@ Add a device from the dashboard: it gives a one-time command (Windows PowerShell
 - **Git is hardened:** hooks disabled, `core.fsmonitor` off, no external diff/textconv, no prompts. Repos whose *local* config could execute programs (`core.sshCommand`, `credential.helper`, filters, ...) are refused.
 - **Audit trail:** every mutating call is written to the device's `daemon.log`, which syncs to the server.
 
-Not yet done: code-signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows, session-launching for agents.
+Not yet done: code-signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 
 ## Agent sessions (read-only, opt-in)
 
