@@ -56,6 +56,10 @@ describe("validateRpc", () => {
     expect(validateRpc("git.log", { ws, limit: 10, ref: "--all" })).toBeNull();
     expect(validateRpc("git.log", { ws })).toEqual({ ws, limit: 30, skip: 0 });
   });
+  test("git.stash actions", () => {
+    expect(validateRpc("git.stash", { ws, action: "push" })).toEqual({ ws, action: "push" });
+    for (const a of ["drop", "clear", "--all", "", undefined]) expect(validateRpc("git.stash", { ws, action: a })).toBeNull();
+  });
   test("git.grep length", () => {
     expect(validateRpc("git.grep", { ws, q: "a" })).toBeNull();
     expect(validateRpc("git.grep", { ws, q: "x".repeat(101) })).toBeNull();

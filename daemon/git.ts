@@ -177,6 +177,16 @@ export async function commit(root: string, message: string) {
   const out = await runGit(root, ["commit", "--no-verify", "-m", message], { timeout: 60_000 });
   return { output: out.slice(0, 500) };
 }
+/** Stash tracked changes (staged + unstaged), restore the newest stash, or count stashes. Untracked files are never stashed. */
+export async function stash(root: string, action: "push" | "pop" | "count") {
+  await repo(root);
+  if (action === "count") return { count: (await runGit(root, ["stash", "list"], { allowFail: true })).split(String.fromCharCode(10)).filter(Boolean).length };
+  if (action === "push") {
+    const out = await runGit(root, ["stash", "push", "-m", "doroko stash"]);
+    return { output: out.slice(0, 300) };
+  }
+  return { output: (await runGit(root, ["stash", "pop"])).slice(0, 300) };
+}
 export async function checkout(root: string, branch: string) { await repo(root); await runGit(root, ["switch", branch]); return {}; }
 export async function createBranch(root: string, name: string, from?: string) {
   await repo(root);

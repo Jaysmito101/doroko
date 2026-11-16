@@ -123,6 +123,13 @@ try {
   const gd = await rpc("git.grep", { ws, q: "--open-files-in-pager=calc" });
   ok(gd.status === 200 && gd.data.result.hits.length === 0, "search term starting with dashes is treated as text, not an option");
   ok((await rpc("git.grep", { ws, q: "x" })).status === 400, "too-short search rejected");
+  writeFileSync(join(repo, "a.txt"), ["one", "TWO", "three", "four-stash-me", ""].join(String.fromCharCode(10)));
+  ok((await rpc("git.stash", { ws, action: "push" })).status === 200, "stash push");
+  ok(!(await rpc("git.status", { ws })).data.result.entries.some((e: any) => e.path === "a.txt"), "stash cleans tracked changes");
+  ok((await rpc("git.stash", { ws, action: "count" })).data.result.count === 1, "stash count");
+  ok((await rpc("git.stash", { ws, action: "pop" })).status === 200, "stash pop");
+  ok((await rpc("git.diff", { ws, mode: "working", path: "a.txt" })).data.result.diff.includes("four-stash-me"), "stash pop restores changes");
+  ok((await rpc("git.stash", { ws, action: "drop" })).status === 400, "unknown stash action rejected");
   const lg = (await rpc("git.log", { ws, limit: 5 })).data.result;
   ok(lg[0].subject === "second commit" && lg.length === 2, "log");
   const cd = (await rpc("git.diff", { ws, mode: "commit", commit: lg[0].hash })).data.result.diff;

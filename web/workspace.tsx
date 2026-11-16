@@ -79,6 +79,7 @@ function Changes({ devId, wsId, base, status, loading, run, busy, route }: {
   run: (label: string, method: string, params?: Record<string, unknown>) => Promise<void>;
 }) {
   const [msg, setMsg] = useState("");
+  const stashes = useLoad(() => rpc<{ count: number }>(devId, "git.stash", { ws: wsId, action: "count" }), [devId, wsId]);
   if (!status) return loading ? <Spinner /> : null;
   const staged = status.entries.filter((e) => !e.untracked && !e.conflict && e.index !== ".");
   const unstaged = status.entries.filter((e) => !e.untracked && !e.conflict && e.worktree !== ".");
@@ -116,6 +117,15 @@ function Changes({ devId, wsId, base, status, loading, run, busy, route }: {
       {untracked.length > 0 && <Group title={`Untracked (${untracked.length})`}
         rows={untracked.map((e) => <Row key={"?" + e.path} e={e} mode="working" letter="?" staged={false} />)} />}
 
+      {(!clean || !!stashes.data?.count) && <div class="inline" style="margin:8px 0">
+        {!clean && <button class="sm" disabled={!!busy} onClick={async () => {
+          if (!confirm("Stash all tracked changes (staged and unstaged)? Untracked files stay. You can restore them with Pop stash.")) return;
+          await run("Stash", "git.stash", { action: "push" }); stashes.reload();
+        }}>Stash changes</button>}
+        {!!stashes.data?.count && <button class="sm" disabled={!!busy} onClick={async () => {
+          await run("Pop stash", "git.stash", { action: "pop" }); stashes.reload();
+        }}>Pop stash ({stashes.data.count})</button>}
+      </div>}
       <div class="commitbar">
         <textarea rows={2} placeholder={staged.length ? `Commit message (${staged.length} staged)` : "Stage changes to commit"} value={msg}
           maxLength={4000} onInput={(e) => setMsg((e.target as HTMLTextAreaElement).value)} />

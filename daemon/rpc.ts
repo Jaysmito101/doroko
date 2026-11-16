@@ -40,6 +40,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.log": return git.log(root(), p as any);
     case "git.branches": return git.branches(root());
     case "git.diff": return git.diff(root(), p as any);
+    case "git.stash": return git.stash(root(), p.action as "push" | "pop" | "count");
     case "git.grep": return git.grep(root(), p.q as string);
     case "git.stage": return git.stage(root(), p.paths as string[]);
     case "git.unstage": return git.unstage(root(), p.paths as string[]);
