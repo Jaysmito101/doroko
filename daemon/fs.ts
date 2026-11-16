@@ -19,6 +19,28 @@ export function tree(root: string, rel: string) {
   return { path: rel, entries: entries.slice(0, 2000) };
 }
 
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "target", ".next", ".venv", "venv", "__pycache__", ".cache"]);
+
+/** Case-insensitive path search. Bounded (depth, visited files, results); never follows symlinks. */
+export function find(root: string, q: string) {
+  const needle = q.toLowerCase(), out: string[] = [];
+  let visited = 0;
+  const walk = (dir: string, rel: string, depth: number) => {
+    if (depth > 8 || out.length >= 100 || visited > 30000) return;
+    let ents;
+    try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (e.isSymbolicLink() || isSecretName(e.name)) continue;
+      const r = rel ? rel + "/" + e.name : e.name;
+      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(join(dir, e.name), r, depth + 1); continue; }
+      if (++visited > 30000) return;
+      if (r.toLowerCase().includes(needle)) { out.push(r); if (out.length >= 100) return; }
+    }
+  };
+  walk(root, "", 0);
+  return { q, results: out, capped: out.length >= 100 || visited > 30000 };
+}
+
 export function read(root: string, rel: string) {
   const f = resolveIn(root, rel, { forRead: true });
   const st = statSync(f);

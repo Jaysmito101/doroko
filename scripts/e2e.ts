@@ -117,6 +117,10 @@ try {
   ok(tr.includes("a.txt") && !tr.includes(".env") && !tr.includes(".git") && !tr.includes("secret.pem"), "tree hides .git and secrets");
   ok((await rpc("fs.read", { ws, path: "a.txt" })).data.result.content.includes("three"), "read file");
   ok((await rpc("fs.read", { ws, path: ".env" })).status === 422, "cannot read .env");
+  const fd = (await rpc("fs.find", { ws, q: "A.TXT" })).data.result;
+  ok(fd.results.includes("a.txt"), "file search finds files (case-insensitive)");
+  ok(!(await rpc("fs.find", { ws, q: "env" })).data.result.results.some((p: string) => p.includes(".env")), "file search never returns secret files");
+  ok(!(await rpc("fs.find", { ws, q: "config" })).data.result.results.some((p: string) => p.startsWith(".git/")), "file search skips .git");
   ok((await rpc("fs.read", { ws, path: ".git/config" })).status === 400, "cannot read .git internals");
   // a malicious repo config must be refused
   git("config", "core.fsmonitor", "calc");

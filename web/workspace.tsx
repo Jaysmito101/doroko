@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { ago, fmtSize, rpc, toast, useLoad } from "./api.ts";
 import { CodeView, type FileContent } from "./code.tsx";
 import { DiffView } from "./diff.tsx";
@@ -129,11 +129,29 @@ type Tree = { path: string; entries: { name: string; type: "dir" | "file"; size:
 function Files({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const dir = route.q.get("dir") ?? "";
   const { data, error, loading, reload } = useLoad(() => rpc<Tree>(devId, "fs.tree", { ws: wsId, path: dir }), [devId, wsId, dir]);
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!q.trim()) { setHits(null); return; }
+    const t = setTimeout(async () => {
+      try { setHits((await rpc<{ results: string[] }>(devId, "fs.find", { ws: wsId, q: q.trim() })).results); }
+      catch (e) { toast((e as Error).message, true); }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [q, devId, wsId]);
   const parts = dir ? dir.split("/") : [];
   const join = (n: string) => (dir ? dir + "/" + n : n);
   return (
     <div>
-      <div class="crumbs">
+      <input type="search" placeholder="Search files by name" value={q} autocapitalize="none" autocorrect="off" onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
+      {hits && <div class="list">
+        {hits.map((p) => (
+          <a class="item" key={p} href={href([...base, "files"], { view: "file", path: p, dir: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined })}>
+            <span class="mono small">{p}</span>
+          </a>))}
+        {hits.length === 0 && <p class="mute pad">No matches.</p>}
+      </div>}
+      {!hits && <><div class="crumbs">
         <a href={href([...base, "files"])}>root</a>
         {parts.map((p, i) => <span key={i}> / <a href={href([...base, "files"], { dir: parts.slice(0, i + 1).join("/") })}>{p}</a></span>)}
       </div>
@@ -149,7 +167,7 @@ function Files({ devId, wsId, base, route }: { devId: string; wsId: string; base
           </a>
         ))}
         {data?.entries.length === 0 && <p class="mute pad">Empty folder.</p>}
-      </div>
+      </div></>}
     </div>
   );
 }

@@ -7,7 +7,7 @@ import * as ws from "./workspaces.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
-const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "fs.tree", "fs.read"]);
+const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "fs.tree", "fs.read", "fs.find"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -48,6 +48,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.pull": return git.pull(root());
     case "git.push": return git.push(root());
     case "fs.tree": return fsx.tree(root(), p.path as string);
+    case "fs.find": return fsx.find(root(), p.q as string);
     case "fs.read": return fsx.read(root(), p.path as string);
     default: throw new Error("unknown method");
   }

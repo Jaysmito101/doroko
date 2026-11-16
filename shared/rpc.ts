@@ -114,6 +114,11 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const w = ws(); const path = relPath(p.path === undefined ? "" : p.path, true);
       return w && path !== null ? { ws: w, path } : null;
     }
+    case "fs.find": {
+      const w = ws();
+      if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 100 || CTRL.test(p.q)) return null;
+      return { ws: w, q: p.q };
+    }
     case "fs.read": {
       const w = ws(); const path = relPath(p.path);
       return w && path ? { ws: w, path } : null;
