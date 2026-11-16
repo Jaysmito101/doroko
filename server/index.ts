@@ -147,6 +147,13 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ deviceId, secret });
   }
 
+  // Lets a device ask "does the server still recognise me?" (a failed WebSocket upgrade can't say why it failed).
+  if (path === "/api/device/whoami" && method === "GET") {
+    if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
+    if (!authDevice(req)) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unknown or removed device"); }
+    return json({ ok: true });
+  }
+
   // A device removing itself (`doroko uninstall`). Authenticated by its own bearer secret, never by a browser cookie.
   if (path === "/api/device/self-remove" && method === "POST") {
     if (!hit(`selfrm:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");

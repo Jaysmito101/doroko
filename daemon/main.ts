@@ -1,11 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync, chmodSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, chmodSync, existsSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
+import { join } from "node:path";
 import { HEARTBEAT_MS, parseServerMsg } from "../shared/protocol.ts";
 import { Logger, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { handleRpc } from "./rpc.ts";
 import { isInstalledBinary, serviceInstalled, spawnDetached, startDaemon, stopDaemon, uninstall } from "./service.ts";
-import { runningDaemon, writeStatus, type DaemonStatus } from "./status.ts";
+import { readStatus, runningDaemon, writeStatus, type DaemonStatus } from "./status.ts";
 
 export const VERSION = "0.2.0";
 
@@ -44,6 +45,7 @@ async function enroll(serverArg: string) {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
   writeFileSync(configPath(), JSON.stringify({ server, deviceId, secret } satisfies Config), { mode: 0o600 });
   try { chmodSync(configPath(), 0o600); } catch {}
+  rmSync(join(configDir(), "status.json"), { force: true }); // a fresh enrollment clears any old "removed" marker
   console.log("enrolled with " + server);
 }
 
@@ -51,6 +53,7 @@ async function enroll(serverArg: string) {
 // process kept failing instantly (code 1006) for 10+ minutes while a freshly started copy of the same binary
 // connected in 200ms, so a clean process is the most reliable recovery.
 const RECYCLE_AFTER_FAILURES = 4;
+const REMOVED_MSG = "This device was removed from the server, so its access no longer works. Run `doroko uninstall` to clean up, or generate a new install command in the dashboard to enroll again.";
 
 /** Restart this process: exit non-zero so the OS service restarts us, or re-launch ourselves if unsupervised. */
 function recycle() {
@@ -96,12 +99,28 @@ function run() {
 
   logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}, server ${cfg.server}`);
 
+  /** True only if the server answers 401 for our credentials (anything else, e.g. network errors, is not proof). */
+  const serverForgotUs = async () => {
+    try {
+      const r = await fetch(`${cfg.server}/api/device/whoami`, {
+        headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` }, redirect: "error", signal: AbortSignal.timeout(8000),
+      });
+      return r.status === 401;
+    } catch { return false; }
+  };
+  const removedFromServer = () => {
+    logger.warn("the server no longer recognises this device (removed or revoked); stopping. Run `doroko uninstall` to clean up.");
+    setStatus({ state: "revoked", lastError: REMOVED_MSG, nextRetryAt: 0 });
+    setTimeout(() => process.exit(0), 300); // exit 0: no supervisor restarts a device the server has removed
+  };
+
   const connect = () => {
     setStatus({ state: "connecting", nextRetryAt: 0 });
     const sock = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } as any);
     ws = sock;
     let beat: ReturnType<typeof setInterval> | undefined;
     let errMsg = "";
+    let welcomed = false;
     sock.onopen = () => {
       inflightAt = 0;
       sock.send(JSON.stringify({ t: "hello", version: VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
@@ -110,7 +129,7 @@ function run() {
     sock.onmessage = (ev) => {
       const m = parseServerMsg(ev.data);
       if (!m) return;
-      if (m.t === "welcome") { attempt = 0; setStatus({ state: "connected", lastError: "", attempt: 0 }); logger.info("connected"); logger.resync(m.lastSeq); inflightAt = 0; flush(); }
+      if (m.t === "welcome") { welcomed = true; attempt = 0; setStatus({ state: "connected", lastError: "", attempt: 0 }); logger.info("connected"); logger.resync(m.lastSeq); inflightAt = 0; flush(); }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
@@ -121,21 +140,22 @@ function run() {
     sock.onclose = (ev) => {
       clearInterval(beat);
       if (ws === sock) ws = null;
-      if (ev.code === 4001) { // revoked from the dashboard: stop for good (exit 0 => supervisor won't restart)
-        logger.warn("device revoked by server; exiting");
-        setStatus({ state: "stopping", lastError: "this device was revoked in the dashboard" });
-        return void setTimeout(() => process.exit(0), 200);
-      }
+      if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempt++, 6)) * (0.5 + Math.random() / 2);
       const why = errMsg || `closed (code ${ev.code}${ev.reason ? ": " + String(ev.reason).slice(0, 80) : ""})`;
-      if (attempt > RECYCLE_AFTER_FAILURES) {
-        logger.warn(`disconnected: ${why}; ${attempt} attempts failed in a row, restarting the process for a clean network state`);
-        setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + 60_000 });
-        return recycle();
-      }
-      logger.warn(`disconnected: ${why}; retry in ${Math.round(delay / 1000)}s`);
-      setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + delay });
-      setTimeout(connect, delay);
+      void (async () => {
+        // A failed upgrade can't say why. If the server deleted this device (force-removed while we were offline),
+        // retrying forever is pointless: record that clearly and stop.
+        if (!welcomed && (await serverForgotUs())) return removedFromServer();
+        if (attempt > RECYCLE_AFTER_FAILURES) {
+          logger.warn(`disconnected: ${why}; ${attempt} attempts failed in a row, restarting the process for a clean network state`);
+          setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + 60_000 });
+          return recycle();
+        }
+        logger.warn(`disconnected: ${why}; retry in ${Math.round(delay / 1000)}s`);
+        setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + delay });
+        setTimeout(connect, delay);
+      })();
     };
     sock.onerror = (ev: any) => { errMsg = String(ev?.message ?? ev?.error?.message ?? "connection failed").slice(0, 160); }; // onclose handles reconnect
   };
@@ -153,6 +173,7 @@ async function probeServer(server: string): Promise<string> {
 }
 
 function describe(st: DaemonStatus | null): string {
+  if (st?.state === "revoked") return "REMOVED from the server (access revoked)";
   if (!st) return "not running";
   if (st.state === "connected") return `connected for ${ago(st.since)}`;
   if (st.state === "connecting") return "connecting...";
@@ -164,29 +185,32 @@ function describe(st: DaemonStatus | null): string {
 async function status(opts: { wait: number; json: boolean }): Promise<number> {
   if (!enrolled()) { console.log("Doroko is not enrolled on this machine. Generate an install command in the dashboard."); return 1; }
   const cfg = loadConfig();
-  let st = runningDaemon();
+  const persistedRevoked = () => (readStatus()?.state === "revoked" ? readStatus() : null);
+  let st = runningDaemon() ?? persistedRevoked();
   if (opts.wait > 0) {
     const t0 = Date.now(); let last = "";
     while (Date.now() - t0 < opts.wait * 1000) {
-      st = runningDaemon();
+      st = runningDaemon() ?? persistedRevoked();
       const d = describe(st);
       if (d !== last) { console.log("  " + d); last = d; }
-      if (st?.state === "connected") break;
+      if (st?.state === "connected" || st?.state === "revoked") break;
       await Bun.sleep(1000);
     }
   }
   const connected = st?.state === "connected";
-  if (opts.json) { console.log(JSON.stringify({ version: VERSION, running: !!st, state: st?.state ?? "stopped", lastError: st?.lastError ?? "", server: cfg.server, deviceId: cfg.deviceId })); return connected ? 0 : 2; }
+  const revoked = st?.state === "revoked";
+  if (opts.json) { console.log(JSON.stringify({ version: VERSION, running: !!st && !revoked, state: st?.state ?? "stopped", lastError: st?.lastError ?? "", server: cfg.server, deviceId: cfg.deviceId })); return connected ? 0 : revoked ? 3 : 2; }
   console.log(`Doroko ${VERSION}`);
-  console.log(`  Daemon   ${st ? `running (pid ${st.pid}, up ${ago(st.startedAt)})` : "NOT RUNNING"}${serviceInstalled() ? "" : isInstalledBinary() ? "  [no system service installed]" : ""}`);
+  console.log(`  Daemon   ${st && !revoked ? `running (pid ${st.pid}, up ${ago(st.startedAt)})` : revoked ? "stopped (the server removed this device)" : "NOT RUNNING"}${serviceInstalled() ? "" : isInstalledBinary() ? "  [no system service installed]" : ""}`);
   console.log(`  Link     ${describe(st)}`);
   console.log(`  Server   ${cfg.server}`);
-  if (!connected) console.log(`  Reach    ${await probeServer(cfg.server)}`);
+  if (!connected && !revoked) console.log(`  Reach    ${await probeServer(cfg.server)}`);
   if (st?.lastError) console.log(`  Problem  ${st.lastError}`);
   console.log(`  Device   ${cfg.deviceId}`);
   console.log(`  Data     ${configDir()}`);
-  if (!connected) console.log(`\nSee what happened:  doroko logs${st ? "" : "\nStart it:            doroko start"}`);
-  return connected ? 0 : 2;
+  if (revoked) console.log("\nThis machine is no longer connected to the dashboard.\n  Clean up:   doroko uninstall\n  Or enroll again with a new install command from the dashboard.");
+  else if (!connected) console.log(`\nSee what happened:  doroko logs${st ? "" : "\nStart it:            doroko start"}`);
+  return connected ? 0 : revoked ? 3 : 2;
 }
 
 async function logs(args: string[]) {
@@ -228,6 +252,7 @@ async function main() {
     }
     case "start": {
       if (!enrolled()) throw new Error("not enrolled; generate an install command in the dashboard");
+      if (readStatus()?.state === "revoked") throw new Error("the server removed this device, so it cannot connect. Run `doroko uninstall`, or enroll again with a new install command from the dashboard");
       if (runningDaemon()) { console.log("already running"); return; }
       console.log(startDaemon()); return;
     }
@@ -244,7 +269,7 @@ async function main() {
       return;
     }
     case undefined: { // plain `doroko`: ensure it's running in the background, then show status
-      if (enrolled() && !runningDaemon()) { console.log("Starting Doroko in the background... " + startDaemon()); await Bun.sleep(1500); }
+      if (enrolled() && !runningDaemon() && readStatus()?.state !== "revoked") { console.log("Starting Doroko in the background... " + startDaemon()); await Bun.sleep(1500); }
       process.exit(await status({ wait: 0, json: false }));
     }
     default: console.log(HELP); process.exit(1);

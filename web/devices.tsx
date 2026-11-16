@@ -165,16 +165,20 @@ export function DevicePage({ id }: { id: string }) {
   };
   const uninstallDevice = async () => {
     if (!dev.data) return;
-    if (!dev.data.online) { toast("The device is offline. Run `doroko uninstall` on it, or revoke it here.", true); return; }
+    if (!dev.data.online) { toast("The device is offline, so it cannot be uninstalled remotely. Use Force remove, or run `doroko uninstall` on it.", true); return; }
     if (!confirm(`Uninstall Doroko from "${dev.data.name}"? This stops the daemon and removes it, its settings and its logs from that machine, and removes the device from the dashboard. Your repos are not touched.`)) return;
     try { await rpc(id, "daemon.uninstall"); } catch (e) { toast((e as Error).message, true); return; }
     await api(`/api/devices/${id}`, "DELETE");
     toast("Doroko is being removed from the device");
     go([]);
   };
-  const revoke = async () => {
-    if (!dev.data || !confirm(`Revoke "${dev.data.name}"? It will disconnect and must be re-enrolled.`)) return;
-    await api(`/api/devices/${id}`, "DELETE");
+  const forceRemove = async () => {
+    if (!dev.data) return;
+    const note = dev.data.online ? "It will be disconnected now." : "It is offline; it will find out the next time it tries to connect.";
+    if (!confirm(`Force remove "${dev.data.name}" from the server? Its access is deleted immediately, even if it is offline. ${note} The software stays on the machine until you run \`doroko uninstall\` there; \`doroko status\` will say the server removed it.`)) return;
+    const r = await api(`/api/devices/${id}`, "DELETE");
+    if (!r.ok) { toast("Could not remove the device", true); return; }
+    toast("Device removed from the server");
     go([]);
   };
 
@@ -233,9 +237,9 @@ export function DevicePage({ id }: { id: string }) {
           <div class="cluster">
             <Button onClick={rename}>Rename device</Button>
             <Button danger onClick={uninstallDevice}>Uninstall from device</Button>
-            <Button danger ghost onClick={revoke}>Revoke only</Button>
+            <Button danger ghost onClick={forceRemove}>Force remove from server</Button>
           </div>
-          <p class="faint xs">Uninstall removes Doroko from the machine itself (it must be online). Revoke only disconnects it here; the software stays installed. You can also run <code>doroko uninstall</code> on the device.</p>
+          <p class="faint xs"><span class="bold">Uninstall</span> removes Doroko from the machine itself (it must be online). <span class="bold">Force remove</span> deletes the device's access on the server right away, even when it is offline; the device is told the next time it connects (<code>doroko status</code> shows it) and can finish with <code>doroko uninstall</code>.</p>
         </Section>
       </div>
       {picking && <FolderPicker devId={id} onClose={() => setPicking(false)} onAdded={wss.reload} />}

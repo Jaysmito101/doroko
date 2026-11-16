@@ -6,7 +6,7 @@ import { configDir } from "./paths.ts";
 export type DaemonStatus = {
   pid: number;
   version: string;
-  state: "starting" | "connecting" | "connected" | "disconnected" | "stopping";
+  state: "starting" | "connecting" | "connected" | "disconnected" | "stopping" | "revoked";
   startedAt: number;      // process start
   since: number;          // when `state` last changed
   updatedAt: number;      // last write (staleness check)
