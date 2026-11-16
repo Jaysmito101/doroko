@@ -7,8 +7,14 @@ type Place = { name: string; path: string; kind: "home" | "folder" | "root" | "d
 type Dir = { name: string; path: string; isGit: boolean };
 type Browse = {
   path: string; places?: Place[]; parent: string | null; crumbs: { name: string; path: string }[];
-  dirs: Dir[]; truncated: boolean; canSelect: boolean; isGit: boolean;
+  dirs: Dir[]; truncated: boolean; canSelect: boolean; isGit: boolean; legacy?: boolean;
 };
+
+/** Daemons older than protocol 2 answer ws.browse with just {path, parent, dirs} (their home folder). Adapt that shape. */
+function normalize(d: any): Browse {
+  if (d && (d.places || d.crumbs)) return d as Browse;
+  return { path: d.path, parent: d.parent ?? null, crumbs: [{ name: d.path, path: d.path }], dirs: d.dirs ?? [], truncated: false, canSelect: true, isGit: false, legacy: true };
+}
 
 const PLACE_ICON: Record<Place["kind"], IconName> = { home: "home", folder: "folder", root: "folder", drive: "drive" };
 
@@ -23,7 +29,7 @@ export function FolderBrowser({ devId, onChoose, actionLabel = "Use this folder"
   const [path, setPath] = useState("");
   const [hidden, setHidden] = useState(false);
   const [filter, setFilter] = useState("");
-  const { data, error, loading, reload } = useLoad(() => rpc<Browse>(devId, "ws.browse", { path, hidden }), [devId, path, hidden]);
+  const { data, error, loading, reload } = useLoad(async () => normalize(await rpc<any>(devId, "ws.browse", { path, hidden })), [devId, path, hidden]);
   const listRef = useRef<HTMLDivElement>(null);
 
   const go = (p: string) => { setPath(p); setFilter(""); };
@@ -34,7 +40,7 @@ export function FolderBrowser({ devId, onChoose, actionLabel = "Use this folder"
     return q ? (data?.dirs ?? []).filter((d) => d.name.toLowerCase().includes(q)) : data?.dirs ?? [];
   }, [data, filter]);
 
-  const atPlaces = path === "";
+  const atPlaces = path === "" && !!data?.places; // an older daemon has no Places view: it lists the home folder directly
   const current = data && !atPlaces ? data.crumbs.at(-1) : null;
 
   return (
@@ -49,11 +55,13 @@ export function FolderBrowser({ devId, onChoose, actionLabel = "Use this folder"
         ))}
       </nav>
 
+      {data?.legacy && <Notice tone="warn">This device runs an older daemon, so drives, breadcrumbs and the hidden-folder toggle are unavailable. Update it with <code>doroko update</code> on the device, or use <b>Update</b> on the device page.</Notice>}
+
       {!atPlaces && (
         <div class="fb-tools">
           <input type="search" aria-label="Filter folders" placeholder="Filter folders" value={filter} autocapitalize="none" autocorrect="off"
             onInput={(e) => setFilter((e.target as HTMLInputElement).value)} />
-          <Button sm ghost class={hidden ? "btn-on" : ""} aria-pressed={hidden} onClick={() => setHidden(!hidden)}>{hidden ? "Hide hidden" : "Show hidden"}</Button>
+          {!data?.legacy && <Button sm ghost class={hidden ? "btn-on" : ""} aria-pressed={hidden} onClick={() => setHidden(!hidden)}>{hidden ? "Hide hidden" : "Show hidden"}</Button>}
         </div>
       )}
 
@@ -65,9 +73,11 @@ export function FolderBrowser({ devId, onChoose, actionLabel = "Use this folder"
 
         {data && !atPlaces && (
           <div class="list">
-            <button type="button" class="item" onClick={() => go(data.parent ?? "")}>
-              <span class="item-lead"><Icon name="chevron-left" size={16} />{data.parent ? "Parent folder" : "All places"}</span>
-            </button>
+            {(data.parent || !data.legacy) && (
+              <button type="button" class="item" onClick={() => go(data.parent ?? "")}>
+                <span class="item-lead"><Icon name="chevron-left" size={16} />{data.parent ? "Parent folder" : "All places"}</span>
+              </button>
+            )}
             {shown.map((d) => (
               <div class="item" key={d.path}>
                 <button type="button" class="item-link" onClick={() => go(d.path)}>
