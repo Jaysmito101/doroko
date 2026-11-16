@@ -117,8 +117,8 @@ function Changes({ devId, wsId, base, status, loading, run, busy, route }: {
       {untracked.length > 0 && <Group title={`Untracked (${untracked.length})`}
         rows={untracked.map((e) => <Row key={"?" + e.path} e={e} mode="working" letter="?" staged={false} />)} />}
 
-      {(!clean || !!stashes.data?.count) && <div class="inline" style="margin:8px 0">
-        {!clean && <button class="sm" disabled={!!busy} onClick={async () => {
+      {((staged.length + unstaged.length > 0) || !!stashes.data?.count) && <div class="inline" style="margin:8px 0">
+        {staged.length + unstaged.length > 0 && <button class="sm" disabled={!!busy} onClick={async () => {
           if (!confirm("Stash all tracked changes (staged and unstaged)? Untracked files stay. You can restore them with Pop stash.")) return;
           await run("Stash", "git.stash", { action: "push" }); stashes.reload();
         }}>Stash changes</button>}
