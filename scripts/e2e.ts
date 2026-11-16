@@ -28,7 +28,7 @@ const { db } = await import("../server/db.ts");
 db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
 
 const procs: Bun.Subprocess[] = [];
-const srv = Bun.spawn(["bun", "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
+const srv = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
 procs.push(srv);
 const dEnv = { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
 
@@ -64,10 +64,10 @@ try {
   // ---- enroll + connect daemon ----
   const en = await call("/api/enroll", "POST", { platform: "linux" });
   const tok = /DOROKO_TOKEN='([^']+)'/.exec(en.data.command)![1]!;
-  const enr = Bun.spawnSync(["bun", "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } });
+  const enr = Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } });
   ok(enr.exitCode === 0, "daemon enrolls", enr.stderr.toString());
-  ok(Bun.spawnSync(["bun", "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } }).exitCode !== 0, "enrollment token is single-use");
-  procs.push(Bun.spawn(["bun", "daemon/main.ts", "run"], { cwd: root, env: dEnv, stdout: "ignore", stderr: "inherit" }));
+  ok(Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } }).exitCode !== 0, "enrollment token is single-use");
+  procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv, stdout: "ignore", stderr: "inherit" }));
   for (let i = 0; i < 60; i++) { const d = (await call("/api/devices")).data[0]; if (d?.online) { devId = d.id; break; } await Bun.sleep(150); }
   ok(!!devId, "daemon connects and shows online");
 

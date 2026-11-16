@@ -180,7 +180,7 @@ export function DevicePage({ id }: { id: string }) {
                 <div>
                   <div class="name">{a.name}</div>
                   <div class="mute small">
-                    {a.installed ? <>{a.version || "installed"}{a.hasConfig ? " · configured" : " · never run"}</> : "Not detected on this device"}
+                    {a.installed ? <>{a.version || "installed"}{a.hasConfig ? " · configured" : ""}</> : "Not detected on this device"}
                   </div>
                   {a.installed && <div class="mono mute small">{a.path}</div>}
                 </div>
