@@ -9,6 +9,7 @@ import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
 import { parseLogQuery, queryLogs } from "./logs.ts";
+import { slog } from "./slog.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
@@ -125,12 +126,14 @@ async function handleApi(c: Ctx): Promise<Response> {
     if (r.status === "totp") return err(401, "two-factor code required", { totp: true });
     if (r.status === "fail") {
       hit(`login:ip:${ip}`, 10, 15 * 60_000); // only failures count toward the IP budget
+      slog("login_failed", { ip }); // never the attempted username: people type passwords there
       const known = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?").get(u);
       if (known) audit(known.id, "login_failed", code ? "wrong password or code" : "wrong password", ip); // visible only to that user
       return err(401, "invalid credentials");
     }
     const { sid, csrf } = createSession(r.uid, ip, req.headers.get("user-agent") ?? "");
     audit(r.uid, "login", "", ip);
+    slog("login", { user: u, ip });
     return json({ username: u, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
   }
 
@@ -282,9 +285,9 @@ const server = Bun.serve<WsData>({
       const path = url.pathname;
 
       if (path === "/ws/device") {
-        if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return respond("too many attempts", 429);
+        if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) { slog("ws_rate_limited", { ip }); return respond("too many attempts", 429); }
         const id = authDevice(req);
-        if (!id) { hit(`devauth:${ip}`, 20, 15 * 60_000); return respond("unauthorized", 401); }
+        if (!id) { hit(`devauth:${ip}`, 20, 15 * 60_000); slog("ws_auth_failed", { ip }); return respond("unauthorized", 401); }
         return srv.upgrade(req, { data: { deviceId: id } }) ? undefined : respond("upgrade failed", 400);
       }
 
@@ -292,7 +295,10 @@ const server = Bun.serve<WsData>({
         // Browser-originated state changes must come from our own origin.
         if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && req.headers.get("origin") !== config.origin)
           return err(403, "bad origin");
-        return await handleApi(c);
+        const res = await handleApi(c);
+        if ((res.status === 429 || res.status === 403 || res.status >= 500 || (res.status === 401 && path !== "/api/me" && path !== "/api/login")) )
+          slog("http", { method: req.method, path, status: res.status, ip }); // path only: no query string, no body, no headers
+        return res;
       }
 
       if (req.method !== "GET" && req.method !== "HEAD") return respond("method not allowed", 405);
@@ -328,6 +334,7 @@ const server = Bun.serve<WsData>({
     open(ws) {
       conns.get(ws.data.deviceId)?.close(4000, "replaced");
       conns.set(ws.data.deviceId, ws);
+      slog("device_connected", { device: ws.data.deviceId });
       db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
       const last = db.query<{ s: number | null }, [string]>("SELECT MAX(seq) AS s FROM device_logs WHERE device_id = ?")
         .get(ws.data.deviceId)?.s ?? 0;
@@ -367,8 +374,9 @@ const server = Bun.serve<WsData>({
       }
       else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
     },
-    close(ws) {
+    close(ws, code) {
       if (conns.get(ws.data.deviceId) === ws) {
+        slog("device_disconnected", { device: ws.data.deviceId, code });
         conns.delete(ws.data.deviceId);
         failPending(ws.data.deviceId);
         db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
@@ -377,3 +385,4 @@ const server = Bun.serve<WsData>({
   },
 });
 console.log(`doroko server listening on http://${server.hostname}:${server.port} (public: ${config.origin})`);
+slog("start", { version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });

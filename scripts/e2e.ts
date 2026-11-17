@@ -40,8 +40,11 @@ const haveBuilds = !!DAEMON_FILE[HOST_KEY] && compile(join(tmpDist, "daemon", DA
 process.env.DOROKO_DIST = tmpDist;
 
 const procs: Bun.Subprocess[] = [];
-const srv = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
+const srv = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "pipe", stderr: "inherit" });
 procs.push(srv);
+// capture the server's log so the test can check what it says (and, above all, what it never says)
+let serverLog = "";
+void (async () => { for await (const chunk of srv.stdout as ReadableStream<Uint8Array>) serverLog += new TextDecoder().decode(chunk); })();
 const dEnv = { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
 
 let cookie = "", csrf = "";
@@ -496,6 +499,21 @@ try {
   ok(typeof before === "number" && (await errCount()) === before + 1, "device list counts errors from the last 24h and ignores older ones");
   db.query("DELETE FROM device_logs WHERE device_id = ? AND seq >= 900000").run(devId);
   ok((await errCount()) === before, "the count drops back when the errors are gone");
+
+  // ---- the server's own operations/security log: useful events, and never a secret ----
+  await new Promise<void>((done) => { // a device presenting bad credentials: must fail, and must be logged
+    const w = new WebSocket(B.replace("http", "ws") + "/ws/device", { headers: { authorization: "Bearer " + "a".repeat(16) + "." + "b".repeat(43) } } as any);
+    w.onclose = () => done(); w.onerror = () => {}; setTimeout(done, 3000);
+  });
+  await Bun.sleep(400);
+  const slogLines = serverLog.split(String.fromCharCode(10)).filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) as any[];
+  const evs = (name: string) => slogLines.filter((l) => l.event === name);
+  ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === 2, "server logs a start line with its version and protocol");
+  ok(evs("login").length >= 1 && evs("login_failed").length >= 1 && evs("device_connected").length >= 1, "server logs sign-ins, failed sign-ins and device connections");
+  ok(evs("login_failed").every((l) => !("user" in l) && !JSON.stringify(l).includes("tester")), "a failed sign-in is logged by address only, never by the attempted username");
+  ok(evs("ws_auth_failed").length >= 1 && evs("ws_auth_failed")[0].ip, "a websocket connection with bad credentials is rejected and logged (address only)");
+  const secrets = [["the password", "correct-horse-battery"], ["the session cookie", cookie.split("=")[1] ?? "x".repeat(40)], ["the CSRF token", csrf], ["an enrollment token", tok]] as const;
+  for (const [what, value] of secrets) ok(value.length > 8 && !serverLog.includes(value), `the server log never contains ${what}`);
 
   // ---- security audit trail ----
   const au = await call("/api/account/audit");
