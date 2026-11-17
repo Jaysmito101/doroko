@@ -17,9 +17,9 @@ import { promptContext } from "./workspacenotes.ts";
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
  * Agent sessions are opt-in per device and use full CLI permissions. Prompts go on stdin, with a minimal environment,
- * output caps and a timeout; this module stores and displays the conversation.
+ * output caps; this module stores and displays the conversation.
  */
-const MAX_RUNNING = 2, TIMEOUT_MS = 15 * 60_000;
+const MAX_RUNNING = 2;
 const dir = () => join(configDir(), "agent-threads");
 const updir = () => join(configDir(), "agent-uploads");
 const HEX = /^[0-9a-f]{16}$/;
@@ -330,9 +330,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     if (buf.trim()) line(buf);
   };
-  const timer = setTimeout(() => { turn.blocks.push({ k: "error", text: "Timed out; stopped by Doroko." }); lv.stopped = true; proc.kill(); touch(); }, TIMEOUT_MS);
   void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
-    clearTimeout(timer);
     const hadError = turn.blocks.some((b) => b.k === "error");
     turn.endedAt = Date.now();
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";

@@ -202,7 +202,7 @@ file-browser rules. Allowing a whole drive works but prints a warning.
 
 - Chat and single agent runs use each CLI's full-access mode, without permission prompts or command sandboxes. Chat runs in the selected workspace and can edit its files directly.
 - Continuous development also uses full CLI permissions, but each proposal runs in a disposable worktree. Its changes stay in the review patch until you approve them into a local branch; the CLI does not create branches, commit or push as part of proposal work.
-- Prompts are sent on stdin, never on a command line. The environment is minimal, output is capped, each provider run times out after 15 minutes, and only one agent activity runs on the device at a time.
+- Prompts are sent on stdin, never on a command line. The environment is minimal, output is capped, a provider run has no time limit (it works as long as it needs; stop it from the dashboard), and only one agent activity runs on the device at a time.
 - Repository agent configuration, hooks, plugins and MCP servers are loaded by the provider CLI with its full permissions.
 - Starting and stopping runs is written to the device log (the prompt text is not).
 Antigravity CLI sessions use its `--dangerously-skip-permissions` mode and disable the terminal sandbox. Its credential and browser-profile

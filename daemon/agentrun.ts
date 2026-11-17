@@ -9,8 +9,8 @@ import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
 
 /** Agent CLI sessions use full provider permissions. Sessions remain opt-in per device, with fixed argv, minimal env,
- * output caps, timeouts and a concurrency cap. Prompts go on stdin, never on the command line. */
-const MAX_RUNS = 2, TIMEOUT_MS = 15 * 60_000, OUT_CAP = 256 * 1024, KEEP = 20;
+ * output caps and a concurrency cap. Prompts go on stdin, never on the command line. */
+const MAX_RUNS = 2, OUT_CAP = 256 * 1024, KEEP = 20;
 
 export const AGY_SETTINGS = JSON.stringify({ agentMode: "accept-edits", toolPermission: "always-proceed", enableTerminalSandbox: false, allowNonWorkspaceAccess: true });
 export const OPENCODE_FULL_ACCESS = JSON.stringify({ permission: { "*": "allow" } });
@@ -98,9 +98,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
     if (antigravity && buffer.trim()) eventLine(buffer);
     if (antigravity && !emitted && finalResponse) append(clean(finalResponse));
   };
-  const timer = setTimeout(() => { append("\n[timed out; stopped by Doroko]\n"); proc.kill(); }, TIMEOUT_MS);
   void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, agent === "antigravity"), pump(proc.stderr as ReadableStream<Uint8Array>), proc.exited]).then(() => {
-    clearTimeout(timer);
     run.endedAt = Date.now(); run.exit = proc.exitCode; run.proc = null;
     agentlock.release(owner);
     logger.info(`agent run ${id} finished (exit ${run.exit})`);

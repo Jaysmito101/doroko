@@ -20,7 +20,7 @@ import { titleFromExplanation } from "../shared/patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;
-const OUT_CAP = 2 * 1024 * 1024, PATCH_CAP = 1024 * 1024, TIMEOUT_MS = 15 * 60_000, MAX_TASKS = 30, MAX_REVISIONS = 20;
+const OUT_CAP = 2 * 1024 * 1024, PATCH_CAP = 1024 * 1024, MAX_TASKS = 30, MAX_REVISIONS = 20;
 const MAX_ACTIVITY = 512, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024, MAX_REVIEW_COMMENTS = 80, MAX_INLINE_FEEDBACK = 7_500;
 const REVIEW_MIME: Record<string, { mime: string; kind: ReviewAttachment["kind"] }> = {
   ".svg": { mime: "image/svg+xml", kind: "image" }, ".png": { mime: "image/png", kind: "image" }, ".jpg": { mime: "image/jpeg", kind: "image" },
@@ -440,13 +440,10 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
     if (final) { output = appendTail(output, final); if (parseEvents && parser) lineBuffer += final; }
     if (parseEvents && parser && lineBuffer.trim()) parseLine(lineBuffer);
   };
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; try { proc.kill(); } catch {} }, TIMEOUT_MS);
   try {
     await Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, true), pump(proc.stderr as ReadableStream<Uint8Array>, false), proc.exited]);
-  } finally { clearTimeout(timer); live.delete(task.id); }
+  } finally { live.delete(task.id); }
   if (overflow) output = `${output}\nagent output exceeded the 2 MiB limit`;
-  if (timedOut) output = `${output}\nagent timed out after 15 minutes`;
   return { exit: proc.exitCode ?? -1, output, response, cancelled: active.cancel !== null || task.state === "paused" || task.state === "stopped" };
 }
 
