@@ -293,7 +293,7 @@ export function DevicePage({ id }: { id: string }) {
           </div>
 
           <aside class="stack">
-            <Disclosure icon="info" title="Device details" defaultOpen>
+            <Disclosure icon="info" title="Device details" defaultOpen={typeof matchMedia === "function" && matchMedia("(min-width: 1000px)").matches}>
               <dl class="kv">
                 <dt>Name</dt><dd>{d.name}</dd>
                 <dt>System</dt><dd>{d.os}/{d.arch}</dd>
