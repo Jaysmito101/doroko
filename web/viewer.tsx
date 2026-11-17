@@ -31,7 +31,7 @@ function DiffPane({ devId, wsId, base, view, path, mode, hash, status, run, busy
     if (commit) params.commit = hash;
     if (path) params.path = path;
     return rpc<{ diff: string; truncated: boolean }>(devId, "git.diff", params);
-  }, [view, path, mode, hash], 0, commit ? undefined : (e) => e.t === "changed" && e.dev === devId && e.ws === wsId);
+  }, [view, path, mode, hash], 0, commit ? undefined : (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev !== "chat");
   const info = useLoad(async () => (commit ? rpc<Show>(devId, "git.show", { ws: wsId, commit: hash }) : null), [view, hash]);
   const [full, setFull] = useState(false);
   const isHead = !!status && status.oid.length > 0 && hash.startsWith(status.oid.slice(0, 7));

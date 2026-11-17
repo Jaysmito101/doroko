@@ -430,7 +430,7 @@ const server = Bun.serve<WsData>({
           dash.close(4003, "session ended");
           return;
         }
-        if (!hit(`dash:${dash.data.idHash}`, 40, 10_000)) { dash.close(1008, "slow down"); return; }
+        if (!hit(`dash:${dash.data.idHash}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
         const m = parseDashMsg(raw);
         if (!m) { dash.close(1008, "protocol error"); return; }
         if (m.t === "sub") { for (const d of onDashMessage(dash, m)) pushWatch(d); return; }

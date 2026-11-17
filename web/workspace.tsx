@@ -26,7 +26,7 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
   const view = route.q.get("view");
   const ws = useLoad(() => rpc<Ws[]>(devId, "ws.list"), [devId]);
   useWatch(devId, wsId); // the device reports changes in this workspace while it is open
-  const st = useLoad(() => rpc<Status>(devId, "git.status", { ws: wsId }), [devId, wsId], 8000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId);
+  const st = useLoad(() => rpc<Status>(devId, "git.status", { ws: wsId }), [devId, wsId], 8000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev !== "chat");
   const [busy, setBusy] = useState("");
   const me = ws.data?.find((w) => w.id === wsId);
   const isGit = me ? me.isGit : !st.error?.includes("not a git repository");

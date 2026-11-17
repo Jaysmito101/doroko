@@ -27,7 +27,7 @@ const fileSuggester = (devId: string, wsId: string) => async (q: string): Promis
 
 export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
-  const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "chat");
+  const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000); // a thread starting or finishing is reported by its own pane (onChanged), not per chat hint
   const [deleting, setDeleting] = useState("");
 
   const installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);

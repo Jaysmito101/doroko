@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Block, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
-import { useLiveEvents } from "../live.ts";
+import { liveActive, useLiveEvents } from "../live.ts";
 import { Badge, Notice } from "../ui.tsx";
 import { type Outgoing } from "./composer.tsx";
 import { uploadImage } from "./images.ts";
@@ -128,10 +128,11 @@ export function useThread(devId: string, wsId: string, threadId: string) {
   const busy = useRef(false), again = useRef(false);
   const alive = useRef(true);
   const running = useRef(false);
+  const last = useRef(0); // when we last asked
 
   const poll = async () => {
     if (busy.current) { again.current = true; return; }
-    busy.current = true;
+    busy.current = true; last.current = Date.now();
     try {
       do {
         again.current = false;
@@ -147,14 +148,16 @@ export function useThread(devId: string, wsId: string, threadId: string) {
   useEffect(() => {
     alive.current = true; rev.current = 0; setTurns([]); setMeta(null); setError(""); running.current = false;
     void poll();
-    const t = setInterval(() => { if (!document.hidden) void poll(); }, 1500);
+    // The timer is the fallback for when the live hints are not arriving; with them, it only double-checks now and then.
+    const t = setInterval(() => { if (!document.hidden && (!liveActive() || Date.now() - last.current > 8000)) void poll(); }, 1500);
     return () => { alive.current = false; clearInterval(t); };
   }, [devId, wsId, threadId]);
 
+  // A burst of hints is at most ~2 refetches a second (the server limits how many messages one connection may send).
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLiveEvents((e) => {
-    if (e.t !== "changed" || e.dev !== devId || e.ws !== wsId || e.ev !== "chat") return;
-    clearTimeout(pending.current); pending.current = setTimeout(() => void poll(), 120);
+    if (e.t !== "changed" || e.dev !== devId || e.ws !== wsId || e.ev !== "chat" || pending.current) return;
+    pending.current = setTimeout(() => { pending.current = undefined; void poll(); }, Math.max(100, 450 - (Date.now() - last.current)));
   }, [devId, wsId, threadId]);
 
   return { turns, meta, error, refresh: poll };

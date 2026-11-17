@@ -95,6 +95,12 @@ function connect() {
       window.dispatchEvent(new Event("doroko:unauth"));
       return;
     }
+    if (ev.code === 1008 && ev.reason === "slow down") { // rate limited: back off and reconnect, do not give up for good
+      failPendingRequests(new Error("slow down: too many requests, retrying shortly"), true);
+      retry = Math.max(retry, 3);
+      if (inUse()) schedule(); else stopped = true;
+      return;
+    }
     if (ev.code === 4000 || ev.code === 1008) {
       failPendingRequests(new Error(ev.code === 4000 ? "too many dashboard tabs" : "dashboard connection rejected the request"));
       stopped = true;
