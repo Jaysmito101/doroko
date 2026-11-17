@@ -6,6 +6,8 @@ export type RpcParams = Record<string, unknown>;
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
+/** What git.blob may read from: HEAD, the index, or one commit (optionally its first parent: "abc1234^"). Nothing else, so no revision syntax is accepted. */
+export const BLOB_REV = /^(HEAD|index|[0-9a-f]{7,40}\^?)$/;
 const HASH = /^[0-9a-f]{7,64}$/;
 const CTRL = /[\x00-\x1f\x7f]/;
 
@@ -90,7 +92,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "git.blob": {
       const w = ws(); const path = relPath(p.path);
-      return w && path && (p.rev === "HEAD" || p.rev === "index") ? { ws: w, path, rev: p.rev } : null;
+      return w && path && typeof p.rev === "string" && BLOB_REV.test(p.rev) ? { ws: w, path, rev: p.rev } : null;
     }
     case "git.revert":
     case "git.cherrypick":

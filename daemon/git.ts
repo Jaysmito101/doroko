@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { join, resolve } from "node:path";
+import { BLOB_REV } from "../shared/rpc.ts";
 import { IMAGE_MIME } from "./fs.ts";
 import { DIFF_EXCLUDES, inDeny, isSecretName, resolveIn } from "./policy.ts";
 
@@ -252,14 +253,15 @@ export async function push(root: string) {
  * An image file as it is in HEAD or in the index (not the working copy), for before/after previews. Images only, the same secret-name
  * rule as every read, bounded size. `missing` when the file does not exist at that point (a new or deleted file).
  */
-export async function blobImage(root: string, rel: string, rev: "HEAD" | "index") {
+export async function blobImage(root: string, rel: string, rev: string) {
+  if (!BLOB_REV.test(rev)) throw new Error("bad revision"); // validated on the server too; this is the last line of defence
   await repo(root);
   const ext = (rel.split(".").pop() ?? "").toLowerCase();
   const mime = IMAGE_MIME[ext];
   if (!mime) throw new Error("only image files can be previewed");
   if (rel.split("/").some((part) => isSecretName(part))) throw new Error("file is protected (secret)");
   if (inDeny(resolve(root, ...rel.split("/")))) throw new Error("protected location"); // (the folder may no longer exist, so no realpath here)
-  const r = await exec(root, ["show", rev === "HEAD" ? `HEAD:${rel}` : `:${rel}`], { allowFail: true, timeout: 15_000 });
+  const r = await exec(root, ["show", rev === "index" ? `:${rel}` : `${rev}:${rel}`], { allowFail: true, timeout: 15_000 });
   if (r.code !== 0) return { path: rel, mime, size: 0, missing: true, tooLarge: false, data: "" };
   if (r.truncated) return { path: rel, mime, size: r.buf.length, missing: false, tooLarge: true, data: "" };
   return { path: rel, mime, size: r.buf.length, missing: false, tooLarge: false, data: r.buf.toString("base64") };

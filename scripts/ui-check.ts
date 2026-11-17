@@ -187,6 +187,11 @@ try {
     ok(changed.badge === "changed" && changed.rendered === 2, "image diff: a changed image shows its before and after");
     const added = await visit("fresh.png");
     ok(added.badge === "added" && added.rendered === 1, "image diff: a new image shows only an after");
+    git("add", "-A"); git("commit", "-qm", "change pic, add fresh");
+    await go(page, `${base}/git?g=history&view=commit&hash=${gitout("rev-parse", "HEAD")}`, 300);
+    await page.waitForSelector(".imgdiff", { timeout: 10000 }); await sleep(1500);
+    const inCommit = await page.evaluate(() => ({ badges: [...document.querySelectorAll(".imgdiff-head .badge")].map((b) => b.textContent), rendered: [...document.querySelectorAll(".imgdiff img")].filter((i) => (i as HTMLImageElement).complete && (i as HTMLImageElement).naturalWidth > 0).length }));
+    ok(inCommit.badges.includes("changed") && inCommit.badges.includes("added") && !inCommit.badges.includes("loading") && inCommit.rendered >= 3, "image diff: a commit shows before/after for each image it touched (all load, even with several at once)");
     await page.close();
   }
 

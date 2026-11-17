@@ -161,7 +161,9 @@ describe("commit-addressed and image-addressed git calls stay distinct", () => {
   test("git.blob takes a path and HEAD or index, and nothing else", () => {
     expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "HEAD" })).toEqual({ ws, path: "img/a.png", rev: "HEAD" });
     expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "index" })).toEqual({ ws, path: "img/a.png", rev: "index" });
-    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "HEAD~1" })).toBeNull();
+    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: h })).toEqual({ ws, path: "img/a.png", rev: h });
+    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: h + "^" })).toEqual({ ws, path: "img/a.png", rev: h + "^" });
+    for (const bad of ["HEAD~1", "HEAD^", h + "^^", h + "~2", h + ":x", "abc12", "--output=x", "main", h + " ", "refs/heads/x"]) expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: bad })).toBeNull();
     expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "HEAD:../x" })).toBeNull();
     expect(validateRpc("git.blob", { ws, path: "../a.png", rev: "HEAD" })).toBeNull();
     expect(validateRpc("git.blob", { ws, commit: h })).toBeNull();

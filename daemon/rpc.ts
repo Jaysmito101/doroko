@@ -68,7 +68,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.revert": return ops.revert(root(), p.commit as string);
     case "git.cherrypick": return ops.cherryPick(root(), p.commit as string);
     case "git.show": return ops.show(root(), p.commit as string);
-    case "git.blob": return git.blobImage(root(), p.path as string, p.rev as "HEAD" | "index");
+    case "git.blob": return git.blobImage(root(), p.path as string, p.rev as string);
     case "git.op.abort": return ops.opAbort(root());
     case "git.op.continue": return ops.opContinue(root(), p.message as string | undefined);
     case "git.tag.list": return ops.tagList(root());

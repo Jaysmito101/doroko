@@ -71,7 +71,8 @@ function Split({ hunks }: { hunks: Hunk[] }) {
   );
 }
 
-export function DiffView({ diff, truncated, onOpenFile }: { diff: string; truncated?: boolean; onOpenFile?: (p: string) => void }) {
+/** `extra` may supply a richer view for a file git shows only as binary (an image's before/after); return null to keep the plain note. */
+export function DiffView({ diff, truncated, onOpenFile, extra }: { diff: string; truncated?: boolean; onOpenFile?: (p: string) => void; extra?: (f: { path: string; status: string }) => preact.ComponentChildren }) {
   const files = parseDiff(diff);
   const [split, setSplit] = useState(false);
   const [wrap, setWrap] = useWrap();
@@ -101,7 +102,7 @@ export function DiffView({ diff, truncated, onOpenFile }: { diff: string; trunca
               <Badge tone={STATUS_TONE[f.status] ?? "neutral"}>{f.status}</Badge>
               <span class="dcount"><b class="add-c">+{f.adds}</b> <b class="del-c">-{f.dels}</b></span>
             </header>
-            {show && (f.binary ? <p class="faint small pad">Binary or large file not shown.</p> : (
+            {show && (f.binary ? (extra?.(f) ?? <p class="faint small pad">Binary or large file not shown.</p>) : (
               <div class="dscroll">{split ? <Split hunks={f.hunks} /> : <Unified hunks={f.hunks} />}</div>
             ))}
             {show && onOpenFile && f.status !== "deleted" && <Button sm link onClick={() => onOpenFile(f.path)}>View file</Button>}

@@ -740,6 +740,10 @@ try {
   writeFileSync(join(sdirS, "blob.png"), blobB); // changed in the working copy only
   const bHead = (await RS("git.blob", { path: "blob.png", rev: "HEAD" })).data.result, bIdx0 = (await RS("git.blob", { path: "blob.png", rev: "index" })).data.result;
   ok(bHead.data === blobA.toString("base64") && bIdx0.data === blobA.toString("base64") && bHead.mime === "image/png", "git.blob returns the committed image (HEAD and index agree while nothing is staged)");
+  const blobCommit = goutS("rev-parse", "HEAD");
+  const bAtCommit = (await RS("git.blob", { path: "blob.png", rev: blobCommit })).data.result, bParent = (await RS("git.blob", { path: "blob.png", rev: blobCommit + "^" })).data.result;
+  ok(bAtCommit.data === blobA.toString("base64") && bParent.missing === true, "git.blob can read an image as of a commit, and as of its parent (where a new file does not exist yet)");
+  ok((await RS("git.blob", { path: "blob.png", rev: "HEAD~1" })).status === 400 && (await RS("git.blob", { path: "blob.png", rev: blobCommit + "^^" })).status === 400 && (await RS("git.blob", { path: "blob.png", rev: "--output=x" })).status === 400, "any other revision syntax is refused");
   gS("add", "blob.png");
   const bIdx1 = (await RS("git.blob", { path: "blob.png", rev: "index" })).data.result, bHead1 = (await RS("git.blob", { path: "blob.png", rev: "HEAD" })).data.result;
   ok(bIdx1.data === blobB.toString("base64") && bHead1.data === blobA.toString("base64"), "after staging, the index has the new image and HEAD still has the old one");

@@ -78,6 +78,7 @@ function DiffPane({ devId, wsId, base, view, path, mode, hash, status, run, busy
         {diff.loading && !diff.data && <Spinner />}
         {diff.data && (
           <DiffView diff={diff.data.diff} truncated={diff.data.truncated}
+            extra={commit ? (f) => (isImage(f.path) ? <ImageDiff devId={devId} wsId={wsId} path={f.path} mode="commit" commit={hash} /> : null) : undefined}
             onOpenFile={(p) => go([...base, "files"], { view: "file", path: p, dir: dirOf(p) })} />
         )}
       </div>

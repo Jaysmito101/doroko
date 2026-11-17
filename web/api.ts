@@ -26,7 +26,15 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
 
 /** Call an allowlisted method on a device daemon. Throws Error(message) on failure. */
 export async function rpc<T = any>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
-  return dashboardRpc<T>(deviceId, method, params);
+  // A device runs only a few requests at once and answers "device busy" BEFORE running anything, so asking again is always safe.
+  // (A screen that wants many things at once, like a commit with several images, just waits its turn.)
+  for (let attempt = 0; ; attempt++) {
+    try { return await dashboardRpc<T>(deviceId, method, params); }
+    catch (e) {
+      if (attempt >= 6 || !(e instanceof Error) || e.message !== "device busy") throw e;
+      await new Promise((r) => setTimeout(r, 150 * (attempt + 1) + Math.random() * 120));
+    }
+  }
 }
 
 // ---------- toasts ----------
