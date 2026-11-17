@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
-import { Badge, Button, Card, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 
 type Account = { username: string; totp: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
@@ -11,6 +11,43 @@ const shortUa = (ua: string) => {
   return `${b === "Edg" ? "Edge" : b}${os ? " on " + os.replace("Mac OS X", "macOS") : ""}`;
 };
 const clean = (s: string) => s.replace(/\s/g, "");
+
+const EVENTS: Record<string, [string, Tone]> = {
+  login: ["Signed in", "ok"], login_failed: ["Failed sign-in attempt", "danger"], logout: ["Signed out", "neutral"],
+  password_changed: ["Password changed", "warn"], totp_enabled: ["Two-factor enabled", "ok"], totp_disabled: ["Two-factor disabled", "danger"],
+  recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
+  enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_renamed: ["Device renamed", "neutral"],
+  device_removed: ["Device removed", "danger"], device_uninstalled: ["Device uninstalled", "danger"], device_action: ["Device action", "neutral"],
+};
+type AuditRow = { id: number; ts: number; event: string; detail: string; ip: string };
+
+/** Everything security-relevant that happened on this account. Look here if something seems off. */
+function Activity() {
+  const { data, error } = useLoad(async () => {
+    const r = await api<AuditRow[]>("/api/account/audit");
+    if (!r.ok) throw new Error("failed to load activity");
+    return r.data;
+  }, []);
+  if (error) return <ErrorBox msg={error} />;
+  if (!data) return <Spinner />;
+  if (!data.length) return <p class="faint small">Nothing recorded yet.</p>;
+  return (
+    <div class="list">
+      {data.map((e) => {
+        const [label, tone] = EVENTS[e.event] ?? [e.event, "neutral" as Tone];
+        return (
+          <div class="item" key={e.id}>
+            <div class="item-main">
+              <div class="item-title cluster">{label}{tone !== "neutral" && tone !== "ok" && <Badge tone={tone}>Review</Badge>}</div>
+              {e.detail && <div class="item-sub">{e.detail}</div>}
+            </div>
+            <div class="item-end" title={new Date(e.ts).toLocaleString()}>{ago(e.ts) === "just now" ? "just now" : `${ago(e.ts)} ago`}{e.ip ? ` · ${e.ip}` : ""}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function Appearance() {
   const [theme, setT] = useState<Theme>(getTheme());
@@ -130,6 +167,9 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
                 </div>
               ))}
             </div>
+          </Section>
+          <Section title="Security">
+            <Disclosure icon="shield" title="Security activity" meta={<span class="small">last 100 events</span>}><Activity /></Disclosure>
           </Section>
           <p class="faint small">New users are created on the server with <code>bun run cli user add</code>.</p>
           <Button block icon="logout" onClick={logout}>Sign out</Button>

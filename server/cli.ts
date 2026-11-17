@@ -55,6 +55,7 @@ try {
     db.query("DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?)").run(name!);
     console.log("2FA disabled for user; all sessions revoked");
   } else if (group === "user" && cmd === "remove") {
+    db.query("DELETE FROM audit WHERE user_id = (SELECT id FROM users WHERE username = ?)").run(name!);
     const r = db.query("DELETE FROM users WHERE username = ?").run(checkName(name));
     console.log(r.changes ? "user removed (with their sessions and devices)" : "no such user");
   } else if (group === "user" && cmd === "list") {

@@ -7,6 +7,7 @@ import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
+import { AUDITED_RPC, audit } from "./audit.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
@@ -123,9 +124,12 @@ async function handleApi(c: Ctx): Promise<Response> {
     if (r.status === "totp") return err(401, "two-factor code required", { totp: true });
     if (r.status === "fail") {
       hit(`login:ip:${ip}`, 10, 15 * 60_000); // only failures count toward the IP budget
+      const known = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?").get(u);
+      if (known) audit(known.id, "login_failed", code ? "wrong password or code" : "wrong password", ip); // visible only to that user
       return err(401, "invalid credentials");
     }
     const { sid, csrf } = createSession(r.uid, ip, req.headers.get("user-agent") ?? "");
+    audit(r.uid, "login", "", ip);
     return json({ username: u, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
   }
 
@@ -146,6 +150,8 @@ async function handleApi(c: Ctx): Promise<Response> {
       return true;
     })();
     if (!ok) return err(401, "invalid or expired token");
+    const owner = db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(deviceId);
+    if (owner) audit(owner.owner_id, "device_enrolled", `${b.name} (${b.os}/${b.arch})`, ip);
     return json({ deviceId, secret });
   }
 
@@ -171,7 +177,9 @@ async function handleApi(c: Ctx): Promise<Response> {
     if (!hit(`selfrm:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
     const id = authDevice(req);
     if (!id) return err(401, "unauthorized");
+    const own = db.query<{ owner_id: number; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(id);
     db.query("DELETE FROM devices WHERE id = ?").run(id);
+    if (own) audit(own.owner_id, "device_uninstalled", `${own.name} removed itself (doroko uninstall)`, ip);
     conns.get(id)?.close(4001, "revoked");
     return json({ ok: true });
   }
@@ -181,17 +189,22 @@ async function handleApi(c: Ctx): Promise<Response> {
 
   if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
   if (path.startsWith("/api/account")) {
-    const r = await handleAccount(req, s, path);
+    const r = await handleAccount(req, s, path, ip);
     return r ?? err(404, "not found");
   }
   const rpc = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/rpc$/.exec(path);
   if (rpc && method === "POST") {
     if (!hit(`rpc:${s.userId}`, 240, 60_000)) return err(429, "slow down");
-    const dev = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(rpc[1]!, s.userId);
+    const dev = db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(rpc[1]!, s.userId);
     if (!dev) return err(404, "not found");
     const b = await readJson(req);
     const params = validateRpc(b?.method, b?.params);
     if (!params) return err(400, "invalid rpc");
+    if (AUDITED_RPC.has(b.method) && !(b.method === "git.stash" && params.action === "count")) { // "count" is a read-only poll
+      // what, where, and only non-sensitive specifics (never prompts, commit messages or file contents)
+      const extra = b.method === "ws.clone" ? ` ${params.url}` : b.method === "agent.run" ? ` (${params.agent})` : b.method === "git.stash" ? ` ${params.action}` : "";
+      audit(s.userId, "device_action", `${b.method}${extra} on ${dev.name}`, ip);
+    }
     const r = await callDevice(dev.id, b.method, params, RPC_TIMEOUT_MS[b.method] ?? RPC_DEFAULT_TIMEOUT_MS);
     if (r.ok) return json({ result: r.result });
     if (r.error === "offline") return err(409, "device is offline");
@@ -200,6 +213,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/logout" && method === "POST") {
     destroySession(s.idHash);
+    audit(s.userId, "logout", "", ip);
     return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
   }
   if (path === "/api/devices" && method === "GET") {
@@ -214,6 +228,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/enroll" && method === "POST") {
     if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
     const t = token(32);
+    audit(s.userId, "enroll_token_created", "install command generated", ip);
     db.query("INSERT INTO enroll_tokens (hash, user_id, expires_at) VALUES (?,?,?)")
       .run(sha256(t), s.userId, Date.now() + config.enrollTtlMs);
     const win = (await readJson(req))?.platform === "windows";
@@ -236,10 +251,13 @@ async function handleApi(c: Ctx): Promise<Response> {
     const clean = name.trim();
     if (clean.length < 1 || clean.length > 64 || /[\x00-\x1f\x7f<>]/.test(clean)) return err(400, "invalid name");
     const r = db.query("UPDATE devices SET name = ? WHERE id = ? AND owner_id = ?").run(clean, del[1]!, s.userId);
+    if (r.changes) audit(s.userId, "device_renamed", clean, ip);
     return r.changes ? json({ ok: true }) : err(404, "not found");
   }
   if (del && method === "DELETE") {
+    const gone = db.query<{ name: string }, [string, number]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(del[1]!, s.userId);
     const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
+    if (r.changes) audit(s.userId, "device_removed", `${gone?.name ?? "device"} removed from the server`, ip);
     if (r.changes) conns.get(del[1]!)?.close(4001, "revoked");
     return r.changes ? json({ ok: true }) : err(404, "not found");
   }

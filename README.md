@@ -87,6 +87,7 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
   - Secret-looking files (`.env*`, `*.pem`, `*.key`, `id_*`, `.npmrc`, ...) are hidden from trees/status and excluded from diffs; reads are refused.
 - **Git is hardened:** hooks disabled, `core.fsmonitor` off, no external diff/textconv, no prompts. Repos whose *local* config could execute programs (`core.sshCommand`, `credential.helper`, filters, ...) are refused.
 - **Audit trail:** every mutating call is written to the device's `daemon.log`, which syncs to the server.
+- **Account audit trail:** the server records, per user, sign-ins and failed sign-ins, password / 2FA / session changes, device enrolment, rename, removal and uninstall, and every state-changing device action (commits, pushes, agent runs, updates, ...). Visible only to that user under *Account → Security activity*; it never stores prompts, commit messages, tokens or file contents, and is capped at 1000 events per user.
 
 Not yet done: code-signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 

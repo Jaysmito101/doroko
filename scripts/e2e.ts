@@ -377,6 +377,18 @@ try {
     const ud = await updDev(); if (ud) await call(`/api/devices/${ud.id}`, "DELETE");
   }
 
+  // ---- security audit trail ----
+  const au = await call("/api/account/audit");
+  const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);
+  ok(au.status === 200 && ev.includes("login") && ev.includes("login_failed"), "audit log records sign-ins and failed sign-ins");
+  ok(ev.includes("totp_enabled") && ev.includes("totp_disabled") && ev.includes("recovery_code_used"), "audit log records 2FA changes and recovery-code use");
+  ok(ev.includes("device_enrolled") && ev.includes("enroll_token_created") && ev.includes("device_removed"), "audit log records device lifecycle events");
+  ok(ev.includes("device_action") && (au.data as any[]).some((e) => e.event === "device_action" && /git\.commit/.test(e.detail)), "audit log records state-changing device actions");
+  ok(!(au.data as any[]).some((e) => /second commit|TOP_SECRET|correct-horse-battery|DOROKO_TOKEN/i.test(e.detail)), "audit log never contains commit messages, secrets or passwords");
+  ok(!(au.data as any[]).some((e) => e.event === "device_action" && /git\.(status|log|diff)/.test(e.detail)), "read-only device calls are not logged");
+  const unauth = await fetch(B + "/api/account/audit");
+  ok(unauth.status === 401, "audit log requires a session");
+
   // ---- uninstall from the dashboard: the daemon removes itself, then the device is deleted (what the UI does) ----
   const cfgFile = join(process.platform === "win32" ? dEnv.LOCALAPPDATA : dEnv.XDG_CONFIG_HOME, process.platform === "win32" ? "Doroko" : "doroko", "config.json");
   ok(await Bun.file(cfgFile).exists(), "daemon config exists before uninstall");

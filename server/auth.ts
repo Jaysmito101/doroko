@@ -2,6 +2,7 @@ import { db } from "./db.ts";
 import { config } from "./config.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
 import { randomBytes } from "node:crypto";
+import { audit } from "./audit.ts";
 import { open } from "./secrets.ts";
 import { verify as totpVerify } from "./totp.ts";
 
@@ -36,6 +37,7 @@ function useRecoveryCode(userId: number, input: string): boolean {
   if (match < 0) return false;
   list.splice(match, 1);
   db.query("UPDATE users SET recovery = ? WHERE id = ?").run(JSON.stringify(list), userId);
+  audit(userId, "recovery_code_used", `${list.length} left`);
   return true;
 }
 
