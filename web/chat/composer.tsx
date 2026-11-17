@@ -80,6 +80,12 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
       catch (e) { toast((e as Error).message, true); }
     }
   };
+  /** Put the caret at `pos` once the new text is on screen, but only if the person has not typed in the meantime (moving it then would scramble what they typed). */
+  const placeCaret = (expected: string, pos: number) => requestAnimationFrame(() => {
+    const t = box.current; if (!t) return;
+    t.focus();
+    if (t.value === expected) { t.setSelectionRange(pos, pos); setCaret(pos); }
+  });
   const pick = (s: Suggestion | undefined) => {
     if (!s || !m) return;
     const after = text.slice(caret);
@@ -87,7 +93,7 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
     chosen.current.add(s.id);
     setText(next); setListShown(false);
     const pos = m.start + s.id.length + 2;
-    requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(pos, pos); setCaret(pos); });
+    placeCaret(next, pos);
   };
 
   const canSend = !disabled && !sending && !running && (text.trim().length > 0) && text.length <= maxLength;
@@ -146,7 +152,7 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
             <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
           </>}
           {suggestFiles && <button type="button" class="btn btn-ghost btn-icon" aria-label="Tag a file" title="Tag a file with @" disabled={disabled}
-            onClick={() => { const t = box.current; if (!t) return; const p = t.selectionStart ?? text.length; const pre = text.slice(0, p), needs = pre && !/\s$/.test(pre) ? " " : ""; setText(pre + needs + "@" + text.slice(p)); const np = p + needs.length + 1; requestAnimationFrame(() => { t.focus(); t.setSelectionRange(np, np); setCaret(np); }); }}><span class="at">@</span></button>}
+            onClick={() => { const t = box.current; if (!t) return; const p = t.selectionStart ?? text.length; const pre = text.slice(0, p), needs = pre && !/\s$/.test(pre) ? " " : ""; setText(pre + needs + "@" + text.slice(p)); const np = p + needs.length + 1; placeCaret(pre + needs + "@" + text.slice(p), np); }}><span class="at">@</span></button>}
           {tools}
         </div>
         {running

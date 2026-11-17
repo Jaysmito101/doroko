@@ -125,6 +125,26 @@ try {
     await page.close();
   }
 
+  // ---------- picking a file with @ and typing straight on must not scramble the text ----------
+  {
+    const page = await open(1360, 860, false);
+    await go(page, `${base}/agent`, 900);
+    await page.waitForSelector("textarea");
+    let good = true;
+    for (let round = 0; round < 3 && good; round++) {
+      await page.$eval(".composer textarea", (e: any) => { e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); });
+      await sleep(150);
+      await page.click(".composer textarea"); await page.type(".composer textarea", "see @pix");
+      await page.waitForSelector(".suggest-opt", { timeout: 6000 });
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("and then some more words typed fast", { delay: 0 });
+      await sleep(300);
+      good = (await page.$eval(".composer textarea", (e: any) => e.value as string)) === "see @pixel.png and then some more words typed fast";
+    }
+    ok(good, "composer: typing straight after picking an @file keeps its order");
+    await page.close();
+  }
+
   // ---------- the tab title says where you are ----------
   {
     const page = await open(390, 844, true);
