@@ -696,7 +696,7 @@ export async function start(logger: Logger, wsId: string, uploadId: string) {
   const input = config(uploadId);
   const connector = CONNECTORS.find((item) => item.id === input.agent), bin = connector && findBinary(connector);
   if (!connector || !bin) throw new Error("agent not installed");
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("agent is a .cmd/.bat shim; refusing to run it without a shell-safe launcher");
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("only a .cmd/.bat shim was found for this agent, and Doroko never runs those through a shell. Install the native build (for opencode: scoop install opencode, or the .exe from its releases page) so its .exe is on PATH");
   const root = ws.get(wsId).path;
   const now = Date.now(), id = randomBytes(8).toString("hex"), privateDir = join(dir(), id), lockOwner = owner(id);
   // Reserve the one device-wide agent slot before asynchronous Git checks can race another start.

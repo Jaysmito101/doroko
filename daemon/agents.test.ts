@@ -44,3 +44,20 @@ describe("agent detection", async () => {
     for (const id of ["claude-code", "codex", "opencode", "antigravity"]) expect(all.find((x) => x.id === id)!.sessions).toBe(true);
   });
 });
+
+import { mkdirSync as mkd, mkdtempSync as mkt, writeFileSync as wfs } from "node:fs";
+import { tmpdir as tdir } from "node:os";
+import { join as j } from "node:path";
+
+test.skipIf(process.platform !== "win32")("an npm .cmd shim is resolved to the native exe it launches", async () => {
+  const { resolveShim } = await import("./agents.ts");
+  const root = mkt(j(tdir(), "shim-"));
+  const exe = j(root, "node_modules", "opencode-ai", "node_modules", "opencode-windows-x64", "bin");
+  mkd(exe, { recursive: true });
+  wfs(j(exe, "opencode.exe"), "");
+  wfs(j(root, "opencode.cmd"), '@ECHO off\r\nnode "%~dp0\node_modules\opencode-ai\bin\opencode" %*\r\n');
+  expect(resolveShim(j(root, "opencode.cmd"), ["opencode"])).toBe(j(exe, "opencode.exe"));
+  const lone = mkt(j(tdir(), "shim-"));
+  wfs(j(lone, "opencode.cmd"), "@echo off\r\n");
+  expect(resolveShim(j(lone, "opencode.cmd"), ["opencode"])).toBe(j(lone, "opencode.cmd")); // nothing to resolve to: stays a shim
+});

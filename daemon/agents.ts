@@ -1,6 +1,6 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { agentPolicy } from "./policy.ts";
 
 /**
@@ -49,6 +49,35 @@ const exts = win ? [".exe", ".cmd", ".bat", ""] : [""];
 /** Bun.which with the PATH as it is NOW (by default it keeps the PATH the process started with). */
 const which = (name: string) => Bun.which(name, { PATH: process.env.PATH ?? "" });
 
+/**
+ * A Windows .cmd/.bat shim (what npm and some installers leave on PATH) cannot be started without a shell, which Doroko never uses.
+ * Most of them only forward to a native .exe, so find that: a path the shim itself names, or an .exe shipped in a package next to it.
+ */
+export function resolveShim(shim: string, bins: string[]): string | null {
+  if (!win || !/\.(cmd|bat)$/i.test(shim)) return shim;
+  const dir = dirname(shim);
+  let text = "";
+  try { text = readFileSync(shim, "utf8").slice(0, 8192); } catch {}
+  for (const m of text.matchAll(/"([^"\r\n]*\.exe)"/gi)) {
+    const p = m[1]!.replace(/%~?dp0%?[\/]?/i, dir + sep);
+    try { if (isAbsolute(p) && statSync(p).isFile()) return p; } catch {}
+  }
+  const found = (root: string, depth: number): string | null => {
+    let entries: string[] = [];
+    try { entries = readdirSync(root); } catch { return null; }
+    for (const b of bins) if (entries.includes(b + ".exe")) return join(root, b + ".exe");
+    if (depth <= 0) return null;
+    for (const e of entries) {
+      if (e === ".bin" || e.startsWith(".")) continue;
+      try { if (!statSync(join(root, e)).isDirectory()) continue; } catch { continue; }
+      const r = found(join(root, e), depth - 1);
+      if (r) return r;
+    }
+    return null;
+  };
+  return found(join(dir, "node_modules"), 5) ?? shim;
+}
+
 export function findBinary(c: Connector): string | null {
   for (const b of c.bins) {
     // Prefer the native Windows executable over a PATH .cmd/.bat shim. Bun can execute
@@ -69,7 +98,7 @@ export function findBinary(c: Connector): string | null {
   }
   for (const d of dirs) for (const b of c.bins) for (const e of win ? [".cmd", ".bat", ""] : []) {
     const p = join(d, b + e);
-    try { if (statSync(p).isFile()) return p; } catch {}
+    try { if (statSync(p).isFile()) return resolveShim(p, c.bins) ?? p; } catch {}
   }
   // Keep the existing PATH lookup as the final fallback on non-Windows systems.
   if (!win) for (const b of c.bins) {
