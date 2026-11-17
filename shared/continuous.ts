@@ -1,6 +1,25 @@
-export type ReferencePrompt = { id: string; title: string; text: string; files: string[]; images: { name: string; mime: string; path: string }[] };
+export type WorkPrompt = { id: string; title: string; text: string; files: string[]; images: { name: string; mime: string; path: string }[] };
 export type ContinuousState = "running" | "waiting-quota" | "waiting-review" | "paused" | "completed" | "stopped" | "error";
 export type ProposalState = "working" | "pending" | "reworking" | "approved" | "rejected" | "over-limit" | "error";
+export type ProposalActivity = {
+  id: string;
+  at: number;
+  revision: number;
+  kind: "message" | "tool" | "error";
+  title: string;
+  text: string;
+  toolId?: string;
+  status?: "running" | "ok" | "error";
+  output?: string;
+};
+export type ReviewAttachment = {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: "image" | "text";
+  storageName?: string;
+};
 export type PatchRevision = {
   revision: number;
   createdAt: number;
@@ -9,16 +28,20 @@ export type PatchRevision = {
   codeLines: number;
   withinLimit: boolean;
   summary: string;
+  explanation: string;
+  attachments: ReviewAttachment[];
 };
 export type ContinuousProposal = {
   id: string;
   iteration: number;
-  reference?: string;
-  referenceId?: string;
+  promptId?: string;
+  promptTitle?: string;
   baseCommit: string;
   title: string;
   state: ProposalState;
   revisions: PatchRevision[];
+  activity: ProposalActivity[];
+  currentWork?: string;
   comment?: string;
   branch?: string;
   error?: string;
@@ -29,8 +52,7 @@ export type ContinuousTask = {
   id: string;
   ws: string;
   agent: string;
-  prompt: string;
-  references: ReferencePrompt[];
+  prompts: WorkPrompt[];
   model?: string;
   effort?: string;
   baseBranch: string;
@@ -50,10 +72,11 @@ export type ContinuousProposalSummary = Omit<ContinuousProposal, "revisions"> & 
   files: string[];
   codeLines: number;
   withinLimit: boolean;
+  attachmentsCount: number;
 };
-export type ContinuousTaskSummary = Omit<ContinuousTask, "proposals" | "references" | "prompt"> & {
+export type ContinuousTaskSummary = Omit<ContinuousTask, "proposals" | "prompts"> & {
   proposals: ContinuousProposalSummary[];
-  referencesCount: number;
+  promptsCount: number;
   promptPreview: string;
 };
 export type WorkspaceNote = { id: string; title: string; content: string; createdAt: number; updatedAt: number };

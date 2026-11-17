@@ -258,6 +258,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
         ? { task: p.task, proposal: p.proposal } : null;
     }
+    case "continuous.attachment": {
+      const revision = int(p.revision, 1, 20, 0);
+      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
+        && typeof p.attachment === "string" && HEX16.test(p.attachment) && revision !== null && revision >= 1
+        ? { task: p.task, proposal: p.proposal, revision, attachment: p.attachment } : null;
+    }
     case "continuous.proposal.delete": {
       return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
         ? { task: p.task, proposal: p.proposal } : null;

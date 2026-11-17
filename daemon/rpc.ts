@@ -28,7 +28,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "continuous.list", "continuous.patch", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "continuous.list", "continuous.patch", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -128,6 +128,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.delete": return chat.del(logger, p.thread as string);
     case "continuous.list": return continuous.list(p.ws as string);
     case "continuous.patch": return continuous.patch(p.task as string, p.proposal as string);
+    case "continuous.attachment": return continuous.attachment(p.task as string, p.proposal as string, p.revision as number, p.attachment as string);
     case "continuous.upload": return continuous.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
     case "continuous.start": return continuous.start(logger, p.ws as string, p.upload as string);
     case "continuous.pause": return continuous.pause(logger, p.task as string);
