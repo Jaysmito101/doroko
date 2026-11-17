@@ -295,9 +295,9 @@ function policyCmd(cmd: string, args: string[]) {
     console.log(`no longer allowed: ${disallowPath(pathArg)}\nWorkspaces already added inside it stop working until it is allowed again.`);
   } else if (cmd === "agents") {
     const toggle = onoff(args.find((a) => !a.startsWith("--")));
-    const trust = onoff(after(args, "--trust-repo-config"));
-    if (toggle === undefined && trust === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n") + "\n\nTurn on agent sessions and continuous development:  doroko agents on\n(repos carrying agent config such as .claude or .mcp.json stay refused unless you add: --trust-repo-config on)"); return; }
-    setAgents({ enabled: toggle, trustRepoConfig: trust });
+    if (args.includes("--trust-repo-config")) throw new Error("--trust-repo-config is no longer used; agent modes now use full CLI permissions.");
+    if (toggle === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n") + "\n\nTurn on agent sessions and continuous development:  doroko agents on"); return; }
+    setAgents({ enabled: toggle });
     console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n"));
   } else if (cmd === "updates") {
     const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto"));
@@ -340,7 +340,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
-  doroko agents [on|off]    agent sessions on this device (--trust-repo-config on|off)
+  doroko agents [on|off]    agent sessions with full CLI permissions on this device
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device

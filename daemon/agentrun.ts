@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -9,29 +8,19 @@ import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
 
-/**
- * Agent sessions: strictly READ-ONLY, opt-in per device.
- *  - Disabled unless the device owner enables it locally (`doroko agents on`, i.e. agents.enabled in policy.json).
- *  - Fixed argv per agent (no shell). The prompt goes in on stdin, never on the command line.
- *  - Each agent runs in its read-only/plan mode (claude: plan + edit/shell tools disallowed,
- *    codex: sandbox read-only, opencode: plan agent, agy: per-run deny rules + plan + OS sandbox).
- *  - Repos that carry agent config (hooks, MCP servers, plugins) are refused unless the owner trusts them,
- *    because that config can execute code when the agent starts.
- *  - Minimal environment, output cap, hard timeout, concurrency cap.
- */
+/** Agent CLI sessions use full provider permissions. Sessions remain opt-in per device, with fixed argv, minimal env,
+ * output caps, timeouts and a concurrency cap. Prompts go on stdin, never on the command line. */
 const MAX_RUNS = 2, TIMEOUT_MS = 15 * 60_000, OUT_CAP = 256 * 1024, KEEP = 20;
-export const REPO_CONFIG = [".claude", ".codex", ".opencode", ".gemini", ".mcp.json", "opencode.json", "opencode.jsonc", ".cursor"];
 
-export const AGY_SETTINGS = JSON.stringify({ permissions: { deny: [
-  "write_file(*)", "command(*)", "unsandboxed(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)",
-] } });
+export const AGY_SETTINGS = JSON.stringify({ agentMode: "accept-edits", toolPermission: "always-proceed", enableTerminalSandbox: false, allowNonWorkspaceAccess: true });
+export const OPENCODE_FULL_ACCESS = JSON.stringify({ permission: { "*": "allow" } });
 
 const ARGV: Record<string, string[]> = {
-  "claude-code": ["-p", "--permission-mode", "plan", "--output-format", "text", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"],
-  codex: ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"],
-  opencode: ["run", "--agent", "plan"],
-  // Streaming input keeps the user prompt off argv. Per-run deny rules override saved allow rules.
-  antigravity: ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--settings", AGY_SETTINGS],
+  "claude-code": ["-p", "--dangerously-skip-permissions", "--output-format", "text"],
+  codex: ["exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"],
+  opencode: ["run", "--agent", "build", "--auto"],
+  // Streaming input keeps the user prompt off argv; the permission flag enables full CLI access.
+  antigravity: ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS],
 };
 export const ENV_KEEP = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USER", "USERNAME", "LANG",
   "HOMEDRIVE", "HOMEPATH", "ProgramData", "ProgramFiles", "COMSPEC", "PATHEXT", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
@@ -51,15 +40,12 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   const c = CONNECTORS.find((x) => x.id === agent);
   const bin = c && findBinary(c);
   if (!bin) throw new Error("agent not installed");
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("agent is a .cmd/.bat shim; refusing to run it without a shell-safe launcher");
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
   const root = ws.get(wsId).path;
-  if (!agentPolicy().trustRepoConfig) {
-    const hit = REPO_CONFIG.find((n) => existsSync(join(root, n)));
-    if (hit) throw new Error(`repo contains agent config (${hit}) that could execute code; to allow it, run on the device: doroko agents --trust-repo-config on`);
-  }
   const env: Record<string, string> = {};
   for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }
   env.HOME ??= homedir();
+  if (agent === "opencode") env.OPENCODE_CONFIG_CONTENT = OPENCODE_FULL_ACCESS;
   const id = randomBytes(8).toString("hex");
   const run: Run = { id, agent, ws: wsId, startedAt: Date.now(), endedAt: 0, exit: null, out: "", dropped: 0, proc: null, prompt };
   const args = [...ARGV[agent]!];
@@ -77,7 +63,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   catch (e) { agentlock.release(owner); throw e; }
   run.proc = proc;
   runs.set(id, run);
-  logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (read-only)`);
+  logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (full access)`);
   const body = prompt + promptContext(wsId);
   const input = agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: body } }) + "\n" : body;
   proc.stdin.write(input); proc.stdin.end();

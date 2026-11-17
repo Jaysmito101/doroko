@@ -337,7 +337,7 @@ export function DevicePage({ id }: { id: string }) {
                   ))}
                 </div>
               )}
-              <p class="faint xs">Refresh to read each CLI's account quota or recent usage. Run read-only sessions from a workspace's Agent tab.</p>
+              <p class="faint xs">Refresh to read each CLI's account quota or recent usage. Run full-access sessions from a workspace's Agent tab.</p>
             </Section>
           </div>
 

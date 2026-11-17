@@ -22,7 +22,7 @@ function markTitle() {
 }
 
 const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
-const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat · read only"], ["continuous", "Continuous · writes"]];
+const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat · full access"], ["continuous", "Continuous · worktree"]];
 
 export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
@@ -116,7 +116,7 @@ function NewChat({ devId, wsId, base, installed, choice, onSent }: { devId: stri
         <div class="newchat-intro">
           <Icon name="agent" size={28} />
           <h2>Ask an agent about this project</h2>
-          <p class="faint small">It can read and search the files here and explain them. It cannot change anything or run commands. Tag files with <span class="mention">@</span>, paste or attach screenshots.</p>
+          <p class="faint small">The selected CLI can edit files, run commands and use its tools with full access. Review changes carefully. Tag files with <span class="mention">@</span>, paste or attach screenshots.</p>
         </div>
         {off && <DisabledNotice />}
         <Card><AgentPicker choice={choice} installed={installed} /></Card>

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
-import { ENV_KEEP, REPO_CONFIG, AGY_SETTINGS } from "./agentrun.ts";
+import { ENV_KEEP, AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
@@ -16,9 +16,8 @@ import { promptContext } from "./workspacenotes.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
- * Same safety rules as every agent session (see agentrun.ts): opt-in per device, fixed argv, no shell, the prompt on stdin,
- * each CLI in its read-only mode, minimal environment, caps and a timeout. Nothing here widens what an agent may do; it only
- * changes how the conversation is carried and shown.
+ * Agent sessions are opt-in per device and use full CLI permissions. Prompts go on stdin, with a minimal environment,
+ * output caps and a timeout; this module stores and displays the conversation.
  */
 const MAX_RUNNING = 2, TIMEOUT_MS = 15 * 60_000;
 const dir = () => join(configDir(), "agent-threads");
@@ -187,28 +186,27 @@ export function image(id: string): { mime: string; size: number; data: string } 
 // ---------------- running a turn ----------------
 type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[] };
 
-/** The command line for one turn. Read-only flags are fixed per agent and come first; user options are inserted around them. */
+/** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
 export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean }): string[] {
   const model = o.model ? (agent === "opencode" && o.effort ? `${o.model}#${o.effort}` : o.model) : "";
   switch (agent) {
     case "claude-code": return [
       "-p", ...(o.session ? ["--resume", o.session] : []), ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
-      "--permission-mode", "plan", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+      "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ...(o.claudeStreamInput ? ["--input-format", "stream-json"] : []),
       "--append-system-prompt", AGENT_PREAMBLE,
-      "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", // variadic: keep last
     ];
     case "codex": return [
-      "exec", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
+      "exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
       ...o.imageFiles.flatMap((f) => ["--image", f]),
-      "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "--ephemeral", "-",
+      "--skip-git-repo-check", "--color", "never", "--ephemeral", "-",
     ];
     case "opencode": return [
       "run", ...(o.session ? ["-s", o.session] : []), ...o.imageFiles.flatMap((f) => ["-f", f]),
-      "--agent", "plan", "--format", "json", ...(model ? ["--model", model] : []),
+      "--agent", "build", "--auto", "--format", "json", ...(model ? ["--model", model] : []),
     ];
     case "antigravity": return [
-      "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--settings", AGY_SETTINGS,
+      "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS,
       ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
     ];
     default: throw new Error("unknown agent");
@@ -244,12 +242,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const c = CONNECTORS.find((x) => x.id === a.agent);
   const bin = c && findBinary(c);
   if (!c || !bin) throw new Error("agent not installed");
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("agent is a .cmd/.bat shim; refusing to run it without a shell-safe launcher");
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
   const root = ws.get(a.ws).path;
-  if (!agentPolicy().trustRepoConfig) {
-    const hit = REPO_CONFIG.find((n) => existsSync(join(root, n)));
-    if (hit) throw new Error(`repo contains agent config (${hit}) that could execute code; to allow it, run on the device: doroko agents --trust-repo-config on`);
-  }
 
   let t = a.thread ? threads.get(a.thread) : undefined;
   if (a.thread && !t) throw new Error("unknown thread");
@@ -292,6 +286,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const env: Record<string, string> = {};
   for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }
   env.HOME ??= homedir();
+  if (a.agent === "opencode") env.OPENCODE_CONFIG_CONTENT = OPENCODE_FULL_ACCESS;
 
   const owner = `chat:${t.id}`;
   agentlock.claim(owner, "chat", a.ws);
@@ -300,7 +295,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   catch (e) { agentlock.release(owner); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
-  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (read-only${images.length ? `, ${images.length} image(s)` : ""})`);
+  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
     const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text: body }];
     proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");

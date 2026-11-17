@@ -6,8 +6,8 @@ import { agentPolicy, allowedRoots, denyDirs, inDeny, isInside, ownerPolicy, upd
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|updates|policy`).
- * The policy file is what limits what the dashboard/server can ever touch on this machine, so these commands are CLI-only:
- * there is deliberately no RPC that changes policy. The daemon re-reads the file on every request, so edits apply at once.
+ * The policy file controls direct dashboard operations; provider CLIs run with full permissions after sessions are enabled.
+ * Policy changes are CLI-only, with no RPC that changes policy. The daemon re-reads the file on every request.
  */
 const file = () => join(configDir(), "policy.json");
 const ci = platform() === "win32" || platform() === "darwin";
@@ -62,9 +62,12 @@ export function listAllowed(): { home: string; extra: string[] } {
   return { home: roots[0]!, extra: roots.slice(1) };
 }
 
-export function setAgents(o: { enabled?: boolean; trustRepoConfig?: boolean }) {
+export function setAgents(o: { enabled?: boolean }) {
   const p = readPolicy();
-  p.agents = { ...(p.agents && typeof p.agents === "object" ? p.agents : {}), ...(o.enabled !== undefined ? { enabled: o.enabled } : {}), ...(o.trustRepoConfig !== undefined ? { trustRepoConfig: o.trustRepoConfig } : {}) };
+  const agents = { ...(p.agents && typeof p.agents === "object" ? p.agents : {}) };
+  delete agents.trustRepoConfig;
+  if (o.enabled !== undefined) agents.enabled = o.enabled;
+  p.agents = agents;
   writePolicy(p);
 }
 export function setUpdates(o: { allowRemote?: boolean; auto?: boolean }) {
@@ -110,7 +113,6 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
-  "agents.trustRepoConfig": { type: "bool", help: "run agents in repos that carry agent config such as .claude (default off)" },
   "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
   "updates.auto": { type: "bool", help: "update automatically when the server has a newer build (default off)" },
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
@@ -125,7 +127,7 @@ export function getKey(key: string): unknown {
   switch (key) {
     case "allowedRoots": return listAllowed().extra;
     case "deniedPaths": return strs(readPolicy().deniedPaths);
-    case "agents.enabled": return a.enabled; case "agents.trustRepoConfig": return a.trustRepoConfig;
+    case "agents.enabled": return a.enabled;
     case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto;
     case "readOnly": return o.readOnly; default: return o.gitNetwork;
   }
@@ -158,7 +160,7 @@ export function describePolicy(): string {
     "",
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone)" : "BLOCKED"}`,
-    `Agent sessions     ${a.enabled ? "ON (read-only chat + isolated continuous mode)" : "off"}${a.enabled ? `   repo agent-config trusted: ${a.trustRepoConfig ? "yes" : "no"}` : ""}`,
+    `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",

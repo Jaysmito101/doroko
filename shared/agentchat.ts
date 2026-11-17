@@ -49,7 +49,7 @@ export const IMAGE_SCHEME = "doroko-image:";
 
 /** Added to what the agent is told (never to what the person sees). Short on purpose. */
 export const AGENT_PREAMBLE =
-  "You are being used through Doroko, a remote dashboard, in read-only mode: you can read and search files but not change anything. " +
+  "You are being used through Doroko with full CLI permissions. Follow the user's request and use the tools available in the selected agent CLI. " +
   "To show the user an image that exists inside this workspace (a screenshot, a diagram, a chart), write it as a markdown image whose " +
   "address is doroko-image: followed by the path relative to the workspace root, for example ![login page](doroko-image:docs/login.png). " +
   "Only png, jpg, gif, webp, svg and similar image files can be shown. Keep replies concise and use markdown.";

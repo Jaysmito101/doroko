@@ -2,7 +2,7 @@
 
 Self-hosted agent organizer: a small Bun + TypeScript server with a mobile-first dashboard, and a daemon that runs on each of your machines and keeps a live connection to the server.
 
-From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, merge, stash, tags, conflict resolution, fetch/pull/push), view diffs, code and images, chat with a read-only agent, and run continuous development that produces reviewable patches.
+From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, merge, stash, tags, conflict resolution, fetch/pull/push), view diffs, code and images, chat with a full-access agent, and run continuous development that produces reviewable patches.
 
 ## Run
 
@@ -134,7 +134,7 @@ has it open, and the hints carry ids, never file names or content. The socket ne
 
 ## Agent modes (opt-in)
 
-The workspace **Agent** tab has two modes: read-only **Chat** and **Continuous development**. Both use Claude Code, Codex, opencode or Antigravity CLI on the
+The workspace **Agent** tab has two modes: full-access **Chat** and **Continuous development**. Both use Claude Code, Codex, opencode or Antigravity CLI on the
 device. Agent sessions are off by default and can only be enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
 Only one agent activity can run on a device at a time. Chat and continuous development share the provider's on-demand model and effort picker.
 
@@ -174,7 +174,7 @@ that workspace. Notes can be edited or removed from the Agent tab.
 
 ## Device-owner controls (the `doroko` CLI)
 
-What the dashboard can reach on a machine is decided on that machine, never from the dashboard. These commands edit the local
+What the dashboard can browse and change directly is decided on that machine, never from the dashboard. Agent CLI sessions use full provider permissions after being enabled. These commands edit the local
 `policy.json` (atomic write, owner-only; the daemon re-reads it on every request, so changes apply immediately, no restart):
 
 ```sh
@@ -184,7 +184,7 @@ doroko disallow D:\code       # take it back
 doroko deny ~/private        # hide a folder even though it is inside an allowed one (undeny to undo)
 doroko readonly on|off       # the dashboard can look but not change anything on this device
 doroko network on|off        # block/allow git fetch, pull, push and clone from the dashboard
-doroko agents on|off         # agent sessions; add: --trust-repo-config on|off
+doroko agents on|off         # agent sessions with full CLI permissions
 doroko updates --remote on|off --auto on|off
 doroko policy                # everything above in one view
 doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset
@@ -194,16 +194,16 @@ doroko policy keys           # every setting; then: policy get <key> | policy se
 code, diffs and history keeps working. `network off` blocks anything that talks to a remote while local git keeps working.
 `policy set` only accepts known keys and values, so a typo can never silently do nothing.
 
-Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be allowed, and secret-looking
-files stay hidden even inside allowed folders. Allowing a whole drive works but prints a warning.
+Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be browsed directly through
+the dashboard, and secret-looking files stay hidden in its file browser. Full-access agent CLIs are not limited by those dashboard
+file-browser rules. Allowing a whole drive works but prints a warning.
 
-- Chat and single agent runs stay read-only (Claude plan mode; Codex `--sandbox read-only`; opencode `plan` agent; Antigravity plan mode and deny rules).
-- Continuous development uses a disposable worktree. Claude can edit files but has shell tools disabled; Codex uses its `workspace-write` sandbox; opencode gets edits with shell and external-directory access disabled; Antigravity gets workspace edits and sandboxed commands. Each CLI uses its available permissions to restrict writes and external access. Changes remain local to the worktree until a reviewed patch is approved.
+- Chat and single agent runs use each CLI's full-access mode, without permission prompts or command sandboxes. Chat runs in the selected workspace and can edit its files directly.
+- Continuous development also uses full CLI permissions, but each proposal runs in a disposable worktree. Its changes stay in the review patch until you approve them into a local branch; the CLI does not create branches, commit or push as part of proposal work.
 - Prompts are sent on stdin, never on a command line. The environment is minimal, output is capped, each provider run times out after 15 minutes, and only one agent activity runs on the device at a time.
-- Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.gemini`, `.mcp.json`, `opencode.json`) are refused unless you run `doroko agents --trust-repo-config on` on the device.
+- Repository agent configuration, hooks, plugins and MCP servers are loaded by the provider CLI with its full permissions.
 - Starting and stopping runs is written to the device log (the prompt text is not).
-Antigravity CLI sessions pass deny rules through its per-run `--settings` option; the deny list blocks writes, commands, MCP and browser actions
-even if the user's saved settings allow them. The daemon also enables plan mode and the OS terminal sandbox. Its credential and browser-profile
+Antigravity CLI sessions use its `--dangerously-skip-permissions` mode and disable the terminal sandbox. Its credential and browser-profile
 folders (`~/.gemini`, `~/.antigravity`) remain protected from dashboard file access. The device page can refresh usage/quota from each installed
 CLI; Antigravity, Claude Code and Codex show model/account quota windows when available, while opencode reports local usage for the last seven days.
 

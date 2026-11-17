@@ -13,6 +13,13 @@ type Branch = { name: string; current: boolean; remote: boolean };
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (value) => value.toString(16).padStart(2, "0")).join("");
 const runningState = (state: string) => state === "running" || state === "waiting-quota";
 const stateTone = (state: string) => state === "running" || state === "pending" ? "accent" : state === "waiting-quota" || state === "waiting-review" || state === "over-limit" || state === "error" ? "warn" : state === "approved" ? "ok" : "neutral";
+const runErrorHint = (error: string) => /--ask-for-approval/.test(error)
+  ? "The device daemon sent a Codex option this CLI does not accept. Update Doroko on the device, then resume this patch."
+  : /\.cmd\/.bat shim|\.cmd or \.bat/i.test(error)
+    ? "This Windows install resolved to a command shim. The updated daemon prefers the native .exe when it is available; update the daemon and resume this patch."
+    : /native Windows executable was not found/i.test(error)
+      ? "Doroko could not find a native Windows executable for this CLI. Install its .exe or add its folder to PATH, then resume this patch."
+    : "";
 
 async function uploadSetup(devId: string, data: unknown) {
   const bytes = new TextEncoder().encode(JSON.stringify(data));
@@ -132,6 +139,8 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
       <div class="continuous-columns">
         <Card class="continuous-setup">
           <h3>Run setup</h3>
+          <p class="faint small">Providers run with full CLI permissions. Continuous development keeps each proposal in a separate worktree for review.</p>
+          <AgentPicker choice={choice} installed={installed} />
           <Field label={`Work prompts (${prompts.length}/24)`} hint="Add instructions, @files or images. Each iteration picks one prompt at random.">
             <List>
               {prompts.map((prompt) => <Item col key={prompt.id}>
@@ -151,13 +160,14 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
               {(branches.data ?? []).filter((branch) => !branch.remote).map((branch) => <option key={branch.name} value={branch.name}>{branch.name}{branch.current ? " · current" : ""}</option>)}
             </select>
           </Field>
-          <Field label="Maximum changed code lines" id="continuous-size" hint="Added + removed lines across source code. Config and documentation files are excluded.">
-            <input id="continuous-size" type="number" min={1} max={100000} step={1} value={maxCodeLines} onInput={(event) => setMaxCodeLines(Math.max(1, Math.min(100000, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
-          </Field>
-          <Field label="Maximum open patches" id="continuous-open-patches" hint="The run continues until you stop it or it reaches this many unresolved patches. Approving or rejecting one resumes it.">
-            <input id="continuous-open-patches" type="number" min={1} max={24} step={1} value={maxActiveItems} onInput={(event) => setMaxActiveItems(Math.max(1, Math.min(24, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
-          </Field>
-          <AgentPicker choice={choice} installed={installed} />
+          <div class="continuous-limit-grid">
+            <Field label="Maximum changed code lines" id="continuous-size" hint="Added + removed source lines. Config and documentation are excluded.">
+              <input id="continuous-size" type="number" min={1} max={100000} step={1} value={maxCodeLines} onInput={(event) => setMaxCodeLines(Math.max(1, Math.min(100000, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
+            </Field>
+            <Field label="Maximum open patches" id="continuous-open-patches" hint="The run pauses at this many unresolved patches. Approving or rejecting one lets it continue.">
+              <input id="continuous-open-patches" type="number" min={1} max={24} step={1} value={maxActiveItems} onInput={(event) => setMaxActiveItems(Math.max(1, Math.min(24, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
+            </Field>
+          </div>
           {activeUsage?.windows.length ? <p class="faint xs">{activeUsage.name} usage was checked {new Date(activeUsage.checkedAt).toLocaleTimeString()}: {activeUsage.windows.map((window) => `${window.label} ${window.usedPercent}% used`).join(" · ")}</p> : null}
           {branches.error && <Notice tone="warn">{branches.error}</Notice>}
           <Button block primary disabled={starting || off || unsupportedImages || !prompts.length || !baseBranch || !!activeTask || !!otherBusy.data || !!branches.error} onClick={() => void start()}>
@@ -192,7 +202,10 @@ function TaskCard({ task, onAction, onOpen }: { task: ContinuousTaskSummary; onA
       </div>
       {task.state === "waiting-quota" && <Notice tone="warn">Quota is exhausted. The device will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "after the next usage reset"} and continue automatically.</Notice>}
       {task.state === "waiting-review" && <Notice tone="warn">The run reached its limit of {task.maxActiveItems} open patches. Approve one into a local branch or reject one to let it continue.</Notice>}
-      {task.lastError && task.state !== "waiting-quota" && <p class="continuous-error">{task.lastError}</p>}
+      {task.lastError && task.state !== "waiting-quota" && (() => {
+        const hint = runErrorHint(task.lastError!);
+        return <Notice tone="danger"><div class="continuous-error-details"><b>Run stopped</b><p>{hint || task.lastError}</p>{hint && <Disclosure title="CLI output"><pre class="continuous-cli-error">{task.lastError}</pre></Disclosure>}</div></Notice>;
+      })()}
       {working && <Notice tone="accent"><div class="continuous-work-details"><b>Current work · iteration {working.iteration}</b><span>{working.currentWork || (working.state === "reworking" ? "Applying your review feedback…" : "Starting the selected prompt…")}</span><span class="faint xs">Prompt: {working.promptTitle || task.promptPreview}</span>{working.activity.at(-1) && <span class="faint xs">{working.activity.at(-1)!.title}: {working.activity.at(-1)!.text || working.activity.at(-1)!.output || "In progress"}</span>}</div></Notice>}
       {!task.proposals.length && <p class="faint small">Preparing the first patch…</p>}
       <List>{task.proposals.map((proposal) => <ProposalRow key={proposal.id} proposal={proposal} taskState={task.state} onClick={() => onOpen(task, proposal)} />)}</List>

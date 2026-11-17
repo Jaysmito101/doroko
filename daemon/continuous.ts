@@ -7,8 +7,8 @@ import { uploadedImage } from "./agentchat.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { getAgentUsage } from "./agentusage.ts";
-import { ENV_KEEP, REPO_CONFIG } from "./agentrun.ts";
-import { agentPolicy, DIFF_EXCLUDES, isInside, isSecretName, ownerPolicy } from "./policy.ts";
+import { AGY_SETTINGS, ENV_KEEP, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
+import { agentPolicy, DIFF_EXCLUDES, isInside, isSecretName } from "./policy.ts";
 import * as git from "./git.ts";
 import * as agentlock from "./agentlock.ts";
 import type { Logger } from "./log.ts";
@@ -325,27 +325,20 @@ function envFor(agent: string, worktree: string) {
   for (const key of ENV_KEEP) { const value = process.env[key]; if (value !== undefined) env[key] = value; }
   env.HOME ??= homedir();
   if (agent === "opencode") env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
-    permission: {
-      read: { "*": "allow", "**/.env": "deny", "**/.env.*": "deny", "**/*.pem": "deny", "**/*.key": "deny", "**/*.p12": "deny", "**/*.pfx": "deny", "**/.npmrc": "deny" },
-      edit: { "*": "allow", "**/.env": "deny", "**/.env.*": "deny", "**/*.pem": "deny", "**/*.key": "deny", "**/*.p12": "deny", "**/*.pfx": "deny", "**/.npmrc": "deny" },
-      bash: "allow", task: "deny", external_directory: "deny", webfetch: "deny", websearch: "deny", skill: "deny", question: "deny",
-    },
-    tools: { bash: true, task: false, webfetch: false, websearch: false },
-    instructions: [`Work only in ${worktree}. Do not access external directories.`],
+    ...JSON.parse(OPENCODE_FULL_ACCESS),
+    instructions: [`Make code changes in ${worktree}; do not create branches, commit or push.`],
   });
   return env;
 }
 
-function argsFor(agent: string, options: { model?: string; effort?: string; worktree: string; images: { path: string }[] }) {
+function argsFor(agent: string, options: { model?: string; effort?: string; images: { path: string }[] }) {
   const model = options.model ? (agent === "opencode" && options.effort ? `${options.model}#${options.effort}` : options.model) : "";
   const imageArgs = (flag: string) => options.images.flatMap((image) => [flag, image.path]);
-  if (agent === "claude-code") return ["-p", ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : []), "--permission-mode", "acceptEdits", "--output-format", "stream-json", "--verbose", "--max-turns", "35", ...(options.images.length ? ["--input-format", "stream-json"] : []), "--append-system-prompt", "Work only in the provided isolated worktree. Do not access the original workspace, change git branches, commit or push. Do not read or change secrets. Keep code changes within the supplied line budget.", "--disallowedTools", "Bash", "WebFetch", "WebSearch", "Task", "mcp__*", "Read(./.env)", "Read(./.env.*)", "Read(./**/.env)", "Read(./**/.env.*)", "Read(./**/*.pem)", "Read(./**/*.key)", "Read(./**/*.p12)", "Read(./**/*.pfx)", "Read(./**/.npmrc)", "Edit(./.env)", "Edit(./.env.*)", "Edit(./**/.env)", "Edit(./**/.env.*)", "Edit(./**/*.pem)", "Edit(./**/*.key)", "Edit(./**/*.p12)", "Edit(./**/*.pfx)", "Edit(./**/.npmrc)", "Write(./.env)", "Write(./.env.*)", "Write(./**/.env)", "Write(./**/.env.*)", "Write(./**/*.pem)", "Write(./**/*.key)", "Write(./**/*.p12)", "Write(./**/*.pfx)", "Write(./**/.npmrc)"];
-  if (agent === "codex") return ["exec", "--json", ...(options.effort ? ["-c", `model_reasoning_effort=${options.effort}`] : []), ...(model ? ["--model", model] : []), ...imageArgs("--image"), "--sandbox", "workspace-write", "--ask-for-approval", "never", "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"];
-  if (agent === "opencode") return ["run", "--agent", "build", "--format", "json", ...imageArgs("--file"), ...(model ? ["--model", model] : [])];
+  if (agent === "claude-code") return ["-p", ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : []), "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", "--max-turns", "35", ...(options.images.length ? ["--input-format", "stream-json"] : []), "--append-system-prompt", "Work only in the isolated worktree. Do not change git branches, commit or push. Keep code changes within the supplied line budget."];
+  if (agent === "codex") return ["exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(options.effort ? ["-c", `model_reasoning_effort=${options.effort}`] : []), ...(model ? ["--model", model] : []), ...imageArgs("--image"), "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"];
+  if (agent === "opencode") return ["run", "--agent", "build", "--auto", "--format", "json", ...imageArgs("--file"), ...(model ? ["--model", model] : [])];
   if (agent === "antigravity") {
-    const settings = JSON.stringify({ agentMode: "accept-edits", toolPermission: "proceed-in-sandbox", enableTerminalSandbox: true, allowNonWorkspaceAccess: false,
-      permissions: { deny: ["read_file(**/.env*)", "read_file(**/*.pem)", "read_file(**/*.key)", "read_file(**/.npmrc)", "write_file(**/.env*)", "write_file(**/*.pem)", "write_file(**/*.key)", "write_file(**/.npmrc)", "unsandboxed(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"] } });
-    return ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--sandbox", "--settings", settings, ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : [])];
+    return ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS, ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : [])];
   }
   throw new Error("unknown agent");
 }
@@ -355,8 +348,8 @@ function appendTail(current: string, text: string) { const clean = text.replace(
 async function runAgent(task: ContinuousTask, worktree: string, prompt: string, images: WorkPrompt["images"], onProgress: (event: AgentEvent) => void): Promise<{ exit: number; output: string; response: string; cancelled: boolean }> {
   const connector = CONNECTORS.find((item) => item.id === task.agent), bin = connector && findBinary(connector);
   if (!bin) throw new Error("agent CLI not found");
-  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("agent is a .cmd/.bat shim; refusing to run it without a shell-safe launcher");
-  const args = argsFor(task.agent, { model: task.model, effort: task.effort, worktree, images });
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
+  const args = argsFor(task.agent, { model: task.model, effort: task.effort, images });
   const proc = Bun.spawn([bin, ...args], { cwd: worktree, env: envFor(task.agent, worktree), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
   const active: Live = { proc, cancel: null };
   live.set(task.id, active);
@@ -407,8 +400,8 @@ function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: Wor
   const size = `Strict code size ceiling: no more than ${task.maxCodeLines} changed lines total (additions plus deletions) across source-code files. Configuration, documentation and other non-code files do not count. If a code change would exceed the ceiling, reduce it before finishing.`;
   const shared = promptContext(task.ws);
   const delivery = `Required review document: create ${artifactDir}/explanation.md and write a concise but complete explanation of the problem, approach, behavior changes, affected files and how to review the patch. This document is mandatory even if no code change is worthwhile. You may add up to six useful .svg, .png, .jpg, .jpeg, .gif, .webp, .txt or .log files in ${artifactDir} when a diagram, before/after image or relevant CLI output helps explain the proposal. Keep diagrams self-contained; no scripts, external links, active SVG content or secrets. These are review attachments and will not be included in the source patch.`;
-  if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
-  return `You are performing continuous development iteration ${proposal.iteration} for this repository. Work only in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not create branches, commit or push. Do not access secrets or files outside this worktree.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
+  if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Use full CLI permissions. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
+  return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
 
 function quotaFailure(output: string) { return /(?:\b429\b|rate.?limit|quota.{0,30}(?:exhausted|exceeded|reached)|(?:exhausted|exceeded).{0,30}quota|too many requests|insufficient_quota|resource_exhausted|usage limit.{0,50}reset|hit.{0,20}limit)/i.test(output); }
@@ -571,10 +564,10 @@ async function runTask(logger: Logger, task: ContinuousTask) {
   workers.add(task.id);
   try {
     while (task.state === "running") {
-      if (!agentPolicy().enabled || ownerPolicy().readOnly) {
+      if (!agentPolicy().enabled) {
         task.state = "paused";
         for (const item of task.proposals) if (item.state === "working" || item.state === "reworking") item.currentWork = undefined;
-        task.lastError = !agentPolicy().enabled ? "Agent sessions were disabled on this device." : "The device is in read-only mode."; stamp(task); break;
+        task.lastError = "Agent sessions were disabled on this device."; stamp(task); break;
       }
       // Resolve user feedback before creating another independent proposal.
       let proposal = task.proposals.find((item) => item.state === "reworking") ?? task.proposals.find((item) => item.state === "working");
@@ -636,10 +629,6 @@ export async function start(logger: Logger, wsId: string, uploadId: string) {
   let task: ContinuousTask | undefined;
   try {
     await git.repo(root);
-    if (!agentPolicy().trustRepoConfig) {
-      const hit = REPO_CONFIG.find((name) => existsSync(join(root, name)));
-      if (hit) throw new Error(`repo contains agent config (${hit}) that could execute code; to allow it, run on the device: doroko agents --trust-repo-config on`);
-    }
     const branchCheck = await git.exec(root, ["show-ref", "--verify", "--quiet", `refs/heads/${input.baseBranch}`], { allowFail: true });
     if (branchCheck.code !== 0) throw new Error("selected base branch does not exist");
     if (tasks.size >= MAX_TASKS) {

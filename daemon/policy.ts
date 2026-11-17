@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { configDir } from "./paths.ts";
 
 /**
- * Local security policy. The server can only ever touch folders that pass these checks.
+ * Local policy for direct dashboard filesystem and git operations. Agent CLI processes use the provider's full-access mode.
  * Extra allowed roots (and every other setting) can ONLY be changed on the device itself, with the `doroko` CLI.
  */
 const ci = platform() === "win32" || platform() === "darwin";
@@ -41,9 +41,9 @@ export function allowedRoots(): string[] {
 }
 
 /** Agent sessions are OFF unless the device owner enables them (`doroko agents on`). */
-export function agentPolicy(): { enabled: boolean; trustRepoConfig: boolean } {
+export function agentPolicy(): { enabled: boolean } {
   const a = policyFile().agents;
-  return { enabled: a?.enabled === true, trustRepoConfig: a?.trustRepoConfig === true };
+  return { enabled: a?.enabled === true };
 }
 
 /** Updates: `allowRemote` (default true) lets the dashboard/server trigger a daemon update; `auto` (default false) updates by itself. */

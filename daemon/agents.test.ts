@@ -24,7 +24,7 @@ afterAll(() => {
 describe("agent detection", async () => {
   const { detectAgents, CONNECTORS } = await import("./agents.ts");
 
-  test("Antigravity CLI is a known connector with read-only sessions enabled", () => {
+  test("Antigravity CLI is a known connector with sessions enabled", () => {
     const c = CONNECTORS.find((x) => x.id === "antigravity")!;
     expect(c.bins).toEqual(["agy"]);
     expect(c.sessions).toBe(true);

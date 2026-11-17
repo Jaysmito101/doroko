@@ -51,10 +51,9 @@ describe("policy CLI helpers", async () => {
   test("agents/updates settings merge into the file without losing other keys", () => {
     writeFileSync(polFile, JSON.stringify({ allowedRoots: [], custom: { keep: true } }));
     m.setAgents({ enabled: true });
-    m.setAgents({ trustRepoConfig: false });
     m.setUpdates({ allowRemote: false });
     const p = pol();
-    expect(p.agents).toEqual({ enabled: true, trustRepoConfig: false });
+    expect(p.agents).toEqual({ enabled: true });
     expect(p.updates).toEqual({ allowRemote: false });
     expect(p.custom).toEqual({ keep: true });
     expect(m.describePolicy()).toContain("Remote updates     blocked");

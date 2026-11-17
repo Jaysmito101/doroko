@@ -11,7 +11,7 @@ import { agentPolicy } from "./policy.ts";
  */
 type Connector = {
   id: string; name: string; bins: string[]; extraDirs: string[]; configDirs: string[];
-  /** Can the dashboard start a read-only session with this CLI? */
+  /** Can the dashboard start an agent session with this CLI? */
   sessions: boolean; note?: string;
 };
 
@@ -37,8 +37,7 @@ export const CONNECTORS: Connector[] = [
     configDirs: [join(h, ".config", "opencode"), join(h, ".opencode"), join(h, ".local", "share", "opencode")], sessions: true,
   },
   {
-    // Google Antigravity CLI ("agy"). Its per-run settings support explicit deny rules; agentrun.ts supplies those
-    // rules alongside plan mode and the terminal sandbox so a session cannot edit files or invoke tools.
+    // Google Antigravity CLI ("agy"). Its per-run settings and CLI flags enable the selected agent mode.
     id: "antigravity", name: "Antigravity CLI", bins: ["agy"],
     extraDirs: [join(localAppData, "agy", "bin"), join(h, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"],
     configDirs: [join(h, ".gemini", "antigravity-cli")], sessions: true,
@@ -49,13 +48,30 @@ const exts = win ? [".exe", ".cmd", ".bat", ""] : [""];
 
 export function findBinary(c: Connector): string | null {
   for (const b of c.bins) {
+    // Prefer the native Windows executable over a PATH .cmd/.bat shim. Bun can execute
+    // the .exe directly without routing CLI arguments through a command shell.
+    if (win) {
+      const executable = Bun.which(`${b}.exe`);
+      if (executable) return executable;
+    }
     const w = Bun.which(b);
-    if (w) return w;
+    if (w && (!win || !/\.(cmd|bat)$/i.test(w))) return w;
   }
   const dirs = [...c.extraDirs, ...(process.env.PATH ?? "").split(delimiter)];
-  for (const d of dirs) for (const b of c.bins) for (const e of exts) {
+  // First search all configured locations for native executables before considering shims.
+  const searchExts = win ? [".exe"] : exts;
+  for (const d of dirs) for (const b of c.bins) for (const e of searchExts) {
     const p = join(d, b + e);
     try { if (statSync(p).isFile()) return p; } catch {}
+  }
+  for (const d of dirs) for (const b of c.bins) for (const e of win ? [".cmd", ".bat", ""] : []) {
+    const p = join(d, b + e);
+    try { if (statSync(p).isFile()) return p; } catch {}
+  }
+  // Keep the existing PATH lookup as the final fallback on non-Windows systems.
+  if (!win) for (const b of c.bins) {
+    const w = Bun.which(b);
+    if (w) return w;
   }
   return null;
 }
