@@ -13,6 +13,7 @@ export function useRoute(): Route {
   useEffect(() => {
     const f = () => setR(parse());
     addEventListener("hashchange", f);
+    f(); // the hash may have changed between the first render and now (this listener did not exist yet)
     return () => removeEventListener("hashchange", f);
   }, []);
   return r;

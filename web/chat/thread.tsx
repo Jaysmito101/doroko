@@ -62,8 +62,22 @@ function ToolGroup({ tools, running }: { tools: ToolBlock[]; running: boolean })
   );
 }
 
+/** Copy the reply's text, and (for a failed or stopped reply on the latest message) ask again. */
+function ReplyActions({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
+  const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n\n").trim();
+  const [copied, setCopied] = useState(false);
+  if (!text && !onRetry) return null;
+  const copy = async () => { try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { toast("Could not copy", true); } };
+  return (
+    <div class="reply-actions">
+      {text && <button type="button" class="btn btn-ghost btn-sm" onClick={copy}><Icon name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button>}
+      {onRetry && <button type="button" class="btn btn-ghost btn-sm" onClick={onRetry}><Icon name="refresh" size={14} />Try again</button>}
+    </div>
+  );
+}
+
 /** One agent reply: text (as markdown, with images it points at), tool calls, errors, and a pulse while it is still going. */
-export function AssistantMessage({ turn, devId, wsId }: { turn: Turn; devId: string; wsId: string }) {
+export function AssistantMessage({ turn, devId, wsId, onRetry }: { turn: Turn; devId: string; wsId: string; onRetry?: () => void }) {
   const running = turn.state === "running";
   const out: preact.ComponentChildren[] = [];
   for (let i = 0; i < turn.blocks.length; i++) {
@@ -83,6 +97,7 @@ export function AssistantMessage({ turn, devId, wsId }: { turn: Turn; devId: str
         {out}
         {running && <div class="working" role="status" aria-live="polite"><span class="dots"><i /><i /><i /></span>{last?.k === "tool" && last.status === "running" ? `Running ${last.name}…` : "Working…"}</div>}
         {turn.state === "stopped" && <div class="faint small">Stopped.</div>}
+        {!running && <ReplyActions turn={turn} onRetry={turn.state === "done" ? undefined : onRetry} />}
         {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <div class="faint small">No reply.</div>}
       </div>
     </div>
@@ -146,7 +161,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
 }
 
 /** The scrolling message list. Follows new text while you are at the bottom; shows a "latest" button when you have scrolled up. */
-export function Transcript({ turns, devId, wsId }: { turns: Turn[]; devId: string; wsId: string }) {
+export function Transcript({ turns, devId, wsId, onRetry }: { turns: Turn[]; devId: string; wsId: string; onRetry?: (turn: Turn) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [stuck, setStuck] = useState(true);
   const stickRef = useRef(true);
@@ -159,7 +174,7 @@ export function Transcript({ turns, devId, wsId }: { turns: Turn[]; devId: strin
         {turns.map((t) => (
           <div class="turn" key={t.id}>
             <UserMessage turn={t} devId={devId} />
-            <AssistantMessage turn={t} devId={devId} wsId={wsId} />
+            <AssistantMessage turn={t} devId={devId} wsId={wsId} onRetry={onRetry && t === turns[turns.length - 1] ? () => onRetry(t) : undefined} />
           </div>
         ))}
       </div>
