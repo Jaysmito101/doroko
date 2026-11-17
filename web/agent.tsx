@@ -11,7 +11,7 @@ import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from ".
 import { Transcript, sendMessage, useThread } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { fileSuggester } from "./chat/file-suggester.ts";
-import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
+import { ContinuousPanel, ContinuousPatchPage, WorkspaceNotesSheet } from "./continuous.tsx";
 import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Segmented, Sheet, Spinner } from "./ui.tsx";
 
 /** Put a marker in the browser tab's title until the person comes back to the page. */
@@ -29,6 +29,7 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000); // a thread starting or finishing is reported by its own pane (onChanged), not per chat hint
   const [deleting, setDeleting] = useState("");
   const mode = route.parts[5] === "continuous" ? "continuous" : "chat";
+  const reviewingPatch = mode === "continuous" && route.parts[6] === "patch";
   const [notesOpen, setNotesOpen] = useState(false);
   const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId], 5000);
 
@@ -61,15 +62,17 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   const showMain = !!current || fresh || (threads.data?.length === 0);
   const selectedMode = mode === "chat" ? "chat" : "continuous development";
   return (
-    <div class="agentpanel">
-      <div class="agent-modebar">
+    <div class={"agentpanel" + (reviewingPatch ? " agentpanel-review" : "")}>
+      {!reviewingPatch && <div class="agent-modebar">
         <Segmented value={mode} options={agentModes} onChange={changeMode} label="Agent mode" />
         <div class="agent-mode-actions">
           {active.data && active.data.mode !== selectedMode && <span class="faint xs">Agent is busy in {active.data.mode} mode</span>}
           <Button sm onClick={() => setNotesOpen(true)}>Workspace notes</Button>
         </div>
-      </div>
-      {mode === "continuous" ? <ContinuousPanel devId={devId} wsId={wsId} installed={installed} /> : (
+      </div>}
+      {mode === "continuous" ? reviewingPatch
+        ? <ContinuousPatchPage devId={devId} wsId={wsId} base={agentPath} route={route} taskId={route.parts[7] ?? ""} proposalId={route.parts[8] ?? ""} />
+        : <ContinuousPanel devId={devId} wsId={wsId} installed={installed} base={agentPath} /> : (
         <div class={"agentview" + (showMain ? " has-main" : "")}>
           <aside class="agent-side">
             <div class="agent-side-head">

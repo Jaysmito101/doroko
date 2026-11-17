@@ -264,6 +264,22 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         && typeof p.attachment === "string" && HEX16.test(p.attachment) && revision !== null && revision >= 1
         ? { task: p.task, proposal: p.proposal, revision, attachment: p.attachment } : null;
     }
+    case "continuous.review.comment": {
+      const revision = int(p.revision, 1, 20, 0), line = int(p.line, 1, 1_000_000, 0), file = relPath(p.file);
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)
+        || revision === null || revision < 1 || line === null || line < 1 || !file
+        || (p.side !== "before" && p.side !== "after") || typeof p.text !== "string") return null;
+      const text = p.text.trim();
+      return text && text.length <= 2000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)
+        ? { task: p.task, proposal: p.proposal, revision, file, line, side: p.side, text } : null;
+    }
+    case "continuous.review.attach": {
+      const revision = int(p.revision, 1, 20, 0);
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)
+        || revision === null || revision < 1 || typeof p.upload !== "string" || !HEX16.test(p.upload)
+        || typeof p.name !== "string" || !p.name.trim() || p.name.length > 100 || /[\x00-\x1f\x7f]/.test(p.name)) return null;
+      return { task: p.task, proposal: p.proposal, revision, upload: p.upload, name: p.name.trim() };
+    }
     case "continuous.proposal.delete": {
       return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
         ? { task: p.task, proposal: p.proposal } : null;
@@ -282,7 +298,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.task === "string" && HEX16.test(p.task) ? { task: p.task } : null;
     case "continuous.rework": {
       if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)) return null;
-      if (typeof p.comment !== "string" || !p.comment.trim() || p.comment.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.comment)) return null;
+      if (typeof p.comment !== "string" || p.comment.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.comment)) return null;
       return { task: p.task, proposal: p.proposal, comment: p.comment.trim() };
     }
     case "continuous.approve": {

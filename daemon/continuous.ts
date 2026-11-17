@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { ContinuousProposal, ContinuousTask, ContinuousTaskSummary, PatchRevision, ProposalActivity, WorkPrompt, ReviewAttachment } from "../shared/continuous.ts";
+import type { ContinuousProposal, ContinuousTask, ContinuousTaskSummary, PatchReviewComment, PatchRevision, ProposalActivity, WorkPrompt, ReviewAttachment } from "../shared/continuous.ts";
 import { uploadedImage } from "./agentchat.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
@@ -20,7 +20,7 @@ import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;
 const OUT_CAP = 2 * 1024 * 1024, PATCH_CAP = 1024 * 1024, TIMEOUT_MS = 15 * 60_000, MAX_TASKS = 30, MAX_REVISIONS = 20;
-const MAX_ACTIVITY = 512, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024;
+const MAX_ACTIVITY = 512, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024, MAX_REVIEW_COMMENTS = 80, MAX_INLINE_FEEDBACK = 7_500;
 const REVIEW_MIME: Record<string, { mime: string; kind: ReviewAttachment["kind"] }> = {
   ".svg": { mime: "image/svg+xml", kind: "image" }, ".png": { mime: "image/png", kind: "image" }, ".jpg": { mime: "image/jpeg", kind: "image" },
   ".jpeg": { mime: "image/jpeg", kind: "image" }, ".gif": { mime: "image/gif", kind: "image" }, ".webp": { mime: "image/webp", kind: "image" },
@@ -71,6 +71,7 @@ function load() {
           for (const revision of legacy.revisions ?? []) {
             revision.explanation ??= "This saved patch predates attached explanation documents.";
             if (!Array.isArray(revision.attachments)) revision.attachments = [];
+            if (!Array.isArray(revision.reviewComments)) revision.reviewComments = [];
           }
         }
         tasks.set(task.id, task);
@@ -139,6 +140,57 @@ export function attachment(taskId: string, proposalId: string, revisionNo: numbe
     if (!/<svg\b/i.test(svg) || /<!DOCTYPE|<!ENTITY|<\s*(?:script|foreignObject)\b|\son[a-z]+\s*=|(?:xlink:)?href\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import|javascript:/i.test(svg)) throw new Error("SVG attachment failed the safety check");
   }
   return { mime: attachment.mime, size: data.length, data: data.toString("base64") };
+}
+
+export function addReviewComment(logger: Logger, taskId: string, proposalId: string, revisionNo: number, file: string, line: number, side: "before" | "after", text: string) {
+  load();
+  const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId), revision = proposal?.revisions.find((item) => item.revision === revisionNo);
+  if (!task || !proposal || !revision || proposal.revisions.at(-1)?.revision !== revisionNo) throw new Error("unknown current patch revision");
+  if (!["pending", "over-limit", "error"].includes(proposal.state)) throw new Error("this patch is not accepting review comments");
+  if (relPath(file) !== file || !revision.files.includes(file) || !Number.isInteger(line) || line < 1 || line > 1_000_000 || (side !== "before" && side !== "after")) throw new Error("invalid review comment location");
+  const clean = text.trim();
+  if (!clean || clean.length > 2000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(clean)) throw new Error("review comments must contain up to 2,000 printable characters");
+  revision.reviewComments ??= [];
+  if (revision.reviewComments.length >= MAX_REVIEW_COMMENTS) throw new Error(`a patch can have up to ${MAX_REVIEW_COMMENTS} inline comments`);
+  const comment: PatchReviewComment = { id: randomBytes(8).toString("hex"), file, line, side, text: clean, createdAt: Date.now() };
+  const feedbackSize = [...revision.reviewComments, comment].reduce((sum, item) => sum + `- ${item.file}:${item.line} (${item.side}): ${item.text}\n`.length, 0);
+  if (feedbackSize > MAX_INLINE_FEEDBACK) throw new Error("Inline comments reached the review prompt limit. Request changes now or add the rest as general feedback.");
+  revision.reviewComments.push(comment);
+  stamp(task);
+  logger.info(`continuous review comment added to ${proposalId} at ${file}:${line}`);
+  return { comment };
+}
+
+export function attachReviewImage(logger: Logger, taskId: string, proposalId: string, revisionNo: number, uploadId: string, name: string) {
+  load();
+  const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId), revision = proposal?.revisions.find((item) => item.revision === revisionNo);
+  if (!task || !proposal || !revision || proposal.revisions.at(-1)?.revision !== revisionNo) throw new Error("unknown current patch revision");
+  if (!["pending", "over-limit", "error"].includes(proposal.state)) throw new Error("this patch is not accepting review attachments");
+  if (task.agent === "antigravity") throw new Error("Antigravity CLI cannot receive image attachments for rework");
+  if (!HEX.test(taskId) || !HEX.test(proposalId) || !HEX.test(uploadId)) throw new Error("invalid review attachment request");
+  const image = uploadedImage(uploadId);
+  if (!image.mime.startsWith("image/") || !image.ext || ![".png", ".jpg", ".jpeg", ".gif", ".webp"].includes(image.ext)) throw new Error("only PNG, JPEG, GIF and WebP screenshots can be attached");
+  const info = lstatSync(image.file);
+  if (!info.isFile() || info.isSymbolicLink() || info.size < 1 || info.size > MAX_ATTACHMENT_BYTES) throw new Error("review image must be a regular file no larger than 2 MiB");
+  if (revision.attachments.length >= MAX_ATTACHMENTS) throw new Error(`a patch revision can have up to ${MAX_ATTACHMENTS} attachments`);
+  const revisionBytes = revision.attachments.reduce((total, attachment) => total + attachment.size, 0);
+  if (revisionBytes + info.size > MAX_ATTACHMENT_TOTAL) throw new Error("review attachments for this revision exceed the 3 MiB limit");
+  const taskBytes = task.proposals.flatMap((item) => item.revisions.flatMap((entry) => entry.attachments)).reduce((total, attachment) => total + attachment.size, 0);
+  if (taskBytes + info.size > MAX_TASK_ATTACHMENT_TOTAL) throw new Error("review attachments for this run exceed the 16 MiB storage limit");
+  const attachmentId = randomBytes(8).toString("hex"), privateRoot = resolve(dir(), task.id), storageName = `${proposal.id}-${attachmentId}${image.ext}`;
+  secureDir(privateRoot);
+  const rootStat = lstatSync(privateRoot);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) throw new Error("invalid review attachment storage directory");
+  const path = resolve(privateRoot, storageName);
+  if (!isInside(privateRoot, path) || path === privateRoot) throw new Error("invalid review attachment path");
+  copyFileSync(image.file, path);
+  try { chmodSync(path, 0o600); } catch {}
+  const safeName = name.split(/[\\/]/).at(-1)!.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 100) || "review screenshot";
+  const attachment: ReviewAttachment = { id: attachmentId, name: safeName, mime: image.mime, size: info.size, kind: "image", source: "reviewer", storageName };
+  revision.attachments.push(attachment);
+  stamp(task);
+  logger.info(`continuous review screenshot attached to ${proposalId} (${info.size} bytes)`);
+  return { attachment: { ...attachment, storageName: undefined } };
 }
 
 /** Temporary, chunked setup upload keeps rich prompts below the dashboard socket's per-request cap. */
@@ -395,12 +447,12 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   return { exit: proc.exitCode ?? -1, output, response, cancelled: active.cancel !== null || task.state === "paused" || task.state === "stopped" };
 }
 
-function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: WorkPrompt | undefined, rework: boolean, imagePaths: string[], artifactDir: string) {
+function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: WorkPrompt | undefined, rework: boolean, imagePaths: string[], reviewImagePaths: string[], artifactDir: string) {
   const selected = prompt ? `Selected work prompt: ${prompt.title}\n${prompt.text}${prompt.files.length ? `\nReferenced workspace files: ${prompt.files.join(", ")}` : ""}${imagePaths.length ? `\nPrompt images in the worktree: ${imagePaths.join(", ")}` : ""}` : "No work prompt was selected.";
   const size = `Strict code size ceiling: no more than ${task.maxCodeLines} changed lines total (additions plus deletions) across source-code files. Configuration, documentation and other non-code files do not count. If a code change would exceed the ceiling, reduce it before finishing.`;
   const shared = promptContext(task.ws);
   const delivery = `Required review document: create ${artifactDir}/explanation.md and write a concise but complete explanation of the problem, approach, behavior changes, affected files and how to review the patch. This document is mandatory even if no code change is worthwhile. You may add up to six useful .svg, .png, .jpg, .jpeg, .gif, .webp, .txt or .log files in ${artifactDir} when a diagram, before/after image or relevant CLI output helps explain the proposal. Keep diagrams self-contained; no scripts, external links, active SVG content or secrets. These are review attachments and will not be included in the source patch.`;
-  if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Use full CLI permissions. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
+  if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Use full CLI permissions. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}${reviewImagePaths.length ? `\nReviewer screenshots in the worktree: ${reviewImagePaths.join(", ")}` : ""}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
   return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
 
@@ -446,7 +498,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
   };
   const prompt = task.prompts.find((item) => proposal.promptId ? item.id === proposal.promptId : item.title === proposal.promptTitle);
   appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: reworking ? "Preparing patch rework" : "Preparing isolated worktree", text: `Starting from ${proposal.baseCommit.slice(0, 10)}.` });
-  if (reworking && proposal.comment) appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Your review comment", text: proposal.comment });
+  if (reworking && proposal.comment) appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Your review feedback", text: proposal.comment });
   else if (prompt) appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Selected work prompt", text: [prompt.text, prompt.files.length ? `Workspace files: ${prompt.files.join(", ")}` : "", prompt.images.length ? `Reference images: ${prompt.images.map((image) => image.name).join(", ")}` : ""].filter(Boolean).join("\n\n") });
   proposal.currentWork = reworking ? "Preparing your feedback for rework…" : "Preparing an isolated worktree…";
   proposal.updatedAt = Date.now(); stamp(task);
@@ -471,10 +523,11 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     if (existsSync(imageDir)) throw new Error("reference image path already exists in the base worktree");
     if (existsSync(join(worktree, `.doroko-review-${proposal.id}`))) throw new Error("review artifact path already exists in the base worktree");
     const worktreeImages: WorkPrompt["images"] = [];
-    if (prompt?.images.length) {
+    const reviewerAttachments = reworking ? proposal.revisions.at(-1)?.attachments.filter((item) => item.source === "reviewer") ?? [] : [];
+    if (prompt?.images.length || reviewerAttachments.length) {
       mkdirSync(imageDir, { recursive: true });
-      for (let i = 0; i < prompt.images.length; i++) {
-        const image = prompt.images[i]!;
+      for (let i = 0; i < (prompt?.images.length ?? 0); i++) {
+        const image = prompt!.images[i]!;
         const extension = image.mime === "image/jpeg" ? "jpg" : image.mime.slice("image/".length);
         const path = join(imageDir, `reference-${i + 1}.${extension}`);
         copyFileSync(image.path, path);
@@ -482,6 +535,18 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       }
     }
     const imagePaths = worktreeImages.map((image) => `${imageDirName}/${image.path.split(/[\\/]/).at(-1)}`);
+    const reviewerImagePaths: string[] = [];
+    for (let i = 0; i < reviewerAttachments.length; i++) {
+      const attachment = reviewerAttachments[i]!;
+      const extension = reviewExtension(attachment), privateRoot = resolve(dir(), task.id);
+      if (!extension || attachment.storageName !== `${proposal.id}-${attachment.id}${extension}`) throw new Error("invalid reviewer screenshot reference");
+      const source = resolve(privateRoot, attachment.storageName), sourceStat = lstatSync(source);
+      if (!isInside(privateRoot, source) || source === privateRoot || !sourceStat.isFile() || sourceStat.isSymbolicLink() || sourceStat.size !== attachment.size) throw new Error("reviewer screenshot is no longer available");
+      const path = join(imageDir, `review-${i + 1}${extension}`);
+      copyFileSync(source, path);
+      worktreeImages.push({ name: attachment.name, mime: attachment.mime, path });
+      reviewerImagePaths.push(`${imageDirName}/${path.split(/[\\/]/).at(-1)}`);
+    }
     let pendingText = "", lastPersist = 0;
     const sessionIds = new Set<string>();
     const flushText = () => {
@@ -521,7 +586,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Agent session started", text: `Running ${CONNECTORS.find((item) => item.id === task.agent)?.name ?? task.agent}.` });
     proposal.updatedAt = Date.now(); stamp(task);
     let result: Awaited<ReturnType<typeof runAgent>>;
-    try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, `.doroko-review-${proposal.id}`), worktreeImages, onProgress); }
+    try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, reviewerImagePaths, `.doroko-review-${proposal.id}`), worktreeImages, onProgress); }
     finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); }
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: result.cancelled ? "Agent session interrupted" : "Agent session finished", text: result.cancelled ? "The run was stopped or paused while this session was active." : `CLI exit code ${result.exit}.`, status: result.cancelled ? undefined : result.exit === 0 ? "ok" : "error" });
     if (result.cancelled || task.state === "paused" || task.state === "stopped") {
@@ -550,11 +615,12 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       return;
     }
     revision.revision = (proposal.revisions.at(-1)?.revision ?? 0) + 1;
+    revision.reviewComments = [];
     if (result.response.trim()) revision.summary = `${revision.summary} ${result.response.trim().slice(-400)}`;
     proposal.revisions.push(revision);
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Patch ready for review", text: `${revision.files.length} files changed · ${revision.codeLines} code lines · ${revision.attachments.length} supporting files.`, status: revision.withinLimit ? "ok" : "error" });
     proposal.state = revision.withinLimit ? "pending" : "over-limit";
-    proposal.error = undefined; proposal.currentWork = undefined; proposal.updatedAt = Date.now();
+    proposal.error = undefined; proposal.currentWork = undefined; proposal.comment = undefined; proposal.updatedAt = Date.now();
     task.lastError = undefined;
     stamp(task);
     logger.info(`continuous proposal ${proposal.id} ready (${revision.files.length} files, ${revision.codeLines} code lines)`);
@@ -581,7 +647,9 @@ async function runTask(logger: Logger, task: ContinuousTask) {
         const root = ws.get(task.ws).path;
         const baseCommit = (await git.runGit(root, ["rev-parse", "--verify", `refs/heads/${task.baseBranch}^{commit}`])).trim();
         if (!/^[0-9a-f]{40,64}$/.test(baseCommit)) throw new Error("could not resolve the selected base branch");
-        const prompt = choosePrompt(task), now = Date.now();
+        const prompt = choosePrompt(task);
+        if (!prompt) throw new Error("this continuous run has no valid work prompts");
+        const now = Date.now();
         proposal = { id: randomBytes(8).toString("hex"), iteration: ++task.iterationsStarted, promptTitle: prompt.title, promptId: prompt.id, baseCommit,
           title: prompt.title || `Iteration ${task.iterationsStarted}`, state: "working", revisions: [], activity: [], createdAt: now, updatedAt: now };
         task.proposals.push(proposal); stamp(task);
@@ -709,7 +777,14 @@ export function rework(logger: Logger, taskId: string, proposalId: string, comme
   if (!["pending", "over-limit", "error"].includes(proposal.state)) throw new Error("this patch cannot be sent for rework");
   if (proposal.revisions.length >= MAX_REVISIONS) throw new Error(`this patch has reached ${MAX_REVISIONS} rework revisions`);
   if (task.state === "stopped") throw new Error("this continuous run was stopped; start a new run to continue");
-  proposal.comment = comment; proposal.state = "reworking"; proposal.error = undefined; proposal.updatedAt = Date.now();
+  const reviewComments = proposal.revisions.at(-1)?.reviewComments ?? [];
+  const feedback = [
+    comment.trim() ? `General review feedback:\n${comment.trim()}` : "",
+    reviewComments.length ? `Inline review comments:\n${reviewComments.map((item) => `- ${item.file}:${item.line} (${item.side}): ${item.text}`).join("\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+  if (!feedback) throw new Error("add a general or inline review comment before requesting rework");
+  if (feedback.length > 12_000) throw new Error("review feedback is too long; shorten the comments before requesting rework");
+  proposal.comment = feedback; proposal.state = "reworking"; proposal.error = undefined; proposal.updatedAt = Date.now();
   const wasWaiting = task.state === "waiting-quota";
   if (!wasWaiting) { task.state = "running"; task.lastError = undefined; }
   stamp(task);

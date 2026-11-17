@@ -20,8 +20,10 @@ export type ReviewAttachment = {
   mime: string;
   size: number;
   kind: "image" | "text";
+  source?: "agent" | "reviewer";
   storageName?: string;
 };
+export type PatchReviewComment = { id: string; file: string; line: number; side: "before" | "after"; text: string; createdAt: number };
 export type PatchRevision = {
   revision: number;
   createdAt: number;
@@ -32,6 +34,7 @@ export type PatchRevision = {
   summary: string;
   explanation: string;
   attachments: ReviewAttachment[];
+  reviewComments?: PatchReviewComment[];
 };
 export type ContinuousProposal = {
   id: string;

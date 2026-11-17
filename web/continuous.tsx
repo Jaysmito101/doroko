@@ -1,13 +1,15 @@
+import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { ContinuousTaskSummary, ContinuousProposalSummary, ContinuousProposal, ProposalActivity, ReviewAttachment, WorkspaceNote } from "../shared/continuous.ts";
+import type { ContinuousTaskSummary, ContinuousProposalSummary, ContinuousProposal, PatchReviewComment, ProposalActivity, ReviewAttachment, WorkspaceNote } from "../shared/continuous.ts";
 import type { AgentUsage } from "../shared/agentusage.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { fileSuggester } from "./chat/file-suggester.ts";
 import { Composer, type Outgoing } from "./chat/composer.tsx";
-import { uploadImage } from "./chat/images.ts";
+import { prepareImage, uploadImage } from "./chat/images.ts";
 import { Markdown } from "./chat/Markdown.tsx";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
-import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, Item, List, Notice, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, IconButton, Item, List, Notice, Sheet, Spinner } from "./ui.tsx";
+import { go } from "./router.ts";
 
 type Branch = { name: string; current: boolean; remote: boolean };
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (value) => value.toString(16).padStart(2, "0")).join("");
@@ -38,7 +40,7 @@ async function uploadSetup(devId: string, data: unknown) {
   return upload;
 }
 
-export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsId: string; installed: AgentInfo[] }) {
+export function ContinuousPanel({ devId, wsId, installed, base }: { devId: string; wsId: string; installed: AgentInfo[]; base: string[] }) {
   const choice = useAgentChoice(devId, installed);
   const tasks = useLoad<ContinuousTaskSummary[]>(() => rpc(devId, "continuous.list", { ws: wsId }), [devId, wsId], 4000,
     (event) => event.t === "changed" && event.dev === devId && event.ws === wsId && event.ev === "continuous");
@@ -50,9 +52,6 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
   const [maxActiveItems, setMaxActiveItems] = useState(5);
   const [maxCodeLines, setMaxCodeLines] = useState(400);
   const [starting, setStarting] = useState(false);
-  const [selected, setSelected] = useState<{ task: string; proposal: string } | null>(null);
-  const [detail, setDetail] = useState<{ task: ContinuousTaskSummary; proposal: ContinuousProposal } | null>(null);
-  const [detailLoading, setDetailLoading] = useState(false);
   const off = installed.length > 0 && installed.every((agent) => agent.enabled === false);
   const caps = installed.find((agent) => agent.id === choice.sel);
   const unsupportedImages = choice.sel === "antigravity" && prompts.some((prompt) => prompt.images.length > 0);
@@ -65,19 +64,6 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
     const current = branches.data.find((branch) => branch.name === status.data?.branch)?.name;
     setBaseBranch(current || branches.data.find((branch) => branch.current && !branch.remote)?.name || branches.data.find((branch) => !branch.remote)?.name || "");
   }, [status.data?.branch, branches.data]);
-
-  useEffect(() => {
-    if (!selected) return;
-    let closed = false;
-    const refresh = async () => {
-      try {
-        const next = await rpc<{ task: ContinuousTaskSummary; proposal: ContinuousProposal }>(devId, "continuous.patch", selected);
-        if (!closed) setDetail(next);
-      } catch { /* Keep the last complete review snapshot if a refresh is briefly unavailable. */ }
-    };
-    const timer = window.setInterval(() => void refresh(), 2500);
-    return () => { closed = true; window.clearInterval(timer); };
-  }, [devId, selected?.task, selected?.proposal]);
 
   const addPrompt = async (outgoing: Outgoing) => {
     if (prompts.length >= 24) { toast("A run can use up to 24 work prompts", true); return false; }
@@ -113,10 +99,7 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
   };
 
   const openPatch = async (task: ContinuousTaskSummary, proposal: ContinuousProposalSummary) => {
-    setSelected({ task: task.id, proposal: proposal.id }); setDetail(null); setDetailLoading(true);
-    try { setDetail(await rpc<{ task: ContinuousTaskSummary; proposal: ContinuousProposal }>(devId, "continuous.patch", { task: task.id, proposal: proposal.id })); }
-    catch (error) { toast((error as Error).message, true); setSelected(null); }
-    finally { setDetailLoading(false); }
+    go([...base, "patch", task.id, proposal.id]);
   };
 
     if (branches.error && !branches.loading && /not a git repository/i.test(branches.error)) return <div class="pad"><Notice tone="warn">Continuous development needs a Git workspace so each patch can be based on a branch and reviewed safely.</Notice></div>;
@@ -181,9 +164,6 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
         </section>
       </div>
 
-      {selected && <Sheet title={detail ? `Patch #${detail.proposal.iteration} · Review` : "Review patch"} large scrollable onClose={() => setSelected(null)}>
-        {detailLoading || !detail ? <Spinner /> : <PatchReview devId={devId} selected={selected} detail={detail} onClose={() => setSelected(null)} onChanged={() => { void tasks.reload(); void otherBusy.reload(); }} />}
-      </Sheet>}
     </div>
   );
 }
@@ -227,101 +207,221 @@ function ProposalRow({ proposal, taskState, onClick }: { proposal: ContinuousPro
   );
 }
 
-function PatchReview({ devId, selected, detail, onClose, onChanged }: {
-  devId: string; selected: { task: string; proposal: string };
-  detail: { task: ContinuousTaskSummary; proposal: ContinuousProposal };
-  onClose: () => void; onChanged: () => void;
-}) {
-  const revision = detail.proposal.revisions.at(-1);
-  const proposal = detail.proposal;
-  const hasExplanation = !!revision?.explanation && !revision.explanation.startsWith("This saved patch predates attached explanation documents.");
+type PatchDetail = { task: ContinuousTaskSummary; proposal: ContinuousProposal };
+type SplitRow = { before?: string; after?: string; oldLine?: number; newLine?: number; hunk?: string; kind: "context" | "change" | "add" | "remove" | "hunk" };
+type SplitFile = { path: string; rows: SplitRow[]; added: number; removed: number };
+
+function splitDiff(diff: string, knownFiles: string[]): SplitFile[] {
+  const files: SplitFile[] = [];
+  let file: SplitFile | null = null, oldLine = 0, newLine = 0, inHunk = false;
+  let removed: { text: string; line: number }[] = [], added: { text: string; line: number }[] = [];
+  const flushChanges = () => {
+    if (!file) return;
+    const count = Math.max(removed.length, added.length);
+    for (let i = 0; i < count; i++) {
+      const before = removed[i], after = added[i];
+      const kind = before && after ? "change" : before ? "remove" : "add";
+      file.rows.push({ ...(before ? { before: before.text, oldLine: before.line } : {}), ...(after ? { after: after.text, newLine: after.line } : {}), kind });
+      if (after) file.added++;
+      if (before) file.removed++;
+    }
+    removed = []; added = [];
+  };
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      flushChanges();
+      const fallback = knownFiles[files.length] ?? "Unknown file";
+      file = { path: fallback, rows: [], added: 0, removed: 0 };
+      files.push(file); inHunk = false;
+      continue;
+    }
+    if (!file) continue;
+    if (line.startsWith("+++ ")) {
+      const raw = line.slice(4);
+      const target = raw === "/dev/null" ? "" : raw.startsWith("b/") ? raw.slice(2) : raw.replace(/^"|"$/g, "");
+      if (target && knownFiles.includes(target)) file.path = target;
+      continue;
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) { flushChanges(); file.rows.push({ kind: "hunk", hunk: line.slice(3) }); oldLine = Number(hunk[1]); newLine = Number(hunk[2]); inHunk = true; continue; }
+    if (!inHunk || line.startsWith("\\")) continue;
+    if (line.startsWith("-")) { removed.push({ text: line.slice(1), line: oldLine++ }); continue; }
+    if (line.startsWith("+")) { added.push({ text: line.slice(1), line: newLine++ }); continue; }
+    flushChanges();
+    if (line.startsWith(" ")) file.rows.push({ before: line.slice(1), after: line.slice(1), oldLine: oldLine++, newLine: newLine++, kind: "context" });
+    else inHunk = false;
+  }
+  flushChanges();
+  return files;
+}
+
+export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposalId }: { devId: string; wsId: string; base: string[]; route: { q: URLSearchParams }; taskId: string; proposalId: string }) {
+  const valid = /^[0-9a-f]{16}$/.test(taskId) && /^[0-9a-f]{16}$/.test(proposalId);
+  const detail = useLoad<PatchDetail>(() => valid ? rpc(devId, "continuous.patch", { task: taskId, proposal: proposalId }) : Promise.reject(new Error("This patch link is invalid")),
+    [devId, taskId, proposalId], 5000, (event) => event.t === "changed" && event.dev === devId && event.ws === wsId && event.ev === "continuous");
+  const selectedFile = route.q.get("file") ?? "";
   const [branch, setBranch] = useState("");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const revision = detail.data?.proposal.revisions.at(-1);
+  const proposal = detail.data?.proposal;
+  const task = detail.data?.task;
+  const reviewable = !!proposal && ["pending", "over-limit", "error"].includes(proposal.state);
+  const inlineComments = revision?.reviewComments ?? [];
+  const files = revision ? splitDiff(revision.diff, revision.files) : [];
+  const activeFile = files.find((file) => file.path === selectedFile) ?? files[0];
+
   useEffect(() => {
-    const slug = detail.proposal.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "change";
-    setBranch(`agent/iteration-${detail.proposal.iteration}-${slug}`);
-    setComment(detail.proposal.comment ?? "");
-  }, [selected.proposal]);
+    if (!proposal) return;
+    const slug = proposal.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "change";
+    setBranch(`agent/iteration-${proposal.iteration}-${slug}`);
+    setComment(proposal.comment ?? "");
+  }, [proposalId, proposal?.iteration, proposal?.title]);
 
   const action = async (name: "approve" | "rework" | "reject" | "delete") => {
+    if (!proposal || !task) return;
     setBusy(true);
     try {
       if (name === "approve") {
-        await rpc(devId, "continuous.approve", { task: selected.task, proposal: selected.proposal, branch });
+        await rpc(devId, "continuous.approve", { task: task.id, proposal: proposal.id, branch });
         toast(`Created local branch ${branch}`);
       } else if (name === "rework") {
-        await rpc(devId, "continuous.rework", { task: selected.task, proposal: selected.proposal, comment });
+        await rpc(devId, "continuous.rework", { task: task.id, proposal: proposal.id, comment: comment.trim() });
         toast("Patch sent back for rework");
       } else if (name === "reject") {
-        await rpc(devId, "continuous.reject", { task: selected.task, proposal: selected.proposal });
+        await rpc(devId, "continuous.reject", { task: task.id, proposal: proposal.id });
         toast("Patch marked as rejected");
       } else {
-        await rpc(devId, "continuous.proposal.delete", { task: selected.task, proposal: selected.proposal });
+        await rpc(devId, "continuous.proposal.delete", { task: task.id, proposal: proposal.id });
         toast("Rejected patch deleted");
       }
-      onChanged(); onClose();
+      await detail.reload();
     } catch (error) { toast((error as Error).message, true); }
     finally { setBusy(false); }
   };
 
-  const overview = <div class="patch-review-overview">
-    <h2>{proposal.title}</h2>
-    <div class="patch-review-facts">
-      <Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge>
-      <span>Patch #{proposal.iteration}</span>
-      {revision && <span>{revision.codeLines} changed lines · limit {detail.task.maxCodeLines}</span>}
-      <span>Base {proposal.baseCommit.slice(0, 10)} · {detail.task.baseBranch}</span>
-      {proposal.promptTitle && <span>Prompt: {proposal.promptTitle}</span>}
-    </div>
-  </div>;
+  const addInlineComment = async (file: string, line: number, side: "before" | "after", text: string) => {
+    if (!task || !proposal || !revision) return;
+    try {
+      await rpc(devId, "continuous.review.comment", { task: task.id, proposal: proposal.id, revision: revision.revision, file, line, side, text });
+      toast("Review comment added");
+      await detail.reload();
+    } catch (error) { toast((error as Error).message, true); throw error; }
+  };
 
-  if (!revision) return (
-    <div class="patch-review">
-      {overview}
-      {proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><Badge tone="accent">In progress</Badge><b>{proposal.currentWork}</b></div></Notice>}
-      <RunHistory activity={detail.proposal.activity} open />
-      {proposal.error ? <Notice tone="warn">{proposal.error}</Notice> : detail.task.state === "waiting-quota" ? <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again and continue automatically.</Notice> : detail.task.state === "paused" ? <p class="faint small">This run is paused. Resume it to continue this patch.</p> : <p class="faint small">The agent is preparing this patch.</p>}
-      {proposal.state === "error" && <>
-        <Field label="Comment for rework" hint="The agent will retry this iteration from its selected base branch.">
-          <textarea rows={3} maxLength={4000} value={comment} onInput={(event) => setComment((event.currentTarget as HTMLTextAreaElement).value)} placeholder="What should change?" />
-        </Field>
-        <div class="row wrap"><Button disabled={busy || !comment.trim()} onClick={() => void action("rework")}>Send to rework</Button><Button disabled={busy} onClick={() => void action("reject")}>Reject</Button></div>
-      </>}
-      {proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
-    </div>
-  );
+  const attachScreenshots = async (input: HTMLInputElement) => {
+    const picked = Array.from(input.files ?? []);
+    input.value = "";
+    if (!task || !proposal || !revision || !picked.length) return;
+    if (attachments.length + picked.length > 6) { toast("A patch revision can have up to 6 attachments", true); return; }
+    setUploading(true);
+    try {
+      const preparedImages: Awaited<ReturnType<typeof prepareImage>>[] = [];
+      let total = attachments.reduce((sum, attachment) => sum + attachment.size, 0);
+      for (const file of picked) {
+        const prepared = await prepareImage(file);
+        total += prepared.blob.size;
+        if (total > 3 * 1024 * 1024) throw new Error("Review attachments for a patch revision are limited to 3 MiB");
+        preparedImages.push(prepared);
+      }
+      for (const prepared of preparedImages) {
+        const upload = await uploadImage(devId, prepared.blob);
+        await rpc(devId, "continuous.review.attach", { task: task.id, proposal: proposal.id, revision: revision.revision, upload, name: prepared.name });
+      }
+      toast(`${picked.length} screenshot${picked.length === 1 ? "" : "s"} attached for rework`);
+      await detail.reload();
+    } catch (error) { toast((error as Error).message, true); }
+    finally { setUploading(false); }
+  };
+
+  if (detail.loading && !detail.data) return <div class="continuous-patch-page"><Spinner /></div>;
+  if (detail.error || !task || !proposal) return <div class="continuous-patch-page"><div class="patch-page-top"><Button sm icon="chevron-left" onClick={() => go(base)}>Back to continuous runs</Button></div><ErrorBox msg={detail.error || "Patch not found"} retry={() => void detail.reload()} /></div>;
+
+  const hasExplanation = !!revision?.explanation && !revision.explanation.startsWith("This saved patch predates attached explanation documents.");
+  const attachments = revision?.attachments ?? [];
+  const canRework = reviewable && (!!comment.trim() || inlineComments.length > 0);
 
   return (
-    <div class="patch-review">
-      {overview}
-      {proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><Badge tone="accent">Current work</Badge><b>{proposal.currentWork}</b></div></Notice>}
-      {detail.task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again and continue automatically.</Notice>}
-      {!revision.withinLimit && <Notice tone="danger">This patch exceeds the configured code size limit. It cannot be approved; send it for rework to reduce the change.</Notice>}
+    <div class="continuous-patch-page">
+      <header class="patch-page-top">
+        <div class="patch-page-crumbs"><Button sm ghost icon="chevron-left" onClick={() => go(base)}>All patches</Button><span class="faint">/</span><span class="faint">{task.baseBranch}</span><span class="faint">/</span><span>Patch #{proposal.iteration}</span></div>
+        <div class="patch-page-heading"><div><div class="row wrap"><Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge><span class="faint xs">#{proposal.iteration} · {revision ? `${revision.codeLines} changed code lines` : "work in progress"} · base {proposal.baseCommit.slice(0, 10)}</span></div><h1>{proposal.title}</h1><p class="faint small">{proposal.promptTitle ? `Prompt: ${proposal.promptTitle}` : task.promptPreview} · Branch from <span class="mono">{task.baseBranch}</span></p></div><Button sm onClick={() => void detail.reload()}>Refresh</Button></div>
+      </header>
+
+      {proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><b>{proposal.state === "reworking" ? "Reworking this patch" : "Current work"}</b><span>{proposal.currentWork}</span></div></Notice>}
+      {task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "soon"} and continue automatically.</Notice>}
       {proposal.error && <Notice tone="warn">{proposal.error}</Notice>}
-      <p class="small">{revision.summary}</p>
-      <Card class="patch-explanation"><div class="section-head"><h3>What this patch does</h3><Badge tone={hasExplanation ? "ok" : "neutral"}>{hasExplanation ? "Explanation attached" : "No explanation on this saved patch"}</Badge></div><Markdown text={revision.explanation} /></Card>
-      {!!revision.attachments.length && <AttachmentGallery devId={devId} taskId={selected.task} proposalId={selected.proposal} revision={revision.revision} attachments={revision.attachments} />}
-      <RunHistory activity={detail.proposal.activity} />
-      <Card class="patch-files"><b>Changed files</b><ul>{revision.files.length ? revision.files.map((file) => <li class="mono" key={file}>{file}</li>) : <li class="faint">No file changes</li>}</ul></Card>
-      <pre class="agent-patch-diff">{revision.diff || "No file changes were proposed."}</pre>
-      {["pending", "over-limit", "error"].includes(detail.proposal.state) && <>
-        <Field label="Comment for rework" hint="The next revision starts from the same base and includes this patch plus your feedback.">
-          <textarea rows={3} maxLength={4000} value={comment} onInput={(event) => setComment((event.currentTarget as HTMLTextAreaElement).value)} placeholder="What should change?" />
-        </Field>
-        <div class="row wrap"><Button disabled={busy || !comment.trim()} onClick={() => void action("rework")}>Send to rework</Button><Button disabled={busy} onClick={() => void action("reject")}>Reject</Button></div>
-      </>}
-      {proposal.state === "pending" && <>
-        <Field label="Local branch name" hint={`Created from ${detail.task.baseBranch} at this patch's base commit. The branch is local and is not pushed.`}>
-          <input value={branch} maxLength={180} onInput={(event) => setBranch((event.currentTarget as HTMLInputElement).value)} />
-        </Field>
-        <Button primary disabled={busy || !revision.withinLimit || !revision.diff || !branch.trim() || proposal.state !== "pending"} onClick={() => void action("approve")}>Approve and create branch</Button>
-      </>}
-      {proposal.branch && <Notice tone="ok">Approved on local branch <span class="mono">{proposal.branch}</span>.</Notice>}
-      {proposal.state === "reworking" && <Notice>Rework is prioritized ahead of new proposals and will start when the agent is available.</Notice>}
-      {proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
+
+      <div class="patch-review-layout">
+        <aside class="patch-review-files">
+          <div class="patch-review-side-head"><b>Files changed</b><span class="faint xs">{revision?.files.length ?? 0}</span></div>
+          {files.length ? <nav aria-label="Changed files">{files.map((file) => <button type="button" key={file.path} class={"patch-file-link" + (activeFile?.path === file.path ? " selected" : "")} onClick={() => go([...base, "patch", task.id, proposal.id], { file: file.path })}>
+            <span class="patch-file-name mono">{file.path}</span><span class="patch-file-counts"><span>+{file.added}</span><span>−{file.removed}</span></span>
+          </button>)}</nav> : <p class="faint xs">No changed files yet.</p>}
+          <RunHistory activity={proposal.activity} open />
+        </aside>
+
+        <main class="patch-review-main">
+          {revision ? <>
+            {!revision.withinLimit && <Notice tone="danger">This patch is over the configured {task.maxCodeLines} changed code line limit. Send it for rework to reduce the patch.</Notice>}
+            <div class="patch-diff-toolbar"><div><b>{activeFile?.path ?? "Diff"}</b><span class="faint xs">Before and after · click a line number to comment</span></div>{revision.summary && <span class="faint xs">{revision.files.length} file{revision.files.length === 1 ? "" : "s"} · +{files.reduce((n, item) => n + item.added, 0)} −{files.reduce((n, item) => n + item.removed, 0)}</span>}</div>
+            {activeFile ? <SplitDiffFile key={activeFile.path} file={activeFile} comments={inlineComments.filter((item) => item.file === activeFile.path)} canComment={reviewable} onAdd={addInlineComment} /> : <Empty icon="file" title="No diff available">The agent has not saved changed files for this iteration yet.</Empty>}
+            <Card class="patch-explanation"><div class="section-head"><h3>What this patch does</h3><Badge tone={hasExplanation ? "ok" : "neutral"}>{hasExplanation ? "Explanation attached" : "No explanation attached"}</Badge></div><p class="faint small">{revision.summary}</p><Markdown text={revision.explanation || "No explanation was saved for this patch."} /></Card>
+            {!!attachments.length && <AttachmentGallery devId={devId} taskId={task.id} proposalId={proposal.id} revision={revision.revision} attachments={attachments} />}
+          </> : <Card class="patch-explanation"><b>The agent is preparing this patch.</b><p class="faint small">The diff, explanation and review attachments will appear here as soon as the first revision is ready.</p></Card>}
+        </main>
+
+        <aside class="patch-review-actions">
+          <Card class="patch-review-summary"><div class="patch-review-side-head"><b>Review summary</b><Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge></div>
+            {revision && <><div class="patch-review-stat"><span>Changed files</span><b>{revision.files.length}</b></div><div class="patch-review-stat"><span>Code lines</span><b>{revision.codeLines} / {task.maxCodeLines}</b></div><div class="patch-review-stat"><span>Review comments</span><b>{inlineComments.length}</b></div></>}
+            {reviewable && <>
+              <Field label="General feedback" hint="Add a summary here, or comment directly on lines in the diff.">
+                <textarea rows={5} maxLength={4000} value={comment} onInput={(event) => setComment((event.currentTarget as HTMLTextAreaElement).value)} placeholder="What should the agent change?" />
+              </Field>
+              <div class="patch-review-submit"><Button block disabled={busy || uploading || !canRework} onClick={() => void action("rework")}>{busy ? "Sending…" : `Request changes${inlineComments.length ? ` · ${inlineComments.length} comments` : ""}`}</Button><Button block danger disabled={busy || uploading} onClick={() => void action("reject")}>Reject patch</Button></div>
+            </>}
+            {proposal.state === "pending" && revision && <>
+              <Field label="Create local branch" hint={`From ${task.baseBranch} at ${proposal.baseCommit.slice(0, 10)}. The branch stays local.`}><input value={branch} maxLength={180} onInput={(event) => setBranch((event.currentTarget as HTMLInputElement).value)} /></Field>
+              <Button block primary disabled={busy || uploading || !revision.withinLimit || !revision.diff || !branch.trim()} onClick={() => void action("approve")}>Approve and create branch</Button>
+            </>}
+            {proposal.branch && <Notice tone="ok">Approved on local branch <span class="mono">{proposal.branch}</span>.</Notice>}
+            {proposal.state === "reworking" && <Notice>Rework is prioritized before new proposals and starts when the agent is available.</Notice>}
+            {proposal.state === "rejected" && <Button block danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
+          </Card>
+          {reviewable && revision && task.agent === "antigravity" && <Notice tone="warn">This CLI cannot receive image attachments. Use inline comments or general feedback for rework.</Notice>}
+          {reviewable && revision && task.agent !== "antigravity" && <Card class="patch-review-upload"><div class="patch-review-side-head"><b>Attach screenshots</b><span class="faint xs">Optional</span></div><p class="faint xs">Add a screenshot of the expected result or a visual issue. The agent receives it with your rework request.</p><label class="btn btn-sm patch-upload-button">{uploading ? "Uploading…" : "Choose images"}<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple disabled={uploading || attachments.length >= 6} onChange={(event) => void attachScreenshots(event.currentTarget)} /></label><span class="faint xs">PNG, JPEG, GIF or WebP · up to 6 files per revision</span></Card>}
+        </aside>
+      </div>
     </div>
   );
+}
+
+function SplitDiffFile({ file, comments, canComment, onAdd }: { file: SplitFile; comments: PatchReviewComment[]; canComment: boolean; onAdd: (file: string, line: number, side: "before" | "after", text: string) => Promise<void> }) {
+  const [anchor, setAnchor] = useState<{ line: number; side: "before" | "after" } | null>(null);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!anchor || !text.trim()) return;
+    setBusy(true);
+    try { await onAdd(file.path, anchor.line, anchor.side, text.trim()); setAnchor(null); setText(""); }
+    catch { /* The parent reports the device error and leaves this draft available. */ }
+    finally { setBusy(false); }
+  };
+  return <section class="patch-diff-file">
+    <div class="patch-diff-path"><b class="mono">{file.path}</b><span class="patch-file-counts"><span>+{file.added}</span><span>−{file.removed}</span></span></div>
+    <div class="patch-diff-scroll"><table class="patch-diff-table"><thead><tr><th colspan={2}>Before</th><th colspan={2}>After</th></tr></thead><tbody>
+      {file.rows.map((row, index) => <Fragment key={`${file.path}-row-${index}`}>
+        {row.kind === "hunk" ? <tr class="patch-diff-hunk"><td colspan={4}>{row.hunk}</td></tr> : <>
+          <tr class={`patch-diff-row patch-diff-${row.kind}`}>
+            <td class="patch-diff-number">{row.oldLine ? <button type="button" disabled={!canComment} aria-label={`Comment on ${file.path} line ${row.oldLine} before`} title={canComment ? "Add comment on the old version" : "This patch is not accepting comments"} onClick={() => { setAnchor({ line: row.oldLine!, side: "before" }); setText(""); }}>{row.oldLine}</button> : null}</td><td class="patch-diff-code">{row.before}</td>
+            <td class="patch-diff-number">{row.newLine ? <button type="button" disabled={!canComment} aria-label={`Comment on ${file.path} line ${row.newLine} after`} title={canComment ? "Add comment on the new version" : "This patch is not accepting comments"} onClick={() => { setAnchor({ line: row.newLine!, side: "after" }); setText(""); }}>{row.newLine}</button> : null}</td><td class="patch-diff-code">{row.after}</td>
+          </tr>
+          {comments.filter((item) => item.line === row.oldLine && item.side === "before" || item.line === row.newLine && item.side === "after").map((item) => <tr class="patch-inline-comment" key={item.id}><td colspan={4}><b>{item.side === "before" ? "Before" : "After"} · {item.file}:{item.line}</b><p>{item.text}</p><time>{new Date(item.createdAt).toLocaleString()}</time></td></tr>)}
+          {anchor && (anchor.line === row.oldLine && anchor.side === "before" || anchor.line === row.newLine && anchor.side === "after") && <tr class="patch-inline-editor" key={`${file.path}-comment-${index}`}><td colspan={4}><textarea rows={3} maxLength={2000} value={text} onInput={(event) => setText((event.currentTarget as HTMLTextAreaElement).value)} placeholder={`Comment on ${file.path}:${anchor.line}…`} /><div class="row"><span class="faint xs">{anchor.side === "before" ? "Old version" : "New version"} · saved to this patch</span><div class="row"><Button sm ghost onClick={() => setAnchor(null)}>Cancel</Button><Button sm primary disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "Saving…" : "Add comment"}</Button></div></div></td></tr>}
+        </>}
+      </Fragment>)}</tbody></table></div>
+  </section>;
 }
 
 function RunHistory({ activity, open = false }: { activity: ProposalActivity[]; open?: boolean }) {
@@ -366,7 +466,7 @@ function AttachmentGallery({ devId, taskId, proposalId, revision, attachments }:
   return <Card class="review-attachments"><div class="section-head"><h3>Images and CLI output</h3><span class="faint xs">{attachments.length} file{attachments.length === 1 ? "" : "s"}</span></div>
     <div class="review-attachment-list">{attachments.map((attachment) => {
       const data = loaded[attachment.id];
-      return <article class="card review-attachment" key={attachment.id}><div class="review-attachment-head"><span><b>{attachment.name}</b><small>{attachment.kind === "image" ? "Image" : "Text output"} · {(attachment.size / 1024).toFixed(1)} KiB</small></span>
+      return <article class="card review-attachment" key={attachment.id}><div class="review-attachment-head"><span><b>{attachment.name}</b><small>{attachment.source === "reviewer" ? "Reviewer screenshot" : attachment.kind === "image" ? "Agent image" : "CLI output"} · {(attachment.size / 1024).toFixed(1)} KiB</small></span>
         {!data && <Button sm disabled={loading !== null} onClick={() => void show(attachment)}>{loading === attachment.id ? "Loading…" : "View"}</Button>}</div>
         {data?.mime.startsWith("image/") ? <img class="review-attachment-image" src={`data:${data.mime};base64,${data.data}`} alt={attachment.name} loading="lazy" /> : data && <pre class="review-attachment-text">{new TextDecoder().decode(Uint8Array.from(atob(data.data), (char) => char.charCodeAt(0)))}</pre>}
       </article>;

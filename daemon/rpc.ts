@@ -24,7 +24,7 @@ const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
-  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete",
+  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
@@ -43,7 +43,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown): P
   active++;
   // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.
   if (!READONLY.has(method)) {
-    const privateContent = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "workspace.notes.save"]);
+    const privateContent = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "workspace.notes.save"]);
     logger.info(privateContent.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
   }
   try {
@@ -129,6 +129,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "continuous.list": return continuous.list(p.ws as string);
     case "continuous.patch": return continuous.patch(p.task as string, p.proposal as string);
     case "continuous.attachment": return continuous.attachment(p.task as string, p.proposal as string, p.revision as number, p.attachment as string);
+    case "continuous.review.comment": return continuous.addReviewComment(logger, p.task as string, p.proposal as string, p.revision as number, p.file as string, p.line as number, p.side as "before" | "after", p.text as string);
+    case "continuous.review.attach": return continuous.attachReviewImage(logger, p.task as string, p.proposal as string, p.revision as number, p.upload as string, p.name as string);
     case "continuous.upload": return continuous.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
     case "continuous.start": return continuous.start(logger, p.ws as string, p.upload as string);
     case "continuous.pause": return continuous.pause(logger, p.task as string);
