@@ -12,18 +12,24 @@ import * as ws from "./workspaces.ts";
  *  - Disabled unless the device owner enables it locally (`doroko agents on`, i.e. agents.enabled in policy.json).
  *  - Fixed argv per agent (no shell). The prompt goes in on stdin, never on the command line.
  *  - Each agent runs in its read-only/plan mode (claude: plan + edit/shell tools disallowed,
- *    codex: sandbox read-only, opencode: plan agent).
+ *    codex: sandbox read-only, opencode: plan agent, agy: per-run deny rules + plan + OS sandbox).
  *  - Repos that carry agent config (hooks, MCP servers, plugins) are refused unless the owner trusts them,
  *    because that config can execute code when the agent starts.
  *  - Minimal environment, output cap, hard timeout, concurrency cap.
  */
 const MAX_RUNS = 2, TIMEOUT_MS = 15 * 60_000, OUT_CAP = 256 * 1024, KEEP = 20;
-const REPO_CONFIG = [".claude", ".codex", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc", ".cursor"];
+const REPO_CONFIG = [".claude", ".codex", ".opencode", ".gemini", ".mcp.json", "opencode.json", "opencode.jsonc", ".cursor"];
+
+const AGY_SETTINGS = JSON.stringify({ permissions: { deny: [
+  "write_file(*)", "command(*)", "unsandboxed(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)",
+] } });
 
 const ARGV: Record<string, string[]> = {
   "claude-code": ["-p", "--permission-mode", "plan", "--output-format", "text", "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"],
   codex: ["exec", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"],
   opencode: ["run", "--agent", "plan"],
+  // Streaming input keeps the user prompt off argv. Per-run deny rules override saved allow rules.
+  antigravity: ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--settings", AGY_SETTINGS],
 };
 const ENV_KEEP = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USER", "USERNAME", "LANG",
   "HOMEDRIVE", "HOMEPATH", "ProgramData", "ProgramFiles", "COMSPEC", "PATHEXT", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
@@ -57,18 +63,41 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   run.proc = proc;
   runs.set(id, run);
   logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (read-only)`);
-  proc.stdin.write(prompt); proc.stdin.end();
+  const input = agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : prompt;
+  proc.stdin.write(input); proc.stdin.end();
 
   const append = (s: string) => {
     run.out += s;
     if (run.out.length > OUT_CAP) { const cut = run.out.length - OUT_CAP; run.out = run.out.slice(cut); run.dropped += cut; }
   };
-  const pump = async (stream: ReadableStream<Uint8Array>) => {
+  const pump = async (stream: ReadableStream<Uint8Array>, antigravity = false) => {
     const dec = new TextDecoder();
-    for await (const chunk of stream) append(dec.decode(chunk, { stream: true }).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ""));
+    const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+    let buffer = "", emitted = false, finalResponse = "";
+    const eventLine = (line: string) => {
+      try {
+        const event = JSON.parse(line);
+        if (event.event === "step_update" && event.step_update?.step_type === "agent_response" && typeof event.step_update.text_delta === "string") {
+          append(clean(event.step_update.text_delta)); emitted = true;
+        } else if (event.event === "result") {
+          const result = event.result;
+          if (typeof result?.response === "string") finalResponse = result.response;
+          if (result?.status === "ERROR" && typeof result.error === "string") append(`\n${clean(result.error)}\n`);
+        }
+      } catch { /* Ignore malformed progress lines; the final response is shown when possible. */ }
+    };
+    for await (const chunk of stream) {
+      const value = dec.decode(chunk, { stream: true });
+      if (!antigravity) { append(clean(value)); continue; }
+      buffer += value;
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) { eventLine(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1); newline = buffer.indexOf("\n"); }
+    }
+    if (antigravity && buffer.trim()) eventLine(buffer);
+    if (antigravity && !emitted && finalResponse) append(clean(finalResponse));
   };
   const timer = setTimeout(() => { append("\n[timed out; stopped by Doroko]\n"); proc.kill(); }, TIMEOUT_MS);
-  void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>), pump(proc.stderr as ReadableStream<Uint8Array>), proc.exited]).then(() => {
+  void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, agent === "antigravity"), pump(proc.stderr as ReadableStream<Uint8Array>), proc.exited]).then(() => {
     clearTimeout(timer);
     run.endedAt = Date.now(); run.exit = proc.exitCode; run.proc = null;
     logger.info(`agent run ${id} finished (exit ${run.exit})`);

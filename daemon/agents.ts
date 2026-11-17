@@ -6,11 +6,11 @@ import { delimiter, join } from "node:path";
  * Agent connector registry. Each connector describes how to FIND an installed coding agent.
  * Detection only runs `<binary> --version` (fixed argv, no shell, 5s timeout) and checks whether
  * its config directory exists. It never reads credentials/config contents.
- * (Launching agent sessions is a separate, approval-gated feature.)
+ * Agent sessions and usage reads are separate, opt-in dashboard features.
  */
 type Connector = {
   id: string; name: string; bins: string[]; extraDirs: string[]; configDirs: string[];
-  /** Can the dashboard start read-only sessions with it? Only when its CLI has a verifiably enforced read-only mode. */
+  /** Can the dashboard start a read-only session with this CLI? */
   sessions: boolean; note?: string;
 };
 
@@ -36,13 +36,11 @@ export const CONNECTORS: Connector[] = [
     configDirs: [join(h, ".config", "opencode"), join(h, ".opencode"), join(h, ".local", "share", "opencode")], sessions: true,
   },
   {
-    // Google Antigravity CLI ("agy"). Detected, but sessions are NOT offered: its documented CLI has no enforced read-only mode
-    // (`--mode plan` only prefixes the prompt; limits live in the user's own settings.json and headless runs merely soft-deny
-    // actions needing approval). Our sessions promise read-only, so they stay off until that can be verified.
+    // Google Antigravity CLI ("agy"). Its per-run settings support explicit deny rules; agentrun.ts supplies those
+    // rules alongside plan mode and the terminal sandbox so a session cannot edit files or invoke tools.
     id: "antigravity", name: "Antigravity CLI", bins: ["agy"],
     extraDirs: [join(localAppData, "agy", "bin"), join(h, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"],
-    configDirs: [join(h, ".gemini", "antigravity-cli")], sessions: false,
-    note: "Detected only. Sessions are not available: the Antigravity CLI has no enforceable read-only mode.",
+    configDirs: [join(h, ".gemini", "antigravity-cli")], sessions: true,
   },
 ];
 

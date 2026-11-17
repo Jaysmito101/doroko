@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
+import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { FolderBrowser } from "./folders.tsx";
@@ -90,6 +91,25 @@ export function DevicesPage() {
 type Agent = { id: string; name: string; installed: boolean; path: string; version: string; hasConfig: boolean; sessions?: boolean; note?: string };
 type Ws = { id: string; name: string; path: string; isGit: boolean; state?: string };
 
+function UsageDetails({ usage, loading }: { usage?: AgentUsageInfo; loading: boolean }) {
+  if (!usage && loading) return <p class="faint small">Reading CLI usage…</p>;
+  if (!usage) return <p class="faint small">Usage has not been loaded.</p>;
+  const tone = usage.kind === "error" ? "warn" : usage.kind === "quota" ? "accent" : usage.kind === "usage" ? "ok" : "neutral";
+  return (
+    <div class="stack tight">
+      <div class="row"><Badge tone={tone}>{usage.summary}</Badge><span class="faint xs">Checked {ago(usage.checkedAt)}</span></div>
+      {usage.windows.map((w) => (
+        <div class="stack tight" key={`${w.label}:${w.usedPercent}`}>
+          <div class="row"><span class="small">{w.label}</span><b class="small">{w.usedPercent}% used</b></div>
+          <progress max={100} value={w.usedPercent} aria-label={`${w.label} quota used`} />
+          {w.resetsAt && <span class="faint xs">Resets {new Date(w.resetsAt).toLocaleString()}</span>}
+        </div>
+      ))}
+      {usage.detail && <pre class="codeblock">{usage.detail}</pre>}
+    </div>
+  );
+}
+
 function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () => void; onAdded: () => void }) {
   const [mode, setMode] = useState<"browse" | "clone">("browse");
   const [url, setUrl] = useState("");
@@ -177,7 +197,9 @@ export function DevicePage({ id }: { id: string }) {
     return r.data.find((d) => d.id === id) ?? null;
   }, [id], 5000, (e) => e.t === "online" && e.dev === id);
   const online = !!dev.data?.online;
+  const protocol = dev.data?.protocol ?? 1;
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
+  const usage = useLoad(() => (online && protocol >= 4 ? rpc<AgentUsageInfo[]>(id, "agents.usage") : Promise.resolve([])), [id, online, protocol]);
   const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000, (e) => e.t === "online" && e.dev === id);
   const [picking, setPicking] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -269,21 +291,26 @@ export function DevicePage({ id }: { id: string }) {
               {!d.online && <p class="faint small">Workspaces are listed when the device is online.</p>}
             </Section>
 
-            <Section title="Agents">
+            <Section title="Agents" action={online && protocol >= 4 && <Button sm disabled={usage.loading} onClick={() => usage.reload()}>Refresh usage</Button>}>
               {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
+              {online && protocol < 4 && <Notice tone="warn">Update this daemon to protocol 4 to read CLI usage and run Antigravity sessions.</Notice>}
+              {usage.error && <ErrorBox msg={usage.error} retry={usage.reload} />}
               {agents.data && (
                 <div class="list">
                   {agents.data.map((a) => (
                     <Disclosure flat key={a.id} icon="agent" title={a.name}
                       meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span>{a.installed && a.sessions === false && <Badge>Detection only</Badge>}<Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
                       {a.installed ? (
-                        <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
+                        <div class="stack tight">
+                          <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
+                          {protocol >= 4 && <UsageDetails usage={usage.data?.find((u) => u.id === a.id)} loading={usage.loading} />}
+                        </div>
                       ) : <p class="faint small">Not detected on this device (PATH and common install locations were searched).</p>}
                     </Disclosure>
                   ))}
                 </div>
               )}
-              <p class="faint xs">Run read-only sessions from a workspace's Agent tab.</p>
+              <p class="faint xs">Refresh to read each CLI's account quota or recent usage. Run read-only sessions from a workspace's Agent tab.</p>
             </Section>
           </div>
 

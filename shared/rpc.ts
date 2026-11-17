@@ -34,7 +34,7 @@ const int = (v: unknown, min: number, max: number, dflt: number): number | null 
 };
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000,
+  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -47,6 +47,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
 
   switch (method) {
     case "agents.detect":
+    case "agents.usage":
     case "ws.list":
       return {};
     case "ws.browse": {
@@ -192,7 +193,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "agent.run": {
       const w = ws();
-      if (!w || !["claude-code", "codex", "opencode"].includes(p.agent as string)) return null;
+      if (!w || !["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string)) return null;
       // Prompt goes to the agent on stdin (never argv/shell). Newlines/tabs allowed, other control chars not.
       if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
       return { ws: w, agent: p.agent, prompt: p.prompt.trim() };

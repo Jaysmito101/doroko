@@ -2,7 +2,7 @@
 
 Self-hosted agent organizer: a small Bun + TypeScript server with a mobile-first dashboard, and a daemon that runs on each of your machines and keeps a live connection to the server.
 
-From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), add folders/clone repos, manage git (status, stage, commit, branches, fetch/pull/push), and view diffs and code.
+From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, fetch/pull/push), and view diffs and code.
 
 ## Run
 
@@ -99,7 +99,7 @@ Not yet done: code-signing of daemon binaries, per-device capability scoping, a 
 
 ## Agent sessions (read-only, opt-in)
 
-The workspace **Agent** tab can run Claude Code, Codex or opencode against a workspace. It is off by default and can only be
+The workspace **Agent** tab can run Claude Code, Codex, opencode or Antigravity CLI against a workspace. It is off by default and can only be
 enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
 
 ## Device-owner controls (the `doroko` CLI)
@@ -127,14 +127,14 @@ code, diffs and history keeps working. `network off` blocks anything that talks 
 Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be allowed, and secret-looking
 files stay hidden even inside allowed folders. Allowing a whole drive works but prints a warning.
 
-- Agents run in their read-only modes (Claude: plan mode with edit/shell tools disallowed; Codex: `--sandbox read-only`; opencode: `plan` agent). They can read and explain code, not change it.
+- Agents run in their read-only modes (Claude: plan mode with edit/shell tools disallowed; Codex: `--sandbox read-only`; opencode: `plan` agent; Antigravity: per-run deny rules, plan mode and terminal sandbox). They can read and explain code, not change it.
 - The prompt is sent on stdin, never on a command line. The environment is minimal, output is capped, runs time out after 15 minutes, at most 2 run at once.
-- Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.mcp.json`, `opencode.json`) are refused unless you run `doroko agents --trust-repo-config on` on the device.
+- Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.gemini`, `.mcp.json`, `opencode.json`) are refused unless you run `doroko agents --trust-repo-config on` on the device.
 - Starting and stopping runs is written to the device log (the prompt text is not).
-**Antigravity CLI (`agy`)** is detected (binary, version, config) and shown on the device page as *Detection only*, but the Agent tab does not
-start sessions with it. Its documented CLI has no enforced read-only mode (`--mode plan` only prefixes the prompt; tool limits live in the
-user's own `settings.json`, and headless runs merely soft-deny actions that need approval), and these sessions promise read-only.
-Its data folders (`~/.gemini`, `~/.antigravity`) hold credentials and a browser profile, so they are always protected from the dashboard.
+Antigravity CLI sessions pass deny rules through its per-run `--settings` option; the deny list blocks writes, commands, MCP and browser actions
+even if the user's saved settings allow them. The daemon also enables plan mode and the OS terminal sandbox. Its credential and browser-profile
+folders (`~/.gemini`, `~/.antigravity`) remain protected from dashboard file access. The device page can refresh usage/quota from each installed
+CLI; Antigravity, Claude Code and Codex report account quota when available, while opencode reports local usage for the last seven days.
 
 ## Log viewer
 

@@ -87,7 +87,7 @@ export async function runDoctor(): Promise<number> {
   else add("fail", "git was not found on PATH", "Workspaces, diffs and history need git installed on this machine.");
   try {
     const found = (await detectAgents()).filter((a) => a.installed).map((a) => a.name);
-    add(found.length ? "ok" : "info", found.length ? `agents found: ${found.join(", ")}` : "no coding agents (Claude Code, Codex, opencode) found");
+    add(found.length ? "ok" : "info", found.length ? `agents found: ${found.join(", ")}` : "no coding agents (Claude Code, Codex, opencode, Antigravity CLI) found");
   } catch { add("warn", "could not check for agents"); }
 
   // 6. the owner's policy, so surprises are visible

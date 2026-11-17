@@ -1,6 +1,7 @@
 import { validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
 import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
+import { getAgentUsage } from "./agentusage.ts";
 import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
@@ -21,7 +22,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -49,6 +50,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   const root = () => ws.get(p.ws as string).path;
   switch (m) {
     case "agents.detect": return detectAgents();
+    case "agents.usage": return getAgentUsage();
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);
     case "ws.add": return ws.add(p.path as string);

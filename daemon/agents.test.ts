@@ -24,22 +24,20 @@ afterAll(() => {
 describe("agent detection", async () => {
   const { detectAgents, CONNECTORS } = await import("./agents.ts");
 
-  test("Antigravity CLI is a known connector, detection only (no sessions)", () => {
+  test("Antigravity CLI is a known connector with read-only sessions enabled", () => {
     const c = CONNECTORS.find((x) => x.id === "antigravity")!;
     expect(c.bins).toEqual(["agy"]);
-    expect(c.sessions).toBe(false);
-    expect(c.note).toMatch(/read-only/);
+    expect(c.sessions).toBe(true);
   });
   test("a binary in the official install location is found, with its config dir noticed", async () => {
     const a = (await detectAgents()).find((x) => x.id === "antigravity")!;
     expect(a.installed).toBe(true);
     expect(a.path.toLowerCase()).toBe(fake.toLowerCase());
     expect(a.hasConfig).toBe(true);
-    expect(a.sessions).toBe(false);
-    expect(a.note).toMatch(/Sessions are not available/);
+    expect(a.sessions).toBe(true);
   });
-  test("the three session-capable agents keep sessions on", async () => {
+  test("all supported agents have sessions enabled", async () => {
     const all = await detectAgents();
-    for (const id of ["claude-code", "codex", "opencode"]) expect(all.find((x) => x.id === id)!.sessions).toBe(true);
+    for (const id of ["claude-code", "codex", "opencode", "antigravity"]) expect(all.find((x) => x.id === id)!.sessions).toBe(true);
   });
 });
