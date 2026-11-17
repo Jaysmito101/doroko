@@ -357,6 +357,15 @@ try {
     ok(!gitout("status", "--porcelain", "--", nested).trim(), "git changes: discard reverts that file");
     await page.close();
   }
+  // ---------- an image bigger than one websocket message (here 3.5 MB; a PNG decoder ignores what follows IEND) still previews ----------
+  {
+    const px = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    writeFileSync(join(repo, "bigshot.png"), Buffer.concat([px, Buffer.alloc(3_500_000, 7)]));
+    const page = await open(390, 844, true);
+    await go(page, `${base}/files?view=file&path=bigshot.png`, 2500);
+    ok(await page.evaluate(() => { const i = document.querySelector("img"); return !!i && i.complete && i.naturalWidth > 0 && !document.body.innerText.includes("too large"); }), "a 3.5 MB image previews (sent in pieces)");
+    await page.close();
+  }
 } catch (e) { results.push("FAIL exception " + (e as Error).message); }
 finally {
   await browser.close();
