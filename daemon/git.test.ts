@@ -22,10 +22,19 @@ describe("pushPlan", () => {
     expect("error" in det && /detached/.test(det.error)).toBe(true);
     expect("error" in pushPlan({ branch: "", upstream: "", remotes: ["origin"] })).toBe(true);
   });
-  test("option-looking or odd remote/branch names never reach git", () => {
-    for (const bad of ["-x", "--receive-pack=calc", "a..b", "a b", "x;y"]) {
+  test("names that could change the meaning of the command never reach git", () => {
+    for (const bad of ["-x", "--receive-pack=calc", "+main", "a:b", "a..b", "a b", "tab	here"]) {
       expect("error" in pushPlan({ branch: "feat", upstream: "", remotes: [bad] })).toBe(true);
       expect("error" in pushPlan({ branch: bad, upstream: "", remotes: ["origin"] })).toBe(true);
     }
+  });
+  test("valid but unusual names are accepted", () => {
+    for (const ok of ["feature/ünï", "fix#12", "release@2", "x;y"]) {
+      expect(pushPlan({ branch: ok, upstream: "", remotes: ["origin"] })).toEqual({ args: ["push", "--set-upstream", "origin", ok] });
+    }
+  });
+  test("a branch with no commits yet gets guidance, not a raw git error", () => {
+    const r = pushPlan({ branch: "main", upstream: "", remotes: ["origin"], hasCommits: false });
+    expect("error" in r && /no commits yet/.test(r.error)).toBe(true);
   });
 });

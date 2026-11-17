@@ -9,7 +9,7 @@ import * as ws from "./workspaces.ts";
 
 /**
  * Agent sessions: strictly READ-ONLY, opt-in per device.
- *  - Disabled unless the device owner sets agents.enabled in the local policy.json.
+ *  - Disabled unless the device owner enables it locally (`doroko agents on`, i.e. agents.enabled in policy.json).
  *  - Fixed argv per agent (no shell). The prompt goes in on stdin, never on the command line.
  *  - Each agent runs in its read-only/plan mode (claude: plan + edit/shell tools disallowed,
  *    codex: sandbox read-only, opencode: plan agent).
@@ -37,7 +37,7 @@ const view = (r: Run) => ({ id: r.id, agent: r.agent, ws: r.ws, startedAt: r.sta
 export function list() { return [...runs.values()].sort((a, b) => b.startedAt - a.startedAt).map(view); }
 
 export function start(logger: Logger, wsId: string, agent: string, prompt: string) {
-  if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them in policy.json on the device)");
+  if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
   if ([...runs.values()].filter((r) => r.endedAt === 0).length >= MAX_RUNS) throw new Error("too many agent runs in progress");
   const c = CONNECTORS.find((x) => x.id === agent);
   const bin = c && findBinary(c);
@@ -46,7 +46,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   const root = ws.get(wsId).path;
   if (!agentPolicy().trustRepoConfig) {
     const hit = REPO_CONFIG.find((n) => existsSync(join(root, n)));
-    if (hit) throw new Error(`repo contains agent config (${hit}) that could execute code; set agents.trustRepoConfig in policy.json to allow`);
+    if (hit) throw new Error(`repo contains agent config (${hit}) that could execute code; to allow it, run on the device: doroko agents --trust-repo-config on`);
   }
   const env: Record<string, string> = {};
   for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }

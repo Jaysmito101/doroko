@@ -75,7 +75,7 @@ function places(): Place[] {
     const inside = roots.some((r) => isInside(r, d.path)); // e.g. home lives on this drive
     out.push({
       name: d.path.slice(0, 2), path: d.path, kind: "drive", available: inside, detail: DRIVE_KIND[d.kind],
-      hint: inside ? undefined : `Not accessible. Allow ${d.path} (or a folder on it) under allowedRoots in policy.json on this device.`,
+      hint: inside ? undefined : `Not accessible yet. On this device run: doroko allow ${d.path}  (or a folder on it)`,
     });
   }
   return out;

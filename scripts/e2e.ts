@@ -170,6 +170,30 @@ try {
   ok((await rpc("ws.browse", { path: "", hidden: "yes" })).status === 400, "browse rejects a non-boolean hidden flag");
   const outside = process.platform === "win32" ? "C:\\Windows" : "/etc";
   ok((await rpc("ws.browse", { path: outside })).status === 422, "browse refuses folders outside the allowed roots");
+
+  // ---- owner-only policy via the CLI: allow a folder outside home, use it from the dashboard, take it back ----
+  const outsideRoot = join(tmp, "outside-code"); mkdirSync(join(outsideRoot, "proj2"), { recursive: true });
+  ok((await rpc("ws.browse", { path: outsideRoot })).status === 422 && (await rpc("ws.add", { path: join(outsideRoot, "proj2") })).status === 422, "a folder outside home is refused before it is allowed");
+  const al = cli("allow", outsideRoot);
+  ok(al.exitCode === 0 && /allowed:/.test(al.stdout.toString()), "cli allow accepts a folder", al.stdout.toString() + al.stderr.toString());
+  ok(/outside-code/.test(cli("allow", "--list").stdout.toString()) && /outside-code/.test(cli("policy").stdout.toString()), "cli allow --list and cli policy show it");
+  ok(cli("allow", outsideRoot).exitCode !== 0, "allowing the same folder twice is reported");
+  const ob = await rpc("ws.browse", { path: outsideRoot });
+  ok(ob.status === 200 && ob.data.result.dirs.some((d: any) => d.name === "proj2") && ob.data.result.crumbs[0].name === "outside-code", "the dashboard can browse it immediately (no restart)");
+  ok(((await rpc("ws.browse", { path: "" })).data.result.places as any[]).some((x) => /outside-code/.test(x.path) && x.available), "it appears under Places");
+  const oa = await rpc("ws.add", { path: join(outsideRoot, "proj2") });
+  ok(oa.status === 200, "a workspace can be added inside it");
+  await rpc("ws.remove", { ws: oa.data.result.id });
+  const sshDir = join(home, ".ssh"); mkdirSync(sshDir, { recursive: true });
+  ok(cli("allow", sshDir).exitCode !== 0, "protected credential folders can never be allowed");
+  const dis = cli("disallow", outsideRoot);
+  ok(dis.exitCode === 0 && (await rpc("ws.browse", { path: outsideRoot })).status === 422, "cli disallow closes it again immediately");
+  ok(cli("disallow", home).exitCode !== 0, "the home folder cannot be disallowed");
+  const agOn = cli("agents", "on");
+  ok(agOn.exitCode === 0 && /ON/.test(agOn.stdout.toString()), "cli agents on enables agent sessions");
+  cli("agents", "off");
+  ok(/Agent sessions\s+off/.test(cli("policy").stdout.toString()), "cli agents off disables them again");
+  ok(cli("updates", "--remote", "off").stdout.toString().includes("blocked") && cli("updates", "--remote", "on").stdout.toString().includes("allowed"), "cli updates toggles remote updates");
   const add = await rpc("ws.add", { path: repo });
   ok(add.status === 200, "add workspace", JSON.stringify(add.data));
   const ws = add.data.result.id;

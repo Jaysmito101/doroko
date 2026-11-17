@@ -89,7 +89,8 @@ export async function status(root: string) {
     else if (l.startsWith("u ")) { const f = l.split(" "); entries.push({ path: f.slice(10).join(" "), index: "U", worktree: "U", conflict: true }); }
     else if (l.startsWith("? ")) entries.push({ path: l.slice(2), index: ".", worktree: "?", untracked: true });
   }
-  return { branch, oid, upstream, ahead, behind, entries: entries.filter((e) => !e.path.split("/").some((p) => isSecretName(p))) };
+  const hasRemote = upstream ? true : (await runGit(root, ["remote"], { allowFail: true })).trim().length > 0;
+  return { branch, oid, upstream, ahead, behind, hasRemote, entries: entries.filter((e) => !e.path.split("/").some((p) => isSecretName(p))) };
 }
 
 export async function log(root: string, a: { limit: number; skip: number; ref?: string }) {
@@ -211,10 +212,13 @@ export async function pull(root: string) { await repo(root); return { output: (a
  * Decides how to push. A branch that already tracks an upstream just pushes; a NEW branch is published with --set-upstream
  * to the only remote (or "origin" when there are several). Pure, so it can be tested without a network.
  */
-export function pushPlan(o: { branch: string; upstream: string; remotes: string[] }): { args: string[] } | { error: string } {
+export function pushPlan(o: { branch: string; upstream: string; remotes: string[]; hasCommits?: boolean }): { args: string[] } | { error: string } {
   if (!o.branch || o.branch === "(detached)") return { error: "cannot push a detached HEAD; switch to a branch first" };
   if (o.upstream) return { args: ["push"] };
-  const safe = (x: string) => /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(x) && !x.includes("..");
+  if (o.hasCommits === false) return { error: "this branch has no commits yet; commit something first" };
+  // Names come from git itself, so they are already valid refs. Only block what could change the meaning of the argument:
+  // a leading "-" (option), a leading "+" (force refspec), ":" (refspec separator), "..", whitespace and control characters.
+  const safe = (x: string) => !!x && !/^[-+]/.test(x) && !/[:\s\x00-\x1f\x7f]/.test(x) && !x.includes("..");
   if (!o.remotes.length) return { error: "this repository has no remote; on the device run: git remote add origin <url>" };
   const remote = o.remotes.includes("origin") ? "origin" : o.remotes.length === 1 ? o.remotes[0]! : "";
   if (!remote) return { error: "this repository has several remotes and none is called origin; on the device run: git push -u <remote> " + o.branch };
@@ -224,10 +228,18 @@ export function pushPlan(o: { branch: string; upstream: string; remotes: string[
 
 export async function push(root: string) {
   await repo(root);
-  const branch = (await runGit(root, ["symbolic-ref", "--short", "-q", "HEAD"], { allowFail: true })).trim();
-  const upstream = (await runGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], { allowFail: true })).trim();
-  const remotes = (await runGit(root, ["remote"], { allowFail: true })).split(String.fromCharCode(10)).map((r) => r.trim()).filter(Boolean);
-  const plan = pushPlan({ branch, upstream, remotes });
+  const [branch, upstream] = await Promise.all([
+    runGit(root, ["symbolic-ref", "--short", "-q", "HEAD"], { allowFail: true }).then((x) => x.trim()),
+    runGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], { allowFail: true }).then((x) => x.trim()),
+  ]);
+  let remotes: string[] = [], hasCommits = true;
+  if (!upstream) { // only a brand-new branch needs these
+    [remotes, hasCommits] = await Promise.all([
+      runGit(root, ["remote"], { allowFail: true }).then((x) => x.split(String.fromCharCode(10)).map((r) => r.trim()).filter(Boolean)),
+      runGit(root, ["rev-parse", "--verify", "-q", "HEAD"], { allowFail: true }).then((x) => x.trim().length > 0),
+    ]);
+  }
+  const plan = pushPlan({ branch, upstream, remotes, hasCommits });
   if ("error" in plan) throw new Error(plan.error);
   return { output: (await runGit(root, plan.args, { network: true, timeout: 90_000 })).slice(0, 500) };
 }

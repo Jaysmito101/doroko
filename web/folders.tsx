@@ -138,7 +138,7 @@ function PlacesView({ places, onOpen }: { places: Place[]; onOpen: (p: string) =
         </section>
       ))}
       {places.some((p) => p.kind === "drive" && !p.available) && (
-        <Notice tone="accent">Folders outside your home are off-limits until you allow them on the device itself, in <code>policy.json</code> (<code>allowedRoots</code>). The dashboard can't change that.</Notice>
+        <Notice tone="accent">Folders outside your home are off-limits until you allow them on the device itself, e.g. <code>doroko allow D:\code</code>. The dashboard can't change that.</Notice>
       )}
     </div>
   );

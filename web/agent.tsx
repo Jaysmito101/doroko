@@ -77,7 +77,7 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
     <div class="stack loose">
       <Notice tone="accent">
         Read-only sessions: the agent can read and explain code but cannot edit files or run commands.
-        Enable them on the device itself with <code>agents.enabled</code> in policy.json.
+        Enable them on the device itself with <code>doroko agents on</code>.
       </Notice>
       <div class="stack">
         <Field label="Agent" id="ag">

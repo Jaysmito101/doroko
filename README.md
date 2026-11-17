@@ -67,8 +67,8 @@ on the device's page. The daemon downloads the build for its platform from your 
 binary once as a self-check, swaps it in, restarts and reconnects. Daemons from before protocol 2 can't self-update: re-run the install
 command once (the dashboard shows it). The release version always comes from `package.json`, so bump it when you ship a new daemon.
 
-Device-owner controls in `policy.json`: `{"updates": {"allowRemote": true, "auto": false}}`. `allowRemote: false` makes the device
-ignore server-triggered updates (the CLI still works); `auto: true` makes it update itself whenever the server has a newer build.
+Device-owner controls: `doroko updates --remote off` makes the device ignore server-triggered updates (the CLI still works);
+`doroko updates --auto on` makes it update itself whenever the server has a newer build.
 Trust model: updates are pulled from *your* server over TLS, so a compromised server could ship a bad binary; keep the server secure
 (code signing of daemon builds is a planned hardening step).
 
@@ -82,7 +82,7 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
 - **Daemon transport:** refuses non-https servers except loopback. Revoking a device disconnects it immediately and stops its daemon.
 - **Remote control is an allowlist, not a shell.** The server can only call the verbs in `shared/rpc.ts`. **Both** the server and the daemon validate every parameter; the daemon never trusts the server. There is no generic command execution.
 - **File access is confined by the device owner's local policy** (`daemon/policy.ts`):
-  - Workspaces must be inside the user's home (extra roots only via a local `policy.json`), never the home itself, never credential dirs (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...).
+  - Workspaces must be inside the user's home (extra folders only via `doroko allow` on the device), never the home itself, never credential dirs (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...).
   - Paths are validated (no `..`, no absolute, no `.git`) and re-checked with `realpath` (symlink escapes blocked).
   - Secret-looking files (`.env*`, `*.pem`, `*.key`, `id_*`, `.npmrc`, ...) are hidden from trees/status and excluded from diffs; reads are refused.
 - **Git is hardened:** hooks disabled, `core.fsmonitor` off, no external diff/textconv, no prompts. Repos whose *local* config could execute programs (`core.sshCommand`, `credential.helper`, filters, ...) are refused.
@@ -94,16 +94,28 @@ Not yet done: code-signing of daemon binaries, per-device capability scoping, a 
 ## Agent sessions (read-only, opt-in)
 
 The workspace **Agent** tab can run Claude Code, Codex or opencode against a workspace. It is off by default and can only be
-enabled on the device itself, by creating `policy.json` in the Doroko config dir
-(`%LOCALAPPDATA%\Doroko` on Windows, `~/.config/doroko` on Linux, `~/Library/Application Support/Doroko` on macOS):
+enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
 
-```json
-{ "agents": { "enabled": true, "trustRepoConfig": false } }
+## Device-owner controls (the `doroko` CLI)
+
+What the dashboard can reach on a machine is decided on that machine, never from the dashboard. These commands edit the local
+`policy.json` (atomic write, owner-only; the daemon re-reads it on every request, so changes apply immediately, no restart):
+
+```sh
+doroko allow D:\code          # let the dashboard browse/add workspaces in a folder or drive outside your home
+doroko allow --list          # what is allowed (home is always allowed)
+doroko disallow D:\code       # take it back
+doroko agents on|off         # read-only agent sessions; add: --trust-repo-config on|off
+doroko updates --remote on|off --auto on|off
+doroko policy                # everything above in one view
 ```
+
+Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be allowed, and secret-looking
+files stay hidden even inside allowed folders. Allowing a whole drive works but prints a warning.
 
 - Agents run in their read-only modes (Claude: plan mode with edit/shell tools disallowed; Codex: `--sandbox read-only`; opencode: `plan` agent). They can read and explain code, not change it.
 - The prompt is sent on stdin, never on a command line. The environment is minimal, output is capped, runs time out after 15 minutes, at most 2 run at once.
-- Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.mcp.json`, `opencode.json`) are refused unless `trustRepoConfig` is true.
+- Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.mcp.json`, `opencode.json`) are refused unless you run `doroko agents --trust-repo-config on` on the device.
 - Starting and stopping runs is written to the device log (the prompt text is not).
 
 ## Dev

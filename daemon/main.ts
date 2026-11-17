@@ -7,6 +7,7 @@ import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { Logger, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
+import { allowPath, describePolicy, disallowPath, listAllowed, setAgents, setUpdates } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
@@ -262,6 +263,34 @@ async function updateCmd(args: string[]): Promise<number> {
   return 0;
 }
 
+const onoff = (v?: string) => (v === "on" || v === "true" || v === "yes" ? true : v === "off" || v === "false" || v === "no" ? false : undefined);
+const after = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+
+/** `doroko allow|disallow|agents|updates|policy`: the device owner's local controls (nothing here is reachable from the dashboard). */
+function policyCmd(cmd: string, args: string[]) {
+  const pathArg = args.filter((a) => !a.startsWith("--")).join(" ");
+  if (cmd === "allow") {
+    if (args.includes("--list") || !pathArg) { const { home, extra } = listAllowed(); console.log(["Allowed folders:", `  ${home}   (home, always allowed)`, ...extra.map((r) => `  ${r}`)].join("\n")); if (!pathArg) console.log("\nAllow another folder or drive:  doroko allow <folder>   (e.g. doroko allow D:\\code)"); return; }
+    const r = allowPath(pathArg);
+    console.log(`allowed: ${r.path}\nThe dashboard can now browse it and add workspaces inside it (effective immediately).`);
+    if (r.warning) console.log("\nWARNING: " + r.warning);
+  } else if (cmd === "disallow") {
+    if (!pathArg) throw new Error("usage: doroko disallow <folder>");
+    console.log(`no longer allowed: ${disallowPath(pathArg)}\nWorkspaces already added inside it stop working until it is allowed again.`);
+  } else if (cmd === "agents") {
+    const toggle = onoff(args.find((a) => !a.startsWith("--")));
+    const trust = onoff(after(args, "--trust-repo-config"));
+    if (toggle === undefined && trust === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n") + "\n\nTurn on read-only agent sessions:  doroko agents on\n(repos carrying agent config such as .claude or .mcp.json stay refused unless you add: --trust-repo-config on)"); return; }
+    setAgents({ enabled: toggle, trustRepoConfig: trust });
+    console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n"));
+  } else if (cmd === "updates") {
+    const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto"));
+    if (remote !== undefined || auto !== undefined) setUpdates({ allowRemote: remote, auto });
+    console.log(describePolicy().split("\n").filter((l) => /^(Remote|Automatic) updates/.test(l)).join("\n"));
+    if (remote === undefined && auto === undefined) console.log("\nChange:  doroko updates --remote on|off --auto on|off");
+  } else console.log(describePolicy());
+}
+
 const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
 
   doroko                    make sure the daemon is running, then show its status
@@ -269,6 +298,11 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko start | stop | restart
   doroko logs [-f] [-n N]   daemon log (-f to follow)
   doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
+  doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
+  doroko disallow <folder>  take a folder back out
+  doroko agents [on|off]    read-only agent sessions on this device (--trust-repo-config on|off)
+  doroko updates            show/change update policy (--remote on|off, --auto on|off)
+  doroko policy             show everything the dashboard is allowed to do here
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
   (internal) run, enroll --server URL`;
@@ -294,6 +328,7 @@ async function main() {
     case "restart": console.log(await stopDaemon()); console.log(startDaemon()); return;
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
+    case "allow": case "disallow": case "agents": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);

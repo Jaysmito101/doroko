@@ -34,7 +34,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <a class="nav-link" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
-      <main class="main"><ErrorBoundary key={route.parts.join("/")}>{page}</ErrorBoundary></main>
+      <main class="main"><ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       <Toasts />
     </div>
   );

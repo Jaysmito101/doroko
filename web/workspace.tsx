@@ -8,7 +8,7 @@ import { go, href, type Route } from "./router.ts";
 import { Badge, Button, Card, Empty, ErrorBox, FilePath, Header, IconButton, Item, List, Section, Segmented, Spinner, Tabs, type Tone } from "./ui.tsx";
 
 type Entry = { path: string; index: string; worktree: string; orig?: string; untracked?: boolean; conflict?: boolean };
-type Status = { branch: string; oid: string; upstream: string; ahead: number; behind: number; entries: Entry[] };
+type Status = { branch: string; oid: string; upstream: string; ahead: number; behind: number; hasRemote?: boolean; entries: Entry[] };
 type Commit = { hash: string; author: string; at: number; subject: string; refs: string };
 type Branch = { name: string; current: boolean; upstream: string; oid: string; remote: boolean };
 type Run = (label: string, method: string, params?: Record<string, unknown>) => Promise<void>;
@@ -53,7 +53,7 @@ export function WorkspacePage({ devId, wsId, tab, route }: { devId: string; wsId
             <Button sm disabled={!!busy} onClick={() => run("Fetch", "git.fetch")}>Fetch</Button>
             <Button sm disabled={!!busy || !s?.behind} onClick={() => run("Pull", "git.pull")}>Pull{s?.behind ? ` ${s.behind}` : ""}</Button>
             {s && !s.upstream && s.branch !== "(detached)"
-              ? <Button sm primary disabled={!!busy} title="Push this new branch and set its upstream" onClick={() => run("Publish", "git.push")}>Publish</Button>
+              ? <Button sm primary disabled={!!busy || s.hasRemote === false} title={s.hasRemote === false ? "No remote is configured for this repository (git remote add origin <url> on the device)" : "Push this new branch and set its upstream"} onClick={() => run("Publish", "git.push")}>Publish</Button>
               : <Button sm disabled={!!busy || !s?.ahead} onClick={() => run("Push", "git.push")}>Push{s?.ahead ? ` ${s.ahead}` : ""}</Button>}
           </>}
         </Header>

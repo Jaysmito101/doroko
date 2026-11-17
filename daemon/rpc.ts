@@ -57,7 +57,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.pull": return git.pull(root());
     case "git.push": return git.push(root());
     case "daemon.update": {
-      if (!remoteUpdatesAllowed()) throw new Error("remote updates are disabled on this device (policy.json: updates.allowRemote)");
+      if (!remoteUpdatesAllowed()) throw new Error("remote updates are disabled on this device (re-enable there with: doroko updates --remote on)");
       if (updateInProgress()) return { updating: true, inProgress: true };
       const cfg = loadConfig();
       const chk = await checkUpdate(cfg);

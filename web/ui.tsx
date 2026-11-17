@@ -1,5 +1,5 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
-import { Component, type ComponentChildren, type JSX } from "preact";
+import { Component, Fragment, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
@@ -161,21 +161,26 @@ export function FilePath({ path }: { path: string }) {
 
 /**
  * Keeps a rendering crash inside one screen: the navigation stays usable and the user gets a message and a way out instead of
- * a blank page. Give it a `key` that changes with the route so moving to another screen clears the error.
+ * a blank page. `reset` should change whenever the route changes: that clears a shown error. "Try again" remounts the children
+ * (fresh state), so a crash caused by stale state is not simply replayed.
  */
-export class ErrorBoundary extends Component<{ children?: ComponentChildren }, { err: Error | null }> {
-  override state = { err: null as Error | null };
+export class ErrorBoundary extends Component<{ children?: ComponentChildren; reset?: string }, { err: Error | null; attempt: number }> {
+  override state = { err: null as Error | null, attempt: 0 };
+  static override getDerivedStateFromError(err: Error) { return { err }; }
   override componentDidCatch(err: Error) { this.setState({ err }); }
+  override componentDidUpdate(prev: { reset?: string }) {
+    if (this.state.err && prev.reset !== this.props.reset) this.setState({ err: null, attempt: this.state.attempt + 1 });
+  }
   override render() {
-    const { err } = this.state;
-    if (!err) return this.props.children;
+    const { err, attempt } = this.state;
+    if (!err) return <Fragment key={attempt}>{this.props.children}</Fragment>;
     return (
       <div class="page">
         <Notice tone="danger" action={<Button sm onClick={() => location.reload()}>Reload</Button>}>
           Something went wrong while showing this screen.
           <div class="faint xs mono">{String(err.message || err).slice(0, 160)}</div>
         </Notice>
-        <div><Button onClick={() => this.setState({ err: null })}>Try again</Button></div>
+        <div><Button onClick={() => this.setState({ err: null, attempt: attempt + 1 })}>Try again</Button></div>
       </div>
     );
   }
