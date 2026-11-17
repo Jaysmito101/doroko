@@ -4,6 +4,7 @@ import { detectAgents } from "./agents.ts";
 import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
 import { loadConfig } from "./config.ts";
+import { ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
 import { checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
 import type { Logger } from "./log.ts";
@@ -11,12 +12,24 @@ import * as ws from "./workspaces.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
+/** Everything that changes state on the device. In read-only mode (doroko readonly on) none of these run. */
+const CHANGES_THINGS = new Set([
+  "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
+  "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "daemon.uninstall",
+]);
+/** Operations that talk to a remote. Blocked by `doroko network off`. */
+const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
 const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "fs.tree", "fs.read", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
+  const own = ownerPolicy();
+  if (own.readOnly && CHANGES_THINGS.has(method) && !(method === "git.stash" && p.action === "count"))
+    return { ok: false, error: "this device is read-only for the dashboard (the owner can change that on the device: doroko readonly off)" };
+  if (!own.gitNetwork && NETWORK.has(method))
+    return { ok: false, error: "network git operations are switched off on this device (the owner can change that there: doroko network on)" };
   if (active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
   active++;
   // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.

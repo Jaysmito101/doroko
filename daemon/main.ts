@@ -7,7 +7,7 @@ import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { Logger, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
-import { allowPath, describePolicy, disallowPath, listAllowed, setAgents, setUpdates } from "./policycli.ts";
+import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
@@ -288,6 +288,29 @@ function policyCmd(cmd: string, args: string[]) {
     if (remote !== undefined || auto !== undefined) setUpdates({ allowRemote: remote, auto });
     console.log(describePolicy().split("\n").filter((l) => /^(Remote|Automatic) updates/.test(l)).join("\n"));
     if (remote === undefined && auto === undefined) console.log("\nChange:  doroko updates --remote on|off --auto on|off");
+  } else if (cmd === "deny") {
+    if (!pathArg) throw new Error("usage: doroko deny <folder>   (hides it from the dashboard even if it is inside an allowed folder)");
+    console.log(`protected: ${denyPath(pathArg)}\nThe dashboard can no longer see or open it (effective immediately).`);
+  } else if (cmd === "undeny") {
+    if (!pathArg) throw new Error("usage: doroko undeny <folder>");
+    console.log(`no longer protected: ${undenyPath(pathArg)}`);
+  } else if (cmd === "readonly" || cmd === "network") {
+    const v = onoff(args.find((a) => !a.startsWith("--")));
+    if (v !== undefined) setOwner(cmd === "readonly" ? { readOnly: v } : { gitNetwork: v });
+    console.log(describePolicy().split("\n").filter((l) => (cmd === "readonly" ? /^Read-only/ : /^Git network/).test(l)).join("\n"));
+    if (v === undefined) console.log(`\nChange:  doroko ${cmd} on|off`);
+  } else if (cmd === "policy" && args[0] === "keys") {
+    console.log(Object.entries(KEYS).map(([k, d]) => `  ${k.padEnd(24)} ${d.type === "bool" ? "on/off " : "folders"}  ${d.help}`).join("\n"));
+  } else if (cmd === "policy" && args[0] === "get") {
+    if (!args[1]) throw new Error("usage: doroko policy get <key>   (keys: doroko policy keys)");
+    console.log(JSON.stringify(getKey(args[1])));
+  } else if (cmd === "policy" && args[0] === "set") {
+    if (!args[1] || args[2] === undefined) throw new Error("usage: doroko policy set <key> <on|off>   (keys: doroko policy keys)");
+    setKey(args[1], args[2]);
+    console.log(`${args[1]} = ${JSON.stringify(getKey(args[1]))}   (effective immediately)`);
+  } else if (cmd === "policy" && args[0] === "reset") {
+    if (!args.includes("--yes") && !confirm("Reset ALL policy to the defaults (home only, agents off, nothing protected, updates default)?")) { console.log("cancelled"); return; }
+    resetPolicy(); console.log("policy reset to defaults");
   } else console.log(describePolicy());
 }
 
@@ -302,7 +325,11 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]    read-only agent sessions on this device (--trust-repo-config on|off)
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
+  doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
+  doroko readonly [on|off]  make the dashboard unable to change anything on this device
+  doroko network [on|off]   allow/block git fetch, pull, push and clone from the dashboard
   doroko policy             show everything the dashboard is allowed to do here
+  doroko policy keys|get <key>|set <key> <on|off>|reset   generic, validated policy editor
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
   (internal) run, enroll --server URL`;
@@ -328,7 +355,7 @@ async function main() {
     case "restart": console.log(await stopDaemon()); console.log(startDaemon()); return;
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
-    case "allow": case "disallow": case "agents": case "updates": case "policy": return policyCmd(cmd, rest);
+    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "agents": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);

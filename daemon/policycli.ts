@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, inDeny, isInside, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, denyDirs, inDeny, isInside, ownerPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|updates|policy`).
@@ -73,20 +73,96 @@ export function setUpdates(o: { allowRemote?: boolean; auto?: boolean }) {
   writePolicy(p);
 }
 
+/** Keep a folder out of the dashboard's reach even though it sits inside an allowed folder (e.g. ~/Documents/private). */
+export function denyPath(raw: string): string {
+  const abs = resolve(raw);
+  let real = abs; try { real = realpathSync(abs); } catch {} // may not exist yet: protect the path anyway
+  if (same(real, realpathSync(homedir()))) throw new Error("denying the whole home folder would block everything; use `doroko readonly on` or remove the workspaces instead");
+  const p = readPolicy();
+  const list = strs(p.deniedPaths);
+  if (list.some((r) => same(r, real))) throw new Error("that folder is already denied");
+  p.deniedPaths = [...list, real];
+  writePolicy(p);
+  return real;
+}
+export function undenyPath(raw: string): string {
+  const abs = resolve(raw);
+  let real = abs; try { real = realpathSync(abs); } catch {}
+  const p = readPolicy();
+  const list = strs(p.deniedPaths);
+  const hit = list.find((r) => same(r, real) || same(r, abs));
+  if (!hit) throw new Error("that folder is not in the denied list (see: doroko policy)");
+  p.deniedPaths = list.filter((r) => r !== hit);
+  writePolicy(p);
+  return hit;
+}
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+export function setOwner(o: { readOnly?: boolean; gitNetwork?: boolean }) {
+  const p = readPolicy();
+  if (o.readOnly !== undefined) p.readOnly = o.readOnly;
+  if (o.gitNetwork !== undefined) p.gitNetwork = o.gitNetwork;
+  writePolicy(p);
+}
+
+/** Every policy key the daemon understands. `policy set` refuses anything else, so a typo can never silently do nothing. */
+export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
+  allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
+  deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
+  "agents.enabled": { type: "bool", help: "read-only agent sessions (default off)" },
+  "agents.trustRepoConfig": { type: "bool", help: "run agents in repos that carry agent config such as .claude (default off)" },
+  "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
+  "updates.auto": { type: "bool", help: "update automatically when the server has a newer build (default off)" },
+  readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
+  gitNetwork: { type: "bool", help: "the dashboard may trigger git fetch/pull/push/clone (default on)" },
+};
+const parseBool = (v: string) => { const t = v.toLowerCase(); if (["true", "on", "yes", "1"].includes(t)) return true; if (["false", "off", "no", "0"].includes(t)) return false; throw new Error(`"${v}" is not on/off (true/false)`); };
+
+/** Effective value of one key (what the daemon actually enforces). */
+export function getKey(key: string): unknown {
+  const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
+  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy();
+  switch (key) {
+    case "allowedRoots": return listAllowed().extra;
+    case "deniedPaths": return strs(readPolicy().deniedPaths);
+    case "agents.enabled": return a.enabled; case "agents.trustRepoConfig": return a.trustRepoConfig;
+    case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto;
+    case "readOnly": return o.readOnly; default: return o.gitNetwork;
+  }
+}
+
+/** Set a boolean key by its dotted name. Folder lists have their own commands (they need path checks). */
+export function setKey(key: string, value: string) {
+  const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
+  if (k.type === "paths") throw new Error(`${key} holds folders: use ${key === "allowedRoots" ? "doroko allow / disallow" : "doroko deny / undeny"}`);
+  const v = parseBool(value);
+  const p = readPolicy();
+  const [a, b] = key.split(".");
+  if (b) p[a!] = { ...(p[a!] && typeof p[a!] === "object" ? p[a!] : {}), [b]: v }; else p[a!] = v;
+  writePolicy(p);
+}
+
+/** Delete policy.json: back to the defaults (home only, agents off, nothing denied). */
+export function resetPolicy() { rmSync(file(), { force: true }); }
+
 /** Human-readable summary of the effective policy. */
 export function describePolicy(): string {
   const { home, extra } = listAllowed();
-  const a = agentPolicy(), u = updatePolicy();
+  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy();
+  const denied = strs(readPolicy().deniedPaths);
   return [
     "Allowed folders (the dashboard can only browse and add workspaces inside these):",
     `  ${home}   (home, always allowed)`,
     ...extra.map((r) => `  ${r}`),
+    ...(denied.length ? ["", "Protected folders (hidden even inside allowed ones):", ...denied.map((r) => `  ${r}`)] : []),
     "",
+    `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
+    `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone)" : "BLOCKED"}`,
     `Agent sessions     ${a.enabled ? "ON (read-only)" : "off"}${a.enabled ? `   repo agent-config trusted: ${a.trustRepoConfig ? "yes" : "no"}` : ""}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",
     `Policy file: ${file()}`,
-    "Change it with: doroko allow <folder> | disallow <folder> | agents on|off | updates --remote on|off --auto on|off",
+    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, agents on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
   ].join("\n");
 }

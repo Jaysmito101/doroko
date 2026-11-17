@@ -105,10 +105,18 @@ What the dashboard can reach on a machine is decided on that machine, never from
 doroko allow D:\code          # let the dashboard browse/add workspaces in a folder or drive outside your home
 doroko allow --list          # what is allowed (home is always allowed)
 doroko disallow D:\code       # take it back
+doroko deny ~/private        # hide a folder even though it is inside an allowed one (undeny to undo)
+doroko readonly on|off       # the dashboard can look but not change anything on this device
+doroko network on|off        # block/allow git fetch, pull, push and clone from the dashboard
 doroko agents on|off         # read-only agent sessions; add: --trust-repo-config on|off
 doroko updates --remote on|off --auto on|off
 doroko policy                # everything above in one view
+doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset
 ```
+
+`readonly on` blocks every call that changes something (stage, commit, checkout, merge, stash, workspaces, agent runs, uninstall); reading
+code, diffs and history keeps working. `network off` blocks anything that talks to a remote while local git keeps working.
+`policy set` only accepts known keys and values, so a typo can never silently do nothing.
 
 Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be allowed, and secret-looking
 files stay hidden even inside allowed folders. Allowing a whole drive works but prints a warning.

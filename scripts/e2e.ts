@@ -423,6 +423,36 @@ try {
   await rpc("git.checkout", { ws, branch: "main" });
   ok((await rpc("git.branch.delete", { ws, name: "pub-x" })).status === 200, "cleanup: delete the publish-test branch");
 
+  // ---- owner policy via the CLI is enforced by the daemon: read-only mode, git network switch, denied folders ----
+  cli("readonly", "on");
+  const ro = await rpc("git.commit", { ws, message: "must be blocked" });
+  ok(ro.status === 422 && /read-only/.test(ro.data.error), "read-only mode blocks state-changing calls (commit)");
+  ok((await rpc("ws.add", { path: join(home, "proj") })).status === 422, "read-only mode blocks adding workspaces");
+  ok((await rpc("git.status", { ws })).status === 200 && (await rpc("git.log", { ws, limit: 1 })).status === 200 && (await rpc("fs.tree", { ws, path: "" })).status === 200, "read-only mode still allows reading");
+  ok((await rpc("git.stash", { ws, action: "count" })).status === 200 && (await rpc("git.stash", { ws, action: "push" })).status === 422, "read-only mode allows the stash count but not stashing");
+  cli("readonly", "off");
+  ok((await rpc("git.checkout", { ws, branch: "main" })).status === 200, "switching read-only off restores write access immediately");
+
+  cli("network", "off");
+  const nw = await rpc("git.fetch", { ws });
+  ok(nw.status === 422 && /network/.test(nw.data.error), "network off blocks git fetch");
+  ok((await rpc("ws.clone", { url: "https://example.com/a/b.git" })).status === 422, "network off blocks clone");
+  ok((await rpc("git.status", { ws })).status === 200, "network off leaves local git working");
+  cli("network", "on");
+
+  const privDir = join(home, "private-notes"); mkdirSync(privDir, { recursive: true });
+  const listsPriv = async () => ((await rpc("ws.browse", { path: home })).data.result.dirs as any[]).some((d) => d.name === "private-notes");
+  ok(await listsPriv(), "a normal folder inside home is listed");
+  ok(cli("deny", privDir).exitCode === 0 && !(await listsPriv()), "cli deny hides it from the dashboard immediately");
+  ok((await rpc("ws.browse", { path: privDir })).status === 422 && (await rpc("ws.add", { path: privDir })).status === 422, "a denied folder can be neither browsed nor added");
+  ok(cli("undeny", privDir).exitCode === 0 && await listsPriv(), "cli undeny brings it back");
+
+  ok(cli("policy", "set", "agents.enabled", "on").exitCode === 0 && cli("policy", "get", "agents.enabled").stdout.toString().trim() === "true", "cli policy set/get round-trips");
+  cli("policy", "set", "agents.enabled", "off");
+  ok(cli("policy", "set", "bogus", "on").exitCode !== 0 && cli("policy", "set", "allowedRoots", "x").exitCode !== 0, "cli policy set rejects unknown keys and folder lists");
+  ok(/readOnly/.test(cli("policy", "keys").stdout.toString()), "cli policy keys lists the available settings");
+  ok(cli("policy", "reset", "--yes").exitCode === 0 && /Read-only mode\s+off/.test(cli("policy").stdout.toString()), "cli policy reset restores the defaults");
+
   // ---- security audit trail ----
   const au = await call("/api/account/audit");
   const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);

@@ -5,7 +5,7 @@ import { configDir } from "./paths.ts";
 
 /**
  * Local security policy. The server can only ever touch folders that pass these checks.
- * Extra allowed roots can ONLY be added by editing policy.json on the device itself.
+ * Extra allowed roots (and every other setting) can ONLY be changed on the device itself, with the `doroko` CLI.
  */
 const ci = platform() === "win32" || platform() === "darwin";
 const norm = (p: string) => (ci ? p.toLowerCase() : p);
@@ -17,33 +17,54 @@ export function isInside(parent: string, child: string): boolean {
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
 
+/**
+ * policy.json is the device owner's local configuration (edited with the `doroko` CLI). It is read through one small cache:
+ * a stat() per call detects changes (so edits apply immediately, no restart) and a 500ms TTL bounds staleness regardless.
+ */
+type PolicyFile = Record<string, any>;
+let cache: { sig: string; at: number; data: PolicyFile; deny?: string[] } | null = null;
+function policyFile(): PolicyFile {
+  const f = join(configDir(), "policy.json");
+  let sig = "none";
+  try { const st = statSync(f); sig = `${f}:${st.mtimeMs}:${st.size}`; } catch {}
+  const now = Date.now();
+  if (cache && cache.sig === sig && now - cache.at < 500) return cache.data;
+  let data: PolicyFile = {};
+  if (sig !== "none") { try { const j = JSON.parse(readFileSync(f, "utf8")); if (j && typeof j === "object" && !Array.isArray(j)) data = j; } catch {} }
+  cache = { sig, at: now, data };
+  return data;
+}
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
 export function allowedRoots(): string[] {
-  const roots = [real(homedir())];
-  try {
-    const j = JSON.parse(readFileSync(join(configDir(), "policy.json"), "utf8"));
-    if (Array.isArray(j.allowedRoots)) for (const r of j.allowedRoots) if (typeof r === "string" && isAbsolute(r)) roots.push(real(r));
-  } catch {}
-  return roots;
+  return [real(homedir()), ...strings(policyFile().allowedRoots).filter((r) => isAbsolute(r)).map(real)];
 }
 
-/** Agent sessions are OFF unless the device owner enables them in policy.json: {"agents":{"enabled":true,"trustRepoConfig":false}} */
+/** Agent sessions are OFF unless the device owner enables them (`doroko agents on`). */
 export function agentPolicy(): { enabled: boolean; trustRepoConfig: boolean } {
-  try {
-    const a = JSON.parse(readFileSync(join(configDir(), "policy.json"), "utf8")).agents;
-    return { enabled: a?.enabled === true, trustRepoConfig: a?.trustRepoConfig === true };
-  } catch { return { enabled: false, trustRepoConfig: false }; }
+  const a = policyFile().agents;
+  return { enabled: a?.enabled === true, trustRepoConfig: a?.trustRepoConfig === true };
 }
 
 /** Updates: `allowRemote` (default true) lets the dashboard/server trigger a daemon update; `auto` (default false) updates by itself. */
 export function updatePolicy(): { allowRemote: boolean; auto: boolean } {
-  try {
-    const u = JSON.parse(readFileSync(join(configDir(), "policy.json"), "utf8")).updates;
-    return { allowRemote: u?.allowRemote !== false, auto: u?.auto === true };
-  } catch { return { allowRemote: true, auto: false }; }
+  const u = policyFile().updates;
+  return { allowRemote: u?.allowRemote !== false, auto: u?.auto === true };
 }
 
-/** Directories that hold credentials / system state: never browsable, never usable as workspaces. */
+/**
+ * Whole-device switches: `readOnly` (default off) makes the dashboard unable to change anything on this machine;
+ * `gitNetwork` (default on) lets it trigger fetch/pull/push/clone.
+ */
+export function ownerPolicy(): { readOnly: boolean; gitNetwork: boolean } {
+  const j = policyFile();
+  return { readOnly: j.readOnly === true, gitNetwork: j.gitNetwork !== false };
+}
+
+/** Folders that hold credentials / system state, plus any the owner protected (`doroko deny`): never browsable, never workspaces. */
 export function denyDirs(): string[] {
+  policyFile(); // refresh the cache first
+  if (cache?.deny) return cache.deny;
   const h = real(homedir());
   const d = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".password-store",
     ".claude", ".codex", ".opencode", ".config/opencode", ".local/share/opencode", ".npm", ".cargo/registry", ".doroko", ".config/doroko"];
@@ -51,6 +72,8 @@ export function denyDirs(): string[] {
   if (platform() === "win32") out.push(join(h, "AppData"), join(h, "NTUSER.DAT"));
   if (platform() === "darwin") out.push(join(h, "Library"));
   out.push(real(configDir()));
+  for (const x of strings(policyFile().deniedPaths)) if (isAbsolute(x)) out.push(real(x));
+  if (cache) cache.deny = out;
   return out;
 }
 

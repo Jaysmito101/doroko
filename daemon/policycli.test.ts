@@ -60,3 +60,49 @@ describe("policy CLI helpers", async () => {
     expect(m.describePolicy()).toContain("Remote updates     blocked");
   });
 });
+
+describe("more policy types", async () => {
+  const m = await import("./policycli.ts");
+  const pm = await import("./policy.ts");
+
+  test("deny hides a folder inside home; undeny restores it; the home folder itself cannot be denied", () => {
+    const priv = join(tmp, "home", "private"); mkdirSync(priv, { recursive: true });
+    expect(pm.inDeny(priv)).toBe(false);
+    m.denyPath(priv);
+    expect(pol().deniedPaths).toHaveLength(1);
+    expect(pm.inDeny(priv)).toBe(true);
+    expect(pm.inDeny(join(priv, "deeper"))).toBe(true);
+    expect(() => m.denyPath(priv)).toThrow(/already denied/);
+    expect(() => m.denyPath(join(tmp, "home"))).toThrow(/whole home/);
+    m.undenyPath(priv);
+    expect(pm.inDeny(priv)).toBe(false);
+    expect(() => m.undenyPath(priv)).toThrow(/not in the denied list/);
+  });
+
+  test("readOnly and gitNetwork are off/on by default and toggle", () => {
+    rmSync(polFile, { force: true });
+    expect(pm.ownerPolicy()).toEqual({ readOnly: false, gitNetwork: true });
+    m.setOwner({ readOnly: true, gitNetwork: false });
+    expect(pm.ownerPolicy()).toEqual({ readOnly: true, gitNetwork: false });
+  });
+
+  test("policy set validates keys and values; folder lists redirect to their commands", () => {
+    m.setKey("agents.enabled", "on"); m.setKey("updates.auto", "true"); m.setKey("readOnly", "off");
+    expect(m.getKey("agents.enabled")).toBe(true);
+    expect(m.getKey("updates.auto")).toBe(true);
+    expect(m.getKey("readOnly")).toBe(false);
+    expect(() => m.setKey("agents.enabled", "maybe")).toThrow(/not on\/off/);
+    expect(() => m.setKey("bogus.key", "on")).toThrow(/unknown policy key/);
+    expect(() => m.setKey("allowedRoots", "x")).toThrow(/doroko allow/);
+    expect(() => m.setKey("deniedPaths", "x")).toThrow(/doroko deny/);
+    expect(() => m.getKey("nope")).toThrow(/unknown/);
+    expect(Object.keys(m.KEYS)).toContain("gitNetwork");
+  });
+
+  test("reset returns everything to the defaults", () => {
+    m.resetPolicy();
+    expect(pm.ownerPolicy()).toEqual({ readOnly: false, gitNetwork: true });
+    expect(pm.agentPolicy().enabled).toBe(false);
+    expect(m.listAllowed().extra).toEqual([]);
+  });
+});
