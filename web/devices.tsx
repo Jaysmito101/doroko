@@ -136,7 +136,7 @@ function WorkspaceRow({ devId, w, index, onRemove }: { devId: string; w: Ws; ind
     }, 250 * index); // stagger: the daemon serves a few requests at a time
     return () => { dead = true; clearTimeout(t); };
   }, [devId, w.id, w.isGit, w.state]);
-  const open = w.state ? undefined : href(["d", devId, "w", w.id, "changes"]);
+  const open = w.state ? undefined : href(["d", devId, "w", w.id, "files"]);
   return (
     <div class="item">
       <a class="item-link" href={open} aria-disabled={!open}>
