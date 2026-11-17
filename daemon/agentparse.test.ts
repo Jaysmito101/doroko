@@ -108,3 +108,31 @@ describe("hardening", () => {
     expect(parserFor("rm -rf")).toBeNull();
   });
 });
+
+describe("usage reported by the agents (real samples)", () => {
+  test("claude: result usage and cost, cache tokens counted as input", () => {
+    const ev = run(claudeParser(), [{ type: "result", is_error: false, result: "ok", total_cost_usd: 0.0123, usage: { input_tokens: 2, cache_creation_input_tokens: 9188, cache_read_input_tokens: 11585, output_tokens: 8 } }]);
+    expect(ev).toContainEqual({ t: "usage", input: 20775, output: 8, cost: 0.0123 });
+  });
+  test("codex: turn.completed usage", () => {
+    const ev = run(codexParser(), [{ type: "turn.completed", usage: { input_tokens: 18565, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0 } }]);
+    expect(ev.filter((e) => e.t === "usage")).toEqual([{ t: "usage", input: 18565, output: 5, cost: undefined }]);
+    expect(ev.at(-1)).toEqual({ t: "done" });
+  });
+  test("opencode: step_finish tokens and cost, and only a stop finishes the turn", () => {
+    const fin = { type: "step_finish", sessionID: "ses_x", part: { type: "step-finish", reason: "stop", tokens: { total: 9661, input: 9658, output: 3, reasoning: 0, cache: { write: 0, read: 0 } }, cost: 0.000088006 } };
+    const ev = run(opencodeParser(), [fin]);
+    expect(ev).toContainEqual({ t: "usage", input: 9658, output: 3, cost: 0.000088006 });
+    expect(ev.at(-1)).toEqual({ t: "done" });
+    const mid = run(opencodeParser(), [{ ...fin, part: { ...fin.part, reason: "tool-calls" } }]);
+    expect(mid.some((e) => e.t === "done")).toBe(false);
+    expect(mid.some((e) => e.t === "usage")).toBe(true);
+  });
+  test("nonsense numbers are ignored, and an empty report produces no usage at all", () => {
+    const ev = run(claudeParser(), [{ type: "result", is_error: false, result: "x", total_cost_usd: -5, usage: { input_tokens: "lots", output_tokens: null } }]);
+    expect(ev.some((e) => e.t === "usage")).toBe(false);
+    expect(ev.at(-1)).toEqual({ t: "done" });
+    const partial = run(claudeParser(), [{ type: "result", is_error: false, result: "x", total_cost_usd: -5, usage: { input_tokens: 10, output_tokens: 1e15 } }]);
+    expect(partial).toContainEqual({ t: "usage", input: 10, output: 0, cost: undefined });
+  });
+});

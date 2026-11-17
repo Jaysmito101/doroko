@@ -134,6 +134,7 @@ try {
     ok(await page.$eval(".md-imgbtn img", (i: any) => i.complete && i.naturalWidth > 0), `${name}: the image the agent pointed at shows inline`);
     ok(!!(await page.$(".bubble .chip, .bubble .att")), `${name}: the message shows its attachment`);
     ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
+    ok(/1\.2k in/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line shows tokens used`);
     await page.click('button[aria-label="Rename conversation"]'); await sleep(900);
     ok(/Auth deep dive/.test(await page.$eval(".chat-title", (e: Element) => e.textContent ?? "")), `${name}: Rename changes the title`);
     await page.click(".composer textarea"); await page.type(".composer textarea", "FAIL now"); await page.click(".composer-send");

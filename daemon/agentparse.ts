@@ -11,6 +11,7 @@ export type AgentEvent =
   | { t: "tool"; id: string; name: string; input: string }
   | { t: "toolres"; id: string; ok: boolean; output: string }
   | { t: "session"; id: string }
+  | { t: "usage"; input: number; output: number; cost?: number }
   | { t: "error"; text: string }
   | { t: "done" };
 
@@ -22,6 +23,11 @@ const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s)
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const json = (v: unknown, n: number) => { try { return cut(typeof v === "string" ? v : JSON.stringify(v) ?? "", n); } catch { return ""; } };
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
+/** A count from an agent's output: a finite, non-negative whole number, or nothing. */
+const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e12 ? Math.round(v) : 0);
+/** A usage event, or nothing at all when every number is zero. */
+const usage = (input: number, output: number, cost?: number): AgentEvent[] => (input || output ? [{ t: "usage", input, output, cost }] : []);
+const money = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e6 ? v : undefined);
 const sid = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : "");
 
 function parse(line: string): any | null {
@@ -64,6 +70,8 @@ export function claudeParser(): LineParser {
     } else if (m.type === "result") {
       if (!any && typeof m.result === "string" && m.result) out.push({ t: "textstart" }, { t: "text", delta: clean(m.result) });
       if (m.is_error === true) out.push({ t: "error", text: cut(clean(str(m.result) || "the agent reported an error"), 500) });
+      const u = m.usage;
+      if (u && typeof u === "object") out.push(...usage(count(u.input_tokens) + count(u.cache_creation_input_tokens) + count(u.cache_read_input_tokens), count(u.output_tokens), money(m.total_cost_usd)));
       out.push({ t: "done" });
     }
     return out;
@@ -91,8 +99,11 @@ export function codexParser(): LineParser {
         if (m.type === "item.completed")
           out.push({ t: "toolres", id, ok: it.status ? it.status === "completed" : (it.exit_code ?? 0) === 0, output: cut(clean(str(it.aggregated_output) || str(it.output) || str(it.text)), LIMITS.toolOutput) });
       }
-    } else if (m.type === "turn.completed") out.push({ t: "done" });
-    else if (m.type === "turn.failed" || m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });
+    } else if (m.type === "turn.completed") {
+      const u = m.usage;
+      if (u && typeof u === "object") out.push(...usage(count(u.input_tokens), count(u.output_tokens)));
+      out.push({ t: "done" });
+    } else if (m.type === "turn.failed" || m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });
     return out;
   };
 }
@@ -115,8 +126,11 @@ export function opencodeParser(): LineParser {
         finished.add(id);
         out.push({ t: "toolres", id, ok: st.status === "completed", output: cut(clean(str(st.output) || str(st.error)), LIMITS.toolOutput) });
       }
-    } else if (m.type === "step_finish" && p?.reason === "stop") out.push({ t: "done" });
-    else if (m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.data?.message) || str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });
+    } else if (m.type === "step_finish" && p && typeof p === "object") {
+      const tk = p.tokens;
+      if (tk && typeof tk === "object") out.push(...usage(count(tk.input) + count(tk.cache?.read) + count(tk.cache?.write), count(tk.output), money(p.cost)));
+      if (p.reason === "stop") out.push({ t: "done" });
+    } else if (m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.data?.message) || str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });
     return out;
   };
 }

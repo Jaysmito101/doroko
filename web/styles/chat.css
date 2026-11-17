@@ -123,3 +123,4 @@
 .att img { display: block; max-width: 160px; max-height: 120px; }
 .reply-actions { display: flex; gap: 4px; margin-top: -4px; }
 .reply-actions .btn { color: var(--text-3); gap: 6px; }
+.reply-actions .usage { margin-left: auto; align-self: center; white-space: nowrap; }

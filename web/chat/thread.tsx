@@ -63,15 +63,27 @@ function ToolGroup({ tools, running }: { tools: ToolBlock[]; running: boolean })
 }
 
 /** Copy the reply's text, and (for a failed or stopped reply on the latest message) ask again. */
+const short = (n: number) => (n >= 1_000_000 ? (n / 1_000_000).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(n >= 10_000 ? 0 : 1) + "k" : String(n));
+/** "12s · 1.2k in · 340 out · $0.02": what the reply took, as far as the agent said. */
+export function usageLine(turn: Turn): string {
+  const parts: string[] = [];
+  if (turn.endedAt && turn.startedAt) { const s = Math.max(0, Math.round((turn.endedAt - turn.startedAt) / 1000)); parts.push(s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`); }
+  const u = turn.usage;
+  if (u && (u.input || u.output)) { parts.push(`${short(u.input)} in`, `${short(u.output)} out`); if (u.cost) parts.push("$" + (u.cost < 0.01 ? u.cost.toFixed(4) : u.cost.toFixed(2))); }
+  return parts.join(" · ");
+}
+
 function ReplyActions({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
   const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n\n").trim();
   const [copied, setCopied] = useState(false);
-  if (!text && !onRetry) return null;
+  const meta = usageLine(turn);
+  if (!text && !onRetry && !meta) return null;
   const copy = async () => { try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { toast("Could not copy", true); } };
   return (
     <div class="reply-actions">
       {text && <button type="button" class="btn btn-ghost btn-sm" onClick={copy}><Icon name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button>}
       {onRetry && <button type="button" class="btn btn-ghost btn-sm" onClick={onRetry}><Icon name="refresh" size={14} />Try again</button>}
+      {meta && <span class="usage faint xs" title="Time taken and what the agent reported using">{meta}</span>}
     </div>
   );
 }

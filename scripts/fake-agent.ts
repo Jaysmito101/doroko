@@ -34,4 +34,4 @@ const reply = prompt.includes("RICH") ? rich : `resumed:${resume ?? "no"} images
 out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: reply } } });
 out({ type: "assistant", message: { id: "msg_b", content: [{ type: "text", text: reply }] } });
 if (prompt.includes("FAIL")) { out({ type: "result", is_error: true, result: "simulated failure" }); process.exit(1); }
-out({ type: "result", subtype: "success", is_error: false, result: reply });
+out({ type: "result", subtype: "success", is_error: false, result: reply, total_cost_usd: 0.0123, usage: { input_tokens: 200, cache_read_input_tokens: 1000, output_tokens: 340 } });

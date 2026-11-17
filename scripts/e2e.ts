@@ -271,6 +271,7 @@ try {
   const txt1C = t1C.blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("\n");
   ok(/Looking at the files\./.test(txt1C) && /preamble:yes prompt:hello thread/.test(txt1C) && txt1C.includes("doroko-image:pixel.png"), "text is assembled, the image instruction reaches the agent, and image links survive");
   ok(/resumed:no/.test(txt1C), "the first turn does not resume anything");
+  ok(t1C.usage?.input === 1200 && t1C.usage?.output === 340 && Math.abs((t1C.usage?.cost ?? 0) - 0.0123) < 1e-9, "what the agent reports using (tokens, cost) is kept on the reply");
   const onlyC = await rpc("chat.thread", { thread: thC, rev: done1C.rev });
   ok(onlyC.data.result.turns.length === 0 && onlyC.data.result.rev === done1C.rev, "polling with the current revision returns no turns (cheap)");
   const c2C = await rpc("chat.send", { ws, agent: "claude-code", prompt: "second message", thread: thC });

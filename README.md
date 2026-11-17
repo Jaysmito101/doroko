@@ -136,6 +136,7 @@ enabled on the device itself, from its own terminal: `doroko agents on` (and `do
 - Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
   conversation and its attached images from the device). Claude Code and opencode continue their own sessions; Codex and Antigravity get the earlier turns
   replayed as context.
+- Each finished reply ends with a small usage line (time taken, tokens in and out, and cost where the agent reports it).
 - Replies stream live as text, with every tool call shown as a compact row that opens to its input and output. Markdown is rendered as real elements (never
   as HTML) with code blocks, tables and lists; links open only for http(s) and mail.
 - **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the

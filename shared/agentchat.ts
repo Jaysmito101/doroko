@@ -17,6 +17,8 @@ export type Turn = {
   endedAt: number; // 0 while running
   state: "running" | "done" | "error" | "stopped";
   blocks: Block[];
+  /** What the agent reported using for this reply (not every agent reports every number). */
+  usage?: { input: number; output: number; cost?: number };
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };

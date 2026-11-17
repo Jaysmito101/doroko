@@ -307,6 +307,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
     else if (e.t === "error") turn.blocks.push({ k: "error", text: e.text });
     else if (e.t === "session") thread.session = e.id;
+    else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cost !== undefined) u.cost = (u.cost ?? 0) + e.cost; }
     else return;
     trim(turn); touch();
   };
