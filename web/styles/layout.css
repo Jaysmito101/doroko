@@ -97,6 +97,9 @@
 
 /* device page: main column + side column on wide screens */
 .page.wide { max-width: 1120px; }
+/* a page of cards: start under the title and use the width, instead of a centered column with one lonely card */
+.page.page-left { max-width: none; margin: 0; }
+.page.page-form { max-width: 760px; }
 .cols { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; }
 .cols > * { min-width: 0; }
 @media (min-width: 1000px) { .cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; } }

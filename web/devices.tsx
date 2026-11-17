@@ -58,7 +58,7 @@ export function DevicesPage() {
   return (
     <>
       <Header title="Devices"><Button primary sm icon="plus" onClick={() => setAdding(true)}>Add device</Button></Header>
-      <div class="page">
+      <div class="page page-left">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
         {data?.length === 0 && (

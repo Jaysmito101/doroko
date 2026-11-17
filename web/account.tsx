@@ -177,7 +177,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
   return (
     <>
       <Header title="Account" sub={data?.username} />
-      <div class="page">
+      <div class="page page-left page-form">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
         {data && <>
