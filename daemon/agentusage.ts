@@ -15,7 +15,7 @@ const ENV_KEEP = [
   "CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
 ];
 
-type JsonRpcMessage = { id?: number; result?: Json; error?: { message?: string } };
+type JsonRpcMessage = { id?: number; result?: unknown; error?: { message?: string } };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const safeText = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[account]").trim();

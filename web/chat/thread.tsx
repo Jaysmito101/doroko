@@ -6,20 +6,36 @@ import { useLiveEvents } from "../live.ts";
 import { Badge, Notice } from "../ui.tsx";
 import { type Outgoing } from "./composer.tsx";
 import { uploadImage } from "./images.ts";
-import { WorkspaceImage } from "./image.tsx";
+import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ToolCard } from "./toolcard.tsx";
 
 type ToolBlock = Extract<Block, { k: "tool" }>;
 
+/** A thumbnail of an image sent earlier, fetched from the device when it scrolls into existence. Click to enlarge. */
+function Attached({ devId, id, name, size }: { devId: string; id: string; name: string; size: number }) {
+  const [src, setSrc] = useState("");
+  const [big, setBig] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    rpc<{ mime: string; data: string }>(devId, "chat.image", { id }).then((r) => { if (alive) setSrc(`data:${r.mime};base64,${r.data}`); }).catch(() => {});
+    return () => { alive = false; };
+  }, [devId, id]);
+  if (!src) return <span class="chip"><Icon name="image" size={12} />{name} · {fmtSize(size)}</span>;
+  return <>
+    <button type="button" class="att" onClick={() => setBig(true)} aria-label={`Enlarge ${name}`}><img src={src} alt={name} /></button>
+    {big && <Lightbox src={src} alt={name} onClose={() => setBig(false)} />}
+  </>;
+}
+
 /** The person's message: their words with tagged files picked out, and chips for attached images. */
-export function UserMessage({ turn }: { turn: Turn }) {
+export function UserMessage({ turn, devId }: { turn: Turn; devId: string }) {
   const parts = turn.prompt.split(/(@[^\s@]+)/g);
   return (
     <div class="msg msg-user">
       <div class="bubble">
         {turn.attachments.length > 0 && (
-          <div class="chips">{turn.attachments.map((a) => <span class="chip" key={a.id}><Icon name="image" size={12} />{a.name} · {fmtSize(a.size)}</span>)}</div>
+          <div class="chips">{turn.attachments.map((a) => <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>
         )}
         <p>{parts.map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
       </div>
@@ -142,7 +158,7 @@ export function Transcript({ turns, devId, wsId }: { turns: Turn[]; devId: strin
       <div class="transcript" ref={box} onScroll={onScroll} role="log" aria-live="off" aria-label="Conversation">
         {turns.map((t) => (
           <div class="turn" key={t.id}>
-            <UserMessage turn={t} />
+            <UserMessage turn={t} devId={devId} />
             <AssistantMessage turn={t} devId={devId} wsId={wsId} />
           </div>
         ))}

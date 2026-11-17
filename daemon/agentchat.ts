@@ -142,6 +142,16 @@ function uploadPath(id: string): { file: string; mime: string; ext: string } {
   throw new Error("image was not uploaded (or expired); attach it again");
 }
 
+/** An image attached to a message in a saved thread, for showing it again. Only ids that belong to a thread are served. */
+export function image(id: string): { mime: string; size: number; data: string } {
+  load();
+  if (!HEX.test(id)) throw new Error("bad image id");
+  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id)))) throw new Error("unknown image");
+  const { file, mime } = uploadPath(id);
+  const buf = readFileSync(file);
+  return { mime, size: buf.length, data: buf.toString("base64") };
+}
+
 // ---------------- running a turn ----------------
 type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[] };
 

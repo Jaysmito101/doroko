@@ -292,6 +292,9 @@ try {
   const ciC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "look at this", images: ["0123456789abcdef"] });
   const diC = await waitC(ciC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   ok(lastTurnC(diC).attachments.length === 1 && /images:1/.test(JSON.stringify(lastTurnC(diC).blocks)), "an attached image reaches the agent and is recorded on the turn");
+  const imgBack = await rpc("chat.image", { id: "0123456789abcdef" });
+  ok(imgBack.status === 200 && imgBack.data.result.mime === "image/png" && imgBack.data.result.data === PNGC, "an image attached earlier can be fetched again for display");
+  ok((await rpc("chat.image", { id: "aaaaaaaaaaaaaaaa" })).status === 422 && (await rpc("chat.image", { id: "../../x" })).status === 400, "only images that belong to a conversation are served");
   ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "again", images: ["9999999999999999"] })).status === 422, "an image id that was never uploaded is refused");
   // stop, busyC, failure
   const csC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "SLOW please" });

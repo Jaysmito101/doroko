@@ -238,6 +238,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const rev = int(p.rev, 0, 1e9, 0);
       return typeof p.thread === "string" && HEX16.test(p.thread) && rev !== null ? { thread: p.thread, rev } : null;
     }
+    case "chat.image": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
     case "chat.stop":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
     case "daemon.uninstall": return {};
