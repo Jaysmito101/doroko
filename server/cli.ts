@@ -62,7 +62,7 @@ try {
     for (const u of db.query<{ username: string; created_at: number }, []>("SELECT username, created_at FROM users").all())
       console.log(u.username, new Date(u.created_at).toISOString());
   } else {
-    console.log("usage: bun run cli user <add|passwd|remove> <name> | bun run cli user list");
+    console.log("usage: bun run cli user <add|passwd|remove|totp-reset> <name> | bun run cli user list");
     process.exit(1);
   }
 } catch (e) {
