@@ -11,6 +11,10 @@ const tmp = mkdtempSync(join(tmpdir(), "doroko-e2e-"));
 const home = join(tmp, "home"), data = join(tmp, "data"), repo = join(home, "proj");
 mkdirSync(repo, { recursive: true });
 const PORT = 8800 + Math.floor(Math.random() * 100);
+/** Windows keeps an exe locked for a moment after its process dies: retry the copy instead of failing on EBUSY. */
+async function copyRetry(from: string, to: string) {
+  for (let tries = 0; ; tries++) { try { copyFileSync(from, to); return; } catch (e) { if (tries >= 20 || (e as any).code !== "EBUSY") throw e; await Bun.sleep(300); } }
+}
 const B = `http://localhost:${PORT}`;
 
 let pass = 0, fail = 0;
@@ -434,7 +438,7 @@ try {
     const instDir = process.platform === "win32" ? join(uEnv.LOCALAPPDATA!, "Doroko") : process.platform === "darwin" ? join(hu, "Library", "Application Support", "Doroko") : join(uEnv.XDG_CONFIG_HOME!, "doroko");
     const inst = join(instDir, exeName);
     mkdirSync(instDir, { recursive: true });
-    copyFileSync(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
+    await copyRetry(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
     const run = (...a: string[]) => Bun.spawnSync([inst, ...a], { env: { ...uEnv, DOROKO_TOKEN: "" } as any, cwd: tmp });
     const tokU = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
     ok(Bun.spawnSync([inst, "enroll", "--server", B], { env: { ...uEnv, DOROKO_TOKEN: tokU } as any, cwd: tmp }).exitCode === 0, "old daemon enrolls");
@@ -470,7 +474,7 @@ try {
     try { if (stNow.running) { const sf = JSON.parse(readFileSync(join(instDir, "status.json"), "utf8")); process.kill(sf.pid); } } catch {}
     await Bun.sleep(1500);
     rmSync(inst + ".old", { force: true });
-    copyFileSync(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
+    await copyRetry(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
     const oldProc2 = Bun.spawn([inst, "run"], { env: uEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
     procs.push(oldProc2);
     ok(!!(await waitDev((d) => d.online && d.version === "0.0.1", 30_000)), "old daemon is back for the CLI update test");
@@ -509,7 +513,7 @@ try {
       const iDir = process.platform === "win32" ? join(iEnv.LOCALAPPDATA!, "Doroko") : process.platform === "darwin" ? join(hi, "Library", "Application Support", "Doroko") : join(iEnv.XDG_CONFIG_HOME!, "doroko");
       mkdirSync(iDir, { recursive: true });
       const iexe = join(iDir, exeName);
-      copyFileSync(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), iexe);
+      await copyRetry(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), iexe);
       Bun.spawnSync([iexe, "enroll", "--server", B2], { env: { ...iEnv, DOROKO_TOKEN: tok2 } as any, cwd: tmp });
       const ip = Bun.spawn([iexe, "run"], { env: iEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
       procs.push(ip);
