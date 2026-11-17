@@ -377,6 +377,21 @@ try {
     const ud = await updDev(); if (ud) await call(`/api/devices/${ud.id}`, "DELETE");
   }
 
+  // ---- branches: create, fast-forward merge, delete (merged only) ----
+  ok((await rpc("git.branch.create", { ws, name: "feat-x" })).status === 200, "create and switch to a branch");
+  writeFileSync(join(repo, "feat.txt"), "feature work\n");
+  ok((await rpc("git.stage", { ws, paths: ["feat.txt"] })).status === 200, "stage a file on the branch");
+  ok((await rpc("git.commit", { ws, message: "feat commit" })).status === 200, "commit on the branch");
+  ok((await rpc("git.checkout", { ws, branch: "main" })).status === 200, "switch back to main");
+  const unmerged = await rpc("git.branch.delete", { ws, name: "feat-x" });
+  ok(unmerged.status === 422 && /not fully merged/i.test(unmerged.data.error), "deleting an unmerged branch is refused (no work lost)");
+  ok((await rpc("git.merge", { ws, name: "feat-x" })).status === 200, "fast-forward merge succeeds");
+  ok(await Bun.file(join(repo, "feat.txt")).exists(), "the merged work is now on main");
+  ok((await rpc("git.branch.delete", { ws, name: "feat-x" })).status === 200, "a merged branch can be deleted");
+  ok(!((await rpc("git.branches", { ws })).data.result as any[]).some((b) => b.name === "feat-x"), "the deleted branch is gone");
+  ok((await rpc("git.branch.delete", { ws, name: "main" })).status === 422, "the checked-out branch cannot be deleted");
+  ok((await rpc("git.merge", { ws, name: "--abort" })).status === 400 && (await rpc("git.branch.delete", { ws, name: "-D" })).status === 400, "option-like branch names are rejected before reaching git");
+
   // ---- security audit trail ----
   const au = await call("/api/account/audit");
   const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);

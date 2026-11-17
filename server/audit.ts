@@ -28,6 +28,6 @@ export const recentAudit = (userId: number, limit = 100): AuditRow[] =>
 
 /** Device methods that change something (reads are not logged). */
 export const AUDITED_RPC = new Set([
-  "ws.add", "ws.remove", "ws.clone", "git.commit", "git.push", "git.pull", "git.checkout", "git.branch.create", "git.discard",
+  "ws.add", "ws.remove", "ws.clone", "git.commit", "git.push", "git.pull", "git.checkout", "git.branch.create", "git.branch.delete", "git.merge", "git.discard",
   "git.stash", "agent.run", "agent.stop", "daemon.update", "daemon.uninstall",
 ]);

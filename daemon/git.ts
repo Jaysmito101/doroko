@@ -188,6 +188,18 @@ export async function stash(root: string, action: "push" | "pop" | "count") {
   return { output: (await runGit(root, ["stash", "pop"])).slice(0, 300) };
 }
 export async function checkout(root: string, branch: string) { await repo(root); await runGit(root, ["switch", branch]); return {}; }
+/** Deletes a LOCAL branch only if it is fully merged (`git branch -d`); git itself refuses the checked-out branch. */
+export async function deleteBranch(root: string, name: string) {
+  await repo(root);
+  const out = await runGit(root, ["branch", "-d", name]);
+  return { output: out.slice(0, 300) };
+}
+/** Fast-forward-only merge into the current branch: never creates a merge commit or a conflicted state. */
+export async function merge(root: string, name: string) {
+  await repo(root);
+  const out = await runGit(root, ["merge", "--ff-only", name], { timeout: 60_000 });
+  return { output: out.slice(0, 300) };
+}
 export async function createBranch(root: string, name: string, from?: string) {
   await repo(root);
   await runGit(root, ["switch", "-c", name, ...(from ? [from] : [])]);

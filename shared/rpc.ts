@@ -112,6 +112,11 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || !name || from === null) return null;
       return { ws: w, name, ...(from ? { from } : {}) };
     }
+    case "git.branch.delete":
+    case "git.merge": {
+      const w = ws(); const name = refName(p.name);
+      return w && name ? { ws: w, name } : null;
+    }
     case "fs.tree": {
       const w = ws(); const path = relPath(p.path === undefined ? "" : p.path, true);
       return w && path !== null ? { ws: w, path } : null;

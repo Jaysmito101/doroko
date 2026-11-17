@@ -5,7 +5,7 @@ import { CodeView, type FileContent } from "./code.tsx";
 import { DiffView } from "./diff.tsx";
 import { Icon } from "./icons.tsx";
 import { go, href, type Route } from "./router.ts";
-import { Badge, Button, Card, Empty, ErrorBox, FilePath, Header, Item, List, Section, Segmented, Spinner, Tabs, type Tone } from "./ui.tsx";
+import { Badge, Button, Card, Empty, ErrorBox, FilePath, Header, IconButton, Item, List, Section, Segmented, Spinner, Tabs, type Tone } from "./ui.tsx";
 
 type Entry = { path: string; index: string; worktree: string; orig?: string; untracked?: boolean; conflict?: boolean };
 type Status = { branch: string; oid: string; upstream: string; ahead: number; behind: number; entries: Entry[] };
@@ -247,6 +247,15 @@ function Branches({ devId, wsId, run, busy }: { devId: string; wsId: string; bus
   const [name, setName] = useState("");
   const local = data?.filter((b) => !b.remote) ?? [], remote = data?.filter((b) => b.remote) ?? [];
   const checkout = async (b: Branch) => { if (!b.current) { await run("Switch to " + b.name, "git.checkout", { branch: b.name }); reload(); } };
+  const merge = async (b: Branch) => {
+    const cur = local.find((x) => x.current)?.name ?? "the current branch";
+    if (!confirm(`Merge "${b.name}" into "${cur}"? (Fast-forward only: nothing is merged if the branches have diverged.)`)) return;
+    await run("Merge", "git.merge", { name: b.name }); reload();
+  };
+  const remove = async (b: Branch) => {
+    if (!confirm(`Delete branch "${b.name}"? Only fully merged branches can be deleted; git refuses otherwise.`)) return;
+    await run("Delete branch", "git.branch.delete", { name: b.name }); reload();
+  };
   const create = async () => { await run("Create branch", "git.branch.create", { name: name.trim() }); setName(""); reload(); };
   return (
     <div class="stack loose">
@@ -257,10 +266,17 @@ function Branches({ devId, wsId, run, busy }: { devId: string; wsId: string; bus
       {error && <ErrorBox msg={error} retry={reload} />}
       {loading && !data && <Spinner />}
       <Section title="Local"><List>{local.map((b) => (
-        <Item key={b.name} selected={b.current} disabled={!!busy} onClick={() => checkout(b)}>
-          <span class="item-lead"><Icon name="branch" size={16} />{b.name}</span>
-          <span class="item-end">{b.current ? <Badge tone="accent">current</Badge> : b.upstream}</span>
-        </Item>))}</List></Section>
+        <div class={"item" + (b.current ? " sel" : "")} key={b.name}>
+          <button type="button" class="item-link" disabled={!!busy} onClick={() => checkout(b)}>
+            <span class="item-lead"><Icon name="branch" size={16} /><span class="truncate">{b.name}</span></span>
+            <span class="item-end">{b.current ? <Badge tone="accent">current</Badge> : b.upstream}</span>
+          </button>
+          {!b.current && <>
+            <Button sm disabled={!!busy} onClick={() => merge(b)}>Merge</Button>
+            <IconButton icon="trash" label={`Delete ${b.name}`} disabled={!!busy} onClick={() => remove(b)} />
+          </>}
+        </div>))}</List>
+        <p class="faint xs">Merge is fast-forward only into <b>{local.find((b) => b.current)?.name ?? "the current branch"}</b>. Delete only works for fully merged branches.</p></Section>
       {remote.length > 0 && <Section title="Remote"><List>{remote.map((b) => (
         <Item key={b.name}><span class="item-lead"><Icon name="branch" size={16} />{b.name}</span><span class="item-end mono">{b.oid}</span></Item>))}</List></Section>}
     </div>

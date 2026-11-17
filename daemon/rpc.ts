@@ -50,6 +50,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.discard": return git.discard(root(), p.paths as string[]);
     case "git.commit": return git.commit(root(), p.message as string);
     case "git.checkout": return git.checkout(root(), p.branch as string);
+    case "git.branch.delete": return git.deleteBranch(root(), p.name as string);
+    case "git.merge": return git.merge(root(), p.name as string);
     case "git.branch.create": return git.createBranch(root(), p.name as string, p.from as string | undefined);
     case "git.fetch": return git.fetch(root());
     case "git.pull": return git.pull(root());

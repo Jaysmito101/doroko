@@ -62,6 +62,12 @@ describe("validateRpc", () => {
     expect(validateRpc("daemon.update", { force: "yes" })).toBeNull();
     expect(validateRpc("daemon.update", { url: "https://evil.example/x.exe" })).toEqual({ force: false }); // unknown keys are dropped
   });
+  test("branch delete / merge take a safe ref name only", () => {
+    for (const m of ["git.branch.delete", "git.merge"]) {
+      expect(validateRpc(m, { ws, name: "feature/x-1" })).toEqual({ ws, name: "feature/x-1" });
+      for (const bad of ["-D", "--abort", "a..b", "a b", "", undefined, 5, "x;rm"]) expect(validateRpc(m, { ws, name: bad })).toBeNull();
+    }
+  });
   test("git.stash actions", () => {
     expect(validateRpc("git.stash", { ws, action: "push" })).toEqual({ ws, action: "push" });
     for (const a of ["drop", "clear", "--all", "", undefined]) expect(validateRpc("git.stash", { ws, action: a })).toBeNull();
