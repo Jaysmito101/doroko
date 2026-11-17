@@ -17,7 +17,7 @@ export function Viewer({ devId, wsId, base, tab, route, status, run, busy, reloa
   const keep = { g: route.q.get("g") ?? undefined, dir: route.q.get("dir") ?? undefined };
   const close = () => go([...base, tab], tab === "files" ? { dir: keep.dir } : { g: keep.g });
 
-  if (view === "file") return <FileViewer devId={devId} wsId={wsId} base={base} path={path} status={status} onClose={close} />;
+  if (view === "file") return <FileViewer devId={devId} wsId={wsId} base={base} path={path} status={status} line={Number(route.q.get("line")) || undefined} onClose={close} />;
   if (view === "conflict") return <ConflictResolver devId={devId} wsId={wsId} path={path} onClose={close} onDone={() => { reload(); close(); }} />;
   return <DiffPane key={[view, path, mode, hash].join("|")} {...{ devId, wsId, base, view, path, mode, hash, status, run, busy, close, reload }} />;
 }

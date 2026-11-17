@@ -31,3 +31,4 @@
 .dw { color: inherit; border-radius: var(--r-1); }
 .dl.add .dw { background: color-mix(in srgb, var(--ok) 32%, transparent); }
 .dl.del .dw { background: color-mix(in srgb, var(--danger) 32%, transparent); }
+.cl.target { background: var(--warn-soft); box-shadow: inset 3px 0 0 var(--warn); }

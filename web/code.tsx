@@ -1,4 +1,4 @@
-import { useMemo } from "preact/hooks";
+import { useEffect, useMemo, useRef } from "preact/hooks";
 import { fmtSize } from "./api.ts";
 import { useWrap } from "./prefs.ts";
 import { Button } from "./ui.tsx";
@@ -28,9 +28,12 @@ export function tokenize(line: string): Tok[] {
 
 export type FileContent = { path: string; binary: boolean; size: number; truncated?: boolean; content: string };
 
-export function CodeView({ file }: { file: FileContent }) {
+/** `line` (1-based) is scrolled into view and highlighted, e.g. when arriving from a content search hit. */
+export function CodeView({ file, line }: { file: FileContent; line?: number }) {
   const lines = useMemo(() => file.content.split("\n"), [file.content]);
   const [wrap, setWrap] = useWrap();
+  const target = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (line) target.current?.scrollIntoView({ block: "center" }); }, [line, file.path, file.content.length]);
   if (file.binary) return <p class="faint small pad">Binary file ({fmtSize(file.size)}) not shown.</p>;
   const hl = lines.length <= 3000; // keep huge files snappy on phones
   return (
@@ -42,7 +45,7 @@ export function CodeView({ file }: { file: FileContent }) {
       <div class="dscroll">
         <div class="ctable">
           {lines.map((l, i) => (
-            <div class="cl" key={i}>
+            <div class={"cl" + (line === i + 1 ? " target" : "")} key={i} ref={line === i + 1 ? target : undefined}>
               <span class="dn">{i + 1}</span>
               <span class="dt">{hl ? tokenize(l).map((t, j) => (t.t ? <span class={"tk-" + t.t} key={j}>{t.v}</span> : t.v)) : l}</span>
             </div>

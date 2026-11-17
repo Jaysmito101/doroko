@@ -46,7 +46,7 @@ export function FilesTab({ devId, wsId, base, route, status }: { devId: string; 
   const dirty = (dirPath: string) => (status?.entries ?? []).some((e) => e.path.startsWith(dirPath + "/"));
   const parts = dir ? dir.split("/") : [];
   const join = (n: string) => (dir ? dir + "/" + n : n);
-  const fileHref = (p: string) => href([...base, "files"], { view: "file", path: p, dir: dirOf(p) });
+  const fileHref = (p: string, line?: number) => href([...base, "files"], { view: "file", path: p, dir: dirOf(p), line: line ? String(line) : undefined });
   const searching = !!names || !!lines;
   const nChanged = status?.entries.length ?? 0;
 
@@ -57,7 +57,7 @@ export function FilesTab({ devId, wsId, base, route, status }: { devId: string; 
       <Segmented label="Search mode" value={mode} onChange={setMode} options={[["names", "Names"], ["text", "Contents"]]} />
       {lines && <List>
         {lines.map((h, i) => (
-          <Item key={i} href={fileHref(h.path)} col>
+          <Item key={i} href={fileHref(h.path, h.line)} col>
             <div class="mono small">{h.path}:{h.line}</div>
             <div class="item-sub truncate">{h.text.trim()}</div>
           </Item>))}
@@ -128,7 +128,7 @@ function ImageView({ devId, wsId, path }: { devId: string; wsId: string; path: s
 }
 
 /** One file: text with line numbers, an image preview, or a note for other binary files. Shortcuts to its diff and its history. */
-export function FileViewer({ devId, wsId, base, path, status, onClose }: { devId: string; wsId: string; base: string[]; path: string; status: Status | null; onClose: () => void }) {
+export function FileViewer({ devId, wsId, base, path, status, line, onClose }: { devId: string; wsId: string; base: string[]; path: string; status: Status | null; line?: number; onClose: () => void }) {
   const img = isImage(path);
   const text = useLoad(async () => (img ? null : rpc<FileContent>(devId, "fs.read", { ws: wsId, path })), [devId, wsId, path], 0, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "fs");
   const entry = status?.entries.find((e) => e.path === path);
@@ -148,7 +148,7 @@ export function FileViewer({ devId, wsId, base, path, status, onClose }: { devId
         {!img && text.loading && !text.data && <Spinner />}
         {!img && text.data && (text.data.binary
           ? <div class="pad"><Notice>Binary file ({fmtSize(text.data.size)}). There is no preview for this type.</Notice></div>
-          : <CodeView file={text.data} />)}
+          : <CodeView file={text.data} line={line} />)}
       </div>
     </div>
   );
