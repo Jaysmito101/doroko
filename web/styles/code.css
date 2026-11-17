@@ -32,3 +32,5 @@
 .dl.add .dw { background: color-mix(in srgb, var(--ok) 32%, transparent); }
 .dl.del .dw { background: color-mix(in srgb, var(--danger) 32%, transparent); }
 .cl.target { background: var(--warn-soft); box-shadow: inset 3px 0 0 var(--warn); }
+.dn-btn { background: none; border: 0; padding: 0 10px; font: inherit; color: inherit; text-align: right; cursor: pointer; }
+@media (hover: hover) { .dn-btn:hover { color: var(--accent); } }

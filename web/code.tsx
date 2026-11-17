@@ -29,7 +29,7 @@ export function tokenize(line: string): Tok[] {
 export type FileContent = { path: string; binary: boolean; size: number; truncated?: boolean; content: string };
 
 /** `line` (1-based) is scrolled into view and highlighted, e.g. when arriving from a content search hit. */
-export function CodeView({ file, line }: { file: FileContent; line?: number }) {
+export function CodeView({ file, line, onLine }: { file: FileContent; line?: number; onLine?: (n: number) => void }) {
   const lines = useMemo(() => file.content.split("\n"), [file.content]);
   const [wrap, setWrap] = useWrap();
   const target = useRef<HTMLDivElement>(null);
@@ -46,7 +46,7 @@ export function CodeView({ file, line }: { file: FileContent; line?: number }) {
         <div class="ctable">
           {lines.map((l, i) => (
             <div class={"cl" + (line === i + 1 ? " target" : "")} key={i} ref={line === i + 1 ? target : undefined}>
-              <span class="dn">{i + 1}</span>
+              {onLine ? <button type="button" class="dn dn-btn" aria-label={`Select line ${i + 1}`} onClick={() => onLine?.(line === i + 1 ? 0 : i + 1)}>{i + 1}</button> : <span class="dn">{i + 1}</span>}
               <span class="dt">{hl ? tokenize(l).map((t, j) => (t.t ? <span class={"tk-" + t.t} key={j}>{t.v}</span> : t.v)) : l}</span>
             </div>
           ))}

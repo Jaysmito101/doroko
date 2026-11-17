@@ -133,6 +133,14 @@ export function FileViewer({ devId, wsId, base, path, status, line, onClose }: {
   const text = useLoad(async () => (img ? null : rpc<FileContent>(devId, "fs.read", { ws: wsId, path })), [devId, wsId, path], 0, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "fs");
   const entry = status?.entries.find((e) => e.path === path);
   const name = path.split("/").pop() ?? path;
+  // Tapping a line number puts it in the address (replacing the entry, so Back is not filled with clicks): a link to that line.
+  const selectLine = (n: number) => {
+    const [pathPart, query = ""] = location.hash.split("?");
+    const q = new URLSearchParams(query);
+    if (n) q.set("line", String(n)); else q.delete("line");
+    history.replaceState(null, "", location.pathname + location.search + pathPart + (q.toString() ? "?" + q.toString() : ""));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  };
   const copyPath = async () => { try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch { toast("Could not copy", true); } };
   return (
     <div class="viewer">
@@ -148,7 +156,7 @@ export function FileViewer({ devId, wsId, base, path, status, line, onClose }: {
         {!img && text.loading && !text.data && <Spinner />}
         {!img && text.data && (text.data.binary
           ? <div class="pad"><Notice>Binary file ({fmtSize(text.data.size)}). There is no preview for this type.</Notice></div>
-          : <CodeView file={text.data} line={line} />)}
+          : <CodeView file={text.data} line={line} onLine={selectLine} />)}
       </div>
     </div>
   );
