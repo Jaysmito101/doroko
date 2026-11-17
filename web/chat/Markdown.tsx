@@ -10,6 +10,8 @@ import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
  * workspace image is shown (the caller knows which device and workspace it belongs to); without it images are a plain caption.
  */
 export type ImageRenderer = (path: string, alt: string) => ComponentChildren;
+/** Where a link to another workspace file should go (a route); without it such links are plain text. */
+export type FileHref = (path: string) => string;
 
 export function CodeBlock({ lang, text, open }: { lang?: string; text: string; open?: boolean }) {
   const [copied, setCopied] = useState(false);
@@ -28,41 +30,42 @@ export function CodeBlock({ lang, text, open }: { lang?: string; text: string; o
   );
 }
 
-function Inl({ nodes, img }: { nodes: Inline[]; img?: ImageRenderer }) {
+function Inl({ nodes, img, fh }: { nodes: Inline[]; img?: ImageRenderer; fh?: FileHref }) {
   return <>{nodes.map((n, i) => {
     switch (n.t) {
       case "text": return n.s;
       case "code": return <code key={i} class="md-inline">{n.s}</code>;
-      case "b": return <strong key={i}><Inl nodes={n.c} img={img} /></strong>;
-      case "i": return <em key={i}><Inl nodes={n.c} img={img} /></em>;
-      case "s": return <s key={i}><Inl nodes={n.c} img={img} /></s>;
-      case "a": return <a key={i} href={n.href} target="_blank" rel="noopener noreferrer nofollow"><Inl nodes={n.c} img={img} /></a>;
+      case "b": return <strong key={i}><Inl nodes={n.c} img={img} fh={fh} /></strong>;
+      case "i": return <em key={i}><Inl nodes={n.c} img={img} fh={fh} /></em>;
+      case "s": return <s key={i}><Inl nodes={n.c} img={img} fh={fh} /></s>;
+      case "a": return <a key={i} href={n.href} target="_blank" rel="noopener noreferrer nofollow"><Inl nodes={n.c} img={img} fh={fh} /></a>;
       case "br": return <br key={i} />;
+      case "file": return fh ? <a key={i} href={fh(n.path)}><Inl nodes={n.c} img={img} fh={fh} /></a> : <Inl key={i} nodes={n.c} img={img} fh={fh} />;
       case "img": return <span key={i} class="md-img">{img ? img(n.path, n.alt) : <span class="faint">[image: {n.alt || n.path}]</span>}</span>;
     }
   })}</>;
 }
 
-function Blk({ b, img }: { b: Block; img?: ImageRenderer }) {
+function Blk({ b, img, fh }: { b: Block; img?: ImageRenderer; fh?: FileHref }) {
   switch (b.t) {
-    case "p": return <p><Inl nodes={b.c} img={img} /></p>;
-    case "h": { const H = (`h${b.n + 2}`) as "h3"; return <H class="md-h"><Inl nodes={b.c} img={img} /></H>; }
+    case "p": return <p><Inl nodes={b.c} img={img} fh={fh} /></p>;
+    case "h": { const H = (`h${b.n + 2}`) as "h3"; return <H class="md-h"><Inl nodes={b.c} img={img} fh={fh} /></H>; }
     case "code": return <CodeBlock lang={b.lang} text={b.text} open={b.open} />;
     case "hr": return <hr />;
-    case "quote": return <blockquote>{b.c.map((x, i) => <Blk key={i} b={x} img={img} />)}</blockquote>;
+    case "quote": return <blockquote>{b.c.map((x, i) => <Blk key={i} b={x} img={img} fh={fh} />)}</blockquote>;
     case "list": {
-      const items = b.items.map((it, i) => <li key={i}>{it.map((x, k) => <Blk key={k} b={x} img={img} />)}</li>);
+      const items = b.items.map((it, i) => <li key={i}>{it.map((x, k) => <Blk key={k} b={x} img={img} fh={fh} />)}</li>);
       return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
     }
     case "table": return (
       <div class="md-table"><table>
-        <thead><tr>{b.head.map((c, i) => <th key={i}><Inl nodes={c} img={img} /></th>)}</tr></thead>
-        <tbody>{b.rows.map((r, i) => <tr key={i}>{r.map((c, k) => <td key={k}><Inl nodes={c} img={img} /></td>)}</tr>)}</tbody>
+        <thead><tr>{b.head.map((c, i) => <th key={i}><Inl nodes={c} img={img} fh={fh} /></th>)}</tr></thead>
+        <tbody>{b.rows.map((r, i) => <tr key={i}>{r.map((c, k) => <td key={k}><Inl nodes={c} img={img} fh={fh} /></td>)}</tr>)}</tbody>
       </table></div>
     );
   }
 }
 
-export function Markdown({ text, img }: { text: string; img?: ImageRenderer }) {
-  return <div class="md">{parseMarkdown(text).map((b, i) => <Blk key={i} b={b} img={img} />)}</div>;
+export function Markdown({ text, img, fileHref }: { text: string; img?: ImageRenderer; fileHref?: FileHref }) {
+  return <div class="md">{parseMarkdown(text).map((b, i) => <Blk key={i} b={b} img={img} fh={fileHref} />)}</div>;
 }

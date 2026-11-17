@@ -6,7 +6,7 @@ import { type Route, go, href } from "./router.ts";
 import { type Entry, type Status, dirOf, isImage, letterOf } from "./wstypes.ts";
 import { WorkspaceImage } from "./chat/image.tsx";
 import { Markdown } from "./chat/Markdown.tsx";
-import { localizeImages } from "./chat/markdown.ts";
+import { localizeImages, localizeLinks } from "./chat/markdown.ts";
 import { useFlag } from "./prefs.ts";
 import { Badge, Button, ErrorBox, FilePath, Header, IconButton, Item, List, Notice, Segmented, Spinner, type Tone } from "./ui.tsx";
 
@@ -169,7 +169,7 @@ export function FileViewer({ devId, wsId, base, path, status, line, onClose }: {
         {!img && text.data && (text.data.binary
           ? <div class="pad"><Notice>Binary file ({fmtSize(text.data.size)}). There is no preview for this type.</Notice></div>
           : showPreview
-            ? <div class="pad"><Markdown text={localizeImages(text.data.content, dirOf(path) ?? "")} img={(p, alt) => <WorkspaceImage devId={devId} wsId={wsId} path={p} alt={alt} />} />{text.data.truncated && <p class="faint small">The file is long; only the first part is shown.</p>}</div>
+            ? <div class="pad"><Markdown text={localizeLinks(localizeImages(text.data.content, dirOf(path) ?? ""), dirOf(path) ?? "")} img={(p, alt) => <WorkspaceImage devId={devId} wsId={wsId} path={p} alt={alt} />} fileHref={(p) => href([...base, "files"], { view: "file", path: p, dir: dirOf(p) })} />{text.data.truncated && <p class="faint small">The file is long; only the first part is shown.</p>}</div>
             : <CodeView file={text.data} line={line} onLine={selectLine} />)}
       </div>
     </div>

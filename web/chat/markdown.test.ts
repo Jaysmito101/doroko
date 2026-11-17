@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { imagePath, localizeImages, parseInline, parseMarkdown, safeHref } from "./markdown.ts";
+import { filePath, imagePath, localizeImages, localizeLinks, parseInline, parseMarkdown, safeHref } from "./markdown.ts";
 
 const txt = (i: any[]): string => i.map((x) => (x.t === "text" || x.t === "code" ? x.s : x.c ? txt(x.c) : x.t === "br" ? "\n" : "")).join("");
 
@@ -94,5 +94,25 @@ describe("previewing a markdown file: its relative images become workspace image
   test("links and plain text are untouched", () => {
     const md = "see [the docs](docs/a.md) and text ![not closed";
     expect(localizeImages(md, "x")).toBe(md);
+  });
+});
+
+describe("previewing a markdown file: links to other files", () => {
+  test("resolved against the file's folder, anchors and queries dropped", () => {
+    expect(localizeLinks("[g](guide.md)", "docs")).toBe("[g](doroko-file:docs/guide.md)");
+    expect(localizeLinks("[g](../README.md#install)", "docs")).toBe("[g](doroko-file:README.md)");
+    expect(localizeLinks("[g](/src/app.ts?x=1)", "docs")).toBe("[g](doroko-file:src/app.ts)");
+    expect(localizeLinks("[g](./a%20b.md)", "docs")).toBe("[g](doroko-file:docs/a%20b.md)");
+  });
+  test("web links, anchors, folders and escapes are left alone", () => {
+    for (const same of ["[a](https://e.example/x)", "[a](mailto:x@y.z)", "[a](#section)", "[a](docs/)", "[a](../../x.md)", "[a](//e.example/x)", "[a](javascript:alert(1))", "![img](pic.png)"])
+      expect(localizeLinks(same, "d")).toBe(same);
+  });
+  test("an internal link parses to a file node, and cannot be forged to escape", () => {
+    expect(parseInline("[g](doroko-file:docs/guide.md)")[0]).toMatchObject({ t: "file", path: "docs/guide.md" });
+    for (const bad of ["doroko-file:../x", "doroko-file:/etc/passwd", "doroko-file:a/../../b", "doroko-file:C:/x", "doroko-file:", "doroko-file:a//b"]) {
+      expect(filePath(bad)).toBeNull();
+      expect(parseInline(`[t](${bad})`).some((n) => n.t === "file")).toBe(false);
+    }
   });
 });

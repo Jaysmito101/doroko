@@ -9,6 +9,7 @@ export type Inline =
   | { t: "b" | "i" | "s"; c: Inline[] }
   | { t: "a"; href: string; c: Inline[] }
   | { t: "img"; path: string; alt: string }
+  | { t: "file"; path: string; c: Inline[] }
   | { t: "br" };
 export type Block =
   | { t: "p"; c: Inline[] }
@@ -20,6 +21,16 @@ export type Block =
   | { t: "table"; head: Inline[][]; rows: Inline[][][] };
 
 /** Only web and mail links are live; anything else (javascript:, data:, file:, …) stays plain text. */
+/** Internal address for a link to another file in the same workspace (only produced by localizeLinks, never trusted from the text). */
+export const FILE_SCHEME = "doroko-file:";
+export function filePath(src: string): string | null {
+  if (!src.startsWith(FILE_SCHEME)) return null;
+  let p = src.slice(FILE_SCHEME.length);
+  try { p = decodeURIComponent(p); } catch { return null; }
+  if (!p || p.length > 400 || /[\x00-\x1f\x7f\\:]/.test(p) || p.split("/").some((s) => s === ".." || s === "" || s === ".")) return null;
+  return p;
+}
+
 export const safeHref = (u: string): string | null => (/^(https?:\/\/|mailto:)[^\s<>"']+$/i.test(u.trim()) ? u.trim() : null);
 
 /** Image path out of a doroko-image: address: relative, no traversal, no scheme tricks. */
@@ -58,9 +69,11 @@ export function parseInline(src: string, depth = 0): Inline[] {
     if (ch === "[" && depth < 3) {
       const m = /^\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"]*")?\)/.exec(src.slice(i));
       if (m) {
-        const h = safeHref(m[2]!);
+        const h = safeHref(m[2]!), fp = filePath(m[2]!);
         flush();
-        if (h) out.push({ t: "a", href: h, c: parseInline(m[1]!, depth + 1) }); else out.push(...parseInline(m[1]!, depth + 1));
+        if (h) out.push({ t: "a", href: h, c: parseInline(m[1]!, depth + 1) });
+        else if (fp) out.push({ t: "file", path: fp, c: parseInline(m[1]!, depth + 1) });
+        else out.push(...parseInline(m[1]!, depth + 1));
         i += m[0].length; continue;
       }
     }
@@ -198,5 +211,26 @@ export function localizeImages(src: string, fileDir: string): string {
       parts.push(seg);
     }
     return parts.length ? `![${alt}](${IMAGE_SCHEME}${parts.map(encodeURIComponent).join("/")}${title})` : whole;
+  });
+}
+
+/**
+ * For previewing a markdown FILE: a link to another file (`[guide](docs/guide.md)`, `../README.md`, `/docs/a.md#part`) becomes an internal file
+ * link, resolved against this file's folder. Anything with a scheme, an anchor-only link, a folder, or an address that would leave the workspace
+ * is left as it is (and so is either a normal web link or plain text).
+ */
+export function localizeLinks(src: string, fileDir: string): string {
+  return src.replace(/(?<!!)\[([^\]\n]+)\]\(<?([^)\s>]+)>?((?:\s+"[^"]*")?)\)/g, (whole, text: string, url: string, title: string) => {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("//") || url.startsWith("#")) return whole;
+    let clean = url.split(/[?#]/)[0]!;
+    if (!clean || clean.endsWith("/")) return whole; // a folder is not a file
+    try { clean = decodeURIComponent(clean); } catch { return whole; }
+    const parts = clean.startsWith("/") ? [] : fileDir.split("/").filter(Boolean);
+    for (const seg of clean.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") { if (!parts.length) return whole; parts.pop(); continue; }
+      parts.push(seg);
+    }
+    return parts.length ? `[${text}](${FILE_SCHEME}${parts.map(encodeURIComponent).join("/")}${title})` : whole;
   });
 }
