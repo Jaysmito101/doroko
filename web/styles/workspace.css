@@ -72,3 +72,9 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
 /* icons and other tiny images: scale up with hard pixels so a change is visible */
 .imgdiff-side img.tiny { min-width: 96px; min-height: 96px; image-rendering: pixelated; object-fit: contain; }
 .commitbtns { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+
+/* very small phones: tighten the section tabs so all of them are visible without scrolling */
+@media (max-width: 380px) {
+  .subnav a { padding: 0 7px; gap: 4px; }
+  .subnav .chip { padding: 0 5px; }
+}
