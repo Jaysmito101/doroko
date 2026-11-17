@@ -13,6 +13,7 @@ import { slog } from "./slog.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
+import { broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, watchedFor, type DashData } from "./live.ts";
 import { parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS } from "../shared/protocol.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
@@ -46,8 +47,17 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   return srv.requestIP(req)?.address ?? "unknown";
 }
 // ---------- device connections ----------
-type WsData = { deviceId: string };
-const conns = new Map<string, ServerWebSocket<WsData>>();
+type DeviceData = { kind: "device"; deviceId: string };
+type WsData = DeviceData | DashData;
+const conns = new Map<string, ServerWebSocket<DeviceData>>();
+
+/** Tell a device which workspaces dashboards are looking at, so it watches those and no others. Only devices that speak protocol 3+. */
+function pushWatch(deviceId: string) {
+  const ws = conns.get(deviceId);
+  if (!ws) return;
+  const row = db.query<{ protocol: number }, [string]>("SELECT protocol FROM devices WHERE id = ?").get(deviceId);
+  if ((row?.protocol ?? 1) >= 3) ws.send(JSON.stringify({ t: "watch", ws: watchedFor(deviceId) }));
+}
 
 // ---------- RPC relay (dashboard -> device) ----------
 type RpcResult = { ok: boolean; result?: unknown; error?: string };
@@ -297,7 +307,18 @@ const server = Bun.serve<WsData>({
         if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) { slog("ws_rate_limited", { ip }); return respond("too many attempts", 429); }
         const id = authDevice(req);
         if (!id) { hit(`devauth:${ip}`, 20, 15 * 60_000); slog("ws_auth_failed", { ip }); return respond("unauthorized", 401); }
-        return srv.upgrade(req, { data: { deviceId: id } }) ? undefined : respond("upgrade failed", 400);
+        return srv.upgrade(req, { data: { kind: "device", deviceId: id } }) ? undefined : respond("upgrade failed", 400);
+      }
+
+      if (path === "/ws/dashboard") {
+        // Browsers always send Origin on websocket upgrades, and cookies alone must never be enough (cross-site websocket hijacking).
+        if (req.headers.get("origin") !== config.origin) return respond("bad origin", 403);
+        if (!peek(`dashws:${ip}`, 60, 60_000)) return respond("too many attempts", 429);
+        hit(`dashws:${ip}`, 60, 60_000);
+        const sess = getSession(req);
+        if (!sess) return respond("unauthorized", 401);
+        const data: DashData = { kind: "dash", userId: sess.userId, idHash: sess.idHash, subs: new Set() };
+        return srv.upgrade(req, { data }) ? undefined : respond("upgrade failed", 400);
       }
 
       if (path.startsWith("/api/")) {
@@ -341,14 +362,17 @@ const server = Bun.serve<WsData>({
     idleTimeout: Math.ceil((HEARTBEAT_MS * 3) / 1000) + 5,
     sendPings: true,
     open(ws) {
+      if (ws.data.kind === "dash") return openDash(ws as ServerWebSocket<DashData>);
       conns.get(ws.data.deviceId)?.close(4000, "replaced");
-      conns.set(ws.data.deviceId, ws);
+      conns.set(ws.data.deviceId, ws as ServerWebSocket<DeviceData>);
+      broadcastOnline(ws.data.deviceId, true);
       slog("device_connected", { device: ws.data.deviceId });
       db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
       const last = syncedUpTo(ws.data.deviceId);
       ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
     },
     message(ws, raw) {
+      if (ws.data.kind === "dash") { for (const d of onDashMessage(ws as ServerWebSocket<DashData>, raw)) pushWatch(d); return; }
       const m = parseDeviceMsg(raw);
       if (!m) return ws.close(1008, "protocol error");
       if (m.t === "rpc_res") {
@@ -373,6 +397,10 @@ const server = Bun.serve<WsData>({
         ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
         return;
       }
+      if (m.t === "event") {
+        if (hit(`evt:${ws.data.deviceId}`, 600, 60_000)) relayChange(ws.data.deviceId, m.ws, m.ev);
+        return;
+      }
       if (m.t === "hello") {
         db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
           .run(m.version, m.protocol, m.os, m.arch, Date.now(), ws.data.deviceId);
@@ -380,11 +408,14 @@ const server = Bun.serve<WsData>({
           ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION }));
           return ws.close(4002, "daemon too old");
         }
+        pushWatch(ws.data.deviceId); // now that we know its protocol
       }
       else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
     },
     close(ws, code) {
+      if (ws.data.kind === "dash") { for (const d of closeDash(ws as ServerWebSocket<DashData>)) pushWatch(d); return; }
       if (conns.get(ws.data.deviceId) === ws) {
+        broadcastOnline(ws.data.deviceId, false);
         slog("device_disconnected", { device: ws.data.deviceId, code });
         conns.delete(ws.data.deviceId);
         failPending(ws.data.deviceId);
@@ -394,5 +425,6 @@ const server = Bun.serve<WsData>({
   },
 });
 console.log(`doroko server listening on http://${server.hostname}:${server.port} (public: ${config.origin})`);
+setInterval(() => { try { for (const d of revalidate()) pushWatch(d); } catch {} }, 20_000).unref();
 setInterval(() => { try { const n = pruneLogs(config.logKeep, config.logDays); if (n) slog("logs_pruned", { removed: n }); } catch {} }, 3_600_000).unref();
 slog("start", { logKeep: config.logKeep, logDays: config.logDays, version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });

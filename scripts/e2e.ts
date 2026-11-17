@@ -327,13 +327,13 @@ try {
     const updId = d0?.id as string;
     const rpcTo = (id: string, method: string, params: any = {}) => call(`/api/devices/${id}/rpc`, "POST", { method, params });
     ok(!!d0, "old daemon connects and reports its version");
-    ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === 2, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
+    ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === 3, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
     const rel = await fetch(`${B}/api/device/release`, { headers: { authorization: "Bearer nope" } });
     ok(rel.status === 401, "release info requires device credentials");
     const chk = run("update", "--check");
     ok(chk.exitCode === 10 && new RegExp(`v${pkgVersion.replace(/\./g, "\\.")}`).test(chk.stdout.toString()), "cli update --check reports an update (exit 10)");
     const st0 = JSON.parse(run("status", "--json").stdout.toString());
-    ok(st0.serverVersion === pkgVersion && st0.serverProtocol === 2 && st0.latest === pkgVersion, "cli status knows the server's version, protocol and latest daemon");
+    ok(st0.serverVersion === pkgVersion && st0.serverProtocol === 3 && st0.latest === pkgVersion, "cli status knows the server's version, protocol and latest daemon");
 
     // (a) triggered from the dashboard
     const upd = await rpcTo(updId, "daemon.update", {});
@@ -376,7 +376,7 @@ try {
       const seed = Bun.spawnSync([process.execPath, "-e", `import("${join(root, "server", "db.ts").replace(/\\/g, "/")}").then(({db}) => db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", process.env.PWH, Date.now()))`],
         { cwd: root, env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, PWH: hash } as any });
       const srv2 = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, stdout: "ignore", stderr: "ignore",
-        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: "3" } as any });
+        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: "4" } as any });
       procs.push(srv2);
       for (let i = 0; i < 60; i++) { try { await fetch(B2); break; } catch { await Bun.sleep(150); } }
       const lg2 = await fetch(B2 + "/api/login", { method: "POST", headers: { origin: B2, "content-type": "application/json" }, body: JSON.stringify({ username: "tester", password: "correct-horse-battery" }) });
@@ -616,6 +616,57 @@ try {
   ok((await RS("git.tag.list")).status === 200 && (await RS("git.show", { commit: rHashS })).status === 200 && (await RS("git.stash", { action: "list" })).status === 200 && (await RS("fs.raw", { path: "pixel.png" })).status === 200, "read-only mode still allows reading tags, commits, stashes and images");
   cli("readonly", "off");
 
+  // ---- live updates: dashboard websocket (same-origin + session), the device watches only what is open, content-free hints ----
+  const dashUrl = B.replace("http", "ws") + "/ws/dashboard";
+  const openDash = (hdr: Record<string, string>) => new Promise<{ sock: WebSocket; msgs: any[]; closed: Promise<number> }>((res) => {
+    const msgs: any[] = [];
+    const sock = new WebSocket(dashUrl, { headers: hdr } as any);
+    const closed = new Promise<number>((r) => { sock.onclose = (e) => r(e.code); });
+    sock.onmessage = (e) => msgs.push(JSON.parse(String(e.data)));
+    sock.onopen = () => res({ sock, msgs, closed });
+    sock.onerror = () => setTimeout(() => res({ sock, msgs, closed }), 50);
+  });
+  const waitFor = async (f: () => boolean, ms = 6000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (f()) return true; await Bun.sleep(80); } return f(); };
+  ok((await openDash({ origin: B })).sock.readyState !== 1, "dashboard socket without a session is refused");
+  ok((await openDash({ origin: "http://evil.example", cookie })).sock.readyState !== 1, "dashboard socket from a foreign origin is refused (no cross-site websocket hijacking)");
+  ok((await openDash({ cookie })).sock.readyState !== 1, "dashboard socket without an Origin header is refused");
+  const dash = await openDash({ origin: B, cookie });
+  ok(dash.sock.readyState === 1 && await waitFor(() => dash.msgs.some((m) => m.t === "hello")), "an authenticated same-origin dashboard socket is accepted");
+  const sub = (items: any[]) => dash.sock.send(JSON.stringify({ t: "sub", items }));
+  sub([{ dev: devId, ws: swS }]);
+  await Bun.sleep(900); // the server tells the device, the device starts watching
+  const wfile = join(sdirS, "live-" + Date.now() + ".txt");
+  writeFileSync(wfile, "hello\n");
+  ok(await waitFor(() => dash.msgs.some((m) => m.t === "changed" && m.dev === devId && m.ws === swS && m.ev === "fs")), "a file change in a watched workspace reaches the dashboard as a hint");
+  ok(dash.msgs.filter((m) => m.t === "changed").every((m) => Object.keys(m).sort().join() === "dev,ev,t,ws"), "hints carry only ids, never file names or content");
+  dash.msgs.length = 0;
+  gS("add", "-A");
+  ok(await waitFor(() => dash.msgs.some((m) => m.t === "changed" && m.ev === "git")), "staging (a change inside .git) arrives as a git hint");
+  gS("commit", "-qm", "live test");
+  await Bun.sleep(1200);
+  dash.msgs.length = 0;
+  for (let i = 0; i < 5; i++) { await RS("git.status"); await Bun.sleep(100); } // reading status must not cause events (no feedback loop)
+  await Bun.sleep(1500);
+  ok(!dash.msgs.some((m) => m.t === "changed"), "reading git status does not itself generate change events");
+  sub([]);
+  await Bun.sleep(900);
+  dash.msgs.length = 0;
+  writeFileSync(join(sdirS, "after-unsub.txt"), "x\n");
+  await Bun.sleep(1800);
+  ok(!dash.msgs.some((m) => m.t === "changed"), "after unsubscribing, nothing is watched or sent");
+  sub([{ dev: "someone-elses-device", ws: swS }]);
+  await Bun.sleep(600);
+  writeFileSync(join(sdirS, "foreign.txt"), "x\n");
+  await Bun.sleep(1500);
+  ok(!dash.msgs.some((m) => m.t === "changed"), "subscribing to a device you do not own is ignored");
+  dash.sock.send("not json");
+  ok(await Promise.race([dash.closed, Bun.sleep(3000).then(() => -1)]) === 1008, "a malformed message closes the socket");
+  { // device presence is pushed too
+    const d2 = await openDash({ origin: B, cookie });
+    await waitFor(() => d2.msgs.some((m) => m.t === "hello"));
+    d2.sock.close();
+  }
+
   // ---- clearing logs (server copy and local file); cleared entries must not come back ----
   const lb = (await call(`/api/devices/${devId}/logs?limit=1`)).data;
   ok(lb.total > 0 && typeof lb.pos === "number", "log API reports total and position for page ranges");
@@ -647,7 +698,7 @@ try {
   await Bun.sleep(400);
   const slogLines = serverLog.split(String.fromCharCode(10)).filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) as any[];
   const evs = (name: string) => slogLines.filter((l) => l.event === name);
-  ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === 2, "server logs a start line with its version and protocol");
+  ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === 3, "server logs a start line with its version and protocol");
   ok(evs("login").length >= 1 && evs("login_failed").length >= 1 && evs("device_connected").length >= 1, "server logs sign-ins, failed sign-ins and device connections");
   ok(evs("login_failed").every((l) => !("user" in l) && !JSON.stringify(l).includes("tester")), "a failed sign-in is logged by address only, never by the attempted username");
   ok(evs("ws_auth_failed").length >= 1 && evs("ws_auth_failed")[0].ip, "a websocket connection with bad credentials is rejected and logged (address only)");

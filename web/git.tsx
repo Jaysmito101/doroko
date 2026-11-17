@@ -175,7 +175,7 @@ function History({ devId, wsId, base, route }: { devId: string; wsId: string; ba
 
 // ---------------- branches & tags ----------------
 function Branches({ devId, wsId, run, busy, status }: { devId: string; wsId: string; run: Run; busy: string; status: Status | null }) {
-  const { data, error, loading, reload } = useLoad(() => rpc<Branch[]>(devId, "git.branches", { ws: wsId }), [devId, wsId], 10000);
+  const { data, error, loading, reload } = useLoad(() => rpc<Branch[]>(devId, "git.branches", { ws: wsId }), [devId, wsId], 10000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "git");
   const tags = useLoad(() => rpc<Tag[]>(devId, "git.tag.list", { ws: wsId }), [devId, wsId]);
   const [name, setName] = useState("");
   const [tag, setTag] = useState("");

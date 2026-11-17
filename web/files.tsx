@@ -21,7 +21,7 @@ type Hit = { path: string; line: number; text: string };
  */
 export function FilesTab({ devId, wsId, base, route, status }: { devId: string; wsId: string; base: string[]; route: Route; status: Status | null }) {
   const dir = route.q.get("dir") ?? "";
-  const { data, error, loading, reload } = useLoad(() => rpc<Tree>(devId, "fs.tree", { ws: wsId, path: dir }), [devId, wsId, dir], 10_000);
+  const { data, error, loading, reload } = useLoad(() => rpc<Tree>(devId, "fs.tree", { ws: wsId, path: dir }), [devId, wsId, dir], 10_000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "fs");
   const [q, setQ] = useState("");
   const [mode, setMode] = useState<"names" | "text">("names");
   const [names, setNames] = useState<string[] | null>(null);
@@ -130,7 +130,7 @@ function ImageView({ devId, wsId, path }: { devId: string; wsId: string; path: s
 /** One file: text with line numbers, an image preview, or a note for other binary files. Shortcuts to its diff and its history. */
 export function FileViewer({ devId, wsId, base, path, status, onClose }: { devId: string; wsId: string; base: string[]; path: string; status: Status | null; onClose: () => void }) {
   const img = isImage(path);
-  const text = useLoad(async () => (img ? null : rpc<FileContent>(devId, "fs.read", { ws: wsId, path })), [devId, wsId, path]);
+  const text = useLoad(async () => (img ? null : rpc<FileContent>(devId, "fs.read", { ws: wsId, path })), [devId, wsId, path], 0, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "fs");
   const entry = status?.entries.find((e) => e.path === path);
   const name = path.split("/").pop() ?? path;
   const copyPath = async () => { try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch { toast("Could not copy", true); } };

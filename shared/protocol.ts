@@ -10,7 +10,11 @@ export const MAX_LOG_BATCH = 20;
 export type LogEntry = { seq: number; ts: number; level: "info" | "warn" | "error"; msg: string };
 export type DeviceLogs = { t: "logs"; entries: LogEntry[] };
 export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unknown; error?: string };
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes;
+/** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
+export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" };
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent;
+export const MAX_WATCH = 20;
+export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
 export type ServerMsg =
   // welcome also tells the daemon what the server is: its protocol, its software version and the newest daemon it serves.
@@ -19,6 +23,8 @@ export type ServerMsg =
   // the server refuses this daemon because it is too old to talk to; `latest` is what to update to
   | { t: "incompatible"; minProtocol: number; latest: string }
   | { t: "ack"; seq: number }
+  // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
+  | { t: "watch"; ws: string[] }
   | { t: "rpc"; id: string; method: string; params: unknown };
 export function parseServerMsg(raw: unknown): ServerMsg | null {
   if (typeof raw !== "string" || raw.length > 16 * 1024) return null;
@@ -33,6 +39,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     if (m?.t === "incompatible" && Number.isSafeInteger(m.minProtocol) && m.minProtocol > 0)
       return { t: "incompatible", minProtocol: m.minProtocol, latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "" };
     if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
+    if (m?.t === "watch" && Array.isArray(m.ws) && m.ws.length <= MAX_WATCH && m.ws.every((x: unknown) => typeof x === "string" && ID_RE.test(x))) return { t: "watch", ws: m.ws };
   } catch {}
   return null;
 }
@@ -47,6 +54,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   try { m = JSON.parse(raw); } catch { return null; }
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
+  if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git")) return { t: "event", ws: m.ws, ev: m.ev };
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
   if (m.t === "logs" && Array.isArray(m.entries) && m.entries.length > 0 && m.entries.length <= MAX_LOG_BATCH) {
@@ -66,3 +74,21 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
 
 export const validName = (v: unknown): v is string => short(v, 64);
 export const validOs = (v: unknown): v is string => short(v, 32);
+
+// dashboard <-> server (browser websocket). The browser only ever says what it is looking at; the server only ever says "reload".
+export type DashSub = { dev: string; ws: string };
+export type DashMsg = { t: "sub"; items: DashSub[] };
+export type DashEvent = { t: "online"; dev: string; online: boolean } | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" } | { t: "hello" };
+export function parseDashMsg(raw: unknown): DashMsg | null {
+  if (typeof raw !== "string" || raw.length > 4096) return null;
+  try {
+    const m = JSON.parse(raw);
+    if (m?.t !== "sub" || !Array.isArray(m.items) || m.items.length > MAX_WATCH) return null;
+    const items: DashSub[] = [];
+    for (const i of m.items) {
+      if (!i || typeof i.dev !== "string" || typeof i.ws !== "string" || !ID_RE.test(i.dev) || !ID_RE.test(i.ws)) return null;
+      items.push({ dev: i.dev, ws: i.ws });
+    }
+    return { t: "sub", items };
+  } catch { return null; }
+}

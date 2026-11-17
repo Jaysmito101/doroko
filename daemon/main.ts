@@ -1,3 +1,4 @@
+import { setWatched, stopAll } from "./watch.ts";
 import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
@@ -133,6 +134,7 @@ function run() {
         if (updatePolicy().allowRemote && m.latest && cmpVersion(m.latest, VERSION) > 0) void updateAndRestart(logger, cfg, "the server requires a newer daemon");
       }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
+      else if (m.t === "watch") setWatched(m.ws, (id, kind) => { if (sock.readyState === 1) sock.send(JSON.stringify({ t: "event", ws: id, ev: kind })); });
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
           if (sock.readyState === 1) sock.send(JSON.stringify({ t: "rpc_res", id: m.id, ...r }));
@@ -141,6 +143,7 @@ function run() {
     };
     sock.onclose = (ev) => {
       clearInterval(beat);
+      stopAll(); // the server re-sends the watch list when we reconnect
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly

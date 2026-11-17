@@ -50,7 +50,7 @@ export function DevicesPage() {
     const r = await api<Device[]>("/api/devices");
     if (!r.ok) throw new Error("failed to load devices");
     return r.data;
-  }, [], 5000);
+  }, [], 5000, (e) => e.t === "online");
   const [adding, setAdding] = useState(false);
   return (
     <>
@@ -175,10 +175,10 @@ export function DevicePage({ id }: { id: string }) {
     const r = await api<Device[]>("/api/devices");
     if (!r.ok) throw new Error("failed to load");
     return r.data.find((d) => d.id === id) ?? null;
-  }, [id], 5000);
+  }, [id], 5000, (e) => e.t === "online" && e.dev === id);
   const online = !!dev.data?.online;
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
-  const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000);
+  const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000, (e) => e.t === "online" && e.dev === id);
   const [picking, setPicking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [updating, setUpdating] = useState(0); // time the update was requested; the device restarts, so this shows "Updating…" until its version changes

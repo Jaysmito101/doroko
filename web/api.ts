@@ -1,3 +1,4 @@
+import { type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 let csrf = "";
@@ -42,13 +43,16 @@ export function useToasts(): Toast[] {
 
 // ---------- data loading hook ----------
 /** Loads data, reloads on key change, optionally polls (paused while the tab is hidden). */
-export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], pollMs = 0) {
+export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], pollMs = 0, live?: (e: LiveEvent) => boolean) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const fnRef = useRef(fn); fnRef.current = fn;
+  const liveRef = useRef(live); liveRef.current = live;
+  const last = useRef(0);
   const reload = useRef(async () => {});
   reload.current = async () => {
+    last.current = Date.now();
     try { setData(await fnRef.current()); setError(""); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     setLoading(false);
   };
@@ -57,9 +61,16 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], pollMs = 0) {
     setLoading(true);
     reload.current();
     if (!pollMs) return;
-    const t = setInterval(() => { if (alive && !document.hidden) reload.current(); }, pollMs);
+    // While the live socket is up, a change arrives as an event; the timer only has to catch what events can't (and keeps the session warm).
+    const t = setInterval(() => { if (alive && !document.hidden && Date.now() - last.current >= (liveActive() ? Math.max(pollMs * 4, 30_000) - 500 : 0)) reload.current(); }, pollMs);
     return () => { alive = false; clearInterval(t); };
   }, deps);
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLiveEvents((e) => {
+    if (!liveRef.current?.(e)) return;
+    clearTimeout(pending.current);
+    pending.current = setTimeout(() => reload.current(), 150); // a burst of events is one reload
+  }, []);
   return { data, error, loading, reload: () => reload.current(), setData };
 }
 

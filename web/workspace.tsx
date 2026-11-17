@@ -4,6 +4,7 @@ import { rpc, toast, useLoad } from "./api.ts";
 import { FilesTab } from "./files.tsx";
 import { GitTab } from "./git.tsx";
 import { type Route, go, href } from "./router.ts";
+import { useWatch } from "./live.ts";
 import { Viewer } from "./viewer.tsx";
 import { type Run, type Status } from "./wstypes.ts";
 import { ErrorBoundary, Header, Tabs } from "./ui.tsx";
@@ -24,7 +25,8 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
 
   const view = route.q.get("view");
   const ws = useLoad(() => rpc<Ws[]>(devId, "ws.list"), [devId]);
-  const st = useLoad(() => rpc<Status>(devId, "git.status", { ws: wsId }), [devId, wsId], 8000);
+  useWatch(devId, wsId); // the device reports changes in this workspace while it is open
+  const st = useLoad(() => rpc<Status>(devId, "git.status", { ws: wsId }), [devId, wsId], 8000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId);
   const [busy, setBusy] = useState("");
   const me = ws.data?.find((w) => w.id === wsId);
   const isGit = me ? me.isGit : !st.error?.includes("not a git repository");
