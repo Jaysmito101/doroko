@@ -1,0 +1,203 @@
+// Browser checks for the dashboard: a real server, a real device daemon, a throwaway repo and a fake `claude`, driven with Chrome/Edge
+// at phone and desktop sizes. Optional: it needs `puppeteer-core` (bun add -d puppeteer-core) and a Chrome/Edge/Chromium install
+// (or CHROME_PATH). Without them it says so and exits 0, so it never blocks a plain checkout.
+//   bun scripts/ui-check.ts
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+
+const root = join(import.meta.dir, "..");
+let puppeteer: any;
+try { puppeteer = (await import("puppeteer-core")).default; } catch { console.log("ui-check skipped: puppeteer-core is not installed (bun add -d puppeteer-core)"); process.exit(0); }
+const candidates = [
+  process.env.CHROME_PATH, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge",
+].filter(Boolean) as string[];
+const exe = candidates.find((p) => existsSync(p));
+if (!exe) { console.log("ui-check skipped: no Chrome/Edge/Chromium found (set CHROME_PATH)"); process.exit(0); }
+
+const tmp = mkdtempSync(join(tmpdir(), "doroko-ui-"));
+const home = join(tmp, "home"), repo = join(home, "demo-app");
+mkdirSync(join(repo, "src"), { recursive: true });
+const PORT = 9100 + Math.floor(Math.random() * 800), B = `http://localhost:${PORT}`;
+const git = (...a: string[]) => Bun.spawnSync(["git", ...a], { cwd: repo, env: { ...process.env, HOME: home, USERPROFILE: home } });
+const NL = String.fromCharCode(10);
+const gitout = (...a: string[]) => new TextDecoder().decode(git(...a).stdout).trim();
+
+writeFileSync(join(home, ".gitconfig"), ["[user]", "  name = Demo", "  email = d@d", ""].join(NL));
+git("init", "-q", "-b", "main");
+const appLines = ["import { serve } from \"./server\";", "", "// Start the app", "export function main(port: number) {", "  const name = \"demo\";", "  return serve(port, name);", "}", ""];
+writeFileSync(join(repo, "src", "app.ts"), appLines.join(NL));
+writeFileSync(join(repo, "README.md"), "# demo" + NL + "hello" + NL);
+writeFileSync(join(repo, "pixel.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+git("add", "-A"); git("commit", "-qm", "Initial commit");
+writeFileSync(join(repo, "src", "app.ts"), appLines.join(NL).replace("demo", "demo-v2"));
+writeFileSync(join(repo, "NOTES.md"), "todo" + NL);
+
+process.env.DOROKO_DATA = join(tmp, "data"); process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
+const { db } = await import(join(root, "server", "db.ts"));
+db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("demo", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
+const procs: Bun.Subprocess[] = [];
+procs.push(Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" }));
+for (let i = 0; i < 50; i++) { try { await fetch(B); break; } catch { await Bun.sleep(100); } }
+
+// the fake agent goes first on the device's PATH
+const fakeBin = join(tmp, "fakebin"); mkdirSync(fakeBin, { recursive: true });
+Bun.spawnSync([process.execPath, "build", "--compile", join(root, "scripts", "fake-agent.ts"), "--outfile", join(fakeBin, "claude" + (process.platform === "win32" ? ".exe" : ""))], { cwd: root });
+const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+const dEnv: Record<string, string | undefined> = { ...process.env, [pathKey]: fakeBin + delimiter + (process.env[pathKey] ?? ""), USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config") };
+const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Doroko") : join(home, ".config", "doroko");
+mkdirSync(polDir, { recursive: true });
+writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
+
+const login = await fetch(B + "/api/login", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ username: "demo", password: "correct-horse-battery" }) });
+const cookie = login.headers.get("set-cookie")!.split(";")[0]!; const csrf = (await login.json()).csrf;
+const en = await (await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
+Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
+procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
+let devId = "";
+for (let i = 0; i < 80 && !devId; i++) { const d = await (await fetch(B + "/api/devices", { headers: { cookie } })).json(); if (d[0]?.online) devId = d[0].id; else await Bun.sleep(150); }
+const rpc = async (method: string, params: any = {}) => (await (await fetch(`${B}/api/devices/${devId}/rpc`, { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ method, params }) })).json()).result;
+const ws = (await rpc("ws.add", { path: repo })).id;
+const base = `#/d/${devId}/w/${ws}`;
+
+const results: string[] = [];
+const ok = (c: boolean, m: string) => { results.push((c ? "PASS " : "FAIL ") + m); };
+const sleep = Bun.sleep;
+const browser = await puppeteer.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
+
+async function open(w: number, h: number, mobile: boolean, scheme: "dark" | "light" = "dark") {
+  const page = await (await browser.createBrowserContext()).newPage();
+  await page.setViewport({ width: w, height: h, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile });
+  await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
+  page.on("pageerror", (e: Error) => results.push("FAIL pageerror " + e.message));
+  await page.goto(B, { waitUntil: "networkidle0" });
+  await page.type("#u", "demo"); await page.type("#p", "correct-horse-battery");
+  await page.click("button.btn-primary"); await page.waitForSelector(".nav");
+  return page;
+}
+const go = async (page: any, hash: string, wait = 900) => { await page.evaluate((h: string) => { location.hash = h; }, hash); await sleep(wait); };
+const text = (page: any) => page.evaluate(() => document.body.innerText) as Promise<string>;
+const clickText = async (page: any, re: RegExp) => {
+  const hit = await page.evaluate((src: string) => { const b = [...document.querySelectorAll("button, a.btn")].find((x) => new RegExp(src).test(x.textContent || "") && !(x as HTMLButtonElement).disabled) as HTMLElement | undefined; b?.click(); return !!b; }, re.source);
+  if (!hit) throw new Error("no button " + re);
+  await sleep(800);
+};
+
+try {
+  // ---------- accessibility: every control has a name, every field a label, on the main screens ----------
+  {
+    const page = await open(390, 844, true);
+    const routes = ["#/", `#/d/${devId}`, `#/d/${devId}/logs`, `${base}/files`, `${base}/files?view=file&path=src%2Fapp.ts`, `${base}/git?g=changes`, `${base}/git?g=history`, `${base}/git?g=branches`, `${base}/git?g=stash`, `${base}/agent`, "#/account"];
+    for (const r of routes) {
+      await go(page, r, 1100);
+      const bad: string[] = await page.evaluate(() => {
+        const out: string[] = [];
+        const nm = (e: Element) => (e.getAttribute("aria-label") || e.getAttribute("title") || (e as HTMLElement).innerText || "").trim();
+        document.querySelectorAll("button, a[href], [role=option], [role=tab]").forEach((e) => { if (!nm(e)) out.push("no name: " + e.outerHTML.slice(0, 90)); });
+        document.querySelectorAll("input:not([type=hidden]):not([type=file]), textarea, select").forEach((e) => {
+          const id = e.getAttribute("id");
+          if (!(e.getAttribute("aria-label") || e.getAttribute("aria-labelledby") || (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) || e.closest("label"))) out.push("unlabelled: " + e.outerHTML.slice(0, 90));
+        });
+        document.querySelectorAll("img").forEach((e) => { if (!e.hasAttribute("alt")) out.push("img without alt"); });
+        return out;
+      });
+      ok(bad.length === 0, `accessibility ${r.split("#")[1]}${bad.length ? ": " + bad.join(" | ") : ""}`);
+      ok(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), `no horizontal overflow ${r.split("#")[1]}`);
+    }
+    await page.close();
+  }
+
+  // ---------- agent chat at phone size: tag a file, attach an image, stream, markdown, tool call, image out, copy, retry, rename, delete ----------
+  for (const [name, w, h, mobile] of [["phone", 390, 844, true], ["desktop", 1360, 860, false]] as const) {
+    const page = await open(w, h, mobile);
+    page.on("dialog", (d: any) => void d.accept("Auth deep dive"));
+    await go(page, `${base}/agent`);
+    await page.waitForSelector("textarea");
+    await page.click("textarea"); await page.type("textarea", "Explain RICH auth in @pix");
+    await page.waitForSelector(".suggest-opt", { timeout: 8000 }); await sleep(200);
+    ok((await page.$$eval(".suggest-opt", (els: Element[]) => els.map((e) => e.textContent))).some((t: string | null) => /pixel\.png/.test(t ?? "")), `${name}: @ offers matching files`);
+    await page.keyboard.press("Enter");
+    const png = join(tmp, "shot.png");
+    writeFileSync(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+    await (await page.$("input[type=file]")).uploadFile(png);
+    await page.waitForSelector(".composer-img");
+    ok((await page.$$(".composer-img")).length === 1, `${name}: an attached image shows as a thumbnail`);
+    await page.click(".composer-send");
+    await page.waitForSelector(".transcript .turn", { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector(".md-imgbtn img") !== null, { timeout: 20000 });
+    await sleep(400);
+    const t = await text(page);
+    ok(/How auth works/.test(t) && !!(await page.$(".md-code pre code")) && !!(await page.$(".md table")) && !!(await page.$(".md ol li")), `${name}: markdown reply renders as real elements`);
+    ok(!!(await page.$(".tool .tool-name")) && /Glob/.test(t), `${name}: the tool call is shown`);
+    ok(await page.$eval(".md-imgbtn img", (i: any) => i.complete && i.naturalWidth > 0), `${name}: the image the agent pointed at shows inline`);
+    ok(!!(await page.$(".bubble .chip, .bubble .att")), `${name}: the message shows its attachment`);
+    ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
+    await page.click('button[aria-label="Rename conversation"]'); await sleep(900);
+    ok(/Auth deep dive/.test(await page.$eval(".chat-title", (e: Element) => e.textContent ?? "")), `${name}: Rename changes the title`);
+    await page.click(".composer textarea"); await page.type(".composer textarea", "FAIL now"); await page.click(".composer-send");
+    await page.waitForFunction(() => /Try again/.test(document.body.innerText), { timeout: 15000 });
+    ok(/simulated failure/.test(await text(page)), `${name}: a failed reply shows the agent's error and offers Try again`);
+    if (mobile) { await page.click(".chat-back"); await sleep(600); }
+    await page.click('.thread button[aria-label^="Delete"]'); await sleep(1000);
+    ok(!(await page.$(".thread")), `${name}: deleting removes the conversation`);
+    await page.close();
+  }
+
+  // ---------- git buttons in the commit view ----------
+  {
+    const page = await open(390, 844, true);
+    page.on("dialog", (d: any) => void d.accept("ui-branch"));
+    git("add", "-A"); git("commit", "-qm", "wip");
+    writeFileSync(join(repo, "r.txt"), "revert me" + NL); git("add", "r.txt"); git("commit", "-qm", "add r.txt");
+    const rHash = gitout("rev-parse", "HEAD");
+    await go(page, `${base}/git?g=history&view=commit&hash=${rHash}`); await page.waitForSelector(".commitactions");
+    await clickText(page, /^Revert$/);
+    ok(!existsSync(join(repo, "r.txt")) && /^Revert/.test(gitout("log", "-1", "--format=%s")), "Revert button: undone by a new Revert commit");
+    git("checkout", "-q", "-b", "pickbranch"); writeFileSync(join(repo, "p.txt"), "picked" + NL); git("add", "p.txt"); git("commit", "-qm", "add p.txt");
+    const pHash = gitout("rev-parse", "HEAD"); git("checkout", "-q", "main");
+    await go(page, `${base}/git?g=history&view=commit&hash=${pHash}`); await page.waitForSelector(".commitactions");
+    await clickText(page, /^Cherry-pick$/);
+    ok(existsSync(join(repo, "p.txt")) && gitout("log", "-1", "--format=%s") === "add p.txt", "Cherry-pick button: applied onto the current branch");
+    const head = gitout("rev-parse", "HEAD");
+    await go(page, `${base}/git?g=history&view=commit&hash=${head}`); await page.waitForSelector(".commitactions");
+    await clickText(page, /^Undo$/);
+    ok(gitout("rev-parse", "HEAD") !== head && /A\s+p\.txt/.test(gitout("status", "--short")), "Undo button: HEAD moves back, the changes stay staged");
+    await go(page, `${base}/git?g=history&view=commit&hash=${rHash}`); await page.waitForSelector(".commitactions");
+    await clickText(page, /^Branch here$/);
+    ok(gitout("branch", "--show-current") === "ui-branch" && gitout("rev-parse", "HEAD") === rHash, "Branch here: new branch at that commit, checked out");
+    git("checkout", "-q", "main");
+    await page.close();
+  }
+
+  // ---------- code viewer and keyboard (desktop) ----------
+  {
+    const long = Array.from({ length: 400 }, (_, i) => (i === 300 ? "const NEEDLE_HERE = 42;" : `// filler line ${i}`)).join(NL) + NL;
+    writeFileSync(join(repo, "long.ts"), long); git("add", "long.ts"); git("commit", "-qm", "long file");
+    const page = await open(1360, 860, false);
+    await go(page, `${base}/files?dir=src`); await page.waitForSelector("input[type=search]");
+    await page.keyboard.press("/");
+    ok(await page.evaluate(() => document.activeElement?.getAttribute("type") === "search"), "desktop: '/' focuses the search box");
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await go(page, `${base}/files?view=file&path=src%2Fapp.ts&dir=src`); await page.waitForSelector(".viewer");
+    await page.keyboard.press("Escape"); await sleep(500);
+    ok(!/view=file/.test(page.url()) && /dir=src/.test(page.url()), "desktop: Escape closes the file and stays in the folder");
+    await go(page, `${base}/files?view=file&path=long.ts&line=301`, 1200);
+    const r = await page.evaluate(() => { const e = document.querySelector(".cl.target"); const b = e?.getBoundingClientRect(); return { text: e?.textContent ?? "", ok: !!b && b.top >= 0 && b.bottom <= innerHeight }; });
+    ok(/NEEDLE_HERE/.test(r.text) && r.ok, "desktop: a link with line=301 scrolls to and highlights that line");
+    await page.evaluate(() => { [...document.querySelectorAll(".dn-btn")].find((b) => b.textContent === "10")!.click(); });
+    await sleep(400);
+    ok(/line=10/.test(page.url()), "desktop: tapping a line number puts it in the address");
+    await page.close();
+  }
+} catch (e) { results.push("FAIL exception " + (e as Error).message); }
+finally {
+  await browser.close();
+  for (const p of procs) { try { p.kill(); } catch { /* already gone */ } }
+  await sleep(300);
+  console.log(results.join(NL));
+  const failed = results.filter((l) => l.startsWith("FAIL")).length;
+  console.log(`${results.length - failed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}

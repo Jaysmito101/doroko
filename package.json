@@ -11,7 +11,8 @@
     "dev": "bun run build:web && bun --watch server/index.ts",
     "cli": "bun server/cli.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test shared daemon web server && bun scripts/e2e.ts"
+    "test": "bun test shared daemon web server && bun scripts/e2e.ts",
+    "ui-check": "bun scripts/ui-check.ts"
   },
   "dependencies": {
     "preact": "^11.2.0"
