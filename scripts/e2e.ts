@@ -488,6 +488,15 @@ try {
   ok((await call(`/api/devices/${devId}/logs?before=abc`)).status === 400 && (await call(`/api/devices/${devId}/logs?level=debug`)).status === 400, "bad log parameters are rejected");
   ok((await call(`/api/devices/nope-nope/logs`)).status === 404, "logs of a device you do not own are not found");
 
+  // ---- errors in the last 24h are surfaced on the device list (monitoring at a glance) ----
+  const errCount = async () => ((await call("/api/devices")).data as any[]).find((d) => d.id === devId).errors24h as number;
+  const before = await errCount();
+  db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)").run(devId, 900_001, Date.now(), "error", "e2e injected recent error");
+  db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)").run(devId, 900_002, Date.now() - 3 * 86_400_000, "error", "e2e injected OLD error");
+  ok(typeof before === "number" && (await errCount()) === before + 1, "device list counts errors from the last 24h and ignores older ones");
+  db.query("DELETE FROM device_logs WHERE device_id = ? AND seq >= 900000").run(devId);
+  ok((await errCount()) === before, "the count drops back when the errors are gone");
+
   // ---- security audit trail ----
   const au = await call("/api/account/audit");
   const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);

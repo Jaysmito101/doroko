@@ -4,11 +4,11 @@ import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
-import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = {
   id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
-  protocol?: number; latest?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
+  protocol?: number; latest?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean; errors24h?: number;
 };
 /** Daemons older than protocol 2 predate remote updates: they must be updated by re-running the install command. */
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
@@ -71,6 +71,7 @@ export function DevicesPage() {
                 <div class="grow stack tight">
                   <div class="card-title row"><span class="cluster"><Dot on={d.online} />{d.name}</span></div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
+                    {!!d.errors24h && <Badge tone="danger">{d.errors24h} error{d.errors24h === 1 ? "" : "s"} today</Badge>}
                     {d.freshness === "outdated" && <Badge tone="warn">Update available</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
@@ -241,6 +242,12 @@ export function DevicePage({ id }: { id: string }) {
         )}
         {(d.freshness === "ahead" || d.protocolAhead) && (
           <Notice tone="accent">This device runs a newer daemon (v{d.version}, protocol {d.protocol}) than the server (v{d.latest}). Update the server to match.</Notice>
+        )}
+
+        {!!d.errors24h && (
+          <Notice tone="danger" action={<LinkButton href={href(["d", id, "logs"], { level: "error" })}>View errors</LinkButton>}>
+            The daemon logged <b>{d.errors24h} error{d.errors24h === 1 ? "" : "s"}</b> in the last 24 hours.
+          </Notice>
         )}
 
         <Stats>

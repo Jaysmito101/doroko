@@ -220,8 +220,12 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [number]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name").all(s.userId);
+    const since = Date.now() - 86_400_000;
+    const errs = new Map(db.query<{ device_id: string; n: number }, [number, number]>(
+      `SELECT l.device_id, COUNT(*) AS n FROM device_logs l JOIN devices d ON d.id = l.device_id
+       WHERE d.owner_id = ? AND l.level = 'error' AND l.ts > ? GROUP BY l.device_id`).all(s.userId, since).map((r) => [r.device_id, r.n]));
     return json(rows.map((d) => ({
-      ...d, online: conns.has(d.id), latest: DAEMON_VERSION,
+      ...d, online: conns.has(d.id), latest: DAEMON_VERSION, errors24h: errs.get(d.id) ?? 0,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));

@@ -3,6 +3,7 @@
 #   DOROKO_PUBLIC_URL   https://<public host for doroko>   (must be https)
 #   DOROKO_DATA         absolute path OUTSIDE the repo dir, so data survives updates/redeploys
 #   DOROKO_TRUST_PROXY  1   (when behind Frontrunner's/your TLS reverse proxy)
+# Optional: DOROKO_MIN_DAEMON_PROTOCOL (force old daemons to update), DOROKO_DIST (serve builds from elsewhere)
 port=8787
 onupdate=bun install --frozen-lockfile
 onbuild=bun run build

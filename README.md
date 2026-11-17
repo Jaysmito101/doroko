@@ -22,6 +22,8 @@ bun run start
 | `DOROKO_HOST` | `127.0.0.1` | Binds loopback; put a TLS proxy in front |
 | `DOROKO_DATA` | `./data` | SQLite DB + `secret.key` (0600). Keep **outside** the repo/deploy dir |
 | `DOROKO_TRUST_PROXY` | off | Use rightmost `X-Forwarded-For` for rate limits |
+| `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
+| `DOROKO_MIN_DAEMON_PROTOCOL` | `1` | Oldest daemon protocol the server accepts. Raise it to force every older daemon to update before it can connect (they update themselves when allowed) |
 
 CLI: `bun run cli user add|passwd|remove|list|totp-reset <name>`.
 

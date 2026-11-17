@@ -40,8 +40,8 @@ function Row({ r, q, open, onToggle }: { r: LogRow; q: string; open?: boolean; o
  * up and offers a "new entries" jump), older entries on demand, day separators, wrap, copy and download.
  * Everything is read from the server's synced copy of the device log, so it works while the device is offline too.
  */
-export function LogViewer({ id, name }: { id: string; name: string }) {
-  const [level, setLevel] = useState("");
+export function LogViewer({ id, name, initialLevel = "" }: { id: string; name: string; initialLevel?: string }) {
+  const [level, setLevel] = useState(["info", "warn", "error"].includes(initialLevel) ? initialLevel : "");
   const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");                 // the search actually applied (debounced)
   const [rows, setRows] = useState<LogRow[]>([]);
@@ -197,7 +197,7 @@ export function LogPreview({ id }: { id: string }) {
   );
 }
 
-export function LogsPage({ id }: { id: string }) {
+export function LogsPage({ id, level }: { id: string; level?: string }) {
   const dev = useLoad(async () => {
     const r = await api<{ id: string; name: string }[]>("/api/devices");
     return r.ok ? r.data.find((d) => d.id === id) ?? null : null;
@@ -205,7 +205,7 @@ export function LogsPage({ id }: { id: string }) {
   return (
     <>
       <Header title="Daemon log" sub={dev.data?.name} showBack />
-      <div class="logpage"><LogViewer id={id} name={dev.data?.name ?? "device"} /></div>
+      <div class="logpage"><LogViewer id={id} name={dev.data?.name ?? "device"} initialLevel={level} /></div>
     </>
   );
 }

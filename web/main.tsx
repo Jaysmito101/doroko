@@ -24,7 +24,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   let page;
   if (a === "account") page = <AccountPage onLogout={onLogout} />;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "changes"} route={route} />;
-  else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} />;
+  else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
   else page = <DevicesPage />;
   const onAccount = a === "account";
