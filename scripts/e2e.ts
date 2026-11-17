@@ -787,6 +787,28 @@ try {
     d2.sock.close();
   }
 
+  // ---- API and RPC carried over the dashboard socket obey the same guards as the HTTP ones ----
+  {
+    const dws = await openDash({ origin: B, cookie });
+    await waitFor(() => dws.msgs.some((m) => m.t === "hello"));
+    let nid = 0;
+    const ask = async (msg: any, kind: "api_res" | "rpc_res") => { const id = "w" + ++nid; dws.sock.send(JSON.stringify({ ...msg, id })); await waitFor(() => dws.msgs.some((m) => m.t === kind && m.id === id), 4000); return dws.msgs.find((m) => m.t === kind && m.id === id); };
+    const api = (path: string, method: string, csrfTok = csrf, body?: any) => ask({ t: "api", path, method, csrf: csrfTok, ...(body !== undefined ? { body } : {}) }, "api_res");
+    const rpcW = (dev: string, method: string, params: any = {}) => ask({ t: "rpc", dev, method, params }, "rpc_res");
+    ok((await api("/api/devices", "GET")).status === 200, "(the socket can list devices, as the page does)");
+    ok((await api("/api/logout", "POST")).status === 404, "the socket cannot log you out (endpoint not on its allowlist)");
+    ok((await api("/api/devices/x/../../logout", "POST")).status === 404, "a path that normalises to a forbidden endpoint is refused too");
+    ok((await api("/api/login", "POST", csrf, { username: "x", password: "y" })).status === 404, "the socket cannot be used to log in as someone else");
+    ok((await api("/api/enroll", "POST", "not-the-csrf-token", {})).status === 403, "a state-changing call with a wrong CSRF token is refused");
+    ok((await api("/api/devices", "DELETE")).status === 404, "a method that is not allowed for an allowed path is refused");
+    ok((await rpcW("someoneelsesdevice", "git.status", { ws: "x" })).ok === false, "an rpc to a device you do not own fails");
+    const badRpc = await rpcW(devId, "shell.exec", { cmd: "id" });
+    ok(badRpc.ok === false && /invalid/.test(badRpc.error), "an rpc method that does not exist is refused");
+    const traversal = await rpcW(devId, "fs.read", { ws: swS, path: "../../etc/passwd" });
+    ok(traversal.ok === false, "a path-traversal rpc is refused over the socket as well");
+    dws.sock.close();
+  }
+
   // ---- clearing logs (server copy and local file); cleared entries must not come back ----
   const lb = (await call(`/api/devices/${devId}/logs?limit=1`)).data;
   ok(lb.total > 0 && typeof lb.pos === "number", "log API reports total and position for page ranges");
