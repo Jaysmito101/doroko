@@ -95,17 +95,40 @@ function UsageDetails({ usage, loading }: { usage?: AgentUsageInfo; loading: boo
   if (!usage && loading) return <p class="faint small">Reading CLI usage…</p>;
   if (!usage) return <p class="faint small">Usage has not been loaded.</p>;
   const tone = usage.kind === "error" ? "warn" : usage.kind === "quota" ? "accent" : usage.kind === "usage" ? "ok" : "neutral";
+  const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
   return (
-    <div class="stack tight">
-      <div class="row"><Badge tone={tone}>{usage.summary}</Badge><span class="faint xs">Checked {ago(usage.checkedAt)}</span></div>
-      {usage.windows.map((w) => (
-        <div class="stack tight" key={`${w.label}:${w.usedPercent}`}>
-          <div class="row"><span class="small">{w.label}</span><b class="small">{w.usedPercent}% used</b></div>
-          <progress max={100} value={w.usedPercent} aria-label={`${w.label} quota used`} />
-          {w.resetsAt && <span class="faint xs">Resets {new Date(w.resetsAt).toLocaleString()}</span>}
-        </div>
-      ))}
-      {usage.detail && <pre class="codeblock">{usage.detail}</pre>}
+    <div class="usage-panel">
+      <div class="usage-heading"><Badge tone={tone}>{usage.summary}</Badge><span class="faint xs">Updated {ago(usage.checkedAt)}</span></div>
+      {usage.windows.length > 0 && <div class="usage-windows">
+        {usage.windows.map((w) => {
+          const left = Math.max(0, 100 - w.usedPercent);
+          const reset = w.resetText || (w.resetsAt !== undefined ? new Date(w.resetsAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
+          const level = w.usedPercent >= 90 ? "usage-meter-high" : w.usedPercent >= 70 ? "usage-meter-mid" : "";
+          return (
+            <article class={`usage-card ${level}`} key={`${w.label}:${w.usedPercent}`}>
+              <div class="usage-card-heading"><span class="usage-label">{w.label}</span><span class="usage-number"><b>{w.usedPercent}%</b><span>{left}% left</span></span></div>
+              <progress class="usage-meter" max={100} value={w.usedPercent} aria-label={`${w.label} quota used`} />
+              {reset && <span class="usage-reset">Resets {reset}</span>}
+            </article>
+          );
+        })}
+      </div>}
+      {!!usage.models?.length && <div class="usage-models">
+        {usage.models.map((model) => (
+          <article class="usage-model" key={model.name}>
+            <b class="usage-model-name">{model.name}</b>
+            <div class="usage-model-stats">
+              {model.requests !== undefined && <span>{compact.format(model.requests)} requests</span>}
+              {model.inputTokens !== undefined && <span>{compact.format(model.inputTokens)} input</span>}
+              {model.outputTokens !== undefined && <span>{compact.format(model.outputTokens)} output</span>}
+              {model.totalTokens !== undefined && <span>{compact.format(model.totalTokens)} tokens</span>}
+              {model.costUsd !== undefined && <span>{usd.format(model.costUsd)}</span>}
+            </div>
+          </article>
+        ))}
+      </div>}
+      {usage.note && <p class="usage-note">{usage.note}</p>}
     </div>
   );
 }
@@ -302,8 +325,8 @@ export function DevicePage({ id }: { id: string }) {
                       meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span>{a.installed && a.sessions === false && <Badge>Detection only</Badge>}<Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
                       {a.installed ? (
                         <div class="stack tight">
-                          <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
                           {protocol >= 4 && <UsageDetails usage={usage.data?.find((u) => u.id === a.id)} loading={usage.loading} />}
+                          <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
                         </div>
                       ) : <p class="faint small">Not detected on this device (PATH and common install locations were searched).</p>}
                     </Disclosure>

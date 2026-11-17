@@ -134,7 +134,7 @@ files stay hidden even inside allowed folders. Allowing a whole drive works but 
 Antigravity CLI sessions pass deny rules through its per-run `--settings` option; the deny list blocks writes, commands, MCP and browser actions
 even if the user's saved settings allow them. The daemon also enables plan mode and the OS terminal sandbox. Its credential and browser-profile
 folders (`~/.gemini`, `~/.antigravity`) remain protected from dashboard file access. The device page can refresh usage/quota from each installed
-CLI; Antigravity, Claude Code and Codex report account quota when available, while opencode reports local usage for the last seven days.
+CLI; Antigravity, Claude Code and Codex show model/account quota windows when available, while opencode reports local usage for the last seven days.
 
 ## Log viewer
 

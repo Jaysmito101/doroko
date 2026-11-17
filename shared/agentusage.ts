@@ -1,4 +1,13 @@
-export type AgentUsageWindow = { label: string; usedPercent: number; resetsAt?: number };
+export type AgentUsageWindow = { label: string; usedPercent: number; resetsAt?: number; resetText?: string };
+
+export type AgentUsageModel = {
+  name: string;
+  requests?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+};
 
 export type AgentUsage = {
   id: string;
@@ -8,5 +17,6 @@ export type AgentUsage = {
   kind: "quota" | "usage" | "unavailable" | "error";
   summary: string;
   windows: AgentUsageWindow[];
-  detail: string;
+  models?: AgentUsageModel[];
+  note?: string;
 };

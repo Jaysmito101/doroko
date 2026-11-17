@@ -75,7 +75,9 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
   if (agents.error) return <ErrorBox msg={agents.error} retry={agents.reload} />;
   if (!installed.length) return (
     <div class="stack">
-      <Empty icon="agent" title="No supported agent detected">Claude Code, Codex, opencode and Antigravity CLI were not found on this device.</Empty>
+      <Empty icon="agent" title={detectedOnly.length ? "Agent sessions unavailable" : "No supported agent detected"}>
+        {detectedOnly.length ? "The detected CLI needs a newer daemon before it can run sessions." : "Claude Code, Codex, opencode and Antigravity CLI were not found on this device."}
+      </Empty>
       {detectedOnly.map((a) => <Notice key={a.id}>{a.name} is installed. {a.note}</Notice>)}
     </div>
   );

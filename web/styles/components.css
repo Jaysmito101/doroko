@@ -158,6 +158,25 @@
 @media (min-width: 700px) { .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; font-size: var(--fs-sm); margin: 0; }
 .kv dt { color: var(--text-3); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+.usage-panel { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.usage-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); min-width: 0; }
+.usage-windows, .usage-models { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--sp-2); min-width: 0; }
+.usage-card, .usage-model { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 11px 12px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
+.usage-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0; }
+.usage-label, .usage-model-name { min-width: 0; font-size: var(--fs-sm); font-weight: 600; overflow-wrap: anywhere; }
+.usage-number { display: flex; flex-shrink: 0; align-items: baseline; gap: 6px; white-space: nowrap; }
+.usage-number b { font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.usage-number span, .usage-reset { color: var(--text-3); font-size: var(--fs-xs); }
+.usage-meter { display: block; width: 100%; height: 7px; appearance: none; border: 0; border-radius: 999px; overflow: hidden; background: var(--surface-3); }
+.usage-meter::-webkit-progress-bar { border-radius: 999px; background: var(--surface-3); }
+.usage-meter::-webkit-progress-value { border-radius: 999px; background: var(--ok); }
+.usage-meter::-moz-progress-bar { border-radius: 999px; background: var(--ok); }
+.usage-card.usage-meter-mid .usage-meter::-webkit-progress-value { background: var(--warn); }
+.usage-card.usage-meter-mid .usage-meter::-moz-progress-bar { background: var(--warn); }
+.usage-card.usage-meter-high .usage-meter::-webkit-progress-value { background: var(--danger); }
+.usage-card.usage-meter-high .usage-meter::-moz-progress-bar { background: var(--danger); }
+.usage-model-stats { display: flex; flex-wrap: wrap; gap: 5px 9px; color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.usage-note { margin: 0; padding: 8px 10px; border-left: 2px solid var(--border-strong); color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 
 /* ---- large sheet + folder browser ---- */
 .sheet-lg { height: 92dvh; }

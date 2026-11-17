@@ -1,11 +1,10 @@
 import { homedir } from "node:os";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
-import type { AgentUsage, AgentUsageWindow } from "../shared/agentusage.ts";
+import type { AgentUsage, AgentUsageModel, AgentUsageWindow } from "../shared/agentusage.ts";
 
 const TIMEOUT_MS = 15_000;
 const OUTPUT_CAP = 48 * 1024;
-const DETAIL_CAP = 10 * 1024;
 const WINDOWS = process.platform === "win32";
 const HOME = homedir();
 const ENV_KEEP = [
@@ -92,28 +91,14 @@ function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-function scrub(value: unknown, depth = 0): unknown {
-  if (depth > 8) return "…";
-  if (Array.isArray(value)) return value.slice(0, 100).map((v) => scrub(v, depth + 1));
-  if (!isRecord(value)) return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, v] of Object.entries(value).slice(0, 100)) {
-    out[key] = /email|account.?id|user.?id|auth|credential|secret/i.test(key) ? "[hidden]" : scrub(v, depth + 1);
-  }
-  return out;
-}
-
-function details(value: unknown, fallback: string) {
-  const text = typeof value === "string" ? safeText(value) : value === null || value === undefined ? fallback : JSON.stringify(scrub(value), null, 2) ?? fallback;
-  return (text || fallback).slice(0, DETAIL_CAP);
-}
-
-function collectWindows(value: unknown, out: AgentUsageWindow[] = [], depth = 0): AgentUsageWindow[] {
+function collectWindows(value: unknown, out: AgentUsageWindow[] = [], depth = 0, prefix = ""): AgentUsageWindow[] {
   if (depth > 8 || value === null || value === undefined) return out;
-  if (Array.isArray(value)) { for (const v of value.slice(0, 100)) collectWindows(v, out, depth + 1); return out; }
+  if (Array.isArray(value)) { for (const v of value.slice(0, 100)) collectWindows(v, out, depth + 1, prefix); return out; }
   if (!isRecord(value)) return out;
 
   const first = (...keys: string[]) => keys.map((k) => value[k]).find((v) => v !== undefined && v !== null);
+  const scope = first("modelDisplayName", "modelName", "model", "limitName", "limitId");
+  const nextPrefix = typeof scope === "string" && !prefix.endsWith(scope) ? [prefix, scope].filter(Boolean).join(" · ") : prefix;
   const usedValue = first("usedPercent", "used_percentage", "percentUsed", "usagePercent", "usage_percent");
   const remainingFraction = first("remaining_fraction", "remainingFraction");
   const remainingPercent = first("remainingPercent", "remaining_percentage");
@@ -124,29 +109,85 @@ function collectWindows(value: unknown, out: AgentUsageWindow[] = [], depth = 0)
   if (usedPercent !== undefined && Number.isFinite(usedPercent) && usedPercent >= 0 && usedPercent <= 100) {
     const duration = first("windowDurationMins", "window_duration_mins", "durationMins");
     const durationLabel = typeof duration === "number" ? (duration >= 10_080 ? `${Math.round(duration / 10_080)}w` : duration >= 1440 ? `${Math.round(duration / 1440)}d` : duration >= 60 ? `${Math.round(duration / 60)}h` : `${duration}m`) : "";
-    const name = first("label", "modelName", "model", "limitName", "windowName", "name");
-    const label = typeof name === "string" ? name : durationLabel || "Quota window";
+    const name = first("label", "windowName", "name");
+    const label = [nextPrefix, typeof name === "string" ? name : durationLabel || "Quota window"].filter(Boolean).join(" · ");
     const reset = first("resetsAt", "resetAt", "reset_at", "resetTime", "reset_time");
     let resetsAt: number | undefined;
     if (typeof reset === "number" && Number.isFinite(reset)) resetsAt = reset < 10_000_000_000 ? reset * 1000 : reset;
     if (typeof reset === "string") { const parsed = Date.parse(reset); if (Number.isFinite(parsed)) resetsAt = parsed; }
+    const resetText = typeof reset === "string" && !resetsAt ? reset : undefined;
     const key = `${label}:${Math.round(usedPercent)}`;
-    if (!out.some((w) => `${w.label}:${Math.round(w.usedPercent)}` === key)) out.push({ label, usedPercent: Math.round(usedPercent), ...(resetsAt ? { resetsAt } : {}) });
+    if (!out.some((w) => `${w.label}:${Math.round(w.usedPercent)}` === key)) out.push({ label, usedPercent: Math.round(usedPercent), ...(resetsAt ? { resetsAt } : {}), ...(resetText ? { resetText } : {}) });
   }
 
-  for (const v of Object.values(value)) collectWindows(v, out, depth + 1);
+  const generic = /^(data|result|response|usage|quota|quotas|limits?|rateLimits|windows?|items|models?|primary|secondary)$/i;
+  for (const [key, v] of Object.entries(value)) {
+    const childPrefix = generic.test(key) ? nextPrefix : [nextPrefix, key].filter(Boolean).join(" · ");
+    collectWindows(v, out, depth + 1, childPrefix);
+  }
   return out;
 }
 
 function textWindows(text: string): AgentUsageWindow[] {
   const found: AgentUsageWindow[] = [];
-  for (const line of text.split(/\r?\n/).slice(0, 100)) {
-    const match = line.match(/(\d+(?:\.\d+)?)\s*%\s*(used|remaining|left)/i);
-    if (!match) continue;
-    const number = Number(match[1]);
-    const usedPercent = Math.round(/used/i.test(match[2]!) ? number : 100 - number);
-    const label = line.replace(match[0], "").replace(/[|•\s:–-]+/g, " ").trim() || "Quota window";
-    if (usedPercent >= 0 && usedPercent <= 100) found.push({ label, usedPercent });
+  let pendingHeader = "";
+  let pendingReset = "";
+  const add = (label: string, percent: number, direction: string, resetText = "", resetRaw = "") => {
+    const usedPercent = Math.round(/used/i.test(direction) ? percent : 100 - percent);
+    if (usedPercent < 0 || usedPercent > 100) return;
+    const normalized = label.replace(/[|•\s:–-]+/g, " ").trim() || "Quota window";
+    const resetsAt = resetRaw ? Date.parse(resetRaw) : NaN;
+    const window: AgentUsageWindow = { label: normalized, usedPercent,
+      ...(Number.isFinite(resetsAt) ? { resetsAt } : {}),
+      ...(resetText && !Number.isFinite(resetsAt) ? { resetText } : {}),
+    };
+    if (!found.some((w) => w.label === window.label && w.usedPercent === window.usedPercent)) found.push(window);
+  };
+
+  for (const rawLine of text.split(/\r?\n/).slice(0, 100)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const columns = rawLine.split("\t").map((part) => part.trim()).filter(Boolean);
+    if (columns.length >= 3) {
+      const value = columns.find((column) => /\d+(?:\.\d+)?\s*%/.test(column));
+      if (value) {
+        const valueMatch = value.match(/(\d+(?:\.\d+)?)\s*%/);
+        if (valueMatch) {
+          const percentColumn = columns.findIndex((column) => column === value);
+          const descriptor = columns[Math.max(0, percentColumn - 1)] ?? "Quota";
+          const model = columns.slice(0, Math.max(0, percentColumn - 1)).join(" · ");
+          const label = [model, descriptor.replace(/\bLimit\b/ig, "").replace(/\b(?:Remaining|Left|Used)\b/ig, "").trim()].filter(Boolean).join(" · ");
+          const reset = columns.slice(percentColumn + 1).find((column) => column && column !== "-") ?? "";
+          const direction = /\b(?:Remaining|Left)\b/i.test(descriptor) ? "remaining" : "used";
+          add(label, Number(valueMatch[1]), direction, reset, reset);
+          continue;
+        }
+      }
+    }
+
+    const resetMatch = line.match(/\bresets?\s+(.+)$/i);
+    const resetText = resetMatch?.[1]?.trim().replace(/[.·|]+$/, "") ?? "";
+    const resetRaw = resetText.match(/\d{4}-\d\d-\d\dT[^\s]+/)?.[0] ?? "";
+    const beforeReset = resetMatch ? line.slice(0, resetMatch.index).trim() : line;
+    const match = beforeReset.match(/(\d+(?:\.\d+)?)\s*%\s*(used|remaining|left)/i);
+    if (!match) {
+      if (/\breset/i.test(line) && !/^Last\s+(?:24h|7d)/i.test(line)) {
+        pendingHeader = line;
+        pendingReset = resetText;
+      }
+      continue;
+    }
+
+    let label = beforeReset.replace(match[0], "").replace(/[|•\s:–-]+/g, " ").trim();
+    let carryReset = "";
+    if (!label && pendingHeader) {
+      const header = pendingHeader.match(/^(.*?)\s*[·|:]?\s*resets?\b/i);
+      label = (header?.[1] ?? pendingHeader).replace(/[|•\s:–-]+/g, " ").trim();
+      carryReset = pendingReset;
+    }
+    add(label, Number(match[1]), match[2]!, resetText || carryReset, resetRaw);
+    pendingHeader = "";
+    pendingReset = "";
   }
   return found;
 }
@@ -165,19 +206,39 @@ function responseValue(value: unknown): unknown {
   return value;
 }
 
-function make(c: typeof CONNECTORS[number], installed: boolean, kind: AgentUsage["kind"], summary: string, windows: AgentUsageWindow[] = [], detail = ""): AgentUsage {
-  return { id: c.id, name: c.name, installed, checkedAt: Date.now(), kind, summary, windows, detail: detail.slice(0, DETAIL_CAP) };
+function make(c: typeof CONNECTORS[number], installed: boolean, kind: AgentUsage["kind"], summary: string, windows: AgentUsageWindow[] = [], extras: { models?: AgentUsageModel[]; note?: string } = {}): AgentUsage {
+  return { id: c.id, name: c.name, installed, checkedAt: Date.now(), kind, summary, windows, ...extras };
 }
 
 function rateLimitWindows(value: unknown): AgentUsageWindow[] {
   if (!isRecord(value)) return [];
+  const snapshot = isRecord(value.rateLimits) ? value.rateLimits : value;
+  const append = (windows: AgentUsageWindow[], snapshot: unknown, prefix: string) => {
+    if (!isRecord(snapshot)) return;
+    for (const slot of ["primary", "secondary"]) {
+      const w = snapshot[slot];
+      if (!isRecord(w) || typeof w.usedPercent !== "number") continue;
+      const duration = typeof w.windowDurationMins === "number" ? w.windowDurationMins : undefined;
+      const period = duration === undefined ? (slot === "primary" ? "Primary" : "Secondary") : duration >= 10_080 ? "Weekly" : duration >= 1440 ? "Daily" : duration >= 60 ? `${Math.round(duration / 60)} hours` : `${duration} minutes`;
+      windows.push({ label: `${prefix} · ${period}`, usedPercent: Math.round(Math.max(0, Math.min(100, w.usedPercent))), ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt * 1000 } : {}) });
+    }
+  };
+  const models = value.rateLimitsByLimitId ?? snapshot.rateLimitsByLimitId;
+  const modelWindows: AgentUsageWindow[] = [];
+  if (isRecord(models)) {
+    for (const [id, snapshot] of Object.entries(models)) {
+      const label = isRecord(snapshot) ? (typeof snapshot.limitName === "string" ? snapshot.limitName : typeof snapshot.normalModelSlug === "string" ? snapshot.normalModelSlug : id) : id;
+      append(modelWindows, snapshot, label);
+    }
+  }
+  if (modelWindows.length) return modelWindows;
+
   const windows: AgentUsageWindow[] = [];
+  const prefix = typeof snapshot.limitName === "string" ? snapshot.limitName : typeof snapshot.normalModelSlug === "string" ? snapshot.normalModelSlug : "Account";
   for (const slot of ["primary", "secondary"]) {
-    const w = value[slot];
+    const w = snapshot[slot];
     if (!isRecord(w) || typeof w.usedPercent !== "number") continue;
-    const duration = typeof w.windowDurationMins === "number" ? w.windowDurationMins : undefined;
-    const label = duration === undefined ? (slot === "primary" ? "Primary" : "Secondary") : duration >= 10_080 ? `${Math.round(duration / 10_080)}w` : duration >= 1440 ? `${Math.round(duration / 1440)}d` : duration >= 60 ? `${Math.round(duration / 60)}h` : `${duration}m`;
-    windows.push({ label, usedPercent: Math.round(Math.max(0, Math.min(100, w.usedPercent))), ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt * 1000 } : {}) });
+    append(windows, { [slot]: w }, prefix);
   }
   return windows;
 }
@@ -251,7 +312,7 @@ async function codexUsage(bin: string) {
     const response = await channel.wait(2);
     if (response.error) throw new Error(response.error.message || "Codex did not return usage data");
     proc.stdin.end();
-    return isRecord(response.result) ? response.result.rateLimits : undefined;
+    return isRecord(response.result) ? response.result : undefined;
   } finally {
     clearTimeout(timer);
     try { proc.stdin.end(); } catch {}
@@ -261,34 +322,94 @@ async function codexUsage(bin: string) {
   }
 }
 
+function activityNote(text: string) {
+  const rows = [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter((line) => /^Last\s+(?:24h|7d)\s*[·|:]\s*[\d,]+\s+requests?\s*[·,]\s*[\d,]+\s+sessions?$/i.test(line)))];
+  return rows.length ? `Activity · ${rows.join(" · ")}` : undefined;
+}
+
+function numeric(value: unknown): number | undefined {
+  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/,/g, "").trim()) : NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function firstNumber(record: Record<string, unknown>, ...keys: string[]) {
+  for (const key of keys) {
+    const value = numeric(record[key]);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function openCodeModels(value: unknown): AgentUsageModel[] {
+  const totals = new Map<string, AgentUsageModel>();
+  const generic = /^(data|result|response|usage|stats|models?|modelStats|model_stats|tokens|costs|totals|days|summary)$/i;
+  const walk = (entry: unknown, hint = "", depth = 0) => {
+    if (depth > 8 || entry === null || entry === undefined) return;
+    if (Array.isArray(entry)) { for (const item of entry.slice(0, 200)) walk(item, hint, depth + 1); return; }
+    if (!isRecord(entry)) return;
+
+    const tokenData = isRecord(entry.tokens) ? entry.tokens : {};
+    const explicitName = [entry.modelDisplayName, entry.modelName, entry.model, entry.name, entry.slug].find((v) => typeof v === "string");
+    const name = typeof explicitName === "string" ? explicitName.trim() : hint;
+    const metrics: AgentUsageModel = {
+      name,
+      requests: firstNumber(entry, "requests", "requestCount", "request_count", "count", "calls"),
+      inputTokens: firstNumber(entry, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens", "input", "prompt") ?? firstNumber(tokenData, "input", "prompt", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
+      outputTokens: firstNumber(entry, "outputTokens", "output_tokens", "completionTokens", "completion_tokens", "output", "completion") ?? firstNumber(tokenData, "output", "completion", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
+      totalTokens: firstNumber(entry, "totalTokens", "total_tokens", "tokensUsed", "tokens_used", "total") ?? (typeof entry.tokens === "number" ? numeric(entry.tokens) : firstNumber(tokenData, "total", "totalTokens", "total_tokens")),
+      costUsd: firstNumber(entry, "costUsd", "cost_usd", "totalCost", "total_cost", "cost", "amount"),
+    };
+    if (name && Object.values(metrics).some((metric) => typeof metric === "number")) {
+      if (metrics.totalTokens === undefined && (metrics.inputTokens !== undefined || metrics.outputTokens !== undefined)) metrics.totalTokens = (metrics.inputTokens ?? 0) + (metrics.outputTokens ?? 0);
+      const current = totals.get(name) ?? { name };
+      for (const key of ["requests", "inputTokens", "outputTokens", "totalTokens", "costUsd"] as const) {
+        const amount = metrics[key];
+        if (amount !== undefined) current[key] = (current[key] ?? 0) + amount;
+      }
+      totals.set(name, current);
+      return;
+    }
+
+    for (const [key, child] of Object.entries(entry)) {
+      if (isRecord(child) || Array.isArray(child)) walk(child, generic.test(key) ? hint : key, depth + 1);
+    }
+  };
+  walk(value);
+  return [...totals.values()].sort((a, b) => (b.totalTokens ?? b.requests ?? 0) - (a.totalTokens ?? a.requests ?? 0));
+}
+
 async function readOne(c: typeof CONNECTORS[number], bin: string): Promise<AgentUsage> {
   if (c.id === "antigravity") {
     const raw = await runCli(bin, ["-p", "/usage", "--output-format", "json"]);
     const parsed = parseJson(raw);
     if (isRecord(parsed) && parsed.status === "ERROR") throw new Error(typeof parsed.error === "string" ? parsed.error : "Antigravity could not read quota status");
     const report = responseValue(parsed ?? raw);
-    const rendered = details(report, raw);
-    const windows = quotaWindows(report, rendered);
-    return make(c, true, "quota", windows.length ? "Current model quota" : "Quota report", windows, rendered);
+    const windows = quotaWindows(report, typeof report === "string" ? report : "");
+    return make(c, true, "quota", windows.length ? "Model quota" : "Quota report", windows, windows.length ? {} : { note: "No quota windows were included in the CLI report." });
   }
   if (c.id === "claude-code") {
     const raw = await runCli(bin, ["-p", "/usage", "--output-format", "json"]);
     const parsed = parseJson(raw);
     const report = responseValue(parsed ?? raw);
-    const rendered = details(report, raw);
-    const windows = quotaWindows(report, rendered);
-    return make(c, true, "quota", windows.length ? "Plan usage" : "Plan and session usage", windows, rendered);
+    const reportText = typeof report === "string" ? report : "";
+    const windows = quotaWindows(report, reportText);
+    return make(c, true, "quota", windows.length ? "Plan usage" : "Plan and session usage", windows, { note: activityNote(reportText) });
   }
   if (c.id === "codex") {
     const rateLimits = await codexUsage(bin);
     const windows = rateLimitWindows(rateLimits);
-    return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, rateLimits ? details(rateLimits, "") : "");
+    const credits = isRecord(rateLimits) && isRecord(rateLimits.credits) ? rateLimits.credits : undefined;
+    const note = credits?.unlimited === true ? "Unlimited credits" : credits?.hasCredits === true && typeof credits.balance === "number" ? `Additional credit balance · ${credits.balance}` : undefined;
+    return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, { note });
   }
   if (c.id === "opencode") {
     const raw = await runCli(bin, ["stats", "--json", "--days", "7", "--cost"]);
     const parsed = parseJson(raw);
-    const report = parsed ?? raw;
-    return make(c, true, "usage", "Local usage over the last 7 days", [], details(report, raw));
+    const models = openCodeModels(parsed);
+    return make(c, true, "usage", "Usage over the last 7 days", [], {
+      models,
+      note: models.length ? "From local OpenCode history" : "No per-model usage totals were reported for the last 7 days.",
+    });
   }
   return make(c, true, "unavailable", "No usage reader is configured for this CLI");
 }
@@ -299,7 +420,7 @@ let usageInFlight: Promise<AgentUsage[]> | null = null;
 export function getAgentUsage(): Promise<AgentUsage[]> {
   if (usageCache && Date.now() - usageCache.at < 15_000) return Promise.resolve(usageCache.data);
   if (usageInFlight) return usageInFlight;
-  usageInFlight = Promise.all(CONNECTORS.map(async (c) => {
+  const pending = Promise.all(CONNECTORS.map(async (c) => {
     const bin = findBinary(c);
     if (!bin) return make(c, false, "unavailable", "CLI not found");
     try { return await readOne(c, bin); }
@@ -308,5 +429,6 @@ export function getAgentUsage(): Promise<AgentUsage[]> {
     usageCache = { at: Date.now(), data };
     return data;
   }).finally(() => { usageInFlight = null; });
-  return usageInFlight;
+  usageInFlight = pending;
+  return pending;
 }
