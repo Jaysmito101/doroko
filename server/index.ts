@@ -8,6 +8,7 @@ import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
+import { parseLogQuery, queryLogs } from "./logs.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
@@ -239,10 +240,10 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   const lg = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/logs$/.exec(path);
   if (lg && method === "GET") {
-    const rows = db.query<any, [string, number]>(
-      `SELECT l.seq, l.ts, l.level, l.msg FROM device_logs l JOIN devices d ON d.id = l.device_id
-       WHERE l.device_id = ? AND d.owner_id = ? ORDER BY l.seq DESC LIMIT 200`).all(lg[1]!, s.userId);
-    return json(rows.reverse());
+    const q = parseLogQuery(url.searchParams);
+    if (typeof q === "string") return err(400, q);
+    const page = queryLogs(lg[1]!, s.userId, q);
+    return page ? json(page) : err(404, "not found");
   }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
   if (del && method === "PATCH") {

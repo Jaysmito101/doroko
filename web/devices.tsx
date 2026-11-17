@@ -3,6 +3,7 @@ import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { FolderBrowser } from "./folders.tsx";
+import { LogPreview } from "./logs.tsx";
 import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = {
@@ -119,19 +120,6 @@ function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () 
       )}
     </Sheet>
   );
-}
-
-type LogRow = { seq: number; ts: number; level: string; msg: string };
-function DeviceLogs({ id }: { id: string }) {
-  const { data, error } = useLoad(async () => {
-    const r = await api<LogRow[]>(`/api/devices/${id}/logs`);
-    if (!r.ok) throw new Error("failed to load logs");
-    return r.data;
-  }, [id], 5000);
-  if (error) return <ErrorBox msg={error} />;
-  if (!data) return <Spinner />;
-  if (!data.length) return <p class="faint small">No logs yet.</p>;
-  return <pre class="logbox">{data.map((r) => `${new Date(r.ts).toLocaleTimeString()} ${r.level.toUpperCase().padEnd(5)} ${r.msg}`).join("\n")}</pre>;
 }
 
 type WsStatus = { branch: string; ahead: number; behind: number; entries: unknown[] };
@@ -303,7 +291,7 @@ export function DevicePage({ id }: { id: string }) {
                 <dt>ID</dt><dd class="mono">{d.id}</dd>
               </dl>
             </Disclosure>
-            <Disclosure icon="terminal" title="Daemon log"><DeviceLogs id={id} /></Disclosure>
+            <Disclosure icon="terminal" title="Daemon log"><LogPreview id={id} /></Disclosure>
             <Disclosure icon="settings" title="Manage device">
               <div class="stack tight">
                 <Button block icon="pencil" onClick={() => setRenaming(true)}>Rename</Button>
