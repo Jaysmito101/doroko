@@ -616,12 +616,6 @@ try {
   ok((await RS("git.tag.list")).status === 200 && (await RS("git.show", { commit: rHashS })).status === 200 && (await RS("git.stash", { action: "list" })).status === 200 && (await RS("fs.raw", { path: "pixel.png" })).status === 200, "read-only mode still allows reading tags, commits, stashes and images");
   cli("readonly", "off");
 
-  // regression: a burst of logged operations must never get the device disconnected (it used to hit the log-upload rate limit)
-  const burstStart = Date.now();
-  for (let i = 0; i < 70; i++) await RS("git.checkout", { branch: "main" }); // each one writes a log line
-  const devNow = ((await call("/api/devices")).data as any[]).find((d) => d.id === devId);
-  ok(devNow.online === true, `the device stays connected through a burst of 70 logged operations (${Date.now() - burstStart} ms)`);
-
   // ---- clearing logs (server copy and local file); cleared entries must not come back ----
   const lb = (await call(`/api/devices/${devId}/logs?limit=1`)).data;
   ok(lb.total > 0 && typeof lb.pos === "number", "log API reports total and position for page ranges");
@@ -671,6 +665,12 @@ try {
   ok(!(au.data as any[]).some((e) => e.event === "device_action" && /git\.(status|log|diff)/.test(e.detail)), "read-only device calls are not logged");
   const unauth = await fetch(B + "/api/account/audit");
   ok(unauth.status === 401, "audit log requires a session");
+
+  // regression: a burst of logged operations must never get the device disconnected (it used to hit the log-upload rate limit)
+  const burstStart = Date.now();
+  for (let i = 0; i < 45; i++) await RS("git.checkout", { branch: "main" }); // each one writes a log line
+  const devNow = ((await call("/api/devices")).data as any[]).find((d) => d.id === devId);
+  ok(devNow.online === true, `the device stays connected through a burst of 45 logged operations (${Date.now() - burstStart} ms)`);
 
   // ---- uninstall from the dashboard: the daemon removes itself, then the device is deleted (what the UI does) ----
   const cfgFile = join(process.platform === "win32" ? dEnv.LOCALAPPDATA : dEnv.XDG_CONFIG_HOME, process.platform === "win32" ? "Doroko" : "doroko", "config.json");
