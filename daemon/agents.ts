@@ -114,7 +114,8 @@ async function version(bin: string): Promise<string> {
     const t = setTimeout(() => proc.kill(), 5000);
     const out = await new Response(proc.stdout).text();
     clearTimeout(t);
-    return out.split("\n")[0]!.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80);
+    const first = out.split("\n")[0]!.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80);
+    return /^[{[]/.test(first) || !/\d/.test(first) ? "" : first; // a version line has a digit and is not JSON; anything else is not shown
   } catch { return ""; }
 }
 
