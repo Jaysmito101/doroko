@@ -22,3 +22,30 @@ export function usePageTitle(...parts: (string | undefined | null | false)[]) {
     return () => { document.title = "Doroko"; };
   }, [text]);
 }
+
+const FLAG = "notify";
+const read = () => { try { return localStorage.getItem("doroko-pref-" + FLAG) === "1"; } catch { return false; } };
+
+/** Can this browser show notifications at all, and has the person allowed them? */
+export const notificationState = (): "unsupported" | "granted" | "denied" | "default" =>
+  typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+
+/**
+ * Ask the browser's permission (must be called from a click) and remember the choice. Returns whether notifications are now on.
+ * Notifications only work while Doroko is open in some tab or window: there is no push service behind this.
+ */
+export async function enableNotifications(): Promise<boolean> {
+  if (typeof Notification === "undefined") return false;
+  const perm = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
+  const on = perm === "granted";
+  try { localStorage.setItem("doroko-pref-" + FLAG, on ? "1" : "0"); } catch { /* not remembered */ }
+  return on;
+}
+export function disableNotifications() { try { localStorage.setItem("doroko-pref-" + FLAG, "0"); } catch { /* not remembered */ } }
+export const notificationsOn = () => read() && notificationState() === "granted";
+
+/** "Agent finished" from the background. The text is deliberately generic: nothing from the conversation appears on a lock screen. */
+export function notifyAgentDone(where: string) {
+  if (!notificationsOn()) return;
+  try { const n = new Notification("Agent finished", { body: where ? `A reply is ready in ${where}.` : "A reply is ready.", tag: "doroko-agent" }); n.onclick = () => { window.focus(); n.close(); }; } catch { /* some browsers only allow this from a service worker */ }
+}

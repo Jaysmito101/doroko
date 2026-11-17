@@ -3,6 +3,7 @@ import type { ThreadSummary } from "../shared/agentchat.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
+import { notifyAgentDone } from "./prefs.ts";
 import { Composer, type Outgoing } from "./chat/composer.tsx";
 import { conversationMarkdown } from "./chat/export.ts";
 import { toolSummary } from "./chat/toolcard.tsx";
@@ -126,7 +127,7 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
     if (was.current === running) return;
     const finished = was.current && !running;
     was.current = running; onChanged(); // keep the list's "answering" in step
-    if (finished && document.hidden) markTitle(); // a reply finished while you were elsewhere
+    if (finished && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
   }, [running]);
 
   const send = async (o: Outgoing) => {

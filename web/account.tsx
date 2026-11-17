@@ -1,4 +1,4 @@
-import { usePageTitle } from "./prefs.ts";
+import { disableNotifications, enableNotifications, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
 import { useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
@@ -59,6 +59,33 @@ function Appearance() {
           <div><div class="card-title">Theme</div><div class="faint small">Follows your device unless set here.</div></div>
           <Segmented label="Theme" value={theme} onChange={(t) => { setTheme(t); setT(t); }}
             options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
+        </div>
+      </Card>
+    </Section>
+  );
+}
+
+function Notifications() {
+  const [state, setState] = useState(notificationState());
+  const [on, setOn] = useState(notificationsOn());
+  const toggle = async () => {
+    if (on) { disableNotifications(); setOn(false); return; }
+    const ok = await enableNotifications();
+    setState(notificationState()); setOn(ok);
+    if (!ok) toast(notificationState() === "denied" ? "Notifications are blocked for this site in your browser settings." : "Notifications were not enabled.", true);
+  };
+  return (
+    <Section title="Notifications">
+      <Card>
+        <div class="row">
+          <div>
+            <div class="card-title">Agent replies</div>
+            <div class="faint small">
+              {state === "unsupported" ? "This browser cannot show notifications."
+                : "Notify this browser when an agent finishes while Doroko is in the background. It works while Doroko is open in a tab or window, not when the browser is closed, and some phone browsers only allow it for an installed web app. The notification never shows what was said."}
+            </div>
+          </div>
+          <Button sm disabled={state === "unsupported"} aria-pressed={on} class={on ? "btn-on" : ""} onClick={toggle}>{on ? "On" : "Off"}</Button>
         </div>
       </Card>
     </Section>
@@ -155,6 +182,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
         {loading && !data && <Spinner />}
         {data && <>
           <Appearance />
+          <Notifications />
           <Password />
           <Totp enabled={data.totp} onChange={reload} />
           <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>
