@@ -35,6 +35,7 @@
 
 /* phones: time and level on one line, the message underneath, so long messages get the full width */
 @media (max-width: 700px) {
+  .logtools { margin-left: 0; width: 100%; justify-content: space-between; }
   .logrow { grid-template-columns: 64px 1fr; grid-template-areas: "time lvl" "msg msg"; padding: 4px var(--sp-3) 5px; }
   .logtime { grid-area: time; } .loglvl { grid-area: lvl; } .logmsg { grid-area: msg; }
   .logrows { font-size: 12px; }
