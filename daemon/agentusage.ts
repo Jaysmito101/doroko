@@ -135,7 +135,7 @@ function textWindows(text: string): AgentUsageWindow[] {
   const add = (label: string, percent: number, direction: string, resetText = "", resetRaw = "") => {
     const usedPercent = Math.round(/used/i.test(direction) ? percent : 100 - percent);
     if (usedPercent < 0 || usedPercent > 100) return;
-    const normalized = label.replace(/[|•\s:–-]+/g, " ").trim() || "Quota window";
+    const normalized = label.replace(/[|•·\s:–-]+/g, " ").trim() || "Quota window";
     const resetsAt = resetRaw ? Date.parse(resetRaw) : NaN;
     const window: AgentUsageWindow = { label: normalized, usedPercent,
       ...(Number.isFinite(resetsAt) ? { resetsAt } : {}),
@@ -165,20 +165,23 @@ function textWindows(text: string): AgentUsageWindow[] {
       }
     }
 
-    const resetMatch = line.match(/\bresets?\s+(.+)$/i);
+    const resetMatch = line.match(/\bresets?\s+(.+?)(?=\s+\d+(?:\.\d+)?\s*%\s*(?:used|remaining|left)\b|$)/i);
     const resetText = resetMatch?.[1]?.trim().replace(/[.·|]+$/, "") ?? "";
     const resetRaw = resetText.match(/\d{4}-\d\d-\d\dT[^\s]+/)?.[0] ?? "";
-    const beforeReset = resetMatch ? line.slice(0, resetMatch.index).trim() : line;
+    const beforeReset = resetMatch ? line.replace(resetMatch[0], " ").trim() : line;
     const match = beforeReset.match(/(\d+(?:\.\d+)?)\s*%\s*(used|remaining|left)/i);
     if (!match) {
       if (/\breset/i.test(line) && !/^Last\s+(?:24h|7d)/i.test(line)) {
         pendingHeader = line;
         pendingReset = resetText;
+      } else if (/^(?:Current session|Current week(?:\s+\([^)]*\))?|Plan usage)$/i.test(line)) {
+        pendingHeader = line;
+        pendingReset = "";
       }
       continue;
     }
 
-    let label = beforeReset.replace(match[0], "").replace(/[|•\s:–-]+/g, " ").trim();
+    let label = beforeReset.replace(match[0], "").replace(/[|•·\s:–-]+/g, " ").trim();
     let carryReset = "";
     if (!label && pendingHeader) {
       const header = pendingHeader.match(/^(.*?)\s*[·|:]?\s*resets?\b/i);
@@ -349,7 +352,7 @@ function openCodeModels(value: unknown): AgentUsageModel[] {
     if (!isRecord(entry)) return;
 
     const tokenData = isRecord(entry.tokens) ? entry.tokens : {};
-    const explicitName = [entry.modelDisplayName, entry.modelName, entry.model, entry.name, entry.slug].find((v) => typeof v === "string");
+    const explicitName = [entry.modelDisplayName, entry.modelName, entry.model, entry.modelID, entry.model_id, entry.name, entry.slug].find((v) => typeof v === "string");
     const name = typeof explicitName === "string" ? explicitName.trim() : hint;
     const metrics: AgentUsageModel = {
       name,
