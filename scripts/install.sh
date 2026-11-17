@@ -94,12 +94,14 @@ PL
 else
   if systemctl --user show-environment >/dev/null 2>&1; then
     mkdir -p "$HOME/.config/systemd/user"
+    # systemd splits ExecStart on spaces and treats % specially: quote the path and escape what systemd would interpret
+    BIN_UNIT=$(printf '%s' "$BIN" | sed -e 's|\\|\\\\|g' -e 's|"|\\"|g' -e 's|%|%%|g')
     cat > "$HOME/.config/systemd/user/doroko.service" <<UNIT
 [Unit]
 Description=Doroko daemon
 After=network-online.target
 [Service]
-ExecStart=$BIN run
+ExecStart="$BIN_UNIT" run
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
