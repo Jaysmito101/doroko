@@ -68,7 +68,9 @@ const sleep = Bun.sleep;
 const browser = await puppeteer.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
 
 async function open(w: number, h: number, mobile: boolean, scheme: "dark" | "light" = "dark") {
-  const page = await (await browser.createBrowserContext()).newPage();
+  const ctx = await browser.createBrowserContext();
+  await ctx.overridePermissions(B, ["clipboard-read", "clipboard-write", "clipboard-sanitized-write"]); // so the copy buttons can be checked
+  const page = await ctx.newPage();
   await page.setViewport({ width: w, height: h, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile });
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
   page.on("pageerror", (e: Error) => results.push("FAIL pageerror " + e.message));
@@ -135,6 +137,11 @@ try {
     ok(!!(await page.$(".bubble .chip, .bubble .att")), `${name}: the message shows its attachment`);
     ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
     ok(/1\.2k in/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line shows tokens used`);
+    await page.bringToFront(); // the clipboard only works for a focused page
+    await page.click('button[aria-label="Copy conversation as markdown"]'); await sleep(400);
+    const clip: string = await page.evaluate(() => navigator.clipboard.readText()).catch((e: Error) => "ERR " + e.message);
+    const copied = /## You/.test(clip) && /## Agent/.test(clip) && /> Tool: Glob/.test(clip) && /How auth works/.test(clip);
+    ok(copied, `${name}: Copy conversation puts the whole thread on the clipboard as markdown` + (copied ? "" : " [got " + JSON.stringify(clip.slice(0, 300)) + "]"));
     await page.click('button[aria-label="Rename conversation"]'); await sleep(900);
     ok(/Auth deep dive/.test(await page.$eval(".chat-title", (e: Element) => e.textContent ?? "")), `${name}: Rename changes the title`);
     await page.click(".composer textarea"); await page.type(".composer textarea", "FAIL now"); await page.click(".composer-send");

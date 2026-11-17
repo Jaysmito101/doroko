@@ -1,0 +1,21 @@
+import type { Turn } from "../../shared/agentchat.ts";
+
+/**
+ * A conversation as plain markdown, for pasting into a ticket, a PR or notes: who said what, the agent's text as written, and a one-line
+ * note for each tool call (name and what it touched, never the tool's output, which can be long and may contain file contents).
+ */
+export function conversationMarkdown(title: string, agent: string, turns: Turn[], toolSummary: (input: string) => string): string {
+  const out: string[] = [`# ${title}`, "", `_${agent}, ${turns.length} message${turns.length === 1 ? "" : "s"}_`, ""];
+  for (const t of turns) {
+    out.push("## You", "", t.prompt.trim(), "");
+    if (t.attachments.length) out.push(`_Attached: ${t.attachments.map((a) => a.name).join(", ")}_`, "");
+    out.push("## Agent", "");
+    for (const b of t.blocks) {
+      if (b.k === "text") { if (b.text.trim()) out.push(b.text.trim(), ""); }
+      else if (b.k === "tool") out.push(`> Tool: ${b.name}${toolSummary(b.input) ? " " + toolSummary(b.input) : ""}${b.status === "error" ? " (failed)" : ""}`, "");
+      else out.push(`> Error: ${b.text}`, "");
+    }
+    if (t.state === "stopped") out.push("_Stopped._", "");
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+}

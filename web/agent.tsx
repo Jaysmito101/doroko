@@ -4,6 +4,8 @@ import { rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
 import { Composer, type Outgoing } from "./chat/composer.tsx";
+import { conversationMarkdown } from "./chat/export.ts";
+import { toolSummary } from "./chat/toolcard.tsx";
 import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Transcript, sendMessage, useThread } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
@@ -147,6 +149,10 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
           <span class="faint xs">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
         </div>
         {running && <Badge tone="accent">answering</Badge>}
+        {meta && turns.length > 0 && <IconButton icon="copy" label="Copy conversation as markdown" onClick={async () => {
+          try { await navigator.clipboard.writeText(conversationMarkdown(meta.title, installed.find((a) => a.id === meta.agent)?.name ?? meta.agent, turns, toolSummary)); toast("Conversation copied"); }
+          catch { toast("Could not copy", true); }
+        }} />}
         {meta && <IconButton icon="pencil" label="Rename conversation" onClick={async () => {
           const t = prompt("Rename this conversation", meta.title)?.trim();
           if (!t || t === meta.title) return;
