@@ -78,6 +78,25 @@ try {
 
   // ---- auth basics ----
   ok((await call("/api/devices", "GET", undefined, { cookie: "" })).status === 401, "unauthenticated is rejected");
+  // ---- the installable web app: page, icons and manifest are served with the right types and the strict security headers ----
+  {
+    const page = await fetch(B + "/");
+    const html = await page.text();
+    const csp = page.headers.get("content-security-policy") ?? "";
+    ok(page.status === 200 && /manifest-src 'self'/.test(csp) && /img-src 'self' data:/.test(csp) && /default-src 'none'/.test(csp) && !/unsafe-inline|unsafe-eval/.test(csp), "the page is served with a strict content security policy");
+    const apple = /rel="apple-touch-icon" href="\.?\/?([^"]+)"/.exec(html)?.[1] ?? "";
+    const ar = await fetch(B + "/" + apple);
+    const ab = Buffer.from(await ar.arrayBuffer());
+    ok(apple.endsWith(".png") && ar.status === 200 && /image\/png/.test(ar.headers.get("content-type") ?? "") && ab.subarray(1, 4).toString() === "PNG" && ab.readUInt32BE(16) === 180, "the iOS home-screen icon is served as a real 180px PNG");
+    const mhref = /rel="manifest" href="\.?\/?([^"]+)"/.exec(html)?.[1] ?? "";
+    const mr = await fetch(B + "/" + mhref);
+    const manifest = await mr.json();
+    ok(mr.status === 200 && /manifest\+json/.test(mr.headers.get("content-type") ?? "") && manifest.display === "standalone", "the web app manifest is served with its own content type");
+    let allIcons = manifest.icons.length >= 3;
+    for (const i of manifest.icons) { const r = await fetch(new URL(i.src, B + "/" + mhref).toString()); if (r.status !== 200 || !String(r.headers.get("content-type")).startsWith(i.type)) allIcons = false; }
+    ok(allIcons, "every icon the manifest names is there, with the type it claims");
+    ok((await fetch(B + "/..%2f..%2fetc%2fpasswd")).status !== 200 && (await fetch(B + "/dist/../package.json")).status !== 200, "static serving cannot be walked out of the web folder");
+  }
   ok((await call("/api/login", "POST", { username: "tester", password: "x" })).status === 401, "bad password rejected");
   ok((await login()).status === 200, "login ok");
   ok((await call("/api/enroll", "POST", {}, { origin: "http://evil.example" })).status === 403, "foreign Origin rejected");
