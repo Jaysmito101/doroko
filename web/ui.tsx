@@ -1,6 +1,6 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
 import { Component, Fragment, type ComponentChildren, type JSX } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
 
@@ -138,14 +138,34 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
 
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
 export function Sheet({ title, onClose, children, large }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    addEventListener("keydown", k);
-    return () => removeEventListener("keydown", k);
+    const el = box.current!;
+    const opener = document.activeElement as HTMLElement | null;
+    const focusables = () => [...el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((x) => x.offsetParent !== null);
+    // Start inside the dialog (on the container itself, so phones don't pop the on-screen keyboard open)
+    el.focus({ preventScroll: true });
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return onClose();
+      if (e.key !== "Tab") return;
+      const f = focusables();                     // keep Tab/Shift+Tab cycling inside the dialog
+      if (!f.length) { e.preventDefault(); return; }
+      const first = f[0]!, last = f[f.length - 1]!;
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === el)) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", key);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";      // the page behind must not scroll (phones)
+    return () => {
+      document.removeEventListener("keydown", key);
+      document.body.style.overflow = overflow;
+      if (opener?.isConnected) opener.focus({ preventScroll: true }); // hand focus back to whatever opened the dialog
+    };
   }, []);
   return (
     <div class="backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class={cx("sheet", large && "sheet-lg")} role="dialog" aria-modal="true" aria-label={title}>
+      <div class={cx("sheet", large && "sheet-lg")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
         <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={onClose} /></div>
         <div class="sheet-body">{children}</div>
       </div>
