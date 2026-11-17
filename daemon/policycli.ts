@@ -109,7 +109,7 @@ export function setOwner(o: { readOnly?: boolean; gitNetwork?: boolean }) {
 export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
-  "agents.enabled": { type: "bool", help: "read-only agent sessions (default off)" },
+  "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
   "agents.trustRepoConfig": { type: "bool", help: "run agents in repos that carry agent config such as .claude (default off)" },
   "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
   "updates.auto": { type: "bool", help: "update automatically when the server has a newer build (default off)" },
@@ -158,7 +158,7 @@ export function describePolicy(): string {
     "",
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone)" : "BLOCKED"}`,
-    `Agent sessions     ${a.enabled ? "ON (read-only)" : "off"}${a.enabled ? `   repo agent-config trusted: ${a.trustRepoConfig ? "yes" : "no"}` : ""}`,
+    `Agent sessions     ${a.enabled ? "ON (read-only chat + isolated continuous mode)" : "off"}${a.enabled ? `   repo agent-config trusted: ${a.trustRepoConfig ? "yes" : "no"}` : ""}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",

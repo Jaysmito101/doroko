@@ -1,4 +1,7 @@
 import * as chat from "./agentchat.ts";
+import * as continuous from "./continuous.ts";
+import * as workspaceNotes from "./workspacenotes.ts";
+import * as agentlock from "./agentlock.ts";
 import { validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
 import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
@@ -21,10 +24,11 @@ const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
+  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "continuous.list", "continuous.patch", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -38,7 +42,10 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown): P
   if (active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
   active++;
   // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.
-  if (!READONLY.has(method)) logger.info(`rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
+  if (!READONLY.has(method)) {
+    const privateContent = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "workspace.notes.save"]);
+    logger.info(privateContent.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
+  }
   try {
     return { ok: true, result: await dispatch(logger, method, p) };
   } catch (e) {
@@ -110,6 +117,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
     case "agent.list": return agentrun.list();
+    case "agent.status": return agentlock.active();
     case "chat.send": return chat.send(logger, p as any);
     case "chat.upload": return chat.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
     case "chat.threads": return chat.list(p.ws as string | undefined);
@@ -118,6 +126,21 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.rename": return chat.rename(p.thread as string, p.title as string);
     case "chat.stop": return chat.stop(logger, p.thread as string);
     case "chat.delete": return chat.del(logger, p.thread as string);
+    case "continuous.list": return continuous.list(p.ws as string);
+    case "continuous.patch": return continuous.patch(p.task as string, p.proposal as string);
+    case "continuous.upload": return continuous.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
+    case "continuous.start": return continuous.start(logger, p.ws as string, p.upload as string);
+    case "continuous.pause": return continuous.pause(logger, p.task as string);
+    case "continuous.resume": return continuous.resume(logger, p.task as string);
+    case "continuous.stop": return continuous.stop(logger, p.task as string);
+    case "continuous.rework": return continuous.rework(logger, p.task as string, p.proposal as string, p.comment as string);
+    case "continuous.approve": return continuous.approve(logger, p.task as string, p.proposal as string, p.branch as string);
+    case "continuous.reject": return continuous.reject(logger, p.task as string, p.proposal as string, p.comment as string | undefined);
+    case "continuous.proposal.delete": return continuous.deleteRejectedProposal(logger, p.task as string, p.proposal as string);
+    case "continuous.delete": return continuous.removeTask(logger, p.task as string);
+    case "workspace.notes.list": return workspaceNotes.list(p.ws as string);
+    case "workspace.notes.save": return workspaceNotes.save(p.ws as string, p.id as string | undefined, p.title as string, p.content as string);
+    case "workspace.notes.delete": return workspaceNotes.remove(p.ws as string, p.id as string);
     case "fs.tree": return fsx.tree(root(), p.path as string);
     case "fs.find": return fsx.find(root(), p.q as string);
     case "fs.read": return fsx.read(root(), p.path as string);

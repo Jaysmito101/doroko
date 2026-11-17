@@ -14,6 +14,7 @@ import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
+import * as continuous from "./continuous.ts";
 
 export const VERSION = DAEMON_VERSION;
 
@@ -50,6 +51,7 @@ function run() {
   const cfg = loadConfig();
   const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
   const logger = new Logger(configDir());
+  continuous.recover(logger);
   let attempt = 0;
   let ws: WebSocket | null = null;
   let inflightAt = 0;
@@ -294,7 +296,7 @@ function policyCmd(cmd: string, args: string[]) {
   } else if (cmd === "agents") {
     const toggle = onoff(args.find((a) => !a.startsWith("--")));
     const trust = onoff(after(args, "--trust-repo-config"));
-    if (toggle === undefined && trust === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n") + "\n\nTurn on read-only agent sessions:  doroko agents on\n(repos carrying agent config such as .claude or .mcp.json stay refused unless you add: --trust-repo-config on)"); return; }
+    if (toggle === undefined && trust === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n") + "\n\nTurn on agent sessions and continuous development:  doroko agents on\n(repos carrying agent config such as .claude or .mcp.json stay refused unless you add: --trust-repo-config on)"); return; }
     setAgents({ enabled: toggle, trustRepoConfig: trust });
     console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n"));
   } else if (cmd === "updates") {
@@ -338,7 +340,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
-  doroko agents [on|off]    read-only agent sessions on this device (--trust-repo-config on|off)
+  doroko agents [on|off]    agent sessions on this device (--trust-repo-config on|off)
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device

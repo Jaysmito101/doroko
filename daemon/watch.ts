@@ -8,7 +8,7 @@ import * as workspaces from "./workspaces.ts";
  * workspaces to watch; nothing is watched when no dashboard is open. Roots go through the workspace policy check every time, so a
  * folder that was removed from the allowed roots is not watched. Failures are silent: the dashboard still refreshes on a slow timer.
  */
-type Emit = (ws: string, ev: "fs" | "git" | "chat") => void;
+type Emit = (ws: string, ev: "fs" | "git" | "chat" | "continuous" | "notes") => void;
 type Entry = { watcher: { close(): void }; root: string; fs: boolean; git: boolean; timer?: ReturnType<typeof setTimeout> };
 const active = new Map<string, Entry>();
 const DEBOUNCE_MS = 400;
@@ -117,11 +117,12 @@ function stop(id: string) {
 
 let wanted = new Set<string>();
 let sink: Emit | null = null;
-const chatTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const eventTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Something other than the files changed in a workspace a dashboard has open (e.g. a chat reply grew). Coalesced to a few per second. */
-export function notify(ws: string, ev: "chat") {
-  if (!sink || !wanted.has(ws) || chatTimers.has(ws)) return;
-  chatTimers.set(ws, setTimeout(() => { chatTimers.delete(ws); if (wanted.has(ws)) sink?.(ws, ev); }, 250));
+export function notify(ws: string, ev: "chat" | "continuous" | "notes") {
+  const key = `${ws}:${ev}`;
+  if (!sink || !wanted.has(ws) || eventTimers.has(key)) return;
+  eventTimers.set(key, setTimeout(() => { eventTimers.delete(key); if (wanted.has(ws)) sink?.(ws, ev); }, 250));
 }
 
 /** Make the set of watched workspaces exactly `ids`. */

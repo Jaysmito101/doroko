@@ -10,7 +10,9 @@ import { toolSummary } from "./chat/toolcard.tsx";
 import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Transcript, sendMessage, useThread } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
-import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "./ui.tsx";
+import { fileSuggester } from "./chat/file-suggester.ts";
+import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
+import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Segmented, Sheet, Spinner } from "./ui.tsx";
 
 /** Put a marker in the browser tab's title until the person comes back to the page. */
 function markTitle() {
@@ -20,17 +22,15 @@ function markTitle() {
 }
 
 const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
-
-/** Files to offer when someone types @: matches by name through the device's own (policy-checked) search. */
-const fileSuggester = (devId: string, wsId: string) => async (q: string): Promise<string[]> => {
-  if (!q) return (await rpc<{ entries: { name: string; type: string }[] }>(devId, "fs.tree", { ws: wsId, path: "" })).entries.filter((e) => e.type === "file").map((e) => e.name).slice(0, 8);
-  return (await rpc<{ results: string[] }>(devId, "fs.find", { ws: wsId, q })).results;
-};
+const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat · read only"], ["continuous", "Continuous · writes"]];
 
 export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
   const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000); // a thread starting or finishing is reported by its own pane (onChanged), not per chat hint
   const [deleting, setDeleting] = useState("");
+  const [mode, setMode] = useState<"chat" | "continuous">("chat");
+  const [notesOpen, setNotesOpen] = useState(false);
+  const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId], 5000);
 
   const installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);
   const choice = useAgentChoice(devId, installed);
@@ -52,28 +52,41 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   if (!installed.length) return (
     <div class="pad"><Empty icon="agent" title="No supported agent detected">Claude Code, Codex, opencode and Antigravity CLI were not found on this device.</Empty></div>
   );
-  if (threads.error && isChatMissing(threads.error)) return (
+  if (mode === "chat" && threads.error && isChatMissing(threads.error)) return (
     <div class="pad"><Notice tone="warn">This device runs an older daemon without the new agent chat. Update it (<span class="mono">doroko update</span> on the device) to use it.</Notice></div>
   );
 
   const showMain = !!current || fresh || (threads.data?.length === 0);
+  const selectedMode = mode === "chat" ? "chat" : "continuous development";
   return (
-    <div class={"agentview" + (showMain ? " has-main" : "")}>
-      <aside class="agent-side">
-        <div class="agent-side-head">
-          <h2 class="eyebrow">Conversations</h2>
-          <Button sm primary icon="plus" onClick={() => here({ new: "1" })}>New chat</Button>
+    <div class="agentpanel">
+      <div class="agent-modebar">
+        <Segmented value={mode} options={agentModes} onChange={setMode} label="Agent mode" />
+        <div class="agent-mode-actions">
+          {active.data && active.data.mode !== selectedMode && <span class="faint xs">Agent is busy in {active.data.mode} mode</span>}
+          <Button sm onClick={() => setNotesOpen(true)}>Workspace notes</Button>
         </div>
-        {threads.loading && !threads.data ? <Spinner /> : (
-          <ThreadList threads={threads.data ?? []} agentName={name} current={current} busyId={deleting}
-            hrefFor={(id) => href([...base, "agent"], { t: id })} onDelete={remove} />
-        )}
-      </aside>
-      <section class="agent-main">
-        {current
-          ? <ThreadPane key={current} {...{ devId, wsId, base, threadId: current, installed, onChanged: threads.reload, onDelete: remove, threads: threads.data ?? [] }} />
-          : <NewChat {...{ devId, wsId, base, installed, choice, onSent: threads.reload }} />}
-      </section>
+      </div>
+      {mode === "continuous" ? <ContinuousPanel devId={devId} wsId={wsId} installed={installed} /> : (
+        <div class={"agentview" + (showMain ? " has-main" : "")}>
+          <aside class="agent-side">
+            <div class="agent-side-head">
+              <h2 class="eyebrow">Conversations</h2>
+              <Button sm primary icon="plus" onClick={() => here({ new: "1" })}>New chat</Button>
+            </div>
+            {threads.loading && !threads.data ? <Spinner /> : (
+              <ThreadList threads={threads.data ?? []} agentName={name} current={current} busyId={deleting}
+                hrefFor={(id) => href([...base, "agent"], { t: id })} onDelete={remove} />
+            )}
+          </aside>
+          <section class="agent-main">
+            {current
+              ? <ThreadPane key={current} {...{ devId, wsId, base, threadId: current, installed, onChanged: threads.reload, onDelete: remove, threads: threads.data ?? [] }} />
+              : <NewChat {...{ devId, wsId, base, installed, choice, onSent: threads.reload }} />}
+          </section>
+        </div>
+      )}
+      {notesOpen && <WorkspaceNotesSheet devId={devId} wsId={wsId} onClose={() => setNotesOpen(false)} />}
     </div>
   );
 }

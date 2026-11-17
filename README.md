@@ -2,7 +2,7 @@
 
 Self-hosted agent organizer: a small Bun + TypeScript server with a mobile-first dashboard, and a daemon that runs on each of your machines and keeps a live connection to the server.
 
-From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, merge, stash, tags, conflict resolution, fetch/pull/push), view diffs, code and images, and chat with a read-only agent.
+From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, merge, stash, tags, conflict resolution, fetch/pull/push), view diffs, code and images, chat with a read-only agent, and run continuous development that produces reviewable patches.
 
 ## Run
 
@@ -132,10 +132,11 @@ The dashboard keeps one websocket open to the server. It carries only hints (a d
 looking at, a chat reply grew); the page reacts by reloading what it shows through the normal API. The device watches a workspace only while a dashboard
 has it open, and the hints carry ids, never file names or content. The socket needs a session and a same-origin check, and slow timers remain as a fallback.
 
-## Agent chat (read-only, opt-in)
+## Agent modes (opt-in)
 
-The workspace **Agent** tab is a chat with Claude Code, Codex, opencode or Antigravity CLI running on the device. It is off by default and can only be
-enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
+The workspace **Agent** tab has two modes: read-only **Chat** and **Continuous development**. Both use Claude Code, Codex, opencode or Antigravity CLI on the
+device. Agent sessions are off by default and can only be enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
+Only one agent activity can run on a device at a time. Chat and continuous development share the provider's on-demand model and effort picker.
 
 - Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
   conversation and its attached images from the device). Claude Code and opencode continue their own sessions; Codex and Antigravity get the earlier turns
@@ -153,6 +154,17 @@ enabled on the device itself, from its own terminal: `doroko agents on` (and `do
   cannot be tagged.
 - Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the composer changes it for the next message.
 
+Continuous development runs up to 24 iterations. A run has a development goal, optional rich reference prompts, a selected local base branch, model and effort,
+and a configurable maximum number of changed source-code lines (additions plus deletions). Configuration, documentation and other non-code files do not count
+toward that limit. You can also cap the number of open patches; the run pauses for review at that count and resumes after you approve a patch into a local branch
+or reject it. Rejected patch history can be deleted. Each iteration starts from the selected branch in a disposable Git worktree and saves its patch locally
+for review while the next iteration continues. A patch above the code limit cannot be approved; send it back with a comment to request a smaller revision.
+Approval creates a local branch and commit from the patch's base snapshot; it never pushes. If the provider reports exhausted quota, the task waits, checks its
+usage at the reported reset time when available (otherwise every five minutes), and continues when capacity returns. Runs can be paused, resumed or stopped from the dashboard.
+
+*Workspace notes* stores multiple project-specific notes on the device. Chat, continuous development and single agent runs include them in every prompt for
+that workspace. Notes can be edited or removed from the Agent tab.
+
 ## Device-owner controls (the `doroko` CLI)
 
 What the dashboard can reach on a machine is decided on that machine, never from the dashboard. These commands edit the local
@@ -165,21 +177,22 @@ doroko disallow D:\code       # take it back
 doroko deny ~/private        # hide a folder even though it is inside an allowed one (undeny to undo)
 doroko readonly on|off       # the dashboard can look but not change anything on this device
 doroko network on|off        # block/allow git fetch, pull, push and clone from the dashboard
-doroko agents on|off         # read-only agent sessions; add: --trust-repo-config on|off
+doroko agents on|off         # agent sessions; add: --trust-repo-config on|off
 doroko updates --remote on|off --auto on|off
 doroko policy                # everything above in one view
 doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset
 ```
 
-`readonly on` blocks every call that changes something (stage, commit, checkout, merge, stash, workspaces, agent runs, uninstall); reading
+`readonly on` blocks every call that changes something (stage, commit, checkout, merge, stash, workspaces, agent runs, continuous development, workspace notes, uninstall); reading
 code, diffs and history keeps working. `network off` blocks anything that talks to a remote while local git keeps working.
 `policy set` only accepts known keys and values, so a typo can never silently do nothing.
 
 Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be allowed, and secret-looking
 files stay hidden even inside allowed folders. Allowing a whole drive works but prints a warning.
 
-- Agents run in their read-only modes (Claude: plan mode with edit/shell tools disallowed; Codex: `--sandbox read-only`; opencode: `plan` agent; Antigravity: per-run deny rules, plan mode and terminal sandbox). They can read and explain code, not change it.
-- The prompt is sent on stdin, never on a command line. The environment is minimal, output is capped, runs time out after 15 minutes, at most 2 run at once.
+- Chat and single agent runs stay read-only (Claude plan mode; Codex `--sandbox read-only`; opencode `plan` agent; Antigravity plan mode and deny rules).
+- Continuous development uses a disposable worktree. Claude can edit files but has shell tools disabled; Codex uses its `workspace-write` sandbox; opencode gets edits with shell and external-directory access disabled; Antigravity gets workspace edits and sandboxed commands. Each CLI uses its available permissions to restrict writes and external access. Changes remain local to the worktree until a reviewed patch is approved.
+- Prompts are sent on stdin, never on a command line. The environment is minimal, output is capped, each provider run times out after 15 minutes, and only one agent activity runs on the device at a time.
 - Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.gemini`, `.mcp.json`, `opencode.json`) are refused unless you run `doroko agents --trust-repo-config on` on the device.
 - Starting and stopping runs is written to the device log (the prompt text is not).
 Antigravity CLI sessions pass deny rules through its per-run `--settings` option; the deny list blocks writes, commands, MCP and browser actions

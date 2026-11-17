@@ -37,7 +37,7 @@ const int = (v: unknown, min: number, max: number, dflt: number): number | null 
 };
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000,
+  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -216,6 +216,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "agent.stop": return typeof p.run === "string" && ID.test(p.run) ? { run: p.run } : null;
     case "agent.list": return {};
+    case "agent.status": return {};
     // ---- agent chat (threads of turns): see daemon/agentchat.ts ----
     case "chat.send": {
       const w = ws();
@@ -252,6 +253,52 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "chat.image": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
     case "chat.stop":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
+    case "continuous.list": { const w = ws(); return w ? { ws: w } : null; }
+    case "continuous.patch": {
+      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
+        ? { task: p.task, proposal: p.proposal } : null;
+    }
+    case "continuous.proposal.delete": {
+      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
+        ? { task: p.task, proposal: p.proposal } : null;
+    }
+    case "continuous.start": { const w = ws(); return w && typeof p.upload === "string" && HEX16.test(p.upload) ? { ws: w, upload: p.upload } : null; }
+    case "continuous.upload": {
+      const seq = int(p.seq, 0, 199, 0), total = int(p.total, 1, 200, 1);
+      if (typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
+      if (typeof p.data !== "string" || p.data.length < 1 || p.data.length > 12 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
+      return { upload: p.upload, seq, total, data: p.data };
+    }
+    case "continuous.pause":
+    case "continuous.resume":
+    case "continuous.stop":
+    case "continuous.delete":
+      return typeof p.task === "string" && HEX16.test(p.task) ? { task: p.task } : null;
+    case "continuous.rework": {
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)) return null;
+      if (typeof p.comment !== "string" || !p.comment.trim() || p.comment.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.comment)) return null;
+      return { task: p.task, proposal: p.proposal, comment: p.comment.trim() };
+    }
+    case "continuous.approve": {
+      const branch = refName(p.branch);
+      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal) && branch
+        ? { task: p.task, proposal: p.proposal, branch } : null;
+    }
+    case "continuous.reject": {
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)) return null;
+      if (p.comment !== undefined && (typeof p.comment !== "string" || p.comment.length > 1000 || /[\x00-\x1f\x7f]/.test(p.comment))) return null;
+      return { task: p.task, proposal: p.proposal, ...(typeof p.comment === "string" && p.comment.trim() ? { comment: p.comment.trim() } : {}) };
+    }
+    case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
+    case "workspace.notes.save": {
+      const w = ws();
+      const id = p.id === undefined ? undefined : typeof p.id === "string" && HEX16.test(p.id) ? p.id : null;
+      if (!w || id === null || typeof p.title !== "string" || !p.title.trim() || p.title.length > 100 || /[\x00-\x1f\x7f]/.test(p.title)) return null;
+      if (typeof p.content !== "string" || !p.content.trim() || p.content.length > 4000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.content)) return null;
+      return { ws: w, ...(id ? { id } : {}), title: p.title.trim(), content: p.content.trim() };
+    }
+    case "workspace.notes.delete":
+      return typeof p.ws === "string" && ID.test(p.ws) && typeof p.id === "string" && HEX16.test(p.id) ? { ws: p.ws, id: p.id } : null;
     case "daemon.uninstall": return {};
     case "daemon.update": {
       if (p.force !== undefined && typeof p.force !== "boolean") return null;

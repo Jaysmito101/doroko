@@ -11,6 +11,8 @@ import { configDir } from "./paths.ts";
 import { agentPolicy, resolveIn } from "./policy.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
+import * as agentlock from "./agentlock.ts";
+import { promptContext } from "./workspacenotes.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
@@ -169,6 +171,9 @@ function uploadPath(id: string): { file: string; mime: string; ext: string } {
   throw new Error("image was not uploaded (or expired); attach it again");
 }
 
+/** Resolve a validated image upload so another device-local feature can copy it into its own private store. */
+export function uploadedImage(id: string) { return uploadPath(id); }
+
 /** An image attached to a message in a saved thread, for showing it again. Only ids that belong to a thread are served. */
 export function image(id: string): { mime: string; size: number; data: string } {
   load();
@@ -234,6 +239,7 @@ function trim(t: Turn) {
 export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: string } {
   load();
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
+  if (agentlock.active()) throw new Error(`agent is busy in ${agentlock.active()!.mode} mode; pause or stop it before sending another request`);
   if ([...live.values()].filter((l) => l.proc).length >= MAX_RUNNING) throw new Error("too many agent runs in progress");
   const c = CONNECTORS.find((x) => x.id === a.agent);
   const bin = c && findBinary(c);
@@ -261,6 +267,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (images.length && !IMAGE_AGENTS.has(a.agent)) throw new Error(`${c.name} cannot take images here`);
 
   const now = Date.now();
+  const created = !t;
   if (!t) {
     t = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
     threads.set(t.id, t);
@@ -275,7 +282,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const history = RESUMES.has(a.agent) ? "" : replay(t);
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
   const tagged = mentions.length ? `\n\nThe user referenced these files (read them as needed): ${mentions.join(", ")}` : "";
-  const body = a.prompt + tagged;
+  const body = a.prompt + tagged + promptContext(a.ws);
   const needsPreamble = a.agent !== "claude-code"; // claude gets it as a system prompt
   const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;
 
@@ -286,8 +293,12 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }
   env.HOME ??= homedir();
 
+  const owner = `chat:${t.id}`;
+  agentlock.claim(owner, "chat", a.ws);
+  let proc: Bun.Subprocess;
+  try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
+  catch (e) { agentlock.release(owner); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
-  const proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
   logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (read-only${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
@@ -332,7 +343,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
-    live.delete(thread.id); thread.running = false; touch();
+    live.delete(thread.id); thread.running = false; agentlock.release(owner); touch();
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
   });

@@ -6,6 +6,8 @@ import { CONNECTORS, findBinary } from "./agents.ts";
 import type { Logger } from "./log.ts";
 import { agentPolicy } from "./policy.ts";
 import * as ws from "./workspaces.ts";
+import * as agentlock from "./agentlock.ts";
+import { promptContext } from "./workspacenotes.ts";
 
 /**
  * Agent sessions: strictly READ-ONLY, opt-in per device.
@@ -44,6 +46,7 @@ export function list() { return [...runs.values()].sort((a, b) => b.startedAt - 
 
 export function start(logger: Logger, wsId: string, agent: string, prompt: string, options: { model?: string; effort?: string } = {}) {
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
+  if (agentlock.active()) throw new Error(`agent is busy in ${agentlock.active()!.mode} mode`);
   if ([...runs.values()].filter((r) => r.endedAt === 0).length >= MAX_RUNS) throw new Error("too many agent runs in progress");
   const c = CONNECTORS.find((x) => x.id === agent);
   const bin = c && findBinary(c);
@@ -67,11 +70,16 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   if (options.effort && agent !== "codex" && agent !== "opencode") selected.push("--effort", options.effort);
   const optionIndex = agent === "claude-code" || agent === "opencode" ? 1 : inputOption >= 0 ? inputOption : args.length;
   args.splice(optionIndex, 0, ...selected);
-  const proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const owner = `run:${id}`;
+  agentlock.claim(owner, "single run", wsId);
+  let proc: Bun.Subprocess;
+  try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
+  catch (e) { agentlock.release(owner); throw e; }
   run.proc = proc;
   runs.set(id, run);
   logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (read-only)`);
-  const input = agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : prompt;
+  const body = prompt + promptContext(wsId);
+  const input = agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: body } }) + "\n" : body;
   proc.stdin.write(input); proc.stdin.end();
 
   const append = (s: string) => {
@@ -108,6 +116,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, agent === "antigravity"), pump(proc.stderr as ReadableStream<Uint8Array>), proc.exited]).then(() => {
     clearTimeout(timer);
     run.endedAt = Date.now(); run.exit = proc.exitCode; run.proc = null;
+    agentlock.release(owner);
     logger.info(`agent run ${id} finished (exit ${run.exit})`);
     for (const r of [...runs.values()].filter((x) => x.endedAt).sort((a, b) => b.startedAt - a.startedAt).slice(KEEP)) runs.delete(r.id);
   });

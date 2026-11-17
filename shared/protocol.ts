@@ -11,7 +11,7 @@ export type LogEntry = { seq: number; ts: number; level: "info" | "warn" | "erro
 export type DeviceLogs = { t: "logs"; entries: LogEntry[] };
 export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unknown; error?: string };
 /** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
-export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" };
+export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
 export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -54,7 +54,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   try { m = JSON.parse(raw); } catch { return null; }
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
-  if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat")) return { t: "event", ws: m.ws, ev: m.ev };
+  if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes")) return { t: "event", ws: m.ws, ev: m.ev };
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
   if (m.t === "logs" && Array.isArray(m.entries) && m.entries.length > 0 && m.entries.length <= MAX_LOG_BATCH) {
@@ -83,7 +83,7 @@ export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "
 export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg;
 export type DashEvent =
   | { t: "online"; dev: string; online: boolean }
-  | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" }
+  | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
   | { t: "hello" }
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
   | { t: "rpc_res"; id: string; ok: false; error: string }
@@ -128,7 +128,7 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     if (m?.t === "online" && typeof m.dev === "string" && ID_RE.test(m.dev) && typeof m.online === "boolean")
       return { t: "online", dev: m.dev, online: m.online };
     if (m?.t === "changed" && typeof m.dev === "string" && ID_RE.test(m.dev)
-      && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat"))
+      && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes"))
       return { t: "changed", dev: m.dev, ws: m.ws, ev: m.ev };
     if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
       if (m.ok) return { t: "rpc_res", id: m.id, ok: true, result: m.result };
