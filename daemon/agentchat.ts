@@ -1,0 +1,303 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { AGENT_PREAMBLE, LIMITS, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
+import { CONNECTORS, findBinary } from "./agents.ts";
+import { ENV_KEEP, REPO_CONFIG, AGY_SETTINGS } from "./agentrun.ts";
+import { parserFor, type AgentEvent } from "./agentparse.ts";
+import type { Logger } from "./log.ts";
+import { configDir } from "./paths.ts";
+import { agentPolicy, resolveIn } from "./policy.ts";
+import * as ws from "./workspaces.ts";
+
+/**
+ * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
+ * Same safety rules as every agent session (see agentrun.ts): opt-in per device, fixed argv, no shell, the prompt on stdin,
+ * each CLI in its read-only mode, minimal environment, caps and a timeout. Nothing here widens what an agent may do; it only
+ * changes how the conversation is carried and shown.
+ */
+const MAX_RUNNING = 2, TIMEOUT_MS = 15 * 60_000;
+const dir = () => join(configDir(), "agent-threads");
+const updir = () => join(configDir(), "agent-uploads");
+const HEX = /^[0-9a-f]{16}$/;
+const secureDir = (d: string) => { mkdirSync(d, { recursive: true, mode: 0o700 }); try { chmodSync(d, 0o700); } catch {} };
+
+// ---------------- store ----------------
+type Live = { proc: Bun.Subprocess | null; stopped: boolean };
+const threads = new Map<string, Thread>();
+const live = new Map<string, Live>(); // thread id -> its running turn's process
+let loaded = false;
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function load() {
+  if (loaded) return; loaded = true;
+  try {
+    for (const f of readdirSync(dir())) {
+      if (!/^[0-9a-f]{16}\.json$/.test(f)) continue;
+      try {
+        const t = JSON.parse(readFileSync(join(dir(), f), "utf8")) as Thread;
+        if (!t || t.id !== f.slice(0, 16) || !Array.isArray(t.turnList)) continue;
+        for (const turn of t.turnList) if (turn.state === "running") { turn.state = "error"; turn.endedAt ||= Date.now(); turn.blocks.push({ k: "error", text: "The device restarted while this was running." }); }
+        t.running = false;
+        threads.set(t.id, t);
+      } catch { /* a corrupt file is skipped, never fatal */ }
+    }
+  } catch { /* no directory yet */ }
+}
+function save(t: Thread) {
+  try {
+    secureDir(dir());
+    const f = join(dir(), t.id + ".json");
+    writeFileSync(f, JSON.stringify(t), { mode: 0o600 }); try { chmodSync(f, 0o600); } catch {}
+  } catch { /* disk full / read-only: the live thread still works */ }
+}
+function saveSoon(t: Thread) {
+  if (timers.has(t.id)) return;
+  timers.set(t.id, setTimeout(() => { timers.delete(t.id); if (threads.has(t.id)) save(t); }, 800));
+}
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}) });
+
+export function list(wsId?: string): ThreadSummary[] {
+  load();
+  return [...threads.values()].filter((t) => !wsId || t.ws === wsId).sort((a, b) => b.updatedAt - a.updatedAt).map(summary);
+}
+
+export function poll(id: string, rev: number): ThreadPoll {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  return { thread: summary(t), rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length };
+}
+
+function removeFiles(t: Thread) {
+  for (const turn of t.turnList) for (const a of turn.attachments) { try { for (const f of readdirSync(updir())) if (f.startsWith(a.id + ".")) rmSync(join(updir(), f), { force: true }); } catch {} }
+}
+export function del(logger: Logger, id: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const l = live.get(id);
+  if (l) { l.stopped = true; try { l.proc?.kill(); } catch {} live.delete(id); }
+  clearTimeout(timers.get(id)); timers.delete(id);
+  threads.delete(id);
+  rmSync(join(dir(), id + ".json"), { force: true });
+  removeFiles(t);
+  logger.info(`agent thread ${id} deleted`);
+  return {};
+}
+
+export function stop(logger: Logger, id: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const l = live.get(id);
+  if (l?.proc) { l.stopped = true; l.proc.kill(); logger.info(`agent thread ${id} stopped`); }
+  return summary(t);
+}
+
+// ---------------- image uploads (small messages: the dashboard cannot send big requests) ----------------
+type Pending = { total: number; mime: string; parts: Map<number, string>; bytes: number; at: number };
+const pending = new Map<string, Pending>();
+const MAGIC: [string, string, (b: Buffer) => boolean][] = [
+  ["image/png", "png", (b) => b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47],
+  ["image/jpeg", "jpg", (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff],
+  ["image/gif", "gif", (b) => b.length > 6 && b.subarray(0, 4).toString("latin1") === "GIF8"],
+  ["image/webp", "webp", (b) => b.length > 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP"],
+];
+const MAX_PENDING = 8, MAX_PENDING_CHARS = 8 * 1024 * 1024;
+
+/** Receive one chunk of an image. When the last chunk arrives the bytes are checked (real image, size) and stored; returns the stored id. */
+export function upload(id: string, seq: number, total: number, data: string): { done: boolean; id?: string; mime?: string; size?: number } {
+  if (!HEX.test(id)) throw new Error("bad upload id");
+  const now = Date.now();
+  for (const [k, p] of pending) if (now - p.at > 5 * 60_000) pending.delete(k);
+  let p = pending.get(id);
+  if (!p) {
+    if (pending.size >= MAX_PENDING) throw new Error("too many uploads in progress");
+    p = { total, mime: "", parts: new Map(), bytes: 0, at: now }; pending.set(id, p);
+  }
+  if (total !== p.total || seq < 0 || seq >= total) { pending.delete(id); throw new Error("bad upload chunk"); }
+  if (!p.parts.has(seq)) {
+    p.parts.set(seq, data); p.bytes += data.length;
+    const all = [...pending.values()].reduce((n, x) => n + x.bytes, 0);
+    if (p.bytes > Math.ceil(LIMITS.imageBytes * 4 / 3) + 16 || all > MAX_PENDING_CHARS) { pending.delete(id); throw new Error("image is too large"); }
+  }
+  p.at = now;
+  if (p.parts.size < p.total) return { done: false };
+  pending.delete(id);
+  let b64 = ""; for (let i = 0; i < p.total; i++) b64 += p.parts.get(i)!;
+  const buf = Buffer.from(b64, "base64");
+  if (!buf.length || buf.length > LIMITS.imageBytes) throw new Error("image is too large");
+  const kind = MAGIC.find(([, , ok]) => ok(buf));
+  if (!kind) throw new Error("that is not a png, jpeg, gif or webp image");
+  secureDir(updir());
+  const f = join(updir(), `${id}.${kind[1]}`);
+  writeFileSync(f, buf, { mode: 0o600 });
+  return { done: true, id, mime: kind[0], size: buf.length };
+}
+function uploadPath(id: string): { file: string; mime: string; ext: string } {
+  if (!HEX.test(id)) throw new Error("bad image id");
+  for (const [mime, ext] of MAGIC) { const file = join(updir(), `${id}.${ext}`); if (existsSync(file)) return { file, mime, ext }; }
+  throw new Error("image was not uploaded (or expired); attach it again");
+}
+
+// ---------------- running a turn ----------------
+type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[] };
+
+/** The command line for one turn. Read-only flags are fixed per agent and come first; user options are inserted around them. */
+export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean }): string[] {
+  const model = o.model ? (agent === "opencode" && o.effort ? `${o.model}#${o.effort}` : o.model) : "";
+  switch (agent) {
+    case "claude-code": return [
+      "-p", ...(o.session ? ["--resume", o.session] : []), ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
+      "--permission-mode", "plan", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+      ...(o.claudeStreamInput ? ["--input-format", "stream-json"] : []),
+      "--append-system-prompt", AGENT_PREAMBLE,
+      "--disallowedTools", "Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", // variadic: keep last
+    ];
+    case "codex": return [
+      "exec", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
+      ...o.imageFiles.flatMap((f) => ["--image", f]),
+      "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never", "--ephemeral", "-",
+    ];
+    case "opencode": return [
+      "run", ...(o.session ? ["-s", o.session] : []), ...o.imageFiles.flatMap((f) => ["-f", f]),
+      "--agent", "plan", "--format", "json", ...(model ? ["--model", model] : []),
+    ];
+    case "antigravity": return [
+      "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--settings", AGY_SETTINGS,
+      ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
+    ];
+    default: throw new Error("unknown agent");
+  }
+}
+
+const IMAGE_AGENTS = new Set(["claude-code", "codex", "opencode"]);
+const RESUMES = new Set(["claude-code", "opencode"]); // the others get the earlier turns replayed as context
+
+function replay(t: Thread): string {
+  const parts: string[] = [];
+  for (const turn of t.turnList.slice(-4)) {
+    const reply = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
+    parts.push(`User: ${turn.prompt}\nAssistant: ${reply || "(no text reply)"}`);
+  }
+  const s = parts.join("\n\n");
+  return s.length > 8000 ? s.slice(-8000) : s;
+}
+
+const turnBytes = (t: Turn) => t.blocks.reduce((n, b) => n + (b.k === "text" ? b.text.length : b.k === "error" ? b.text.length : b.input.length + b.output.length), 0);
+function trim(t: Turn) {
+  while (turnBytes(t) > LIMITS.turnBytes && t.blocks.length > 1) {
+    const big = t.blocks.find((b) => b.k === "tool" && b.output.length > 200) as Extract<Block, { k: "tool" }> | undefined;
+    if (big) big.output = big.output.slice(0, 200) + "…"; else t.blocks.shift();
+  }
+}
+
+export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: string } {
+  load();
+  if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
+  if ([...live.values()].filter((l) => l.proc).length >= MAX_RUNNING) throw new Error("too many agent runs in progress");
+  const c = CONNECTORS.find((x) => x.id === a.agent);
+  const bin = c && findBinary(c);
+  if (!c || !bin) throw new Error("agent not installed");
+  if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("agent is a .cmd/.bat shim; refusing to run it without a shell-safe launcher");
+  const root = ws.get(a.ws).path;
+  if (!agentPolicy().trustRepoConfig) {
+    const hit = REPO_CONFIG.find((n) => existsSync(join(root, n)));
+    if (hit) throw new Error(`repo contains agent config (${hit}) that could execute code; to allow it, run on the device: doroko agents --trust-repo-config on`);
+  }
+
+  let t = a.thread ? threads.get(a.thread) : undefined;
+  if (a.thread && !t) throw new Error("unknown thread");
+  if (t && (t.ws !== a.ws || t.agent !== a.agent)) throw new Error("this thread belongs to a different workspace or agent");
+  if (t && t.turnList.some((x) => x.state === "running")) throw new Error("this thread is still answering");
+
+  // files the person tagged: each must be readable under the normal workspace rules (no secrets, no protected places)
+  const mentions: string[] = [];
+  for (const m of a.mentions ?? []) {
+    const rel = m.replace(/^@/, "");
+    try { resolveIn(root, rel, { forRead: true }); } catch (e) { throw new Error(`cannot reference ${rel}: ${(e as Error).message}`); }
+    mentions.push(rel);
+  }
+  const images = (a.images ?? []).map(uploadPath);
+  if (images.length && !IMAGE_AGENTS.has(a.agent)) throw new Error(`${c.name} cannot take images here`);
+
+  const now = Date.now();
+  if (!t) {
+    t = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
+    threads.set(t.id, t);
+    const old = [...threads.values()].filter((x) => !x.running).sort((p, q) => q.updatedAt - p.updatedAt).slice(LIMITS.threads);
+    for (const o of old) { threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
+  } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
+
+  const turn: Turn = {
+    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev,
+    attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
+  };
+  const history = RESUMES.has(a.agent) ? "" : replay(t);
+  const resume = RESUMES.has(a.agent) ? t.session : undefined;
+  const tagged = mentions.length ? `\n\nThe user referenced these files (read them as needed): ${mentions.join(", ")}` : "";
+  const body = a.prompt + tagged;
+  const needsPreamble = a.agent !== "claude-code"; // claude gets it as a system prompt
+  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;
+
+  const claudeStream = a.agent === "claude-code" && images.length > 0;
+  const args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream });
+
+  const env: Record<string, string> = {};
+  for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }
+  env.HOME ??= homedir();
+
+  t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
+  const proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
+  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (read-only${images.length ? `, ${images.length} image(s)` : ""})`);
+  if (claudeStream) {
+    const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text: body }];
+    proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
+  } else if (a.agent === "antigravity") proc.stdin.write(JSON.stringify({ event: "user", message: { content: text } }) + "\n");
+  else proc.stdin.write(text);
+  proc.stdin.end();
+
+  const thread = t;
+  const touch = () => { turn.rev = ++thread.rev; thread.updatedAt = Date.now(); saveSoon(thread); };
+  const apply = (e: AgentEvent) => {
+    const last = turn.blocks[turn.blocks.length - 1];
+    if (e.t === "textstart") { if (!(last?.k === "text" && last.text === "")) turn.blocks.push({ k: "text", text: "" }); }
+    else if (e.t === "text") { if (last?.k === "text") last.text += e.delta; else turn.blocks.push({ k: "text", text: e.delta }); }
+    else if (e.t === "tool") turn.blocks.push({ k: "tool", id: e.id, name: e.name, input: e.input, status: "running", output: "" });
+    else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
+    else if (e.t === "error") turn.blocks.push({ k: "error", text: e.text });
+    else if (e.t === "session") thread.session = e.id;
+    else return;
+    trim(turn); touch();
+  };
+  const parse = parserFor(a.agent)!;
+  let errTail = "";
+  const pump = async (stream: ReadableStream<Uint8Array>, isErr: boolean) => {
+    const dec = new TextDecoder(); let buf = "";
+    const line = (l: string) => { if (isErr) errTail = (errTail + l + "\n").slice(-600); for (const ev of parse(l)) apply(ev); };
+    for await (const chunk of stream) {
+      buf += dec.decode(chunk, { stream: true });
+      let i: number;
+      while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      if (buf.length > 1_000_000) buf = ""; // a line this long is not ours to keep
+    }
+    if (buf.trim()) line(buf);
+  };
+  const timer = setTimeout(() => { turn.blocks.push({ k: "error", text: "Timed out; stopped by Doroko." }); lv.stopped = true; proc.kill(); touch(); }, TIMEOUT_MS);
+  void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
+    clearTimeout(timer);
+    const hadError = turn.blocks.some((b) => b.k === "error");
+    turn.endedAt = Date.now();
+    turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";
+    if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
+    for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
+    live.delete(thread.id); thread.running = false; touch();
+    clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
+    logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
+  });
+  touch();
+  return { ...summary(thread), turn: turn.id };
+}

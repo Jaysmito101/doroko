@@ -55,7 +55,7 @@ export function broadcastOnline(dev: string, online: boolean) {
 }
 
 /** A device reported a change in a workspace: tell the dashboards watching it. */
-export function relayChange(dev: string, ws: string, ev: "fs" | "git") {
+export function relayChange(dev: string, ws: string, ev: "fs" | "git" | "chat") {
   const k = key(dev, ws);
   for (const s of socks) if (s.data.subs.has(k)) sendDash(s, { t: "changed", dev, ws, ev });
 }

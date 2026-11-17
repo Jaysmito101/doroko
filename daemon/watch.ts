@@ -7,7 +7,7 @@ import * as workspaces from "./workspaces.ts";
  * workspaces to watch; nothing is watched when no dashboard is open. Roots go through the workspace policy check every time, so a
  * folder that was removed from the allowed roots is not watched. Failures are silent: the dashboard still refreshes on a slow timer.
  */
-type Emit = (ws: string, ev: "fs" | "git") => void;
+type Emit = (ws: string, ev: "fs" | "git" | "chat") => void;
 type Entry = { watcher: FSWatcher; root: string; fs: boolean; git: boolean; timer?: ReturnType<typeof setTimeout> };
 const active = new Map<string, Entry>();
 const DEBOUNCE_MS = 400;

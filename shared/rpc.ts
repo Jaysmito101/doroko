@@ -5,6 +5,7 @@
 export type RpcParams = Record<string, unknown>;
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
+const HEX16 = /^[0-9a-f]{16}$/;
 const HASH = /^[0-9a-f]{7,64}$/;
 const CTRL = /[\x00-\x1f\x7f]/;
 
@@ -209,6 +210,36 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "agent.stop": return typeof p.run === "string" && ID.test(p.run) ? { run: p.run } : null;
     case "agent.list": return {};
+    // ---- agent chat (threads of turns): see daemon/agentchat.ts ----
+    case "chat.send": {
+      const w = ws();
+      if (!w || !["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string)) return null;
+      if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
+      if (p.model !== undefined && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model))) return null;
+      if (p.effort !== undefined && (typeof p.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.effort))) return null;
+      if (p.thread !== undefined && (typeof p.thread !== "string" || !HEX16.test(p.thread))) return null;
+      let images: string[] = [];
+      if (p.images !== undefined) { if (!Array.isArray(p.images) || p.images.length > 3 || !p.images.every((x) => typeof x === "string" && HEX16.test(x))) return null; images = p.images as string[]; }
+      let mentions: string[] = [];
+      if (p.mentions !== undefined) {
+        if (!Array.isArray(p.mentions) || p.mentions.length > 20) return null;
+        for (const m of p.mentions) { const r = relPath(typeof m === "string" ? m.replace(/^@/, "") : m); if (!r) return null; mentions.push(r); }
+      }
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
+    }
+    case "chat.upload": {
+      const seq = int(p.seq, 0, 199, 0), total = int(p.total, 1, 200, 1);
+      if (typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
+      if (typeof p.data !== "string" || p.data.length < 1 || p.data.length > 12 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
+      return { upload: p.upload, seq, total, data: p.data };
+    }
+    case "chat.threads": { if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
+    case "chat.thread": {
+      const rev = int(p.rev, 0, 1e9, 0);
+      return typeof p.thread === "string" && HEX16.test(p.thread) && rev !== null ? { thread: p.thread, rev } : null;
+    }
+    case "chat.stop":
+    case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
     case "daemon.uninstall": return {};
     case "daemon.update": {
       if (p.force !== undefined && typeof p.force !== "boolean") return null;

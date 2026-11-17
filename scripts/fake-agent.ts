@@ -1,0 +1,37 @@
+// A stand-in for the `claude` CLI used by the end-to-end tests: same stream-json shape as the real one, deterministic, no network.
+// Prompts steer it: "SLOW" waits (so a test can stop it), "FAIL" ends with an error result.
+const args = process.argv.slice(2);
+const flag = (n: string) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
+const resume = flag("--resume");
+const streamIn = flag("--input-format") === "stream-json";
+const raw = await Bun.stdin.text();
+let prompt = raw, images = 0;
+if (streamIn) {
+  try {
+    const m = JSON.parse(raw.trim().split("\n")[0]!);
+    const parts = Array.isArray(m.message?.content) ? m.message.content : [];
+    images = parts.filter((p: any) => p.type === "image").length;
+    prompt = parts.filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n");
+  } catch { /* leave as is */ }
+}
+const sid = resume ?? "fa4e0000-0000-4000-8000-000000000001";
+const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const systemPrompt = flag("--append-system-prompt") ?? "";
+
+out({ type: "system", subtype: "init", session_id: sid });
+out({ type: "stream_event", event: { type: "message_start", message: { id: "msg_a" } } });
+out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+for (const w of ["Looking ", "at the ", "files. "]) { out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: w } } }); await sleep(120); }
+out({ type: "assistant", message: { id: "msg_a", content: [{ type: "text", text: "Looking at the files. " }, { type: "tool_use", id: "toolu_fake1", name: "Glob", input: { pattern: "*.txt" } }] } });
+await sleep(150);
+out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_fake1", content: [{ type: "text", text: "a.txt" }] }] } });
+if (prompt.includes("SLOW")) await sleep(30_000);
+out({ type: "stream_event", event: { type: "message_start", message: { id: "msg_b" } } });
+out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+const rich = ["## How auth works", "", "The login flow lives in `src/auth.ts` and has **three** steps:", "", "1. Check the *password* with argon2id", "2. Create a session", "3. Return a CSRF token", "", "```ts", "export async function login(user: string, pw: string) {", "  return createSession(await verify(user, pw));", "}", "```", "", "| file | role |", "|---|---|", "| auth.ts | login |", "| db.ts | storage |", "", "> Sessions expire after 30 days.", "", "Here is the screenshot: ![the pixel](doroko-image:pixel.png)"].join(String.fromCharCode(10));
+const reply = prompt.includes("RICH") ? rich : `resumed:${resume ?? "no"} images:${images} preamble:${systemPrompt.includes("doroko-image:") ? "yes" : "no"} prompt:${prompt.split("\n")[0]}\n\n![the pixel](doroko-image:pixel.png)`;
+out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: reply } } });
+out({ type: "assistant", message: { id: "msg_b", content: [{ type: "text", text: reply }] } });
+if (prompt.includes("FAIL")) { out({ type: "result", is_error: true, result: "simulated failure" }); process.exit(1); }
+out({ type: "result", subtype: "success", is_error: false, result: reply });

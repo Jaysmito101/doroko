@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { Block, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
+import { fmtSize, rpc, toast } from "../api.ts";
+import { Icon } from "../icons.tsx";
+import { useLiveEvents } from "../live.ts";
+import { Badge, Notice } from "../ui.tsx";
+import { type Outgoing } from "./composer.tsx";
+import { uploadImage } from "./images.ts";
+import { WorkspaceImage } from "./image.tsx";
+import { Markdown } from "./Markdown.tsx";
+import { ToolCard } from "./toolcard.tsx";
+
+type ToolBlock = Extract<Block, { k: "tool" }>;
+
+/** The person's message: their words with tagged files picked out, and chips for attached images. */
+export function UserMessage({ turn }: { turn: Turn }) {
+  const parts = turn.prompt.split(/(@[^\s@]+)/g);
+  return (
+    <div class="msg msg-user">
+      <div class="bubble">
+        {turn.attachments.length > 0 && (
+          <div class="chips">{turn.attachments.map((a) => <span class="chip" key={a.id}><Icon name="image" size={12} />{a.name} · {fmtSize(a.size)}</span>)}</div>
+        )}
+        <p>{parts.map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
+      </div>
+    </div>
+  );
+}
+
+/** A run of consecutive tool calls. Short runs are listed; long ones fold into one line you can open. */
+function ToolGroup({ tools, running }: { tools: ToolBlock[]; running: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null);
+  if (tools.length <= 3) return <div class="tools">{tools.map((t) => <ToolCard key={t.id} {...t} />)}</div>;
+  const isOpen = open ?? running; // open while it is happening, folded once it is done
+  const active = tools.filter((t) => t.status === "running").length, failed = tools.filter((t) => t.status === "error").length;
+  return (
+    <div class="tools">
+      <button type="button" class="tools-fold" aria-expanded={isOpen} onClick={() => setOpen(!isOpen)}>
+        <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={14} />
+        <span>{tools.length} tool calls</span>
+        {active > 0 && <Badge tone="accent">{active} running</Badge>}
+        {failed > 0 && <Badge tone="danger">{failed} failed</Badge>}
+      </button>
+      {isOpen && tools.map((t) => <ToolCard key={t.id} {...t} />)}
+    </div>
+  );
+}
+
+/** One agent reply: text (as markdown, with images it points at), tool calls, errors, and a pulse while it is still going. */
+export function AssistantMessage({ turn, devId, wsId }: { turn: Turn; devId: string; wsId: string }) {
+  const running = turn.state === "running";
+  const out: preact.ComponentChildren[] = [];
+  for (let i = 0; i < turn.blocks.length; i++) {
+    const b = turn.blocks[i]!;
+    if (b.k === "text") { if (b.text) out.push(<Markdown key={i} text={b.text} img={(path, alt) => <WorkspaceImage devId={devId} wsId={wsId} path={path} alt={alt} />} />); }
+    else if (b.k === "error") out.push(<Notice key={i} tone="danger">{b.text}</Notice>);
+    else {
+      const group: ToolBlock[] = [b]; const at = i;
+      while (turn.blocks[i + 1]?.k === "tool") group.push(turn.blocks[++i] as ToolBlock);
+      out.push(<ToolGroup key={"t" + at} tools={group} running={running} />);
+    }
+  }
+  const last = turn.blocks[turn.blocks.length - 1];
+  return (
+    <div class="msg msg-agent">
+      <div class="reply">
+        {out}
+        {running && <div class="working" role="status" aria-live="polite"><span class="dots"><i /><i /><i /></span>{last?.k === "tool" && last.status === "running" ? `Running ${last.name}…` : "Working…"}</div>}
+        {turn.state === "stopped" && <div class="faint small">Stopped.</div>}
+        {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <div class="faint small">No reply.</div>}
+      </div>
+    </div>
+  );
+}
+
+/** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string }): Promise<ThreadSummary | null> {
+  try {
+    const ids: string[] = [];
+    for (const im of o.images) ids.push(await uploadImage(devId, im.blob));
+    return await rpc<ThreadSummary>(devId, "chat.send", {
+      ws: wsId, agent: a.agent, prompt: o.text, ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
+      ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}),
+    });
+  } catch (e) { toast((e as Error).message, true); return null; }
+}
+
+/**
+ * Follows one thread: loads it, then refetches only what changed, whenever the device says it did (live) or on a timer if the live
+ * connection is down. Keeps the view pinned to the newest text while you are at the bottom, and lets you scroll up undisturbed.
+ */
+export function useThread(devId: string, wsId: string, threadId: string) {
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [meta, setMeta] = useState<ThreadSummary | null>(null);
+  const [error, setError] = useState("");
+  const rev = useRef(0);
+  const busy = useRef(false), again = useRef(false);
+  const alive = useRef(true);
+  const running = useRef(false);
+
+  const poll = async () => {
+    if (busy.current) { again.current = true; return; }
+    busy.current = true;
+    try {
+      do {
+        again.current = false;
+        const r = await rpc<ThreadPoll>(devId, "chat.thread", { thread: threadId, rev: rev.current });
+        if (!alive.current) return;
+        rev.current = r.rev; running.current = r.thread.running; setMeta(r.thread); setError("");
+        if (r.turns.length) setTurns((cur) => { const m = new Map(cur.map((t) => [t.id, t])); for (const t of r.turns) m.set(t.id, t); return [...m.values()].sort((a, b) => a.startedAt - b.startedAt); });
+      } while (again.current && alive.current);
+    } catch (e) { if (alive.current) setError((e as Error).message); }
+    finally { busy.current = false; }
+  };
+
+  useEffect(() => {
+    alive.current = true; rev.current = 0; setTurns([]); setMeta(null); setError(""); running.current = false;
+    void poll();
+    const t = setInterval(() => { if (!document.hidden) void poll(); }, 1500);
+    return () => { alive.current = false; clearInterval(t); };
+  }, [devId, wsId, threadId]);
+
+  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useLiveEvents((e) => {
+    if (e.t !== "changed" || e.dev !== devId || e.ws !== wsId || e.ev !== "chat") return;
+    clearTimeout(pending.current); pending.current = setTimeout(() => void poll(), 120);
+  }, [devId, wsId, threadId]);
+
+  return { turns, meta, error, refresh: poll };
+}
+
+/** The scrolling message list. Follows new text while you are at the bottom; shows a "latest" button when you have scrolled up. */
+export function Transcript({ turns, devId, wsId }: { turns: Turn[]; devId: string; wsId: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [stuck, setStuck] = useState(true);
+  const stickRef = useRef(true);
+  const sig = turns.map((t) => t.rev + ":" + t.state).join(",");
+  useEffect(() => { if (stickRef.current) requestAnimationFrame(() => { const b = box.current; if (b) b.scrollTop = b.scrollHeight; }); }, [sig]);
+  const onScroll = () => { const b = box.current!; const near = b.scrollHeight - b.scrollTop - b.clientHeight < 80; stickRef.current = near; setStuck(near); };
+  return (
+    <div class="transcript-wrap">
+      <div class="transcript" ref={box} onScroll={onScroll} role="log" aria-live="off" aria-label="Conversation">
+        {turns.map((t) => (
+          <div class="turn" key={t.id}>
+            <UserMessage turn={t} />
+            <AssistantMessage turn={t} devId={devId} wsId={wsId} />
+          </div>
+        ))}
+      </div>
+      {!stuck && <button type="button" class="btn btn-sm jump" onClick={() => { const b = box.current!; b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }); }}><Icon name="arrow-down" size={14} /> Latest</button>}
+    </div>
+  );
+}

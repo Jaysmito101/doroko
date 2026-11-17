@@ -1,172 +1,142 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ago, rpc, toast, useLoad } from "./api.ts";
+import type { ThreadSummary } from "../shared/agentchat.ts";
+import { rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { Badge, Button, Empty, ErrorBox, Field, Item, List, Notice, SearchSelect, Section, Spinner } from "./ui.tsx";
-import type { AgentModelCatalog } from "../shared/agentusage.ts";
+import { type Route, go, href } from "./router.ts";
+import { Composer, type Outgoing } from "./chat/composer.tsx";
+import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
+import { Transcript, sendMessage, useThread } from "./chat/thread.tsx";
+import { ThreadList } from "./chat/threadlist.tsx";
+import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "./ui.tsx";
 
-type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; note?: string };
-type RunInfo = { id: string; agent: string; ws: string; startedAt: number; running: boolean; exit: number | null; prompt: string };
-type Poll = RunInfo & { offset: number; text: string; truncated: boolean };
+const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
 
-function Output({ devId, runId, onDone }: { devId: string; runId: string; onDone: () => void }) {
-  const [text, setText] = useState("");
-  const [info, setInfo] = useState<RunInfo | null>(null);
-  const [err, setErr] = useState("");
-  const off = useRef(0);
-  const box = useRef<HTMLPreElement>(null);
+/** Files to offer when someone types @: matches by name through the device's own (policy-checked) search. */
+const fileSuggester = (devId: string, wsId: string) => async (q: string): Promise<string[]> => {
+  if (!q) return (await rpc<{ entries: { name: string; type: string }[] }>(devId, "fs.tree", { ws: wsId, path: "" })).entries.filter((e) => e.type === "file").map((e) => e.name).slice(0, 8);
+  return (await rpc<{ results: string[] }>(devId, "fs.find", { ws: wsId, q })).results;
+};
 
-  useEffect(() => {
-    let dead = false, timer: ReturnType<typeof setTimeout>;
-    setText(""); setInfo(null); setErr(""); off.current = 0;
-    const tick = async () => {
-      try {
-        const p = await rpc<Poll>(devId, "agent.poll", { run: runId, from: off.current });
-        if (dead) return;
-        if (p.truncated) setText((t) => "[earlier output dropped]\n" + (off.current === 0 ? "" : t) + p.text); else setText((t) => t + p.text);
-        off.current = p.offset;
-        setInfo(p);
-        if (p.running) timer = setTimeout(tick, 1500); else onDone();
-      } catch (e) { if (!dead) setErr((e as Error).message); }
-    };
-    tick();
-    return () => { dead = true; clearTimeout(timer); };
-  }, [devId, runId]);
-
-  useEffect(() => { const b = box.current; if (b) b.scrollTop = b.scrollHeight; }, [text]);
-
-  const stop = async () => { try { await rpc(devId, "agent.stop", { run: runId }); } catch (e) { toast((e as Error).message, true); } };
-  if (err) return <ErrorBox msg={err} />;
-  return (
-    <div class="stack tight">
-      <div class="row">
-        <Badge tone={info?.running ? "accent" : info?.exit === 0 ? "ok" : "neutral"}>
-          {info ? (info.running ? "Running…" : `Finished (exit ${info.exit})`) : "Starting…"}
-        </Badge>
-        {info?.running && <Button sm danger icon="stop" onClick={stop}>Stop</Button>}
-      </div>
-      <pre class="logbox" ref={box}>{text || (info?.running ? "Waiting for output…" : "(no output)")}</pre>
-    </div>
-  );
-}
-
-export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
+export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
-  const runs = useLoad(() => rpc<RunInfo[]>(devId, "agent.list"), [devId], 5000);
-  const [agent, setAgent] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState("");
-  const [catalogs, setCatalogs] = useState<Record<string, AgentModelCatalog>>({});
-  const [catalogErrors, setCatalogErrors] = useState<Record<string, string>>({});
-  const [loadingCatalog, setLoadingCatalog] = useState("");
-  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({});
-  const [selectedEfforts, setSelectedEfforts] = useState<Record<string, string>>({});
+  const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "chat");
+  const [deleting, setDeleting] = useState("");
 
-  const detected = agents.data?.filter((a) => a.installed) ?? [];
-  const installed = detected.filter((a) => a.sessions !== false); // sessions only for agents that can be held read-only
-  const detectedOnly = detected.filter((a) => a.sessions === false);
-  const sel = agent || installed[0]?.id || "";
-  const mine = runs.data?.filter((r) => r.ws === wsId) ?? [];
-  const catalog = catalogs[sel];
-  const requestedModel = selectedModels[sel];
-  const modelId = !catalog ? "" : requestedModel === "" ? "" : requestedModel && catalog.models.some((item) => item.id === requestedModel)
-    ? requestedModel : catalog.defaultModel && catalog.models.some((item) => item.id === catalog.defaultModel) ? catalog.defaultModel : "";
-  const model = catalog?.models.find((item) => item.id === modelId);
-  const effortKey = `${sel}:${modelId}`;
-  const savedEffort = selectedEfforts[effortKey];
-  const effort = model ? (savedEffort === undefined || (savedEffort !== "" && !model.efforts.some((item) => item.id === savedEffort))
-    ? model.defaultEffort ?? "" : savedEffort) : "";
+  const installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);
+  const choice = useAgentChoice(devId, installed);
+  const current = route.q.get("t") ?? "";
+  const fresh = route.q.get("new") === "1";
+  const name = (id: string) => agents.data?.find((a) => a.id === id)?.name ?? id;
+  const here = (q: Record<string, string>) => go([...base, "agent"], q);
 
-  const loadModels = async () => {
-    setLoadingCatalog(sel);
-    setCatalogErrors((previous) => ({ ...previous, [sel]: "" }));
-    try {
-      const result = await rpc<AgentModelCatalog>(devId, "agent.models", { agent: sel });
-      setCatalogs((previous) => ({ ...previous, [sel]: result }));
-      setSelectedModels((previous) => previous[sel] !== undefined ? previous : { ...previous, [sel]: result.defaultModel ?? "" });
-    } catch (error) {
-      const message = (error as Error).message;
-      setCatalogErrors((previous) => ({ ...previous, [sel]: /invalid request|unknown method/i.test(message)
-        ? "Update this device daemon to protocol 5 to load provider models."
-        : message }));
-    } finally { setLoadingCatalog(""); }
-  };
-
-  const start = async () => {
-    setBusy(true);
-    try {
-      const mappedModel = effort && model?.modelIdsByEffort?.[effort];
-      const options = model && modelId ? {
-        model: mappedModel ?? modelId,
-        ...(!mappedModel && effort ? { effort } : {}),
-      } : {};
-      const r = await rpc<RunInfo>(devId, "agent.run", { ws: wsId, agent: sel, prompt, ...options });
-      setOpen(r.id); setPrompt(""); runs.reload();
-    } catch (e) { toast((e as Error).message, true); }
-    setBusy(false);
+  const remove = async (t: ThreadSummary) => {
+    if (!confirm(`Delete “${t.title}”? The conversation is removed from this device and cannot be recovered.`)) return;
+    setDeleting(t.id);
+    try { await rpc(devId, "chat.delete", { thread: t.id }); if (t.id === current) go([...base, "agent"]); threads.reload(); }
+    catch (e) { toast((e as Error).message, true); }
+    setDeleting("");
   };
 
   if (agents.loading && !agents.data) return <Spinner />;
   if (agents.error) return <ErrorBox msg={agents.error} retry={agents.reload} />;
   if (!installed.length) return (
-    <div class="stack">
-      <Empty icon="agent" title={detectedOnly.length ? "Agent sessions unavailable" : "No supported agent detected"}>
-        {detectedOnly.length ? "The detected CLI needs a newer daemon before it can run sessions." : "Claude Code, Codex, opencode and Antigravity CLI were not found on this device."}
-      </Empty>
-      {detectedOnly.map((a) => <Notice key={a.id}>{a.name} is installed. {a.note}</Notice>)}
-    </div>
+    <div class="pad"><Empty icon="agent" title="No supported agent detected">Claude Code, Codex, opencode and Antigravity CLI were not found on this device.</Empty></div>
+  );
+  if (threads.error && isChatMissing(threads.error)) return (
+    <div class="pad"><Notice tone="warn">This device runs an older daemon without the new agent chat. Update it (<span class="mono">doroko update</span> on the device) to use it.</Notice></div>
   );
 
+  const showMain = !!current || fresh || (threads.data?.length === 0);
   return (
-    <div class="stack loose">
-      <Notice tone="accent">
-        Read-only sessions: the agent can read and explain code but cannot edit files or run commands.
-        Enable them on the device itself with <code>doroko agents on</code>.
-      </Notice>
-      {detectedOnly.map((a) => <Notice key={a.id}>{a.name} is installed on this device. {a.note}</Notice>)}
-      <div class="stack">
-        <Field label="Agent" id="ag">
-          <select id="ag" value={sel} onChange={(e) => setAgent((e.target as HTMLSelectElement).value)}>
-            {installed.map((a) => <option value={a.id} key={a.id}>{a.name}</option>)}
-          </select>
-        </Field>
-        <Field label="Model" id="agent-model" hint="Load the models available to this CLI account. Leave the default selected to use its normal model.">
-          <div class="row">
-            <SearchSelect id="agent-model" value={modelId} disabled={!catalog || !catalog.models.length} placeholder="Search models"
-              options={[{ id: "", label: "CLI default" }, ...(catalog?.models.map((item) => ({ id: item.id, label: item.label })) ?? [])]}
-              onChange={(v) => setSelectedModels((previous) => ({ ...previous, [sel]: v }))} />
-            <Button sm disabled={loadingCatalog === sel} onClick={loadModels}>{loadingCatalog === sel ? "Loading…" : catalog ? "Refresh models" : "Load models"}</Button>
-          </div>
-        </Field>
-        {model && model.efforts.length > 0 && <Field label={catalog?.effortLabel ?? "Effort"} id="agent-effort">
-          <select id="agent-effort" value={effort} onChange={(e) => setSelectedEfforts((previous) => ({ ...previous, [effortKey]: (e.target as HTMLSelectElement).value }))}>
-            <option value="">CLI default</option>
-            {model.efforts.map((item) => <option value={item.id} key={item.id}>{item.label}</option>)}
-          </select>
-        </Field>}
-        {catalog?.note && <p class="faint small">{catalog.note}</p>}
-        {catalogErrors[sel] && <Notice tone="warn">{catalogErrors[sel]}</Notice>}
-        <Field label="Prompt" id="pr">
-          <textarea id="pr" rows={4} maxLength={8000} value={prompt} placeholder="e.g. Explain how authentication works in this repo"
-            onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)} />
-        </Field>
-        <Button primary block icon="play" disabled={busy || !prompt.trim()} onClick={start}>Run (read-only)</Button>
+    <div class={"agentview" + (showMain ? " has-main" : "")}>
+      <aside class="agent-side">
+        <div class="agent-side-head">
+          <h2 class="eyebrow">Conversations</h2>
+          <Button sm primary icon="plus" onClick={() => here({ new: "1" })}>New chat</Button>
+        </div>
+        {threads.loading && !threads.data ? <Spinner /> : (
+          <ThreadList threads={threads.data ?? []} agentName={name} current={current} busyId={deleting}
+            hrefFor={(id) => href([...base, "agent"], { t: id })} onDelete={remove} />
+        )}
+      </aside>
+      <section class="agent-main">
+        {current
+          ? <ThreadPane key={current} {...{ devId, wsId, base, threadId: current, installed, onChanged: threads.reload, onDelete: remove, threads: threads.data ?? [] }} />
+          : <NewChat {...{ devId, wsId, base, installed, choice, onSent: threads.reload }} />}
+      </section>
+    </div>
+  );
+}
+
+function NewChat({ devId, wsId, base, installed, choice, onSent }: { devId: string; wsId: string; base: string[]; installed: AgentInfo[]; choice: AgentChoice; onSent: () => void }) {
+  const caps = installed.find((a) => a.id === choice.sel);
+  const send = async (o: Outgoing) => {
+    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
+    if (!t) return false;
+    onSent(); go([...base, "agent"], { t: t.id });
+    return true;
+  };
+  return (
+    <div class="newchat">
+      <div class="newchat-body">
+        <div class="newchat-intro">
+          <Icon name="agent" size={28} />
+          <h2>Ask an agent about this project</h2>
+          <p class="faint small">It can read and search the files here and explain them. It cannot change anything or run commands. Tag files with <span class="mention">@</span>, paste or attach screenshots.</p>
+        </div>
+        <Card><AgentPicker choice={choice} installed={installed} /></Card>
       </div>
+      <Composer id={`new-${wsId}`} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
+        placeholder="Ask about this project…" />
+    </div>
+  );
+}
 
-      {open && <Output devId={devId} runId={open} onDone={runs.reload} />}
+function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelete, threads }: {
+  devId: string; wsId: string; base: string[]; threadId: string; installed: AgentInfo[]; onChanged: () => void; onDelete: (t: ThreadSummary) => void; threads: ThreadSummary[];
+}) {
+  const { turns, meta, error, refresh } = useThread(devId, wsId, threadId);
+  const choice = useAgentChoice(devId, installed, meta?.agent);
+  const [setup, setSetup] = useState(false);
+  const caps = installed.find((a) => a.id === meta?.agent);
+  const running = !!meta?.running;
+  const was = useRef(running);
+  useEffect(() => { if (was.current !== running) { was.current = running; onChanged(); } }, [running]); // keep the list's "answering" in step
 
-      {mine.length > 0 && (
-        <Section title="Recent runs">
-          <List>
-            {mine.map((r) => (
-              <Item key={r.id} selected={open === r.id} onClick={() => setOpen(r.id)}>
-                <span class="item-lead truncate"><Icon name="agent" size={16} /><span class="truncate">{r.prompt || r.agent}</span></span>
-                <span class="item-end">{r.running ? "running" : ago(r.startedAt)}</span>
-              </Item>
-            ))}
-          </List>
-        </Section>
+  const send = async (o: Outgoing) => {
+    if (!meta) return false;
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options });
+    if (!t) return false;
+    void refresh(); onChanged();
+    return true;
+  };
+  const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
+  const gone = error && /unknown thread/.test(error);
+
+  return (
+    <div class="chat">
+      <header class="chat-head">
+        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go([...base, "agent"])} />
+        <div class="chat-title">
+          <b class="truncate">{meta?.title ?? "…"}</b>
+          <span class="faint xs">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
+        </div>
+        {running && <Badge tone="accent">answering</Badge>}
+        {meta && <IconButton icon="trash" label="Delete conversation" onClick={() => onDelete(threads.find((t) => t.id === threadId) ?? meta)} />}
+      </header>
+      {gone ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : (
+        <>
+          {error && !gone && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
+          {!meta && !error ? <Spinner /> : <Transcript turns={turns} devId={devId} wsId={wsId} />}
+          <Composer id={threadId} onSend={send} onStop={stop} running={running} disabled={!meta} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
+            placeholder={running ? "The agent is answering…" : "Reply…"}
+            tools={<button type="button" class="btn btn-ghost btn-sm chat-model" onClick={() => setSetup(true)} title="Change the model for the next message"><Icon name="settings" size={14} /><span class="truncate">{choice.modelId ? choice.label : "default model"}</span></button>} />
+        </>
       )}
+      {setup && <Sheet title="Model for the next message" onClose={() => setSetup(false)}>
+        <AgentPicker choice={choice} installed={installed} lockAgent />
+        <Button block primary onClick={() => setSetup(false)}>Done</Button>
+      </Sheet>}
     </div>
   );
 }

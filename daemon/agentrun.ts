@@ -18,9 +18,9 @@ import * as ws from "./workspaces.ts";
  *  - Minimal environment, output cap, hard timeout, concurrency cap.
  */
 const MAX_RUNS = 2, TIMEOUT_MS = 15 * 60_000, OUT_CAP = 256 * 1024, KEEP = 20;
-const REPO_CONFIG = [".claude", ".codex", ".opencode", ".gemini", ".mcp.json", "opencode.json", "opencode.jsonc", ".cursor"];
+export const REPO_CONFIG = [".claude", ".codex", ".opencode", ".gemini", ".mcp.json", "opencode.json", "opencode.jsonc", ".cursor"];
 
-const AGY_SETTINGS = JSON.stringify({ permissions: { deny: [
+export const AGY_SETTINGS = JSON.stringify({ permissions: { deny: [
   "write_file(*)", "command(*)", "unsandboxed(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)",
 ] } });
 
@@ -31,7 +31,7 @@ const ARGV: Record<string, string[]> = {
   // Streaming input keeps the user prompt off argv. Per-run deny rules override saved allow rules.
   antigravity: ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox", "--settings", AGY_SETTINGS],
 };
-const ENV_KEEP = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USER", "USERNAME", "LANG",
+export const ENV_KEEP = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USER", "USERNAME", "LANG",
   "HOMEDRIVE", "HOMEPATH", "ProgramData", "ProgramFiles", "COMSPEC", "PATHEXT", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
   "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 

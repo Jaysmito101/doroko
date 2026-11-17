@@ -1,0 +1,148 @@
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { toast } from "../api.ts";
+import { Icon } from "../icons.tsx";
+import { MAX_IMAGES, type Picked, prepareImage } from "./images.ts";
+import { SuggestList, type Suggestion, suggestKey } from "./suggest.tsx";
+
+export type Outgoing = { text: string; images: Picked[]; mentions: string[] };
+
+const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+const draftKey = (k: string) => "doroko-draft-" + k;
+const readDraft = (k: string) => { try { return sessionStorage.getItem(draftKey(k)) ?? ""; } catch { return ""; } };
+const writeDraft = (k: string, v: string) => { try { v ? sessionStorage.setItem(draftKey(k), v) : sessionStorage.removeItem(draftKey(k)); } catch { /* private mode */ } };
+
+/** The @word being typed right before the caret, if any. */
+export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([^\s@]{0,120})$/.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : null;
+}
+
+/** Tagged files still present in the text, in order, without repeats. */
+export function mentionsIn(text: string, chosen: Set<string>): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:^|\s)@([^\s@]+)/g)) if (chosen.has(m[1]!) && !out.includes(m[1]!)) out.push(m[1]!);
+  return out;
+}
+
+/**
+ * A rich prompt box: grows with its text, takes pasted/dropped/chosen images, completes @file tags from a search you provide,
+ * sends with Enter (desktop) or the button (always), and turns into a Stop button while the agent is answering.
+ * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
+ */
+export function Composer({ id, onSend, onStop, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, notice }: {
+  id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
+  placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
+}) {
+  const [text, setText] = useState(() => readDraft(id));
+  const [images, setImages] = useState<Picked[]>([]);
+  const [sending, setSending] = useState(false);
+  const [caret, setCaret] = useState(0);
+  const [items, setItems] = useState<Suggestion[]>([]);
+  const [active, setActive] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const chosen = useRef(new Set<string>());
+  const box = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const token = useRef(0);
+
+  useEffect(() => { setText(readDraft(id)); setImages([]); chosen.current = new Set(); }, [id]);
+  useEffect(() => { writeDraft(id, text); }, [text, id]);
+  useEffect(() => { const t = box.current; if (!t) return; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px"; }, [text]);
+
+  const m = mentionAt(text, caret);
+  const [listShown, setListShown] = useState(false);
+  const open = !!m && !!suggestFiles && listShown;
+  useEffect(() => {
+    if (!m || !suggestFiles) { setListShown(false); return; }
+    const my = ++token.current;
+    const t = setTimeout(async () => {
+      try {
+        const r = await suggestFiles(m.query);
+        if (my !== token.current) return;
+        setItems(r.slice(0, 8).map((p) => ({ id: p, label: p.split("/").pop() ?? p, hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: "file" as const })));
+        setActive(0); setListShown(true);
+      } catch { if (my === token.current) setListShown(false); }
+    }, 120);
+    return () => clearTimeout(t);
+  }, [m?.start, m?.query, !!suggestFiles]);
+
+  const addFiles = async (files: Iterable<File>) => {
+    for (const f of files) {
+      if (!f.type.startsWith("image/")) continue;
+      if (images.length >= MAX_IMAGES) { toast(`At most ${MAX_IMAGES} images per message`, true); break; }
+      try { const p = await prepareImage(f); setImages((cur) => (cur.length >= MAX_IMAGES ? cur : [...cur, p])); }
+      catch (e) { toast((e as Error).message, true); }
+    }
+  };
+  const pick = (s: Suggestion | undefined) => {
+    if (!s || !m) return;
+    const after = text.slice(caret);
+    const next = text.slice(0, m.start) + "@" + s.id + " " + after.replace(/^\S*/, "");
+    chosen.current.add(s.id);
+    setText(next); setListShown(false);
+    const pos = m.start + s.id.length + 2;
+    requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(pos, pos); setCaret(pos); });
+  };
+
+  const canSend = !disabled && !sending && !running && (text.trim().length > 0) && text.length <= maxLength;
+  const send = async () => {
+    if (!canSend) return;
+    setSending(true);
+    try {
+      const ok = await onSend({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
+      if (ok !== false) { setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
+    } finally { setSending(false); }
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    if (open && suggestKey(e, { count: items.length, active, setActive, pick: () => pick(items[active]), close: () => setListShown(false) })) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.ctrlKey || e.metaKey || !coarse())) { e.preventDefault(); void send(); }
+  };
+
+  return (
+    <div class={"composer" + (dragging ? " drag" : "")}
+      onDragOver={(e) => { if (allowImages && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => { setDragging(false); if (allowImages && e.dataTransfer?.files.length) { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); } }}>
+      {notice}
+      {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty="No matching files" />}
+      {images.length > 0 && (
+        <div class="composer-imgs">
+          {images.map((im, i) => (
+            <div class="composer-img" key={im.url}>
+              <img src={im.url} alt={im.name} />
+              <button type="button" aria-label={`Remove ${im.name}`} onClick={() => { setImages(images.filter((_, k) => k !== i)); }}><Icon name="x" size={12} /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea ref={box} id={id} rows={1} value={text} maxLength={maxLength} disabled={disabled} aria-label="Message" placeholder={placeholder}
+        aria-haspopup={suggestFiles ? "listbox" : undefined} aria-expanded={suggestFiles ? open : undefined} aria-controls={open ? id + "-sug" : undefined} aria-autocomplete={suggestFiles ? "list" : undefined}
+        aria-activedescendant={open && items[active] ? `${id}-sug-${active}` : undefined}
+        enterkeyhint="send" autocapitalize="sentences"
+        onInput={(e) => { const t = e.target as HTMLTextAreaElement; setText(t.value); setCaret(t.selectionStart ?? t.value.length); }}
+        onKeyDown={onKey}
+        onKeyUp={(e) => { const t = e.target as HTMLTextAreaElement; if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) setCaret(t.selectionStart ?? 0); }}
+        onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+        onPaste={(e) => {
+          const fs = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
+          if (allowImages && fs.length) { e.preventDefault(); void addFiles(fs); }
+        }} />
+      <div class="composer-bar">
+        <div class="composer-tools">
+          {allowImages && <>
+            <button type="button" class="btn btn-ghost btn-icon" aria-label="Attach an image" title="Attach an image (or paste / drop one)" disabled={disabled || images.length >= MAX_IMAGES} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
+            <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
+          </>}
+          {suggestFiles && <button type="button" class="btn btn-ghost btn-icon" aria-label="Tag a file" title="Tag a file with @" disabled={disabled}
+            onClick={() => { const t = box.current; if (!t) return; const p = t.selectionStart ?? text.length; const pre = text.slice(0, p), needs = pre && !/\s$/.test(pre) ? " " : ""; setText(pre + needs + "@" + text.slice(p)); const np = p + needs.length + 1; requestAnimationFrame(() => { t.focus(); t.setSelectionRange(np, np); setCaret(np); }); }}><span class="at">@</span></button>}
+          {tools}
+        </div>
+        {running
+          ? <button type="button" class="btn btn-danger composer-send" onClick={onStop} aria-label="Stop"><Icon name="stop" size={16} /><span>Stop</span></button>
+          : <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label="Send">{sending ? "Sending…" : <><Icon name="send" size={16} /><span>Send</span></>}</button>}
+      </div>
+    </div>
+  );
+}

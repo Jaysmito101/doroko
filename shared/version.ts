@@ -7,7 +7,7 @@
 import pkg from "../package.json" with { type: "json" };
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
-export const PROTOCOL_VERSION = 5; // 5: on-demand agent model catalogs and per-run model/effort selection
+export const PROTOCOL_VERSION = 6; // 6: agent chat threads (chat.*); 5: on-demand agent model catalogs and per-run model/effort selection
 export const MIN_PEER_PROTOCOL = 1;
 
 /** Compare dotted numeric versions ("0.10.2" > "0.9.9"); ignores any "-prerelease" suffix. */

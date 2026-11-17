@@ -39,6 +39,12 @@ const P: Record<string, string> = {
   terminal: "M4 5h16v14H4zM7.5 10l3 2-3 2M12.5 15h4",
   power: "M12 3v8M6.6 6.6a8 8 0 1 0 10.8 0",
   settings: "M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6",
+  send: "M12 19V5M12 5l-6 6M12 5l6 6",
+  attach: "m21.4 11-9.2 9.2a5 5 0 0 1-7-7l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5",
+  tool: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z",
+  message: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+  external: "M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+  "chevron-up": "m6 15 6-6 6 6",
 };
 
 export type IconName = keyof typeof P;

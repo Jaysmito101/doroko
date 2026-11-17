@@ -92,7 +92,7 @@ function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
 
 type DashboardRpcReply = { status: number; result?: unknown; error?: string };
 async function dashboardRpc(userId: number, ip: string, deviceId: string, method: unknown, raw: unknown): Promise<DashboardRpcReply> {
-  if (!hit(`rpc:${userId}`, 240, 60_000)) return { status: 429, error: "slow down" };
+  if (!hit(`rpc:${userId}`, 480, 60_000)) return { status: 429, error: "slow down" };
   const dev = db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
   if (!dev) return { status: 404, error: "not found" };
   const params = validateRpc(method, raw);

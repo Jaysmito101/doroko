@@ -1,0 +1,66 @@
+import { useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { toast } from "../api.ts";
+import { Icon } from "../icons.tsx";
+import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
+
+/**
+ * Renders markdown as real elements (never as HTML), so nothing in a reply can inject markup. `renderImage` decides how a
+ * workspace image is shown (the caller knows which device and workspace it belongs to); without it images are a plain caption.
+ */
+export type ImageRenderer = (path: string, alt: string) => ComponentChildren;
+
+export function CodeBlock({ lang, text, open }: { lang?: string; text: string; open?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { toast("Could not copy", true); }
+  };
+  return (
+    <div class="md-code">
+      <div class="md-code-head">
+        <span class="faint xs">{lang || "text"}</span>
+        <button type="button" class="md-copy" onClick={copy} aria-label="Copy code"><Icon name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button>
+      </div>
+      <pre tabIndex={0}><code>{text}{open ? "▍" : ""}</code></pre>
+    </div>
+  );
+}
+
+function Inl({ nodes, img }: { nodes: Inline[]; img?: ImageRenderer }) {
+  return <>{nodes.map((n, i) => {
+    switch (n.t) {
+      case "text": return n.s;
+      case "code": return <code key={i} class="md-inline">{n.s}</code>;
+      case "b": return <strong key={i}><Inl nodes={n.c} img={img} /></strong>;
+      case "i": return <em key={i}><Inl nodes={n.c} img={img} /></em>;
+      case "s": return <s key={i}><Inl nodes={n.c} img={img} /></s>;
+      case "a": return <a key={i} href={n.href} target="_blank" rel="noopener noreferrer nofollow"><Inl nodes={n.c} img={img} /></a>;
+      case "br": return <br key={i} />;
+      case "img": return <span key={i} class="md-img">{img ? img(n.path, n.alt) : <span class="faint">[image: {n.alt || n.path}]</span>}</span>;
+    }
+  })}</>;
+}
+
+function Blk({ b, img }: { b: Block; img?: ImageRenderer }) {
+  switch (b.t) {
+    case "p": return <p><Inl nodes={b.c} img={img} /></p>;
+    case "h": { const H = (`h${b.n + 2}`) as "h3"; return <H class="md-h"><Inl nodes={b.c} img={img} /></H>; }
+    case "code": return <CodeBlock lang={b.lang} text={b.text} open={b.open} />;
+    case "hr": return <hr />;
+    case "quote": return <blockquote>{b.c.map((x, i) => <Blk key={i} b={x} img={img} />)}</blockquote>;
+    case "list": {
+      const items = b.items.map((it, i) => <li key={i}>{it.map((x, k) => <Blk key={k} b={x} img={img} />)}</li>);
+      return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
+    }
+    case "table": return (
+      <div class="md-table"><table>
+        <thead><tr>{b.head.map((c, i) => <th key={i}><Inl nodes={c} img={img} /></th>)}</tr></thead>
+        <tbody>{b.rows.map((r, i) => <tr key={i}>{r.map((c, k) => <td key={k}><Inl nodes={c} img={img} /></td>)}</tr>)}</tbody>
+      </table></div>
+    );
+  }
+}
+
+export function Markdown({ text, img }: { text: string; img?: ImageRenderer }) {
+  return <div class="md">{parseMarkdown(text).map((b, i) => <Blk key={i} b={b} img={img} />)}</div>;
+}

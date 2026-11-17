@@ -1,0 +1,151 @@
+import { LIMITS } from "../shared/agentchat.ts";
+
+/**
+ * Turns each agent CLI's machine-readable output into one small event vocabulary. Every parser is a pure function of one line,
+ * keeps its own tiny state, never throws, and treats anything it does not understand as noise. Output is capped here so no
+ * agent can make the thread grow without bound.
+ */
+export type AgentEvent =
+  | { t: "textstart" }
+  | { t: "text"; delta: string }
+  | { t: "tool"; id: string; name: string; input: string }
+  | { t: "toolres"; id: string; ok: boolean; output: string }
+  | { t: "session"; id: string }
+  | { t: "error"; text: string }
+  | { t: "done" };
+
+export type LineParser = (line: string) => AgentEvent[];
+
+/** Terminal escapes and control characters out; used on everything an agent sends. */
+export const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const json = (v: unknown, n: number) => { try { return cut(typeof v === "string" ? v : JSON.stringify(v) ?? "", n); } catch { return ""; } };
+const ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const sid = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : "");
+
+function parse(line: string): any | null {
+  const t = line.trim();
+  if (!t.startsWith("{")) return null; // stderr noise, banners, log lines
+  try { const v = JSON.parse(t); return v && typeof v === "object" ? v : null; } catch { return null; }
+}
+
+/** Tool result content comes as a string or as a list of {type:"text"} parts. */
+function textOf(c: unknown): string {
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" ? str((p as any).text) : "")).filter(Boolean).join("\n");
+  return "";
+}
+
+// ---------------- Claude Code: --output-format stream-json --verbose --include-partial-messages ----------------
+export function claudeParser(): LineParser {
+  const streamed = new Set<string>(); // assistant messages whose text already arrived as deltas
+  const tools = new Set<string>();
+  let current = "";
+  let any = false;
+  return (line) => {
+    const m = parse(line); if (!m) return [];
+    const out: AgentEvent[] = [];
+    if (m.type === "system" && m.subtype === "init" && sid(m.session_id)) out.push({ t: "session", id: m.session_id });
+    else if (m.type === "stream_event") {
+      const e = m.event;
+      if (e?.type === "message_start") current = str(e.message?.id);
+      else if (e?.type === "content_block_start" && e.content_block?.type === "text") { out.push({ t: "textstart" }); if (current) streamed.add(current); }
+      else if (e?.type === "content_block_delta" && e.delta?.type === "text_delta" && typeof e.delta.text === "string") { out.push({ t: "text", delta: clean(e.delta.text) }); any = true; }
+    } else if (m.type === "assistant" && Array.isArray(m.message?.content)) {
+      const mid = str(m.message.id);
+      for (const b of m.message.content) {
+        if (b?.type === "text" && typeof b.text === "string" && b.text && !streamed.has(mid)) { out.push({ t: "textstart" }, { t: "text", delta: clean(b.text) }); any = true; }
+        else if (b?.type === "tool_use" && sid(b.id) && !tools.has(b.id)) { tools.add(b.id); out.push({ t: "tool", id: b.id, name: cut(clean(str(b.name)), 80), input: json(b.input, LIMITS.toolInput) }); }
+      }
+    } else if (m.type === "user" && Array.isArray(m.message?.content)) {
+      for (const b of m.message.content) if (b?.type === "tool_result" && sid(b.tool_use_id))
+        out.push({ t: "toolres", id: b.tool_use_id, ok: b.is_error !== true, output: cut(clean(textOf(b.content)), LIMITS.toolOutput) });
+    } else if (m.type === "result") {
+      if (!any && typeof m.result === "string" && m.result) out.push({ t: "textstart" }, { t: "text", delta: clean(m.result) });
+      if (m.is_error === true) out.push({ t: "error", text: cut(clean(str(m.result) || "the agent reported an error"), 500) });
+      out.push({ t: "done" });
+    }
+    return out;
+  };
+}
+
+// ---------------- OpenAI Codex: exec --json ----------------
+export function codexParser(): LineParser {
+  const seen = new Set<string>();
+  return (line) => {
+    const m = parse(line); if (!m) return [];
+    const out: AgentEvent[] = [];
+    if (m.type === "thread.started" && sid(m.thread_id)) out.push({ t: "session", id: m.thread_id });
+    else if ((m.type === "item.started" || m.type === "item.completed" || m.type === "item.updated") && m.item && typeof m.item === "object") {
+      const it = m.item, id = sid(it.id), kind = str(it.type);
+      if (kind === "agent_message") { if (m.type === "item.completed" && str(it.text)) out.push({ t: "textstart" }, { t: "text", delta: clean(str(it.text)) }); }
+      else if (kind === "reasoning" || !id) { /* thinking is not shown */ }
+      else {
+        const name = kind === "command_execution" ? "shell" : kind;
+        if (!seen.has(id)) {
+          seen.add(id);
+          const input = kind === "command_execution" ? cut(clean(str(it.command)), LIMITS.toolInput) : json({ ...it, id: undefined, type: undefined, aggregated_output: undefined }, LIMITS.toolInput);
+          out.push({ t: "tool", id, name: cut(clean(name), 80), input });
+        }
+        if (m.type === "item.completed")
+          out.push({ t: "toolres", id, ok: it.status ? it.status === "completed" : (it.exit_code ?? 0) === 0, output: cut(clean(str(it.aggregated_output) || str(it.output) || str(it.text)), LIMITS.toolOutput) });
+      }
+    } else if (m.type === "turn.completed") out.push({ t: "done" });
+    else if (m.type === "turn.failed" || m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });
+    return out;
+  };
+}
+
+// ---------------- opencode: run --format json ----------------
+export function opencodeParser(): LineParser {
+  const seen = new Set<string>();
+  const finished = new Set<string>();
+  return (line) => {
+    const m = parse(line); if (!m) return [];
+    const out: AgentEvent[] = [];
+    if (sid(m.sessionID)) out.push({ t: "session", id: m.sessionID });
+    const p = m.part;
+    if (m.type === "text" && p && typeof p.text === "string" && p.text) out.push({ t: "textstart" }, { t: "text", delta: clean(p.text) });
+    else if ((m.type === "tool_use" || m.type === "tool") && p && typeof p === "object") {
+      const id = sid(p.callID) || sid(p.id); if (!id) return out;
+      const st = p.state ?? {};
+      if (!seen.has(id)) { seen.add(id); out.push({ t: "tool", id, name: cut(clean(str(p.tool) || "tool"), 80), input: json(st.input ?? {}, LIMITS.toolInput) }); }
+      if ((st.status === "completed" || st.status === "error") && !finished.has(id)) {
+        finished.add(id);
+        out.push({ t: "toolres", id, ok: st.status === "completed", output: cut(clean(str(st.output) || str(st.error)), LIMITS.toolOutput) });
+      }
+    } else if (m.type === "step_finish" && p?.reason === "stop") out.push({ t: "done" });
+    else if (m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.data?.message) || str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });
+    return out;
+  };
+}
+
+// ---------------- Antigravity (agy): stream-json ----------------
+export function antigravityParser(): LineParser {
+  let emitted = false;
+  return (line) => {
+    const m = parse(line); if (!m) return [];
+    const out: AgentEvent[] = [];
+    if (m.event === "step_update" && m.step_update?.step_type === "agent_response" && typeof m.step_update.text_delta === "string") {
+      if (!emitted) out.push({ t: "textstart" });
+      out.push({ t: "text", delta: clean(m.step_update.text_delta) }); emitted = true;
+    } else if (m.event === "result") {
+      const final = typeof m.result?.response === "string" ? m.result.response : "";
+      if (!emitted && final) out.push({ t: "textstart" }, { t: "text", delta: clean(final) });
+      if (m.result?.status === "ERROR" && typeof m.result.error === "string") out.push({ t: "error", text: cut(clean(m.result.error), 500) });
+      out.push({ t: "done" });
+    }
+    return out;
+  };
+}
+
+export function parserFor(agent: string): LineParser | null {
+  switch (agent) {
+    case "claude-code": return claudeParser();
+    case "codex": return codexParser();
+    case "opencode": return opencodeParser();
+    case "antigravity": return antigravityParser();
+    default: return null;
+  }
+}

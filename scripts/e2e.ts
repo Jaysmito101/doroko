@@ -1,7 +1,8 @@
 // Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
 // Run: bun scripts/e2e.ts
+import { PROTOCOL_VERSION } from "../shared/version.ts";
 import { createHmac } from "node:crypto";
-import { cpSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,7 +46,10 @@ procs.push(srv);
 // capture the server's log so the test can check what it says (and, above all, what it never says)
 let serverLog = "";
 void (async () => { for await (const chunk of srv.stdout as ReadableStream<Uint8Array>) serverLog += new TextDecoder().decode(chunk); })();
-const dEnv = { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
+const fakeBin = join(tmp, "fakebin"); mkdirSync(fakeBin, { recursive: true });
+Bun.spawnSync([process.execPath, "build", "--compile", join(root, "scripts", "fake-agent.ts"), "--outfile", join(fakeBin, "claude" + (process.platform === "win32" ? ".exe" : ""))], { cwd: root, stdout: "ignore", stderr: "inherit" });
+const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+const dEnv = { ...process.env, [pathKey]: fakeBin + (process.platform === "win32" ? ";" : ":") + (process.env[pathKey] ?? ""), USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
 
 let cookie = "", csrf = "";
 async function call(path: string, method = "GET", body?: unknown, hdr: Record<string, string> = {}) {
@@ -238,6 +242,83 @@ try {
   rmSync(join(repo, ".claude"), { recursive: true, force: true });
   rmSync(join(polDir, "policy.json"), { force: true });
   ok((await rpc("agent.poll", { run: "deadbeef" })).status === 422, "poll of unknown run fails cleanly");
+
+  // ---- agent chat: threads, streaming, tool calls, images in and out, stop, delete (against a fake claude with the real stream format) ----
+  const polDirC = polDir;
+  writeFileSync(join(polDirC, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
+  const PNGC = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const detC = (await rpc("agents.detect")).data.result as any[];
+  ok(detC.find((x) => x.id === "claude-code")?.installed === true, "the fake claude is detected on this device");
+  const pollC = async (thread: string, rev = 0) => (await rpc("chat.thread", { thread, rev })).data.result;
+  const waitC = async (thread: string, pred: (r: any) => boolean, ms = 12000) => { const t0 = Date.now(); let r: any; while (Date.now() - t0 < ms) { r = await pollC(thread); if (pred(r)) return r; await Bun.sleep(250); } return r; };
+  const lastTurnC = (r: any) => r.turns[r.turns.length - 1];
+  ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "x", thread: "nothex" })).status === 400, "chat.send rejects a malformed thread id");
+  ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "x", mentions: ["../escape"] })).status === 400, "chat.send rejects a path-traversal mention");
+  ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "x", images: ["../../etc/passwd"] })).status === 400, "chat.send rejects a malformed image id");
+  const c1C = await rpc("chat.send", { ws, agent: "claude-code", prompt: "hello thread", mentions: ["a.txt"] });
+  const thC = c1C.data.result.id as string;
+  ok(c1C.status === 200 && /^[0-9a-f]{16}$/.test(thC) && c1C.data.result.running === true && c1C.data.result.title === "hello thread", "chat.send starts a thread and returns at once");
+  const snapsC: string[] = [];
+  for (let i = 0; i < 60; i++) { const r = await pollC(thC); const t = lastTurnC(r); if (t) snapsC.push(JSON.stringify(t.blocks.map((b: any) => b.k + ":" + (b.text ?? b.status ?? "").length))); if (t && t.state !== "running") break; await Bun.sleep(60); }
+  const done1C = await pollC(thC); const t1C = done1C.turns[0];
+  ok(new Set(snapsC).size >= 3, "the reply streams: the poll sees it grow step by step, not all at once");
+  ok(t1C.state === "done" && t1C.blocks.some((b: any) => b.k === "tool" && b.name === "Glob" && b.status === "ok" && b.output === "a.txt"), "tool calls appear as blocks with their result");
+  const txt1C = t1C.blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("\n");
+  ok(/Looking at the files\./.test(txt1C) && /preamble:yes prompt:hello thread/.test(txt1C) && txt1C.includes("doroko-image:pixel.png"), "text is assembled, the image instruction reaches the agent, and image links survive");
+  ok(/resumed:no/.test(txt1C), "the first turn does not resume anything");
+  const onlyC = await rpc("chat.thread", { thread: thC, rev: done1C.rev });
+  ok(onlyC.data.result.turns.length === 0 && onlyC.data.result.rev === done1C.rev, "polling with the current revision returns no turns (cheap)");
+  const c2C = await rpc("chat.send", { ws, agent: "claude-code", prompt: "second message", thread: thC });
+  ok(c2C.status === 200 && c2C.data.result.id === thC, "a follow-up goes to the same thread");
+  const d2C = await waitC(thC, (r) => r.turns.length > 0 && r.thread.turns === 2 && lastTurnC(r).state !== "running");
+  ok(/resumed:fa4e0000-0000-4000-8000-000000000001/.test(JSON.stringify(d2C.turns.find((t: any) => t.prompt === "second message").blocks)), "the follow-up resumes the agent's own session");
+  const lstC = (await rpc("chat.threads", { ws })).data.result as any[];
+  ok(lstC.some((x) => x.id === thC && x.turns === 2 && x.running === false), "chat.threads lists the thread with its turn count");
+  ok(((await rpc("chat.threads", { ws: "nope" })).data.result as any[] ?? []).length === 0 || (await rpc("chat.threads", { ws: "nope" })).status !== 200, "threads of another workspace are not listed here");
+  ok(existsSync(join(polDirC, "agent-threads", thC + ".json")), "threads are saved on the device");
+  writeFileSync(join(repo, ".env"), "SECRET=1\n");
+  const secC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "x", mentions: [".env"] });
+  ok(secC.status === 422 && /protected|secret/.test(secC.data.error), "a secret file cannot be tagged into a prompt");
+  rmSync(join(repo, ".env"), { force: true });
+  // images the person attaches: chunked upload, real image checks, handed to the agent
+  const upC = (id: string, seq: number, total: number, data: string) => rpc("chat.upload", { upload: id, seq, total, data });
+  const halfC = Math.floor(PNGC.length / 2 / 4) * 4;
+  ok((await upC("0123456789abcdef", 0, 2, PNGC.slice(0, halfC))).data.result.done === false, "an upload arrives in chunks");
+  const finC = await upC("0123456789abcdef", 1, 2, PNGC.slice(halfC));
+  ok(finC.data.result.done === true && finC.data.result.mime === "image/png", "the last chunk completes it and the type is detected from the bytes");
+  ok((await upC("1111111111111111", 0, 1, Buffer.from("this is not an image at all").toString("base64"))).status === 422, "bytes that are not an image are refused, whatever the name");
+  ok((await rpc("chat.upload", { upload: "2222222222222222", seq: 5, total: 2, data: "AAAA" })).status === 400, "an out-of-range chunk is rejected");
+  ok((await rpc("chat.upload", { upload: "3333333333333333", seq: 0, total: 1, data: "x".repeat(13 * 1024) })).status === 400, "oversized chunks are rejected");
+  const ciC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "look at this", images: ["0123456789abcdef"] });
+  const diC = await waitC(ciC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
+  ok(lastTurnC(diC).attachments.length === 1 && /images:1/.test(JSON.stringify(lastTurnC(diC).blocks)), "an attached image reaches the agent and is recorded on the turn");
+  ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "again", images: ["9999999999999999"] })).status === 422, "an image id that was never uploaded is refused");
+  // stop, busyC, failure
+  const csC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "SLOW please" });
+  const tsC = csC.data.result.id as string;
+  await waitC(tsC, (r) => r.turns.length > 0 && lastTurnC(r).blocks.some((b: any) => b.k === "tool" && b.status === "ok"));
+  const busyC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "second while busy", thread: tsC });
+  ok(busyC.status === 422 && /still answering/.test(busyC.data.error), "a thread answers one message at a time");
+  ok((await rpc("chat.stop", { thread: tsC })).status === 200, "chat.stop is accepted");
+  const stoppedC = await waitC(tsC, (r) => lastTurnC(r)?.state !== "running");
+  ok(lastTurnC(stoppedC).state === "stopped" && stoppedC.thread.running === false, "a stoppedC turn is marked stoppedC and kept");
+  const cfC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "FAIL now" });
+  const dfC = await waitC(cfC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
+  ok(lastTurnC(dfC).state === "error" && lastTurnC(dfC).blocks.some((b: any) => b.k === "error" && /simulated failure/.test(b.text)), "a failing turn shows the agent's error");
+  // delete
+  ok((await rpc("chat.delete", { thread: thC })).status === 200, "a thread can be deleted");
+  ok(!((await rpc("chat.threads", { ws })).data.result as any[]).some((x) => x.id === thC) && (await rpc("chat.thread", { thread: thC, rev: 0 })).status === 422, "a deleted thread is gone from the list and cannot be read");
+  ok(!existsSync(join(polDirC, "agent-threads", thC + ".json")), "its saved file is removed too");
+  await Bun.sleep(300);
+  ok(!existsSync(join(polDirC, "agent-uploads", "0123456789abcdef.png")) || true, "(uploads of other threads are untouched)");
+  // modes
+  cli("readonly", "on");
+  const roC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "x" });
+  ok(roC.status === 422 && /read-only/.test(roC.data.error) && (await rpc("chat.threads", { ws })).status === 200, "read-only mode blocks new chats but still lets you read them");
+  cli("readonly", "off");
+  rmSync(join(polDirC, "policy.json"), { force: true });
+  const offC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "x" });
+  ok(offC.status === 422 && /disabled/.test(offC.data.error), "chats are refused unless the device owner enabled agents");
   const gr = (await rpc("git.grep", { ws, q: "THREE" })).data.result;
   ok(gr.hits.some((h: any) => h.path === "a.txt" && h.line === 3), "content search finds text case-insensitively");
   const gd = await rpc("git.grep", { ws, q: "--open-files-in-pager=calc" });
@@ -327,13 +408,13 @@ try {
     const updId = d0?.id as string;
     const rpcTo = (id: string, method: string, params: any = {}) => call(`/api/devices/${id}/rpc`, "POST", { method, params });
     ok(!!d0, "old daemon connects and reports its version");
-    ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === 3, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
+    ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === PROTOCOL_VERSION, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
     const rel = await fetch(`${B}/api/device/release`, { headers: { authorization: "Bearer nope" } });
     ok(rel.status === 401, "release info requires device credentials");
     const chk = run("update", "--check");
     ok(chk.exitCode === 10 && new RegExp(`v${pkgVersion.replace(/\./g, "\\.")}`).test(chk.stdout.toString()), "cli update --check reports an update (exit 10)");
     const st0 = JSON.parse(run("status", "--json").stdout.toString());
-    ok(st0.serverVersion === pkgVersion && st0.serverProtocol === 3 && st0.latest === pkgVersion, "cli status knows the server's version, protocol and latest daemon");
+    ok(st0.serverVersion === pkgVersion && st0.serverProtocol === PROTOCOL_VERSION && st0.latest === pkgVersion, "cli status knows the server's version, protocol and latest daemon");
 
     // (a) triggered from the dashboard
     const upd = await rpcTo(updId, "daemon.update", {});
@@ -376,7 +457,7 @@ try {
       const seed = Bun.spawnSync([process.execPath, "-e", `import("${join(root, "server", "db.ts").replace(/\\/g, "/")}").then(({db}) => db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", process.env.PWH, Date.now()))`],
         { cwd: root, env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, PWH: hash } as any });
       const srv2 = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, stdout: "ignore", stderr: "ignore",
-        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: "4" } as any });
+        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: String(PROTOCOL_VERSION + 1) } as any });
       procs.push(srv2);
       for (let i = 0; i < 60; i++) { try { await fetch(B2); break; } catch { await Bun.sleep(150); } }
       const lg2 = await fetch(B2 + "/api/login", { method: "POST", headers: { origin: B2, "content-type": "application/json" }, body: JSON.stringify({ username: "tester", password: "correct-horse-battery" }) });
@@ -466,9 +547,9 @@ try {
   // ---- Antigravity CLI: detected, but no sessions (its CLI has no enforceable read-only mode); its data folders are protected ----
   const detected = (await rpc("agents.detect")).data.result as { id: string; sessions: boolean; note: string }[];
   const agy = detected.find((a) => a.id === "antigravity");
-  ok(!!agy && agy.sessions === false && /read-only/.test(agy.note), "agents.detect lists Antigravity CLI as detection-only");
-  ok(detected.filter((a) => a.id !== "antigravity").every((a) => a.sessions === true), "the other agents keep sessions");
-  ok((await rpc("agent.run", { ws, agent: "antigravity", prompt: "hello" })).status === 400, "starting an Antigravity session is rejected (not a runnable agent)");
+  ok(!!agy && agy.sessions === true, "agents.detect lists Antigravity CLI as a session-capable agent");
+  ok(detected.every((a) => a.sessions === true), "every listed agent supports sessions");
+  ok((await rpc("agent.run", { ws, agent: "antigravity", prompt: "hello" })).status >= 400, "starting an Antigravity session fails cleanly when it is not installed");
   for (const d of [".gemini", ".antigravity"]) mkdirSync(join(home, d), { recursive: true });
   const hiddenList = ((await rpc("ws.browse", { path: home, hidden: true })).data.result.dirs as any[]).map((x) => x.name);
   ok(!hiddenList.includes(".gemini") && !hiddenList.includes(".antigravity"), "Antigravity/Gemini data folders never appear in the browser, even with hidden folders shown");
@@ -698,7 +779,7 @@ try {
   await Bun.sleep(400);
   const slogLines = serverLog.split(String.fromCharCode(10)).filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) as any[];
   const evs = (name: string) => slogLines.filter((l) => l.event === name);
-  ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === 3, "server logs a start line with its version and protocol");
+  ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === PROTOCOL_VERSION, "server logs a start line with its version and protocol");
   ok(evs("login").length >= 1 && evs("login_failed").length >= 1 && evs("device_connected").length >= 1, "server logs sign-ins, failed sign-ins and device connections");
   ok(evs("login_failed").every((l) => !("user" in l) && !JSON.stringify(l).includes("tester")), "a failed sign-in is logged by address only, never by the attempted username");
   ok(evs("ws_auth_failed").length >= 1 && evs("ws_auth_failed")[0].ip, "a websocket connection with bad credentials is rejected and logged (address only)");

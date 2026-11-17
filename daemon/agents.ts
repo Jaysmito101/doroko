@@ -78,6 +78,7 @@ export async function detectAgents() {
       installed: !!bin, path: bin ?? "", version: bin ? await version(bin) : "",
       hasConfig: cfg, // a config dir exists => it has been run on this machine before
       sessions: c.sessions, note: c.note ?? "",
+      images: c.id !== "antigravity", // can take pasted images in a chat (see agentchat.ts)
     };
   }));
 }
