@@ -57,6 +57,7 @@ for (const sql of [
   "ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE users ADD COLUMN totp_pending TEXT",
   "ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE devices ADD COLUMN log_floor INTEGER NOT NULL DEFAULT 0", // entries up to this seq were cleared on purpose: never ask the device to re-send them
   "ALTER TABLE users ADD COLUMN recovery TEXT NOT NULL DEFAULT '[]'", // JSON array of sha256 hashes of unused recovery codes
   "ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE sessions ADD COLUMN ua TEXT NOT NULL DEFAULT ''",

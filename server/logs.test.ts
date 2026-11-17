@@ -7,7 +7,7 @@ import { join } from "node:path";
 const dir = mkdtempSync(join(tmpdir(), "doroko-logs-"));
 process.env.DOROKO_DATA = dir;
 const { db } = await import("./db.ts");
-const { parseLogQuery, queryLogs } = await import("./logs.ts");
+const { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } = await import("./logs.ts");
 
 beforeAll(() => {
   db.query("INSERT INTO users (id, username, pw_hash, created_at) VALUES (1,'a','x',0),(2,'b','x',0)").run();
@@ -69,5 +69,70 @@ describe("queryLogs", () => {
     expect(queryLogs("d2", 1, { limit: 10 })).toBeNull();
     expect(queryLogs("nope", 1, { limit: 10 })).toBeNull();
     expect(queryLogs("d2", 2, { limit: 10 })!.rows).toHaveLength(1);
+  });
+});
+
+describe("position and totals (for page ranges)", () => {
+  test("total counts matches ignoring paging; pos is the rank of the page's last row", () => {
+    const newest = q({ limit: 10 });
+    expect(newest.total).toBe(30);
+    expect(newest.pos).toBe(30);                      // the newest page ends at the last entry
+    const older = q({ before: 21, limit: 10 });
+    expect(older.pos).toBe(20);                       // entries 11..20 of 30
+    expect(older.rows.length).toBe(10);
+    const errs = q({ level: "error", limit: 2 });
+    expect(errs.total).toBe(3); expect(errs.pos).toBe(3);
+    expect(q({ level: "error", before: 30, limit: 5 }).pos).toBe(2);
+    expect(q({ q: "line 2", limit: 3 }).total).toBe(11);
+  });
+  test("an empty result has pos 0", () => { expect(q({ q: "no such text" })).toMatchObject({ total: 0, pos: 0, rows: [] }); });
+});
+
+describe("clearing, the watermark and retention", () => {
+  const ins = () => db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
+  const DAY = 86_400_000;
+  beforeAll(() => {
+    db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d3',1,'three','linux','x64','h',0),('d4',1,'four','linux','x64','h',0)").run();
+    const now = Date.now();
+    for (let i = 1; i <= 10; i++) ins().run("d3", i, now - (i <= 6 ? 40 : 1) * DAY, "info", `e${i}`); // 6 old (40 days), 4 recent
+    for (let i = 1; i <= 5; i++) ins().run("d4", i, now, "info", `x${i}`);
+  });
+
+  test("clearing everything removes the entries but remembers how far the log went", () => {
+    expect(syncedUpTo("d3")).toBe(10);
+    expect(clearLogs("d3", 1, 30)).toBe(6);            // only the 40-day-old ones
+    expect(queryLogs("d3", 1, { limit: 50 })!.rows.map((r) => r.msg)).toEqual(["e7", "e8", "e9", "e10"]);
+    expect(syncedUpTo("d3")).toBe(10);
+    expect(clearLogs("d3", 1)).toBe(4);                // everything
+    expect(queryLogs("d3", 1, { limit: 50 })!.rows).toEqual([]);
+    // the important part: after clearing, a reconnecting device is told it is synced up to 10 and does not re-send old entries
+    expect(syncedUpTo("d3")).toBe(10);
+  });
+  test("age-based clearing that removes ALL entries still advances the watermark (no resend loop)", () => {
+    // d4's entries are brand new; make them look old, then clear by age
+    db.query("UPDATE device_logs SET ts = ? WHERE device_id = 'd4'").run(Date.now() - 60 * DAY);
+    expect(clearLogs("d4", 1, 7)).toBe(5);
+    expect(queryLogs("d4", 1, { limit: 10 })!.rows).toEqual([]);
+    expect(syncedUpTo("d4")).toBe(5);
+  });
+  test("you cannot clear a device you do not own", () => {
+    expect(clearLogs("d2", 1)).toBeNull();
+    expect(queryLogs("d2", 2, { limit: 10 })!.rows).toHaveLength(1); // untouched
+  });
+  test("retention keeps the newest N per device and drops the very old, advancing the watermark", () => {
+    const now = Date.now();
+    db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d5',1,'five','linux','x64','h',0)").run();
+    for (let i = 1; i <= 20; i++) ins().run("d5", i, now - (i <= 5 ? 90 : 0) * DAY, "info", `r${i}`);
+    pruneLogs(1000, 30);                               // age: entries 1..5 are 90 days old
+    expect(queryLogs("d5", 1, { limit: 50 })!.rows.map((r) => r.seq)[0]).toBe(6);
+    expect(syncedUpTo("d5")).toBe(20);
+    pruneLogs(8, 0);                                   // size: keep the newest 8 (seq 13..20)
+    expect(queryLogs("d5", 1, { limit: 50 })!.rows.map((r) => r.seq)).toEqual([13, 14, 15, 16, 17, 18, 19, 20]);
+    // the limit is per device: a second busy device is trimmed to its own newest 8, independently
+    db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d6',1,'six','linux','x64','h',0)").run();
+    for (let i = 1; i <= 30; i++) ins().run("d6", i, now, "info", `s${i}`);
+    pruneLogs(8, 0);
+    expect(queryLogs("d6", 1, { limit: 50 })!.rows.map((r) => r.seq)).toEqual([23, 24, 25, 26, 27, 28, 29, 30]);
+    expect(queryLogs("d5", 1, { limit: 50 })!.rows).toHaveLength(8);
   });
 });

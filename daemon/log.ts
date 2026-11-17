@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_LOG_MSG, type LogEntry } from "../shared/protocol.ts";
 
@@ -75,4 +75,16 @@ export function readLogEntries(dir: string): LogEntry[] {
     }
   }
   return out;
+}
+
+/**
+ * Empties the local log file (`doroko logs --clear`). The newest entry is kept on purpose: sequence numbers must keep counting
+ * up from where they were (the server de-duplicates by seq), and a running daemon keeps appending after it.
+ */
+export function clearLogFiles(dir: string): { removed: number; kept: number } {
+  const entries = readLogEntries(dir);
+  if (entries.length <= 1) return { removed: 0, kept: entries.length };
+  rmSync(join(dir, "daemon.log.1"), { force: true });
+  writeFileSync(join(dir, "daemon.log"), JSON.stringify(entries.at(-1)) + String.fromCharCode(10), { mode: 0o600 });
+  return { removed: entries.length - 1, kept: 1 };
 }

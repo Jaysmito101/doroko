@@ -8,7 +8,7 @@ import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
-import { parseLogQuery, queryLogs } from "./logs.ts";
+import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
@@ -252,6 +252,15 @@ async function handleApi(c: Ctx): Promise<Response> {
     const page = queryLogs(lg[1]!, s.userId, q);
     return page ? json(page) : err(404, "not found");
   }
+  if (lg && method === "DELETE") { // clear the server's copy of the log (the device keeps its own file)
+    const b = await readJson(req);
+    const days = b?.olderThanDays;
+    if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 3650)) return err(400, "invalid olderThanDays");
+    const removed = clearLogs(lg[1]!, s.userId, days);
+    if (removed === null) return err(404, "not found");
+    audit(s.userId, "device_log_cleared", days === undefined ? `all entries (${removed})` : `entries older than ${days} day${days === 1 ? "" : "s"} (${removed})`, ip);
+    return json({ removed });
+  }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
   if (del && method === "PATCH") {
     const name = (await readJson(req))?.name;
@@ -336,8 +345,7 @@ const server = Bun.serve<WsData>({
       conns.set(ws.data.deviceId, ws);
       slog("device_connected", { device: ws.data.deviceId });
       db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
-      const last = db.query<{ s: number | null }, [string]>("SELECT MAX(seq) AS s FROM device_logs WHERE device_id = ?")
-        .get(ws.data.deviceId)?.s ?? 0;
+      const last = syncedUpTo(ws.data.deviceId);
       ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
     },
     message(ws, raw) {
@@ -359,7 +367,7 @@ const server = Bun.serve<WsData>({
           for (const e of m.entries) // device clocks are untrusted: clamp absurd timestamps
             ins.run(id, e.seq, Math.abs(e.ts - now) > 7 * 86400_000 ? now : e.ts, e.level, e.msg);
           db.query(`DELETE FROM device_logs WHERE device_id = ? AND seq <=
-            (SELECT MAX(seq) FROM device_logs WHERE device_id = ?) - 5000`).run(id, id);
+            (SELECT MAX(seq) FROM device_logs WHERE device_id = ?) - ?`).run(id, id, config.logKeep);
         })();
         ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
         return;
@@ -385,4 +393,5 @@ const server = Bun.serve<WsData>({
   },
 });
 console.log(`doroko server listening on http://${server.hostname}:${server.port} (public: ${config.origin})`);
-slog("start", { version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });
+setInterval(() => { try { const n = pruneLogs(config.logKeep, config.logDays); if (n) slog("logs_pruned", { removed: n }); } catch {} }, 3_600_000).unref();
+slog("start", { logKeep: config.logKeep, logDays: config.logDays, version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });

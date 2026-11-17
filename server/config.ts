@@ -25,6 +25,9 @@ export const config = {
   sessionAbsoluteMs: 12 * 3600_000,
   sessionIdleMs: 30 * 60_000,
   enrollTtlMs: 15 * 60_000,
+  // Retention of each device's synced log: newest N entries, and nothing older than D days (0 = no age limit).
+  logKeep: Math.min(Math.max(Number(process.env.DOROKO_LOG_KEEP) || 5000, 100), 100_000),
+  logDays: Math.min(Math.max(Number.isFinite(Number(process.env.DOROKO_LOG_DAYS)) && process.env.DOROKO_LOG_DAYS !== undefined ? Number(process.env.DOROKO_LOG_DAYS) : 30, 0), 3650),
 };
 
 mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { HEARTBEAT_MS, parseServerMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
-import { Logger, readLogEntries } from "./log.ts";
+import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
@@ -223,6 +223,14 @@ async function status(opts: { wait: number; json: boolean }): Promise<number> {
 }
 
 async function logs(args: string[]) {
+  if (args.includes("--clear")) {
+    const n = readLogEntries(configDir()).length;
+    if (n <= 1) { console.log("the log is already empty"); return; }
+    if (!args.includes("--yes") && !confirm(`Delete ${n - 1} entries from this device's log file? (The newest is kept so numbering continues. The server's copy is separate: clear it from the dashboard.)`)) { console.log("cancelled"); return; }
+    const r = clearLogFiles(configDir());
+    console.log(`cleared ${r.removed} entries from the local log`);
+    return;
+  }
   const follow = args.includes("-f") || args.includes("--follow");
   const ni = args.findIndex((a) => a === "-n" || a === "--lines");
   const n = Math.max(1, Math.min(2000, Number(args[ni + 1]) || 40));
@@ -320,7 +328,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko                    make sure the daemon is running, then show its status
   doroko status [--wait S]  connection state (--wait S: wait up to S seconds to connect; --json for scripts)
   doroko start | stop | restart
-  doroko logs [-f] [-n N]   daemon log (-f to follow)
+  doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
   doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
   doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)

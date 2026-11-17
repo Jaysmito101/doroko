@@ -44,3 +44,6 @@
   .logpage { padding: var(--sp-4) var(--sp-5); }
   .logview { height: calc(100dvh - var(--header-h) - 2 * var(--sp-4)); }
 }
+
+/* page navigation at the end of an older page */
+.logmore-end { gap: var(--sp-2); border-bottom: 0; border-top: 1px solid var(--border); }
