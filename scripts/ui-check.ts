@@ -366,6 +366,31 @@ try {
     ok(await page.evaluate(() => { const i = document.querySelector("img"); return !!i && i.complete && i.naturalWidth > 0 && !document.body.innerText.includes("too large"); }), "a 3.5 MB image previews (sent in pieces)");
     await page.close();
   }
+
+  // ---------- quick switcher: Ctrl+K on desktop, the Search button on a phone; jumps to tabs and finds files inside a workspace ----------
+  {
+    const page = await open(1360, 860, false);
+    await go(page, `${base}/files`, 1000);
+    await page.keyboard.down("Control"); await page.keyboard.press("k"); await page.keyboard.up("Control");
+    await page.waitForSelector(".palette input"); await sleep(900);
+    ok(await page.$eval(".palette input", (e: Element) => document.activeElement === e), "quick switcher: Ctrl+K opens it with the search box focused");
+    await page.type(".palette input", "git"); await sleep(300);
+    ok((await page.$$eval(".palette .suggest-opt", (els: Element[]) => els.map((e) => e.textContent ?? ""))).some((t: string) => /^Git/.test(t)), "quick switcher: it offers the Git tab of this workspace");
+    await page.keyboard.press("Enter"); await sleep(700);
+    ok(/\/git/.test(page.url()) && !(await page.$(".palette")), "quick switcher: Enter jumps there and closes it");
+    await page.keyboard.down("Control"); await page.keyboard.press("k"); await page.keyboard.up("Control");
+    await page.waitForSelector(".palette input"); await page.type(".palette input", "pixel"); await sleep(900);
+    ok((await page.$$eval(".palette .suggest-opt", (els: Element[]) => els.map((e) => e.textContent ?? ""))).some((t: string) => /pixel\.png/.test(t)), "quick switcher: inside a workspace it finds files by name");
+    await page.keyboard.press("Escape"); await sleep(300);
+    ok(!(await page.$(".palette")), "quick switcher: Escape closes it");
+    await page.close();
+    const phone = await open(390, 844, true);
+    await go(phone, `${base}/files`, 1000);
+    await phone.evaluate(() => document.querySelector<HTMLButtonElement>(".nav-search")!.click());
+    await phone.waitForSelector(".palette input"); await sleep(600);
+    ok(!(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) && (await phone.$$(".palette .suggest-opt")).length > 0, "quick switcher: the Search button opens it on a phone, without sideways scrolling");
+    await phone.close();
+  }
 } catch (e) { results.push("FAIL exception " + (e as Error).message); }
 finally {
   await browser.close();

@@ -6,6 +6,7 @@ import { DevicePage, DevicesPage } from "./devices.tsx";
 import { Icon, Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
 import { LogsPage } from "./logs.tsx";
+import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
 import { applyTheme } from "./theme.ts";
 import { ErrorBoundary } from "./ui.tsx";
@@ -40,15 +41,23 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else page = <DevicesPage />;
   const onAccount = a === "account";
   const online = useOnline();
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearching((v) => !v); } };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, []);
   return (
     <div class="app">
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} />Doroko</div>
         <a class="nav-link" href={href([])} aria-current={!onAccount ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
         <a class="nav-link" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
+        <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
       <main class="main">{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
+      {searching && <Palette route={route} onClose={() => setSearching(false)} />}
       <Toasts />
     </div>
   );
