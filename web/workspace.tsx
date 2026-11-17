@@ -31,6 +31,21 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
   const me = ws.data?.find((w) => w.id === wsId);
   const isGit = me ? me.isGit : !st.error?.includes("not a git repository");
   const s = st.data;
+  // Keyboard: "/" jumps to the search box, Escape closes the open file / diff / commit (when you are not typing somewhere).
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+      if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const box = document.querySelector<HTMLInputElement>("input[type=search]");
+        if (box) { e.preventDefault(); box.focus(); box.select(); }
+      } else if (e.key === "Escape" && !typing && view && !document.querySelector(".sheet, .lightbox")) {
+        go([...base, rawTab === "git" || LEGACY_GIT[rawTab] ? "git" : rawTab], rawTab === "files" ? { dir: route.q.get("dir") ?? undefined } : { g: route.q.get("g") ?? undefined });
+      }
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [view, rawTab, route.q.toString()]);
   useEffect(() => { document.querySelector(".tab[aria-selected=true]")?.scrollIntoView({ inline: "center", block: "nearest" }); }, [tab]);
 
   const run: Run = async (label, method, params = {}) => {

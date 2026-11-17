@@ -111,6 +111,8 @@ A workspace has three tabs (more can be added later).
   no force push, no `branch -D`.
 - **Agent**: see below.
 
+Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or commit (neither fires while you are typing). In the agent message box `Enter` sends on desktop, `Shift+Enter` adds a line, and `@` completes file names.
+
 ### Live updates
 
 The dashboard keeps one websocket open to the server. It carries only hints (a device went online or offline, something changed in the workspace you are
