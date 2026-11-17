@@ -2,7 +2,7 @@
 
 Self-hosted agent organizer: a small Bun + TypeScript server with a mobile-first dashboard, and a daemon that runs on each of your machines and keeps a live connection to the server.
 
-From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, fetch/pull/push), and view diffs and code.
+From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, merge, stash, tags, conflict resolution, fetch/pull/push), view diffs, code and images, and chat with a read-only agent.
 
 ## Run
 
@@ -97,10 +97,43 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
 
 Not yet done: code-signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 
-## Agent sessions (read-only, opt-in)
+## Workspaces: Files, Git and Agent
 
-The workspace **Agent** tab can run Claude Code, Codex, opencode or Antigravity CLI against a workspace. It is off by default and can only be
+A workspace has three tabs (more can be added later).
+
+- **Files** (the default): the project as it is now. Changed files carry their git state (M / A / ? / !) and folders that contain changes get a dot; images
+  preview inline (fit or actual size, download); files can be searched by name or contents; each file links to its diff and its history.
+- **Git**: Fetch / Pull / Push (Publish for a new branch) with a fast-forward-only or merge pull; changes (stage, unstage, discard, commit, amend, undo last
+  commit); history (whole repo or one file) with Revert, Cherry-pick, Check out and Tag on each commit; branches (switch, merge, delete, check out remote
+  branches) and tags; stashes (push with a message, apply, pop, drop). A merge, revert or cherry-pick that hits conflicts shows a banner (Resolve, Commit,
+  Abort), and the **conflict resolver** shows each conflict block with *Keep current / incoming / both* or takes a whole side. The browser only ever sends
+  which side to keep, never file content, so it cannot write arbitrary text into a repository. Nothing here can silently destroy work: no `reset --hard`,
+  no force push, no `branch -D`.
+- **Agent**: see below.
+
+### Live updates
+
+The dashboard keeps one websocket open to the server. It carries only hints (a device went online or offline, something changed in the workspace you are
+looking at, a chat reply grew); the page reacts by reloading what it shows through the normal API. The device watches a workspace only while a dashboard
+has it open, and the hints carry ids, never file names or content. The socket needs a session and a same-origin check, and slow timers remain as a fallback.
+
+## Agent chat (read-only, opt-in)
+
+The workspace **Agent** tab is a chat with Claude Code, Codex, opencode or Antigravity CLI running on the device. It is off by default and can only be
 enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
+
+- Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
+  conversation and its attached images from the device). Claude Code and opencode continue their own sessions; Codex and Antigravity get the earlier turns
+  replayed as context.
+- Replies stream live as text, with every tool call shown as a compact row that opens to its input and output. Markdown is rendered as real elements (never
+  as HTML) with code blocks, tables and lists; links open only for http(s) and mail.
+- **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the
+  existing image preview (policy checked, image types only) and shows it inline. Web images in a reply are never fetched.
+- **Images in:** paste, drop or attach up to three images (Antigravity cannot take them). They are shrunk in the browser, sent to the device in small pieces,
+  and checked there as real png/jpeg/gif/webp by their bytes.
+- **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
+  cannot be tagged.
+- Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the composer changes it for the next message.
 
 ## Device-owner controls (the `doroko` CLI)
 
