@@ -137,7 +137,7 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
 }
 
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
-export function Sheet({ title, onClose, children, large }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean }) {
+export function Sheet({ title, onClose, children, large, scrollable }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean; scrollable?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current!;
@@ -165,7 +165,7 @@ export function Sheet({ title, onClose, children, large }: { title: string; onCl
   }, []);
   return (
     <div class="backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class={cx("sheet", large && "sheet-lg")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
+      <div class={cx("sheet", large && "sheet-lg", scrollable && "sheet-scrollable")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
         <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={onClose} /></div>
         <div class="sheet-body">{children}</div>
       </div>

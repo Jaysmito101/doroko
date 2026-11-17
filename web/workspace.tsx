@@ -67,7 +67,8 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
   };
 
   const TABS: [string, string][] = [["files", "Files"], ...(isGit ? [["git", "Git"] as [string, string]] : []), ["agent", "Agent"]];
-  const tabs = TABS.map(([id, label]) => ({ id, label, href: href([...base, id]), count: id === "git" ? s?.entries.length : undefined }));
+  const agentMode = route.parts[5] === "continuous" ? "continuous" : "chat";
+  const tabs = TABS.map(([id, label]) => ({ id, label, href: href([...base, id, ...(id === "agent" ? [agentMode] : [])]), count: id === "git" ? s?.entries.length : undefined }));
   const sub = s && isGit ? `${s.branch === "(detached)" ? "detached @ " + s.oid.slice(0, 7) : s.branch}${s.upstream ? ` · ↑${s.ahead} ↓${s.behind}` : ""}` : me?.path;
   const current = tabs.some((t) => t.id === tab) ? tab : "files";
 

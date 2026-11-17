@@ -126,7 +126,7 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
     <div class="continuous-pane">
       <header class="section-head continuous-head">
         <h2 class="eyebrow">Continuous development</h2>
-        {activeTask && <div class="row"><Badge tone={stateTone(activeTask.state)}>{activeTask.state === "waiting-quota" ? "waiting for quota" : activeTask.state}</Badge>
+        {activeTask && <div class="row"><Badge tone={stateTone(activeTask.state)}>{activeTask.state === "waiting-quota" ? "waiting to retry" : activeTask.state}</Badge>
           {activeTask.state === "running" || activeTask.state === "waiting-quota" ? <Button sm onClick={() => void taskAction(activeTask, "pause")}>Pause</Button> : <Button sm primary onClick={() => void taskAction(activeTask, "resume")}>Resume</Button>}
           {activeTask.state !== "paused" && <Button sm danger onClick={() => void taskAction(activeTask, "stop")}>Stop</Button>}
         </div>}
@@ -181,7 +181,7 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
         </section>
       </div>
 
-      {selected && <Sheet title={detail?.proposal.title ?? "Review patch"} large onClose={() => setSelected(null)}>
+      {selected && <Sheet title={detail ? `Patch #${detail.proposal.iteration} · Review` : "Review patch"} large scrollable onClose={() => setSelected(null)}>
         {detailLoading || !detail ? <Spinner /> : <PatchReview devId={devId} selected={selected} detail={detail} onClose={() => setSelected(null)} onChanged={() => { void tasks.reload(); void otherBusy.reload(); }} />}
       </Sheet>}
     </div>
@@ -194,13 +194,13 @@ function TaskCard({ task, onAction, onOpen }: { task: ContinuousTaskSummary; onA
   const working = task.state === "running" ? task.proposals.find((proposal) => proposal.state === "working" || proposal.state === "reworking") : undefined;
   return (
     <Card class="continuous-task">
-      <div class="continuous-task-head"><div class="continuous-task-title"><b>{task.promptPreview}{task.promptsCount > 1 && <span class="faint xs"> · {task.promptsCount} work prompts</span>}</b><div class="row faint xs"><Badge tone={stateTone(task.state)}>{task.state === "waiting-quota" ? "waiting for quota" : task.state === "waiting-review" ? "waiting for review" : task.state}</Badge><span>{task.iterationsStarted} iterations started</span><span>{openCount}/{task.maxActiveItems} open patches</span><span>Base: {task.baseBranch}</span></div></div>
+      <div class="continuous-task-head"><div class="continuous-task-title"><b>{task.promptPreview}{task.promptsCount > 1 && <span class="faint xs"> · {task.promptsCount} work prompts</span>}</b><div class="row faint xs"><Badge tone={stateTone(task.state)}>{task.state === "waiting-quota" ? "waiting to retry" : task.state === "waiting-review" ? "waiting for review" : task.state}</Badge><span>{task.iterationsStarted} iterations started</span><span>{openCount}/{task.maxActiveItems} open patches</span><span>Base: {task.baseBranch}</span></div></div>
         <div class="row">{active ? <Button sm onClick={() => onAction(task, "pause")}>Pause</Button> : task.state !== "waiting-review" && task.state !== "stopped" && task.state !== "completed" ? <Button sm onClick={() => onAction(task, "resume")}>Resume</Button> : null}
           {task.state !== "stopped" && task.state !== "completed" && <Button sm danger onClick={() => onAction(task, "stop")}>Stop</Button>}
           {!active && <Button sm ghost onClick={() => onAction(task, "delete")}>Delete</Button>}
         </div>
       </div>
-      {task.state === "waiting-quota" && <Notice tone="warn">Quota is exhausted. The device will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "after the next usage reset"} and continue automatically.</Notice>}
+      {task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "soon"} and continue automatically.</Notice>}
       {task.state === "waiting-review" && <Notice tone="warn">The run reached its limit of {task.maxActiveItems} open patches. Approve one into a local branch or reject one to let it continue.</Notice>}
       {task.lastError && task.state !== "waiting-quota" && (() => {
         const hint = runErrorHint(task.lastError!);
@@ -217,11 +217,12 @@ function ProposalRow({ proposal, taskState, onClick }: { proposal: ContinuousPro
   const detail = proposal.currentWork || proposal.activity.at(-1)?.text || proposal.activity.at(-1)?.output;
   const unfinished = proposal.state === "working" || proposal.state === "reworking";
   const displayState = unfinished && taskState === "paused" ? "paused" : unfinished && taskState === "waiting-quota" ? "waiting-quota" : unfinished && taskState === "stopped" ? "stopped" : proposal.state;
-  const preview = unfinished ? taskState === "paused" ? "Paused during this iteration" : taskState === "waiting-quota" ? "Waiting for provider quota" : detail || "Agent is working…" : "No files changed";
+  const displayLabel = displayState === "waiting-quota" ? "waiting to retry" : displayState;
+  const preview = unfinished ? taskState === "paused" ? "Paused during this iteration" : taskState === "waiting-quota" ? "Provider asked the CLI to retry" : detail || "Agent is working…" : "No files changed";
   return (
     <Item onClick={onClick}>
       <span class="continuous-proposal-copy"><b>#{proposal.iteration} · {proposal.title}</b><span class="faint xs">{proposal.promptTitle ? `Prompt: ${proposal.promptTitle} · ` : ""}{proposal.files.length ? proposal.files.slice(0, 5).join(", ") : preview}</span></span>
-      <span class="continuous-proposal-state"><Badge tone={stateTone(displayState)}>{displayState === "waiting-quota" ? "waiting for quota" : displayState}</Badge>{proposal.revision > 0 && <span class="faint xs">{proposal.codeLines} code lines</span>}{proposal.revision > 0 && <span class="faint xs">Explanation{proposal.attachmentsCount ? ` · ${proposal.attachmentsCount} attachment${proposal.attachmentsCount === 1 ? "" : "s"}` : ""}</span>}</span>
+      <span class="continuous-proposal-state"><Badge tone={stateTone(displayState)}>{displayLabel}</Badge>{proposal.revision > 0 && <span class="faint xs">{proposal.codeLines} code lines</span>}{proposal.revision > 0 && <span class="faint xs">Explanation{proposal.attachmentsCount ? ` · ${proposal.attachmentsCount} attachment${proposal.attachmentsCount === 1 ? "" : "s"}` : ""}</span>}</span>
     </Item>
   );
 }
@@ -232,6 +233,7 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
   onClose: () => void; onChanged: () => void;
 }) {
   const revision = detail.proposal.revisions.at(-1);
+  const proposal = detail.proposal;
   const hasExplanation = !!revision?.explanation && !revision.explanation.startsWith("This saved patch predates attached explanation documents.");
   const [branch, setBranch] = useState("");
   const [comment, setComment] = useState("");
@@ -263,30 +265,40 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
     finally { setBusy(false); }
   };
 
+  const overview = <div class="patch-review-overview">
+    <h2>{proposal.title}</h2>
+    <div class="patch-review-facts">
+      <Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge>
+      <span>Patch #{proposal.iteration}</span>
+      {revision && <span>{revision.codeLines} changed lines · limit {detail.task.maxCodeLines}</span>}
+      <span>Base {proposal.baseCommit.slice(0, 10)} · {detail.task.baseBranch}</span>
+      {proposal.promptTitle && <span>Prompt: {proposal.promptTitle}</span>}
+    </div>
+  </div>;
+
   if (!revision) return (
     <div class="patch-review">
-      <div class="row"><Badge tone={stateTone(detail.proposal.state)}>{detail.proposal.state}</Badge><span class="faint small">Iteration {detail.proposal.iteration}</span></div>
-      {detail.proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><b>In progress</b><span>{detail.proposal.currentWork}</span></div></Notice>}
+      {overview}
+      {proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><Badge tone="accent">In progress</Badge><b>{proposal.currentWork}</b></div></Notice>}
       <RunHistory activity={detail.proposal.activity} open />
-      {detail.proposal.error ? <Notice tone="warn">{detail.proposal.error}</Notice> : detail.task.state === "waiting-quota" ? <Notice tone="warn">The provider quota is exhausted. The run will check for a reset and continue automatically.</Notice> : detail.task.state === "paused" ? <p class="faint small">This run is paused. Resume it to continue this iteration.</p> : <p class="faint small">The agent is still preparing this iteration.</p>}
-      {detail.proposal.state === "error" && <>
+      {proposal.error ? <Notice tone="warn">{proposal.error}</Notice> : detail.task.state === "waiting-quota" ? <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again and continue automatically.</Notice> : detail.task.state === "paused" ? <p class="faint small">This run is paused. Resume it to continue this patch.</p> : <p class="faint small">The agent is preparing this patch.</p>}
+      {proposal.state === "error" && <>
         <Field label="Comment for rework" hint="The agent will retry this iteration from its selected base branch.">
           <textarea rows={3} maxLength={4000} value={comment} onInput={(event) => setComment((event.currentTarget as HTMLTextAreaElement).value)} placeholder="What should change?" />
         </Field>
         <div class="row wrap"><Button disabled={busy || !comment.trim()} onClick={() => void action("rework")}>Send to rework</Button><Button disabled={busy} onClick={() => void action("reject")}>Reject</Button></div>
       </>}
-      {detail.proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
+      {proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
     </div>
   );
 
   return (
     <div class="patch-review">
-      <div class="row wrap"><Badge tone={stateTone(detail.proposal.state)}>{detail.proposal.state}</Badge><span class="faint small">Iteration {detail.proposal.iteration} · {revision.codeLines} changed code lines, limit {detail.task.maxCodeLines} · base {detail.proposal.baseCommit.slice(0, 10)}</span></div>
-      {detail.proposal.promptTitle && <p class="faint small">Selected prompt: {detail.proposal.promptTitle}</p>}
-      {detail.proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><b>Current work</b><span>{detail.proposal.currentWork}</span></div></Notice>}
-      {detail.task.state === "waiting-quota" && <Notice tone="warn">Waiting for the provider quota to reset. The run will continue automatically.</Notice>}
+      {overview}
+      {proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><Badge tone="accent">Current work</Badge><b>{proposal.currentWork}</b></div></Notice>}
+      {detail.task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again and continue automatically.</Notice>}
       {!revision.withinLimit && <Notice tone="danger">This patch exceeds the configured code size limit. It cannot be approved; send it for rework to reduce the change.</Notice>}
-      {detail.proposal.error && <Notice tone="warn">{detail.proposal.error}</Notice>}
+      {proposal.error && <Notice tone="warn">{proposal.error}</Notice>}
       <p class="small">{revision.summary}</p>
       <Card class="patch-explanation"><div class="section-head"><h3>What this patch does</h3><Badge tone={hasExplanation ? "ok" : "neutral"}>{hasExplanation ? "Explanation attached" : "No explanation on this saved patch"}</Badge></div><Markdown text={revision.explanation} /></Card>
       {!!revision.attachments.length && <AttachmentGallery devId={devId} taskId={selected.task} proposalId={selected.proposal} revision={revision.revision} attachments={revision.attachments} />}
@@ -299,15 +311,15 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
         </Field>
         <div class="row wrap"><Button disabled={busy || !comment.trim()} onClick={() => void action("rework")}>Send to rework</Button><Button disabled={busy} onClick={() => void action("reject")}>Reject</Button></div>
       </>}
-      {detail.proposal.state === "pending" && <>
+      {proposal.state === "pending" && <>
         <Field label="Local branch name" hint={`Created from ${detail.task.baseBranch} at this patch's base commit. The branch is local and is not pushed.`}>
           <input value={branch} maxLength={180} onInput={(event) => setBranch((event.currentTarget as HTMLInputElement).value)} />
         </Field>
-        <Button primary disabled={busy || !revision.withinLimit || !revision.diff || !branch.trim() || detail.proposal.state !== "pending"} onClick={() => void action("approve")}>Approve and create branch</Button>
+        <Button primary disabled={busy || !revision.withinLimit || !revision.diff || !branch.trim() || proposal.state !== "pending"} onClick={() => void action("approve")}>Approve and create branch</Button>
       </>}
-      {detail.proposal.branch && <Notice tone="ok">Approved on local branch <span class="mono">{detail.proposal.branch}</span>.</Notice>}
-      {detail.proposal.state === "reworking" && <Notice>Rework is prioritized ahead of new proposals and will start when the agent is available.</Notice>}
-      {detail.proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
+      {proposal.branch && <Notice tone="ok">Approved on local branch <span class="mono">{proposal.branch}</span>.</Notice>}
+      {proposal.state === "reworking" && <Notice>Rework is prioritized ahead of new proposals and will start when the agent is available.</Notice>}
+      {proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
     </div>
   );
 }
@@ -316,23 +328,25 @@ function RunHistory({ activity, open = false }: { activity: ProposalActivity[]; 
   if (!activity.length) return null;
   const attempts = [...new Set(activity.map((item) => item.revision))].sort((a, b) => a - b);
   const latest = attempts.at(-1);
-  return <Disclosure icon="agent" title="Agent work sessions" meta={<span class="small">{attempts.length} session{attempts.length === 1 ? "" : "s"} · {activity.length} events</span>} defaultOpen={open}>
+  return <section class="agent-run-history">
+    <div class="section-head"><h3>Agent work history</h3><span class="faint xs">{attempts.length} session{attempts.length === 1 ? "" : "s"} · {activity.length} events</span></div>
     <div class="agent-run-sessions">{attempts.map((attempt) => {
       const events = activity.filter((item) => item.revision === attempt);
-      return <Disclosure key={attempt} icon="terminal" title={`Work session ${attempt}`} meta={<span class="small">{events.length} events</span>} defaultOpen={open && attempt === latest}>
-        <List>{events.map((item) => {
+      const startedAt = events[0]?.at;
+      return <Disclosure key={attempt} icon="terminal" title={`Session ${attempt}`} meta={<span class="small">{events.length} events{startedAt ? ` · ${new Date(startedAt).toLocaleTimeString()}` : ""}</span>} defaultOpen={open && attempt === latest}>
+        <ol class="agent-run-timeline">{events.map((item) => {
           const label = item.kind === "message" ? "Message" : item.kind === "tool" ? `Tool${item.status ? ` · ${item.status}` : ""}` : item.kind === "session" ? "Session" : item.kind === "step" ? `Step${item.status ? ` · ${item.status}` : ""}` : "Error";
           const tone = item.kind === "error" || item.status === "error" ? "danger" : item.kind === "session" || item.status === "running" ? "accent" : item.status === "ok" ? "ok" : "neutral";
-          return <Item col key={item.id}>
+          return <li class="agent-run-event" key={item.id}>
             <div class="agent-run-event-head"><span class="agent-run-event-title"><Badge tone={tone}>{label}</Badge><b>{item.stepIndex !== undefined ? `Step ${item.stepIndex} · ` : ""}{item.title}</b></span><time class="faint xs" dateTime={new Date(item.at).toISOString()}>{new Date(item.at).toLocaleTimeString()}</time></div>
-            {item.sessionId && <div class="agent-run-session-id"><span class="faint xs">Provider session ID</span><code class="mono">{item.sessionId}</code></div>}
-            {item.text && item.kind !== "session" && (item.kind === "tool" ? <div class="agent-run-event-detail"><span class="faint xs">Input</span><pre>{item.text}</pre></div> : <p class="agent-run-event-message">{item.text}</p>)}
-            {item.output && <div class="agent-run-event-detail"><span class="faint xs">Output</span><pre>{item.output}</pre></div>}
-          </Item>;
-        })}</List>
+            {item.sessionId && <div class="agent-run-session-id"><span class="faint xs">Provider session</span><code class="mono">{item.sessionId}</code></div>}
+            {item.text && item.kind !== "session" && (item.kind === "tool" ? <details class="agent-run-payload"><summary>Input</summary><pre>{item.text}</pre></details> : <p class="agent-run-event-message">{item.text}</p>)}
+            {item.output && <details class="agent-run-payload"><summary>Output</summary><pre>{item.output}</pre></details>}
+          </li>;
+        })}</ol>
       </Disclosure>;
     })}</div>
-  </Disclosure>;
+  </section>;
 }
 
 function AttachmentGallery({ devId, taskId, proposalId, revision, attachments }: {
@@ -381,7 +395,7 @@ export function WorkspaceNotesSheet({ devId, wsId, onClose }: { devId: string; w
   };
 
   return (
-    <Sheet title="Workspace notes" large onClose={onClose}>
+    <Sheet title="Workspace notes" large scrollable onClose={onClose}>
       <div class="workspace-notes">
         <p class="faint small">These notes are added to prompts for every agent working in this workspace, including chat and continuous development.</p>
         {notes.error ? <ErrorBox msg={notes.error} retry={notes.reload} /> : notes.loading && !notes.data ? <Spinner /> : <div class="workspace-note-list">

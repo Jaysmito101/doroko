@@ -404,7 +404,9 @@ function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: Wor
   return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
 
-function quotaFailure(output: string) { return /(?:\b429\b|rate.?limit|quota.{0,30}(?:exhausted|exceeded|reached)|(?:exhausted|exceeded).{0,30}quota|too many requests|insufficient_quota|resource_exhausted|usage limit.{0,50}reset|hit.{0,20}limit)/i.test(output); }
+function quotaFailure(output: string) {
+  return /(?:\b429\b|too many requests|insufficient[_\s-]?quota|resource[_\s-]?exhausted|rate[_\s-]?limit(?:[_\s-]?(?:error|exceeded|reached|hit)|\s+(?:(?:has|was|is)\s+)?(?:been\s+)?(?:exceeded|reached|hit))|quota.{0,30}(?:exhausted|exceeded|reached)|(?:exhausted|exceeded|reached).{0,30}quota|usage limit.{0,50}(?:reset|reached|exceeded)|hit.{0,20}(?:quota|usage|request|token|session|weekly|hourly|5.hour).{0,10}limit)/i.test(output);
+}
 
 async function quotaCheckAt(task: ContinuousTask) {
   try {
@@ -526,11 +528,11 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       proposal.currentWork = undefined; proposal.updatedAt = Date.now(); stamp(task);
       return;
     }
-    if (quotaFailure(result.output)) {
+    if (result.exit !== 0 && quotaFailure(result.output)) {
       if (reworking) proposal.state = "reworking";
       proposal.currentWork = undefined;
-      appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Waiting for provider quota", text: "The provider reported a quota or rate limit. The run will resume when capacity returns." });
-      task.lastError = "The provider reported a quota or rate limit. Waiting for its usage window to reset.";
+      appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Waiting to retry provider", text: "The CLI reported a quota or rate-limit response. Doroko will check again and retry automatically." });
+      task.lastError = "The CLI reported a quota or rate-limit response; retrying automatically.";
       scheduleQuota(logger, task, await quotaCheckAt(task));
       return;
     }

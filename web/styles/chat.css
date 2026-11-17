@@ -155,20 +155,32 @@
 .continuous-cli-error { max-height: 180px; overflow: auto; margin: 0; color: var(--text-2); font: var(--fs-xs)/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .continuous-work-details { display: flex; min-width: 0; flex-direction: column; gap: var(--sp-1); }
 .continuous-work-details > * { overflow-wrap: anywhere; }
-.patch-review { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.patch-review { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.patch-review-overview { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface-2); }
+.patch-review-overview h2 { margin: 0; font-size: var(--fs-md); line-height: 1.4; overflow-wrap: anywhere; }
+.patch-review-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--text-3); font-size: var(--fs-xs); }
 .patch-explanation, .review-attachments { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .patch-explanation .section-head, .review-attachments .section-head { align-items: center; }
 .patch-explanation .md { overflow-wrap: anywhere; }
-.agent-run-sessions { display: flex; flex-direction: column; gap: var(--sp-2); }
+.agent-run-history { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.agent-run-history .section-head { align-items: baseline; }
+.agent-run-history h3 { margin: 0; font-size: var(--fs-md); }
+.agent-run-sessions { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.agent-run-sessions .disc-title { flex: 1; overflow: hidden; }
+.agent-run-sessions .disc-meta { gap: 5px; font-size: var(--fs-xs); }
+.agent-run-timeline { list-style: none; margin: 0; padding: 2px 0 0 9px; min-width: 0; }
+.agent-run-event { position: relative; display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 0 0 14px 14px; border-left: 1px solid var(--border-strong); }
+.agent-run-event:last-child { padding-bottom: 0; border-left-color: transparent; }
+.agent-run-event::before { content: ""; position: absolute; top: 5px; left: -4px; width: 7px; height: 7px; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface); }
 .agent-run-event-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--sp-1) var(--sp-3); width: 100%; }
 .agent-run-event-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
-.agent-run-event-title b { overflow-wrap: anywhere; }
+.agent-run-event-title b { min-width: 0; overflow-wrap: anywhere; }
 .agent-run-session-id { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-2); }
-.agent-run-session-id code { overflow-wrap: anywhere; }
+.agent-run-session-id code { min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
 .agent-run-event-message { margin: 0; color: var(--text-2); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-run-event-detail { min-width: 0; }
-.agent-run-event-detail > .faint { display: block; margin-bottom: var(--sp-1); }
-.agent-run-event-detail pre { max-height: 220px; overflow: auto; margin: 0; padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-2); background: var(--bg); color: var(--text-2); font: var(--fs-xs)/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-run-payload { min-width: 0; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
+.agent-run-payload summary { padding: 6px 9px; color: var(--text-2); font-size: var(--fs-xs); cursor: pointer; }
+.agent-run-payload pre { max-height: 220px; overflow: auto; margin: 0; padding: 8px 9px; border-top: 1px solid var(--border); color: var(--text-2); font: var(--fs-xs)/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-attachment-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--sp-2); }
 .review-attachment { display: flex; min-width: 0; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2); }
 .review-attachment-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }

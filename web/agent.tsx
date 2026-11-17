@@ -28,7 +28,7 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
   const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000); // a thread starting or finishing is reported by its own pane (onChanged), not per chat hint
   const [deleting, setDeleting] = useState("");
-  const [mode, setMode] = useState<"chat" | "continuous">("chat");
+  const mode = route.parts[5] === "continuous" ? "continuous" : "chat";
   const [notesOpen, setNotesOpen] = useState(false);
   const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId], 5000);
 
@@ -37,12 +37,14 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   const current = route.q.get("t") ?? "";
   const fresh = route.q.get("new") === "1";
   const name = (id: string) => agents.data?.find((a) => a.id === id)?.name ?? id;
-  const here = (q: Record<string, string>) => go([...base, "agent"], q);
+  const agentPath = [...base, "agent", mode];
+  const here = (q: Record<string, string>) => go(agentPath, q);
+  const changeMode = (next: "chat" | "continuous") => go([...base, "agent", next], Object.fromEntries(route.q.entries()));
 
   const remove = async (t: ThreadSummary) => {
     if (!confirm(`Delete “${t.title}”? The conversation is removed from this device and cannot be recovered.`)) return;
     setDeleting(t.id);
-    try { await rpc(devId, "chat.delete", { thread: t.id }); if (t.id === current) go([...base, "agent"]); threads.reload(); }
+    try { await rpc(devId, "chat.delete", { thread: t.id }); if (t.id === current) go(agentPath); threads.reload(); }
     catch (e) { toast((e as Error).message, true); }
     setDeleting("");
   };
@@ -61,7 +63,7 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   return (
     <div class="agentpanel">
       <div class="agent-modebar">
-        <Segmented value={mode} options={agentModes} onChange={setMode} label="Agent mode" />
+        <Segmented value={mode} options={agentModes} onChange={changeMode} label="Agent mode" />
         <div class="agent-mode-actions">
           {active.data && active.data.mode !== selectedMode && <span class="faint xs">Agent is busy in {active.data.mode} mode</span>}
           <Button sm onClick={() => setNotesOpen(true)}>Workspace notes</Button>
@@ -76,13 +78,13 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
             </div>
             {threads.loading && !threads.data ? <Spinner /> : (
               <ThreadList threads={threads.data ?? []} agentName={name} current={current} busyId={deleting}
-                hrefFor={(id) => href([...base, "agent"], { t: id })} onDelete={remove} />
+                hrefFor={(id) => href(agentPath, { t: id })} onDelete={remove} />
             )}
           </aside>
           <section class="agent-main">
             {current
-              ? <ThreadPane key={current} {...{ devId, wsId, base, threadId: current, installed, onChanged: threads.reload, onDelete: remove, threads: threads.data ?? [] }} />
-              : <NewChat {...{ devId, wsId, base, installed, choice, onSent: threads.reload }} />}
+              ? <ThreadPane key={current} {...{ devId, wsId, base: agentPath, threadId: current, installed, onChanged: threads.reload, onDelete: remove, threads: threads.data ?? [] }} />
+              : <NewChat {...{ devId, wsId, base: agentPath, installed, choice, onSent: threads.reload }} />}
           </section>
         </div>
       )}
@@ -107,7 +109,7 @@ function NewChat({ devId, wsId, base, installed, choice, onSent }: { devId: stri
   const send = async (o: Outgoing) => {
     const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
     if (!t) return false;
-    onSent(); go([...base, "agent"], { t: t.id });
+    onSent(); go(base, { t: t.id });
     return true;
   };
   return (
@@ -156,7 +158,7 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
   return (
     <div class="chat">
       <header class="chat-head">
-        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go([...base, "agent"])} />
+        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
           <span class="faint xs">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
