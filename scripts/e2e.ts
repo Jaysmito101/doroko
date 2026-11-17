@@ -321,6 +321,10 @@ try {
   await Bun.sleep(600);
   ok(evMsgsC.some((m) => m.t === "changed" && m.ws === ws && m.ev === "chat") && evMsgsC.filter((m) => m.ev === "chat").length < 40, "a chat reply sends the watching dashboard a few 'chat changed' hints (coalesced, not one per word)");
   evSockC.close();
+  // rename
+  ok((await rpc("chat.rename", { thread: thC, title: "A better name" })).data.result.title === "A better name" && ((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === thC).title === "A better name", "a conversation can be renamed");
+  ok((await rpc("chat.rename", { thread: thC, title: "   " })).status === 400 && (await rpc("chat.rename", { thread: thC, title: "x".repeat(81) })).status === 400 && (await rpc("chat.rename", { thread: thC, title: "bad\u0007title" })).status === 400, "empty, over-long and control-character titles are refused");
+  ok((await rpc("chat.rename", { thread: "0000000000000000", title: "x" })).status === 422, "renaming a thread that does not exist fails cleanly");
   // delete
   ok((await rpc("chat.delete", { thread: thC })).status === 200, "a thread can be deleted");
   ok(!((await rpc("chat.threads", { ws })).data.result as any[]).some((x) => x.id === thC) && (await rpc("chat.thread", { thread: thC, rev: 0 })).status === 422, "a deleted thread is gone from the list and cannot be read");

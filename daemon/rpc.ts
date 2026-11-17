@@ -24,7 +24,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "chat.threads", "chat.thread", "chat.image", "chat.stop", "chat.delete", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -114,6 +114,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.threads": return chat.list(p.ws as string | undefined);
     case "chat.thread": return chat.poll(p.thread as string, p.rev as number);
     case "chat.image": return chat.image(p.id as string);
+    case "chat.rename": return chat.rename(p.thread as string, p.title as string);
     case "chat.stop": return chat.stop(logger, p.thread as string);
     case "chat.delete": return chat.del(logger, p.thread as string);
     case "fs.tree": return fsx.tree(root(), p.path as string);

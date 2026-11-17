@@ -88,6 +88,14 @@ export function del(logger: Logger, id: string) {
   return {};
 }
 
+export function rename(id: string, title: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  t.title = title; t.rev++; save(t);
+  return summary(t);
+}
+
 export function stop(logger: Logger, id: string) {
   load();
   const t = threads.get(id);

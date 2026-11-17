@@ -238,6 +238,11 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const rev = int(p.rev, 0, 1e9, 0);
       return typeof p.thread === "string" && HEX16.test(p.thread) && rev !== null ? { thread: p.thread, rev } : null;
     }
+    case "chat.rename": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.title !== "string") return null;
+      const title = p.title.trim();
+      return title && title.length <= 80 && !/[\x00-\x1f\x7f]/.test(title) ? { thread: p.thread, title } : null;
+    }
     case "chat.image": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
     case "chat.stop":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;

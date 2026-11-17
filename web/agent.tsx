@@ -147,6 +147,11 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
           <span class="faint xs">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
         </div>
         {running && <Badge tone="accent">answering</Badge>}
+        {meta && <IconButton icon="pencil" label="Rename conversation" onClick={async () => {
+          const t = prompt("Rename this conversation", meta.title)?.trim();
+          if (!t || t === meta.title) return;
+          try { await rpc(devId, "chat.rename", { thread: threadId, title: t.slice(0, 80) }); void refresh(); onChanged(); } catch (e) { toast((e as Error).message, true); }
+        }} />}
         {meta && <IconButton icon="trash" label="Delete conversation" onClick={() => onDelete(threads.find((t) => t.id === threadId) ?? meta)} />}
       </header>
       {gone ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : (
