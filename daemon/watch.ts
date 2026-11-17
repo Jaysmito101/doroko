@@ -1,4 +1,5 @@
-import { watch, type FSWatcher } from "node:fs";
+import { readdirSync, watch } from "node:fs";
+import { join } from "node:path";
 import { MAX_WATCH } from "../shared/protocol.ts";
 import * as workspaces from "./workspaces.ts";
 
@@ -8,9 +9,62 @@ import * as workspaces from "./workspaces.ts";
  * folder that was removed from the allowed roots is not watched. Failures are silent: the dashboard still refreshes on a slow timer.
  */
 type Emit = (ws: string, ev: "fs" | "git" | "chat") => void;
-type Entry = { watcher: FSWatcher; root: string; fs: boolean; git: boolean; timer?: ReturnType<typeof setTimeout> };
+type Entry = { watcher: { close(): void }; root: string; fs: boolean; git: boolean; timer?: ReturnType<typeof setTimeout> };
 const active = new Map<string, Entry>();
 const DEBOUNCE_MS = 400;
+
+/** Folders that are huge and never interesting to watch. */
+const HEAVY = new Set(["node_modules", ".venv", "venv", "__pycache__", "target", "dist", "build", ".next", ".cache", ".gradle", ".idea", "vendor"]);
+
+/**
+ * A bounded watcher for platforms where "recursive" means one OS watch per folder (Linux inotify). A repository with node_modules
+ * can have tens of thousands of folders, which would use up the machine's small inotify budget and break other programs, so this
+ * watches the workspace folder, its ordinary sub-folders (not the heavy ones, not .git beyond its top level and branch folder), and
+ * stops adding at `limit`. New folders that appear are picked up. Names are reported relative to the workspace root.
+ */
+export function watchTree(root: string, onEvent: (type: string, rel: string) => void, limit = 300, maxDepth = 6): { close(): void; count(): number } {
+  const watchers = new Map<string, { close(): void }>();
+  let closed = false;
+  const add = (dir: string, rel: string, depth: number) => {
+    if (closed || watchers.size >= limit || watchers.has(dir)) return;
+    try {
+      const w = watch(dir, { persistent: false }, (type, name) => {
+        if (closed) return;
+        const r = name ? (rel ? rel + "/" + name : String(name)) : rel;
+        onEvent(type, r);
+        if (type === "rename" && name && depth < maxDepth) descend(join(dir, String(name)), r, depth + 1); // a new folder may have appeared
+      });
+      w.on("error", () => { try { w.close(); } catch { /* gone */ } watchers.delete(dir); });
+      watchers.set(dir, w);
+    } catch { return; }
+    if (depth >= maxDepth) return;
+    let ents;
+    try { ents = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (!e.isDirectory() || e.isSymbolicLink() || HEAVY.has(e.name)) continue;
+      if (e.name === ".git") { if (depth === 0) addGit(join(dir, ".git")); continue; }
+      add(join(dir, e.name), rel ? rel + "/" + e.name : e.name, depth + 1);
+    }
+  };
+  const descend = (dir: string, rel: string, depth: number) => {
+    try { if (!readdirSync(dir, { withFileTypes: true }) || HEAVY.has(rel.split("/").pop() ?? "")) return; } catch { return; } // not a folder (a file was created)
+    add(dir, rel, depth);
+  };
+  // .git: HEAD, index, MERGE_HEAD ... live in its top level; branch tips in refs/heads (and refs/remotes for fetches)
+  const addGit = (git: string) => {
+    for (const [sub, rel] of [["", ".git"], ["refs", ".git/refs"], ["refs/heads", ".git/refs/heads"], ["refs/remotes", ".git/refs/remotes"]] as const) {
+      const dir = sub ? join(git, ...sub.split("/")) : git;
+      if (closed || watchers.size >= limit || watchers.has(dir)) continue;
+      try {
+        const w = watch(dir, { persistent: false }, (type, name) => { if (!closed) onEvent(type, name ? rel + "/" + name : rel); });
+        w.on("error", () => { try { w.close(); } catch { /* gone */ } watchers.delete(dir); });
+        watchers.set(dir, w);
+      } catch { /* no such folder yet */ }
+    }
+  };
+  add(root, "", 0);
+  return { close() { closed = true; for (const w of watchers.values()) { try { w.close(); } catch { /* gone */ } } watchers.clear(); }, count: () => watchers.size };
+}
 
 /** What a path under the workspace means: `null` = ignore, "git" = repository state, "fs" = working files. */
 export function classify(rel: string): "fs" | "git" | null {
@@ -41,10 +95,14 @@ function start(id: string, emit: Emit): Entry | null {
     e[kind] = true;
     e.timer ??= setTimeout(flush, DEBOUNCE_MS);
   };
-  let watcher: FSWatcher;
-  try { watcher = watch(root, { recursive: true, persistent: false }, onEvent); }
-  catch { try { watcher = watch(root, { persistent: false }, onEvent); } catch { return null; } } // no recursive support: top level only
-  watcher.on("error", () => stop(id));
+  let watcher: { close(): void };
+  if (process.platform === "linux") {
+    watcher = watchTree(root, (t, rel) => onEvent(t, rel)); // bounded: see watchTree
+  } else {
+    // Windows and macOS watch a whole tree with one cheap OS handle
+    try { const w = watch(root, { recursive: true, persistent: false }, onEvent); w.on("error", () => stop(id)); watcher = w; }
+    catch { try { const w = watch(root, { persistent: false }, onEvent); w.on("error", () => stop(id)); watcher = w; } catch { return null; } }
+  }
   const entry: Entry = { watcher, root, fs: false, git: false };
   active.set(id, entry);
   return entry;
