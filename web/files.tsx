@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { fmtSize, rpc, toast, useLoad } from "./api.ts";
+import { loadRawImage } from "./rawimage.ts";
 import { CodeView, type FileContent } from "./code.tsx";
 import { Icon } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
@@ -110,13 +111,13 @@ type Raw = { path: string; mime: string; size: number; tooLarge: boolean; data: 
 
 /** An image from the device, shown on a checkerboard so transparency is visible. Click to toggle between fitting and actual size. */
 function ImageView({ devId, wsId, path }: { devId: string; wsId: string; path: string }) {
-  const { data, error, loading } = useLoad(() => rpc<Raw>(devId, "fs.raw", { ws: wsId, path }), [devId, wsId, path]);
+  const { data, error, loading } = useLoad(() => loadRawImage(devId, wsId, path), [devId, wsId, path]);
   const [fit, setFit] = useState(true);
   const [dim, setDim] = useState("");
   useEffect(() => { setFit(true); setDim(""); }, [path]);
   if (error) return <ErrorBox msg={error} />;
   if (loading || !data) return <Spinner />;
-  if (data.tooLarge) return <div class="pad"><Notice tone="warn">This image is {fmtSize(data.size)}, too large to preview here (the limit is {fmtSize(2.5 * 1024 * 1024)}). It is still available on the device.</Notice></div>;
+  if (data.tooLarge) return <div class="pad"><Notice tone="warn">This image is {fmtSize(data.size)}, too large to preview here (the limit is {fmtSize(24 * 1024 * 1024)}). It is still available on the device.</Notice></div>;
   const src = `data:${data.mime};base64,${data.data}`;
   return (
     <div>

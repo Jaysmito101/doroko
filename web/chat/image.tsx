@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { fmtSize, rpc } from "../api.ts";
+import { fmtSize } from "../api.ts";
+import { loadRawImage } from "../rawimage.ts";
 import { Icon } from "../icons.tsx";
 import { Spinner } from "../ui.tsx";
 
@@ -35,7 +36,7 @@ export function WorkspaceImage({ devId, wsId, path, alt }: { devId: string; wsId
   useEffect(() => {
     if (cache.has(key)) { setRaw(cache.get(key)!); return; }
     let alive = true; setRaw(null); setErr("");
-    rpc<Raw>(devId, "fs.raw", { ws: wsId, path }).then((r) => { if (alive) { remember(key, r); setRaw(r); } }).catch((e) => { if (alive) setErr((e as Error).message); });
+    loadRawImage(devId, wsId, path).then((r) => { if (alive) { remember(key, r); setRaw(r); } }).catch((e) => { if (alive) setErr((e as Error).message); });
     return () => { alive = false; };
   }, [key]);
   if (err) return <span class="md-imgerr"><Icon name="image" size={14} /> {alt || path}: {err}</span>;

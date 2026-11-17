@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isSecretName, resolveIn } from "./policy.ts";
 
@@ -62,17 +62,28 @@ export const IMAGE_MIME: Record<string, string> = {
 };
 /** base64 inflates by a third and the websocket carries at most 4 MB per message. */
 export const MAX_IMAGE = 2.5 * 1024 * 1024;
+/** Bigger images (a full-screen screenshot is often 3 to 8 MB) are sent in pieces of this many bytes, a multiple of 3 so the base64 pieces join cleanly. */
+export const IMAGE_CHUNK = 3 * 699_050;
+/** Above this even the pieced transfer is refused. */
+export const MAX_IMAGE_TOTAL = 24 * 1024 * 1024;
 
 /**
  * An image file as base64, for preview. Image extensions only (this is not a general file download): the same path rules and
  * secret-file protections as every read. SVG is shown by the browser as an <img>, where scripts never run.
  */
-export function raw(root: string, rel: string) {
+export function raw(root: string, rel: string, offset?: number) {
   const mime = IMAGE_MIME[(rel.split(".").pop() ?? "").toLowerCase()];
   if (!mime) throw new Error("only image files can be previewed");
   const f = resolveIn(root, rel, { forRead: true });
   const st = statSync(f);
   if (!st.isFile()) throw new Error("not a file");
+  if (offset !== undefined) { // one piece of a large image
+    if (st.size > MAX_IMAGE_TOTAL) return { path: rel, mime, size: st.size, tooLarge: true, data: "" };
+    const want = Math.max(0, Math.min(IMAGE_CHUNK, st.size - offset));
+    const buf = Buffer.alloc(want);
+    const fd = openSync(f, "r");
+    try { const n = want ? readSync(fd, buf, 0, want, offset) : 0; return { path: rel, mime, size: st.size, tooLarge: false, data: buf.subarray(0, n).toString("base64") }; } finally { closeSync(fd); }
+  }
   if (st.size > MAX_IMAGE) return { path: rel, mime, size: st.size, tooLarge: true, data: "" };
   return { path: rel, mime, size: st.size, tooLarge: false, data: readFileSync(f).toString("base64") };
 }

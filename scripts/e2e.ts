@@ -746,6 +746,13 @@ try {
   ok((await RS("fs.raw", { path: "conf.txt" })).status === 422, "fs.raw refuses anything that is not an image");
   writeFileSync(join(sdirS, "huge.png"), Buffer.alloc(3 * 1024 * 1024));
   ok((await RS("fs.raw", { path: "huge.png" })).data.result.tooLarge === true, "oversized images are reported, not sent");
+  {
+    const piece0 = (await RS("fs.raw", { path: "huge.png", offset: 0 })).data.result;
+    const piece1 = (await RS("fs.raw", { path: "huge.png", offset: Buffer.from(piece0.data, "base64").length })).data.result;
+    ok(!piece0.tooLarge && Buffer.from(piece0.data, "base64").length === 3 * 699050 && piece0.data + piece1.data === Buffer.alloc(3 * 1024 * 1024).toString("base64"), "a big image is sent in pieces that join back into the exact file");
+    ok((await RS("fs.raw", { path: "huge.png", offset: -1 })).status === 400 && (await RS("fs.raw", { path: "huge.png", offset: 1.5 })).status === 400, "a bad piece offset is refused");
+    ok((await RS("fs.raw", { path: "../escape.png", offset: 0 })).status === 400, "the piece offset does not loosen the path rules");
+  }
   ok((await RS("fs.raw", { path: "../escape.png" })).status === 400 && (await RS("fs.raw", { path: "/etc/hosts.png" })).status === 400, "path traversal and absolute paths never reach fs.raw");
   writeFileSync(join(sdirS, "x.png.txt"), "not an image"); // an image-looking name is not enough: the extension decides
   ok((await RS("fs.raw", { path: "x.png.txt" })).status === 422, "only the real extension counts");

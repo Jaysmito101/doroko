@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { fmtSize, rpc, useLoad } from "./api.ts";
+import { loadRawImage } from "./rawimage.ts";
 import { Lightbox } from "./chat/image.tsx";
 import { Badge, Spinner } from "./ui.tsx";
 
@@ -39,7 +40,7 @@ export function ImageDiff({ devId, wsId, path, mode, commit }: { devId: string; 
   const beforeRev = commit ? `${commit}^` : staged ? "HEAD" : "index";
   const afterRev = commit ?? (staged ? "index" : "");
   const before = useLoad(() => rpc<Img>(devId, "git.blob", { ws: wsId, path, rev: beforeRev }), [devId, wsId, path, mode, commit]);
-  const after = useLoad(() => (afterRev ? rpc<Img>(devId, "git.blob", { ws: wsId, path, rev: afterRev }) : rpc<Img>(devId, "fs.raw", { ws: wsId, path }).catch(() => ({ mime: "", size: 0, missing: true, tooLarge: false, data: "" }))), [devId, wsId, path, mode, commit]);
+  const after = useLoad(() => (afterRev ? rpc<Img>(devId, "git.blob", { ws: wsId, path, rev: afterRev }) : loadRawImage(devId, wsId, path).catch(() => ({ mime: "", size: 0, missing: true, tooLarge: false, data: "" }))), [devId, wsId, path, mode, commit]);
   const state = before.data?.missing && !after.data?.missing ? "added" : !before.data?.missing && after.data?.missing ? "deleted" : "changed";
   return (
     <section class="imgdiff" aria-label="Image comparison">

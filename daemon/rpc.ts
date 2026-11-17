@@ -147,7 +147,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "fs.tree": return fsx.tree(root(), p.path as string);
     case "fs.find": return fsx.find(root(), p.q as string);
     case "fs.read": return fsx.read(root(), p.path as string);
-    case "fs.raw": return fsx.raw(root(), p.path as string);
+    case "fs.raw": return fsx.raw(root(), p.path as string, p.offset as number | undefined);
     default: throw new Error("unknown method");
   }
 }

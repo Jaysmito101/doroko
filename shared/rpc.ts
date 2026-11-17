@@ -198,7 +198,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "fs.read":
     case "fs.raw": { // fs.raw returns an image file as base64 (image extensions only; enforced again by the daemon)
       const w = ws(); const path = relPath(p.path);
-      return w && path ? { ws: w, path } : null;
+      if (!w || !path) return null;
+      if (method === "fs.raw" && p.offset !== undefined) { // optional: read a big image piece by piece
+        if (typeof p.offset !== "number" || !Number.isInteger(p.offset) || p.offset < 0 || p.offset > 1024 * 1024 * 1024) return null;
+        return { ws: w, path, offset: p.offset };
+      }
+      return { ws: w, path };
     }
     case "agent.run": {
       const w = ws();
