@@ -75,20 +75,67 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
 export const validName = (v: unknown): v is string => short(v, 64);
 export const validOs = (v: unknown): v is string => short(v, 32);
 
-// dashboard <-> server (browser websocket). The browser only ever says what it is looking at; the server only ever says "reload".
+// dashboard <-> server (browser websocket).
 export type DashSub = { dev: string; ws: string };
-export type DashMsg = { t: "sub"; items: DashSub[] };
-export type DashEvent = { t: "online"; dev: string; online: boolean } | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" } | { t: "hello" };
+export type DashSubMsg = { t: "sub"; items: DashSub[] };
+export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
+export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; csrf: string; body: unknown };
+export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg;
+export type DashEvent =
+  | { t: "online"; dev: string; online: boolean }
+  | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" }
+  | { t: "hello" }
+  | { t: "rpc_res"; id: string; ok: true; result: unknown }
+  | { t: "rpc_res"; id: string; ok: false; error: string }
+  | { t: "api_res"; id: string; status: number; data: unknown };
+
+const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+export const MAX_DASH_REQUEST_BYTES = 16 * 1024;
+
 export function parseDashMsg(raw: unknown): DashMsg | null {
-  if (typeof raw !== "string" || raw.length > 4096) return null;
+  if (typeof raw !== "string" || raw.length > MAX_DASH_REQUEST_BYTES
+    || new TextEncoder().encode(raw).byteLength > MAX_DASH_REQUEST_BYTES) return null;
   try {
     const m = JSON.parse(raw);
-    if (m?.t !== "sub" || !Array.isArray(m.items) || m.items.length > MAX_WATCH) return null;
-    const items: DashSub[] = [];
-    for (const i of m.items) {
-      if (!i || typeof i.dev !== "string" || typeof i.ws !== "string" || !ID_RE.test(i.dev) || !ID_RE.test(i.ws)) return null;
-      items.push({ dev: i.dev, ws: i.ws });
+    if (m?.t === "sub" && Array.isArray(m.items) && m.items.length <= MAX_WATCH) {
+      const items: DashSub[] = [];
+      for (const i of m.items) {
+        if (!i || typeof i.dev !== "string" || typeof i.ws !== "string" || !ID_RE.test(i.dev) || !ID_RE.test(i.ws)) return null;
+        items.push({ dev: i.dev, ws: i.ws });
+      }
+      return { t: "sub", items };
     }
-    return { t: "sub", items };
+    if (m?.t === "rpc" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
+      && typeof m.dev === "string" && ID_RE.test(m.dev)
+      && typeof m.method === "string" && m.method.length > 0 && m.method.length < 64)
+      return { t: "rpc", id: m.id, dev: m.dev, method: m.method, params: m.params };
+    if (m?.t === "api" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
+      && typeof m.path === "string" && m.path.startsWith("/api/") && m.path.length <= 2048 && !/[\x00-\x1f\x7f#]/.test(m.path)
+      && (m.method === "GET" || m.method === "POST" || m.method === "PATCH" || m.method === "DELETE")
+      && typeof m.csrf === "string" && m.csrf.length <= 128)
+      return { t: "api", id: m.id, path: m.path, method: m.method, csrf: m.csrf, body: m.body };
   } catch { return null; }
+  return null;
+}
+
+export function parseDashEvent(raw: unknown): DashEvent | null {
+  if (typeof raw !== "string" || raw.length > MAX_WS_BYTES + 1024
+    || new TextEncoder().encode(raw).byteLength > MAX_WS_BYTES + 1024) return null;
+  try {
+    const m = JSON.parse(raw);
+    if (m?.t === "hello") return { t: "hello" };
+    if (m?.t === "online" && typeof m.dev === "string" && ID_RE.test(m.dev) && typeof m.online === "boolean")
+      return { t: "online", dev: m.dev, online: m.online };
+    if (m?.t === "changed" && typeof m.dev === "string" && ID_RE.test(m.dev)
+      && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git"))
+      return { t: "changed", dev: m.dev, ws: m.ws, ev: m.ev };
+    if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
+      if (m.ok) return { t: "rpc_res", id: m.id, ok: true, result: m.result };
+      return { t: "rpc_res", id: m.id, ok: false, error: typeof m.error === "string" ? m.error.slice(0, 500) : "device error" };
+    }
+    if (m?.t === "api_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
+      && Number.isInteger(m.status) && m.status >= 100 && m.status <= 599)
+      return { t: "api_res", id: m.id, status: m.status, data: m.data };
+  } catch { return null; }
+  return null;
 }

@@ -1,4 +1,4 @@
-import { type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
+import { dashboardApi, dashboardRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 let csrf = "";
@@ -6,7 +6,13 @@ export const setCsrf = (c: string) => { csrf = c; };
 
 export type ApiResult<T> = { ok: boolean; status: number; data: T };
 
+/** Authenticated dashboard APIs use the shared socket; login, session bootstrap and logout use HTTP. */
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
+  if (path !== "/api/login" && path !== "/api/me" && path !== "/api/logout") {
+    const r = await dashboardApi<T>(path, method, body, csrf);
+    if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
+    return r;
+  }
   const res = await fetch(path, {
     method,
     credentials: "same-origin",
@@ -20,9 +26,7 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
 
 /** Call an allowlisted method on a device daemon. Throws Error(message) on failure. */
 export async function rpc<T = any>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
-  const r = await api<any>(`/api/devices/${deviceId}/rpc`, "POST", { method, params });
-  if (!r.ok) throw new Error(r.data?.error ?? `request failed (${r.status})`);
-  return r.data.result as T;
+  return dashboardRpc<T>(deviceId, method, params);
 }
 
 // ---------- toasts ----------

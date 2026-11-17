@@ -1,16 +1,13 @@
 import type { ServerWebSocket } from "bun";
-import { MAX_WATCH, parseDashMsg, type DashEvent } from "../shared/protocol.ts";
+import { MAX_WATCH, type DashEvent, type DashSubMsg } from "../shared/protocol.ts";
 import { config } from "./config.ts";
 import { db } from "./db.ts";
-import { hit } from "./ratelimit.ts";
 
 /**
- * Live updates for the dashboard. A browser opens one websocket and tells the server which workspaces it is looking at; the
- * server tells the device to watch exactly those; when something changes the device sends a content-free hint and the server
- * relays it, and the page reloads what it shows. Nothing sensitive crosses this channel: events carry only ids, never
- * file names, diffs or output. Everything else still goes through the authenticated, audited RPC path.
+ * The authenticated dashboard websocket carries dashboard API and RPC requests/responses alongside live change hints.
+ * Workspace watch events remain content-free; device results only go to the dashboard socket that made the request.
  */
-export type DashData = { kind: "dash"; userId: number; idHash: string; subs: Set<string> };
+export type DashData = { kind: "dash"; userId: number; idHash: string; ip: string; subs: Set<string> };
 type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
@@ -18,7 +15,7 @@ const socks = new Set<Sock>();
 const key = (dev: string, ws: string) => dev + "/" + ws;
 
 const owns = (userId: number, dev: string) => !!db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(dev, userId);
-const send = (s: Sock, e: DashEvent) => { try { s.send(JSON.stringify(e)); } catch {} };
+export const sendDash = (s: Sock, e: DashEvent) => { try { s.send(JSON.stringify(e)); } catch {} };
 
 /** Workspaces on `dev` that any connected dashboard is looking at. */
 export function watchedFor(dev: string): string[] {
@@ -31,7 +28,7 @@ export function openDash(ws: Sock) {
   const mine = [...socks].filter((s) => s.data.userId === ws.data.userId);
   while (mine.length >= MAX_SOCKS_PER_USER) mine.shift()!.close(4000, "too many tabs"); // oldest goes
   socks.add(ws);
-  send(ws, { t: "hello" });
+  sendDash(ws, { t: "hello" });
 }
 
 /** Returns the devices whose watch list changed, so the caller can tell them. */
@@ -40,10 +37,7 @@ export function closeDash(ws: Sock): string[] {
   return [...ws.data.subs].map((k) => k.split("/")[0]!);
 }
 
-export function onDashMessage(ws: Sock, raw: unknown): string[] {
-  if (!hit(`dash:${ws.data.idHash}`, 40, 10_000)) { ws.close(1008, "slow down"); return []; }
-  const m = parseDashMsg(raw);
-  if (!m) { ws.close(1008, "protocol error"); return []; }
+export function onDashMessage(ws: Sock, m: DashSubMsg): string[] {
   const before = new Set(ws.data.subs);
   const next = new Set<string>();
   for (const i of m.items) if (owns(ws.data.userId, i.dev)) next.add(key(i.dev, i.ws)); // devices that are not yours are silently ignored
@@ -57,13 +51,13 @@ export function onDashMessage(ws: Sock, raw: unknown): string[] {
 export function broadcastOnline(dev: string, online: boolean) {
   const row = db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(dev);
   if (!row) return;
-  for (const s of socks) if (s.data.userId === row.owner_id) send(s, { t: "online", dev, online });
+  for (const s of socks) if (s.data.userId === row.owner_id) sendDash(s, { t: "online", dev, online });
 }
 
 /** A device reported a change in a workspace: tell the dashboards watching it. */
 export function relayChange(dev: string, ws: string, ev: "fs" | "git") {
   const k = key(dev, ws);
-  for (const s of socks) if (s.data.subs.has(k)) send(s, { t: "changed", dev, ws, ev });
+  for (const s of socks) if (s.data.subs.has(k)) sendDash(s, { t: "changed", dev, ws, ev });
 }
 
 /** Drop sockets whose session has ended (logout, expiry, password change, user removed). Does not extend the session. */

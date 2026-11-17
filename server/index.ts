@@ -13,8 +13,8 @@ import { slog } from "./slog.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
-import { broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, watchedFor, type DashData } from "./live.ts";
-import { parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS } from "../shared/protocol.ts";
+import { broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
+import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg } from "../shared/protocol.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
@@ -77,6 +77,67 @@ function failPending(deviceId: string) {
   for (const [id, p] of pending) if (p.deviceId === deviceId) { clearTimeout(p.timer); pending.delete(id); p.resolve({ ok: false, error: "device disconnected" }); }
 }
 
+function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
+  const row = db.query<{ user_id: number; username: string; csrf: string; created_at: number; last_seen: number }, [string]>(
+    "SELECT s.user_id, u.username, s.csrf, s.created_at, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?").get(dash.data.idHash);
+  const now = Date.now();
+  if (!row) return null;
+  if (now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
+    db.query("DELETE FROM sessions WHERE id_hash = ?").run(dash.data.idHash);
+    return null;
+  }
+  db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, dash.data.idHash);
+  return { userId: row.user_id, username: row.username, csrf: row.csrf, idHash: dash.data.idHash };
+}
+
+type DashboardRpcReply = { status: number; result?: unknown; error?: string };
+async function dashboardRpc(userId: number, ip: string, deviceId: string, method: unknown, raw: unknown): Promise<DashboardRpcReply> {
+  if (!hit(`rpc:${userId}`, 240, 60_000)) return { status: 429, error: "slow down" };
+  const dev = db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
+  if (!dev) return { status: 404, error: "not found" };
+  const params = validateRpc(method, raw);
+  if (!params || typeof method !== "string") return { status: 400, error: "invalid rpc" };
+  if (AUDITED_RPC.has(method) && !(method === "git.stash" && params.action === "count")) { // "count" is a read-only poll
+    // what, where, and only non-sensitive specifics (never prompts, commit messages or file contents)
+    const extra = method === "ws.clone" ? ` ${params.url}` : method === "agent.run" ? ` (${params.agent})` : method === "git.stash" ? ` ${params.action}` : "";
+    audit(userId, "device_action", `${method}${extra} on ${dev.name}`, ip);
+  }
+  const r = await callDevice(dev.id, method, params, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
+  if (r.ok) return { status: 200, result: r.result };
+  if (r.error === "offline") return { status: 409, error: "device is offline" };
+  if (r.error === "timeout") return { status: 504, error: "device did not respond in time" };
+  return { status: 422, error: r.error ?? "device error" };
+}
+
+function dashboardApiAllowed(path: string, method: string): boolean {
+  const pathname = new URL(path, config.origin).pathname;
+  if (pathname === "/api/enroll") return method === "POST";
+  if (pathname === "/api/devices") return method === "GET";
+  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
+  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
+  if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
+  if (["/api/account/password", "/api/account/sessions/revoke", "/api/account/totp/setup", "/api/account/totp/enable", "/api/account/totp/disable"].includes(pathname)) return method === "POST";
+  return false;
+}
+
+type DashboardApiReply = { status: number; data: unknown };
+async function dashboardApi(
+  dash: ServerWebSocket<DashData>, session: Session, m: DashApiMsg,
+): Promise<DashboardApiReply> {
+  if (!dashboardApiAllowed(m.path, m.method)) return { status: 404, data: { error: "not found" } };
+  const url = new URL(m.path, config.origin);
+  const headers = new Headers({ origin: config.origin, "x-csrf-token": m.csrf });
+  const hasBody = m.body !== undefined && m.method !== "GET";
+  if (hasBody) headers.set("content-type", "application/json");
+  const req = new Request(url, {
+    method: m.method,
+    headers,
+    ...(hasBody ? { body: JSON.stringify(m.body) } : {}),
+  });
+  const response = await handleApi({ req, url, ip: dash.data.ip, session });
+  return { status: response.status, data: await response.json().catch(() => ({})) };
+}
+
 const DUMMY_HASH = sha256("x".repeat(43));
 function authDevice(req: Request): string | null {
   const m = /^Bearer ([A-Za-z0-9_-]{1,64})\.([A-Za-z0-9_-]{20,100})$/.exec(req.headers.get("authorization") ?? "");
@@ -113,9 +174,9 @@ const scripts = {
 } as const;
 
 // ---------- routes ----------
-type Ctx = { req: Request; url: URL; ip: string };
+type Ctx = { req: Request; url: URL; ip: string; session?: Session };
 function needAuth(c: Ctx): Session | Response {
-  const s = getSession(c.req);
+  const s = c.session ?? getSession(c.req);
   if (!s) return err(401, "unauthorized");
   if (c.req.method !== "GET" && !csrfOk(c.req, s)) return err(403, "bad csrf token");
   return s;
@@ -208,22 +269,9 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   const rpc = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/rpc$/.exec(path);
   if (rpc && method === "POST") {
-    if (!hit(`rpc:${s.userId}`, 240, 60_000)) return err(429, "slow down");
-    const dev = db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(rpc[1]!, s.userId);
-    if (!dev) return err(404, "not found");
     const b = await readJson(req);
-    const params = validateRpc(b?.method, b?.params);
-    if (!params) return err(400, "invalid rpc");
-    if (AUDITED_RPC.has(b.method) && !(b.method === "git.stash" && params.action === "count")) { // "count" is a read-only poll
-      // what, where, and only non-sensitive specifics (never prompts, commit messages or file contents)
-      const extra = b.method === "ws.clone" ? ` ${params.url}` : b.method === "agent.run" ? ` (${params.agent})` : b.method === "git.stash" ? ` ${params.action}` : "";
-      audit(s.userId, "device_action", `${b.method}${extra} on ${dev.name}`, ip);
-    }
-    const r = await callDevice(dev.id, b.method, params, RPC_TIMEOUT_MS[b.method] ?? RPC_DEFAULT_TIMEOUT_MS);
-    if (r.ok) return json({ result: r.result });
-    if (r.error === "offline") return err(409, "device is offline");
-    if (r.error === "timeout") return err(504, "device did not respond in time");
-    return err(422, r.error ?? "device error");
+    const r = await dashboardRpc(s.userId, ip, rpc[1]!, b?.method, b?.params);
+    return r.status === 200 ? json({ result: r.result }) : err(r.status, r.error ?? "device error");
   }
   if (path === "/api/logout" && method === "POST") {
     destroySession(s.idHash);
@@ -317,7 +365,7 @@ const server = Bun.serve<WsData>({
         hit(`dashws:${ip}`, 60, 60_000);
         const sess = getSession(req);
         if (!sess) return respond("unauthorized", 401);
-        const data: DashData = { kind: "dash", userId: sess.userId, idHash: sess.idHash, subs: new Set() };
+        const data: DashData = { kind: "dash", userId: sess.userId, idHash: sess.idHash, ip, subs: new Set() };
         return srv.upgrade(req, { data }) ? undefined : respond("upgrade failed", 400);
       }
 
@@ -372,7 +420,36 @@ const server = Bun.serve<WsData>({
       ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
     },
     message(ws, raw) {
-      if (ws.data.kind === "dash") { for (const d of onDashMessage(ws as ServerWebSocket<DashData>, raw)) pushWatch(d); return; }
+      if (ws.data.kind === "dash") {
+        const dash = ws as ServerWebSocket<DashData>;
+        const session = refreshDashSession(dash);
+        if (!session) {
+          for (const d of closeDash(dash)) pushWatch(d);
+          dash.close(4003, "session ended");
+          return;
+        }
+        if (!hit(`dash:${dash.data.idHash}`, 40, 10_000)) { dash.close(1008, "slow down"); return; }
+        const m = parseDashMsg(raw);
+        if (!m) { dash.close(1008, "protocol error"); return; }
+        if (m.t === "sub") { for (const d of onDashMessage(dash, m)) pushWatch(d); return; }
+        if (m.t === "rpc") {
+          void dashboardRpc(session.userId, dash.data.ip, m.dev, m.method, m.params).then((r) => {
+            if (r.status === 200) sendDash(dash, { t: "rpc_res", id: m.id, ok: true, result: r.result });
+            else sendDash(dash, { t: "rpc_res", id: m.id, ok: false, error: r.error ?? "device error" });
+          }).catch((e) => {
+            console.error("dashboard rpc error", e instanceof Error ? e.message : e);
+            sendDash(dash, { t: "rpc_res", id: m.id, ok: false, error: "internal error" });
+          });
+          return;
+        }
+        void dashboardApi(dash, session, m).then((r) => {
+          sendDash(dash, { t: "api_res", id: m.id, status: r.status, data: r.data });
+        }).catch((e) => {
+          console.error("dashboard api error", e instanceof Error ? e.message : e);
+          sendDash(dash, { t: "api_res", id: m.id, status: 500, data: { error: "internal error" } });
+        });
+        return;
+      }
       const m = parseDeviceMsg(raw);
       if (!m) return ws.close(1008, "protocol error");
       if (m.t === "rpc_res") {

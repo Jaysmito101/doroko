@@ -84,6 +84,7 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
 - **2FA (TOTP):** seeds encrypted at rest (AES-256-GCM, key in `secret.key`), one-time-use codes (replay protected). `totp-reset` is a CLI-only recovery.
 - **Headers:** strict CSP (no inline script/style), HSTS on https, no framing, no referrer.
 - **Enrollment:** one-time, 15-minute tokens (hashed in DB, atomically consumed). Device secrets are 256-bit and stored hashed. The token is passed to the daemon via environment, never argv. The installer verifies the binary's SHA-256.
+- **Dashboard transport:** authenticated dashboard API calls, device RPCs and live change hints share one same-origin WebSocket. The server validates each request, keeps session and CSRF checks, and audits state-changing calls before forwarding device RPCs over the daemon's persistent connection. Login, session bootstrap and logout use HTTP.
 - **Daemon transport:** refuses non-https servers except loopback. Revoking a device disconnects it immediately and stops its daemon.
 - **Remote control is an allowlist, not a shell.** The server can only call the verbs in `shared/rpc.ts`. **Both** the server and the daemon validate every parameter; the daemon never trusts the server. There is no generic command execution.
 - **File access is confined by the device owner's local policy** (`daemon/policy.ts`):
