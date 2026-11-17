@@ -5,9 +5,11 @@ export type ProposalActivity = {
   id: string;
   at: number;
   revision: number;
-  kind: "message" | "tool" | "error";
+  kind: "message" | "tool" | "error" | "step" | "session";
   title: string;
   text: string;
+  stepIndex?: number;
+  sessionId?: string;
   toolId?: string;
   status?: "running" | "ok" | "error";
   output?: string;
@@ -56,10 +58,9 @@ export type ContinuousTask = {
   model?: string;
   effort?: string;
   baseBranch: string;
-  maxIterations: number;
   maxActiveItems: number;
   maxCodeLines: number;
-  completedIterations: number;
+  iterationsStarted: number;
   state: ContinuousState;
   nextCheckAt?: number;
   lastError?: string;

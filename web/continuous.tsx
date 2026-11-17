@@ -7,7 +7,7 @@ import { Composer, type Outgoing } from "./chat/composer.tsx";
 import { uploadImage } from "./chat/images.ts";
 import { Markdown } from "./chat/Markdown.tsx";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
-import { Badge, Button, Card, Empty, ErrorBox, Field, Notice, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, Item, List, Notice, Sheet, Spinner } from "./ui.tsx";
 
 type Branch = { name: string; current: boolean; remote: boolean };
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (value) => value.toString(16).padStart(2, "0")).join("");
@@ -40,7 +40,6 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
   const usage = useLoad<AgentUsage[]>(() => rpc(devId, "agents.usage"), [devId], 60_000);
   const [prompts, setPrompts] = useState<{ id: string; title: string; text: string; files: string[]; images: { id: string; name: string }[] }[]>([]);
   const [baseBranch, setBaseBranch] = useState("");
-  const [maxIterations, setMaxIterations] = useState(24);
   const [maxActiveItems, setMaxActiveItems] = useState(5);
   const [maxCodeLines, setMaxCodeLines] = useState(400);
   const [starting, setStarting] = useState(false);
@@ -90,7 +89,7 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
     if (!prompts.length || !baseBranch || starting) return;
     setStarting(true);
     try {
-      const upload = await uploadSetup(devId, { agent: choice.sel, prompts, baseBranch, maxIterations, maxActiveItems, maxCodeLines, ...choice.options });
+      const upload = await uploadSetup(devId, { agent: choice.sel, prompts, baseBranch, maxActiveItems, maxCodeLines, ...choice.options });
       await rpc(devId, "continuous.start", { ws: wsId, upload });
       toast("Continuous development started");
       setPrompts([]); void tasks.reload();
@@ -118,14 +117,13 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
 
   return (
     <div class="continuous-pane">
-      <header class="continuous-hero">
-        <div class="continuous-hero-copy"><span class="continuous-kicker">AGENT WORKSPACE</span><h2>Continuous development</h2><p>The agent explores one prompt at a time, saves each result for review, and never pushes.</p></div>
+      <header class="section-head continuous-head">
+        <h2 class="eyebrow">Continuous development</h2>
         {activeTask && <div class="row"><Badge tone={stateTone(activeTask.state)}>{activeTask.state === "waiting-quota" ? "waiting for quota" : activeTask.state}</Badge>
           {activeTask.state === "running" || activeTask.state === "waiting-quota" ? <Button sm onClick={() => void taskAction(activeTask, "pause")}>Pause</Button> : <Button sm primary onClick={() => void taskAction(activeTask, "resume")}>Resume</Button>}
           {activeTask.state !== "paused" && <Button sm danger onClick={() => void taskAction(activeTask, "stop")}>Stop</Button>}
         </div>}
       </header>
-      <div class="continuous-highlights"><span><b>01</b> Isolated worktrees</span><span><b>02</b> Review each patch</span><span><b>03</b> Approve into a local branch</span><span class="faint">One agent activity per device</span></div>
 
       {otherBusy.data && (otherBusy.data.mode !== "continuous development" || otherBusy.data.ws !== wsId) && <Notice tone="warn">{otherBusy.data.mode === "continuous development" ? "A continuous run is active in another workspace. Open that workspace to pause or stop it." : `Another agent is active in ${otherBusy.data.mode} mode. Pause or stop it before starting continuous development.`}</Notice>}
       {off && <Notice tone="warn">Agent sessions are switched off on this device. Run <span class="mono">doroko agents on</span> on the device to enable them.</Notice>}
@@ -133,35 +131,30 @@ export function ContinuousPanel({ devId, wsId, installed }: { devId: string; wsI
 
       <div class="continuous-columns">
         <Card class="continuous-setup">
-          <div class="continuous-section-title"><span class="continuous-step">01</span><div><h3>Choose what to explore</h3><p class="hint">One unified prompt list: every item can include instructions, @files or images, and each iteration picks an item at random.</p></div></div>
-          <div class="field">
-            <label>Work prompts <span class="faint">{prompts.length}/24</span></label>
-            <div class="continuous-refs">
-              {prompts.map((prompt, index) => <div class="continuous-ref" key={prompt.id}>
-                <span class="prompt-index">{String(index + 1).padStart(2, "0")}</span><div class="continuous-ref-copy"><b>{prompt.title}</b><span class="faint xs">{prompt.text || "Use the attached workspace context"}</span><span class="prompt-tags">{prompt.files.map((file) => <i key={file}>@{file}</i>)}{prompt.images.map((image) => <i key={image.id}>▧ {image.name}</i>)}</span></div>
-                <button type="button" class="btn btn-ghost btn-sm" aria-label={`Remove ${prompt.title}`} onClick={() => setPrompts((items) => items.filter((item) => item.id !== prompt.id))}>Remove</button>
-              </div>)}
-              {!prompts.length && <div class="prompt-empty"><span>＋</span><div><b>Start with a prompt</b><p>Add an instruction, improvement idea, repo question or visual reference. They all belong in this list.</p></div></div>}
-            </div>
+          <h3>Run setup</h3>
+          <Field label={`Work prompts (${prompts.length}/24)`} hint="Add instructions, @files or images. Each iteration picks one prompt at random.">
+            <List>
+              {prompts.map((prompt) => <Item col key={prompt.id}>
+                <div class="continuous-ref-row"><b>{prompt.title}</b><Button sm ghost aria-label={`Remove ${prompt.title}`} onClick={() => setPrompts((items) => items.filter((item) => item.id !== prompt.id))}>Remove</Button></div>
+                {prompt.text && <span class="faint xs continuous-prompt-text">{prompt.text}</span>}
+                {(prompt.files.length > 0 || prompt.images.length > 0) && <span class="faint xs">{[...prompt.files.map((file) => `@${file}`), ...prompt.images.map((image) => `Image: ${image.name}`)].join(" · ")}</span>}
+              </Item>)}
+              {!prompts.length && <Item col><b>No prompts added</b><span class="item-sub">Add an instruction, improvement idea, repo question or visual reference.</span></Item>}
+            </List>
             {prompts.length < 24 && <Composer id={`continuous-prompt-${wsId}`} maxLength={8000} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false} onSend={addPrompt} placeholder="Add a work prompt…" tools={<span class="faint xs">Text, @files{caps?.images !== false ? " and images" : ""} · Enter adds it to the prompt list</span>} />}
             {unsupportedImages && <Notice tone="warn">Antigravity CLI cannot take images. Remove them from the prompts or select another agent.</Notice>}
-          </div>
+          </Field>
 
-          <div class="continuous-section-title"><span class="continuous-step">02</span><div><h3>Set the guardrails</h3><p class="hint">Every candidate starts from the branch snapshot and stays in its own disposable worktree.</p></div></div>
+          <h3>Run settings</h3>
           <Field label="Base branch" id="continuous-base" hint="Each patch starts from the selected branch's current commit.">
             <select id="continuous-base" value={baseBranch} onChange={(event) => setBaseBranch((event.currentTarget as HTMLSelectElement).value)} disabled={branches.loading || !branches.data?.length}>
               {(branches.data ?? []).filter((branch) => !branch.remote).map((branch) => <option key={branch.name} value={branch.name}>{branch.name}{branch.current ? " · current" : ""}</option>)}
             </select>
           </Field>
-          <div class="continuous-numbers">
-            <Field label="Iterations (up to 24)" id="continuous-iterations">
-              <input id="continuous-iterations" type="number" min={1} max={24} step={1} value={maxIterations} onInput={(event) => setMaxIterations(Math.max(1, Math.min(24, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
-            </Field>
-            <Field label="Maximum changed code lines" id="continuous-size" hint="Added + removed lines across source code. Config and documentation files are excluded.">
-              <input id="continuous-size" type="number" min={1} max={100000} step={1} value={maxCodeLines} onInput={(event) => setMaxCodeLines(Math.max(1, Math.min(100000, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
-            </Field>
-          </div>
-          <Field label="Maximum open patches" id="continuous-open-patches" hint="Pause for your review at this many unresolved patches. Approving or rejecting one resumes the run.">
+          <Field label="Maximum changed code lines" id="continuous-size" hint="Added + removed lines across source code. Config and documentation files are excluded.">
+            <input id="continuous-size" type="number" min={1} max={100000} step={1} value={maxCodeLines} onInput={(event) => setMaxCodeLines(Math.max(1, Math.min(100000, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
+          </Field>
+          <Field label="Maximum open patches" id="continuous-open-patches" hint="The run continues until you stop it or it reaches this many unresolved patches. Approving or rejecting one resumes it.">
             <input id="continuous-open-patches" type="number" min={1} max={24} step={1} value={maxActiveItems} onInput={(event) => setMaxActiveItems(Math.max(1, Math.min(24, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
           </Field>
           <AgentPicker choice={choice} installed={installed} />
@@ -191,7 +184,7 @@ function TaskCard({ task, onAction, onOpen }: { task: ContinuousTaskSummary; onA
   const working = task.state === "running" ? task.proposals.find((proposal) => proposal.state === "working" || proposal.state === "reworking") : undefined;
   return (
     <Card class="continuous-task">
-      <div class="continuous-task-head"><div class="continuous-task-title"><b>{task.promptPreview}{task.promptsCount > 1 && <span class="faint xs"> · {task.promptsCount} work prompts</span>}</b><div class="row faint xs"><Badge tone={stateTone(task.state)}>{task.state === "waiting-quota" ? "waiting for quota" : task.state === "waiting-review" ? "waiting for review" : task.state}</Badge><span>{task.completedIterations}/{task.maxIterations} iterations</span><span>{openCount}/{task.maxActiveItems} open patches</span><span>Base: {task.baseBranch}</span></div></div>
+      <div class="continuous-task-head"><div class="continuous-task-title"><b>{task.promptPreview}{task.promptsCount > 1 && <span class="faint xs"> · {task.promptsCount} work prompts</span>}</b><div class="row faint xs"><Badge tone={stateTone(task.state)}>{task.state === "waiting-quota" ? "waiting for quota" : task.state === "waiting-review" ? "waiting for review" : task.state}</Badge><span>{task.iterationsStarted} iterations started</span><span>{openCount}/{task.maxActiveItems} open patches</span><span>Base: {task.baseBranch}</span></div></div>
         <div class="row">{active ? <Button sm onClick={() => onAction(task, "pause")}>Pause</Button> : task.state !== "waiting-review" && task.state !== "stopped" && task.state !== "completed" ? <Button sm onClick={() => onAction(task, "resume")}>Resume</Button> : null}
           {task.state !== "stopped" && task.state !== "completed" && <Button sm danger onClick={() => onAction(task, "stop")}>Stop</Button>}
           {!active && <Button sm ghost onClick={() => onAction(task, "delete")}>Delete</Button>}
@@ -200,9 +193,9 @@ function TaskCard({ task, onAction, onOpen }: { task: ContinuousTaskSummary; onA
       {task.state === "waiting-quota" && <Notice tone="warn">Quota is exhausted. The device will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "after the next usage reset"} and continue automatically.</Notice>}
       {task.state === "waiting-review" && <Notice tone="warn">The run reached its limit of {task.maxActiveItems} open patches. Approve one into a local branch or reject one to let it continue.</Notice>}
       {task.lastError && task.state !== "waiting-quota" && <p class="continuous-error">{task.lastError}</p>}
-      {working && <div class="continuous-current-work"><span class="work-pulse" /><div><span class="continuous-kicker">CURRENT WORK · ITERATION {working.iteration}</span><b>{working.currentWork || (working.state === "reworking" ? "Applying your review feedback…" : "Starting the selected prompt…")}</b><span class="faint xs">Prompt: {working.promptTitle || task.promptPreview}</span>{working.activity.at(-1) && <p class="faint xs">{working.activity.at(-1)!.title}: {working.activity.at(-1)!.text || working.activity.at(-1)!.output || "In progress"}</p>}</div></div>}
+      {working && <Notice tone="accent"><div class="continuous-work-details"><b>Current work · iteration {working.iteration}</b><span>{working.currentWork || (working.state === "reworking" ? "Applying your review feedback…" : "Starting the selected prompt…")}</span><span class="faint xs">Prompt: {working.promptTitle || task.promptPreview}</span>{working.activity.at(-1) && <span class="faint xs">{working.activity.at(-1)!.title}: {working.activity.at(-1)!.text || working.activity.at(-1)!.output || "In progress"}</span>}</div></Notice>}
       {!task.proposals.length && <p class="faint small">Preparing the first patch…</p>}
-      <div class="continuous-proposals">{task.proposals.map((proposal) => <ProposalRow key={proposal.id} proposal={proposal} taskState={task.state} onClick={() => onOpen(task, proposal)} />)}</div>
+      <List>{task.proposals.map((proposal) => <ProposalRow key={proposal.id} proposal={proposal} taskState={task.state} onClick={() => onOpen(task, proposal)} />)}</List>
     </Card>
   );
 }
@@ -213,10 +206,10 @@ function ProposalRow({ proposal, taskState, onClick }: { proposal: ContinuousPro
   const displayState = unfinished && taskState === "paused" ? "paused" : unfinished && taskState === "waiting-quota" ? "waiting-quota" : unfinished && taskState === "stopped" ? "stopped" : proposal.state;
   const preview = unfinished ? taskState === "paused" ? "Paused during this iteration" : taskState === "waiting-quota" ? "Waiting for provider quota" : detail || "Agent is working…" : "No files changed";
   return (
-    <button type="button" class="continuous-proposal" onClick={onClick}>
+    <Item onClick={onClick}>
       <span class="continuous-proposal-copy"><b>#{proposal.iteration} · {proposal.title}</b><span class="faint xs">{proposal.promptTitle ? `Prompt: ${proposal.promptTitle} · ` : ""}{proposal.files.length ? proposal.files.slice(0, 5).join(", ") : preview}</span></span>
       <span class="continuous-proposal-state"><Badge tone={stateTone(displayState)}>{displayState === "waiting-quota" ? "waiting for quota" : displayState}</Badge>{proposal.revision > 0 && <span class="faint xs">{proposal.codeLines} code lines</span>}{proposal.revision > 0 && <span class="faint xs">Explanation{proposal.attachmentsCount ? ` · ${proposal.attachmentsCount} attachment${proposal.attachmentsCount === 1 ? "" : "s"}` : ""}</span>}</span>
-    </button>
+    </Item>
   );
 }
 
@@ -260,7 +253,7 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
   if (!revision) return (
     <div class="patch-review">
       <div class="row"><Badge tone={stateTone(detail.proposal.state)}>{detail.proposal.state}</Badge><span class="faint small">Iteration {detail.proposal.iteration}</span></div>
-      {detail.proposal.currentWork && <div class="continuous-current-work"><span class="work-pulse" /><div><span class="continuous-kicker">IN PROGRESS</span><b>{detail.proposal.currentWork}</b></div></div>}
+      {detail.proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><b>In progress</b><span>{detail.proposal.currentWork}</span></div></Notice>}
       <RunHistory activity={detail.proposal.activity} open />
       {detail.proposal.error ? <Notice tone="warn">{detail.proposal.error}</Notice> : detail.task.state === "waiting-quota" ? <Notice tone="warn">The provider quota is exhausted. The run will check for a reset and continue automatically.</Notice> : detail.task.state === "paused" ? <p class="faint small">This run is paused. Resume it to continue this iteration.</p> : <p class="faint small">The agent is still preparing this iteration.</p>}
       {detail.proposal.state === "error" && <>
@@ -277,15 +270,15 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
     <div class="patch-review">
       <div class="row wrap"><Badge tone={stateTone(detail.proposal.state)}>{detail.proposal.state}</Badge><span class="faint small">Iteration {detail.proposal.iteration} · {revision.codeLines} changed code lines, limit {detail.task.maxCodeLines} · base {detail.proposal.baseCommit.slice(0, 10)}</span></div>
       {detail.proposal.promptTitle && <p class="faint small">Selected prompt: {detail.proposal.promptTitle}</p>}
-      {detail.proposal.currentWork && <div class="continuous-current-work"><span class="work-pulse" /><div><span class="continuous-kicker">CURRENT WORK</span><b>{detail.proposal.currentWork}</b></div></div>}
+      {detail.proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><b>Current work</b><span>{detail.proposal.currentWork}</span></div></Notice>}
       {detail.task.state === "waiting-quota" && <Notice tone="warn">Waiting for the provider quota to reset. The run will continue automatically.</Notice>}
       {!revision.withinLimit && <Notice tone="danger">This patch exceeds the configured code size limit. It cannot be approved; send it for rework to reduce the change.</Notice>}
       {detail.proposal.error && <Notice tone="warn">{detail.proposal.error}</Notice>}
       <p class="small">{revision.summary}</p>
-      <section class="patch-explanation"><div class="section-head"><div><span class="continuous-kicker">REVIEW NOTES</span><h3>What this patch does</h3></div><Badge tone={hasExplanation ? "ok" : "neutral"}>{hasExplanation ? "Explanation attached" : "No explanation on this saved patch"}</Badge></div><Markdown text={revision.explanation} /></section>
+      <Card class="patch-explanation"><div class="section-head"><h3>What this patch does</h3><Badge tone={hasExplanation ? "ok" : "neutral"}>{hasExplanation ? "Explanation attached" : "No explanation on this saved patch"}</Badge></div><Markdown text={revision.explanation} /></Card>
       {!!revision.attachments.length && <AttachmentGallery devId={devId} taskId={selected.task} proposalId={selected.proposal} revision={revision.revision} attachments={revision.attachments} />}
       <RunHistory activity={detail.proposal.activity} />
-      <div class="patch-files"><b>Changed files</b><ul>{revision.files.length ? revision.files.map((file) => <li class="mono" key={file}>{file}</li>) : <li class="faint">No file changes</li>}</ul></div>
+      <Card class="patch-files"><b>Changed files</b><ul>{revision.files.length ? revision.files.map((file) => <li class="mono" key={file}>{file}</li>) : <li class="faint">No file changes</li>}</ul></Card>
       <pre class="agent-patch-diff">{revision.diff || "No file changes were proposed."}</pre>
       {["pending", "over-limit", "error"].includes(detail.proposal.state) && <>
         <Field label="Comment for rework" hint="The next revision starts from the same base and includes this patch plus your feedback.">
@@ -300,7 +293,7 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
         <Button primary disabled={busy || !revision.withinLimit || !revision.diff || !branch.trim() || detail.proposal.state !== "pending"} onClick={() => void action("approve")}>Approve and create branch</Button>
       </>}
       {detail.proposal.branch && <Notice tone="ok">Approved on local branch <span class="mono">{detail.proposal.branch}</span>.</Notice>}
-      {detail.proposal.state === "reworking" && <Notice>Rework is queued and will run with the selected agent.</Notice>}
+      {detail.proposal.state === "reworking" && <Notice>Rework is prioritized ahead of new proposals and will start when the agent is available.</Notice>}
       {detail.proposal.state === "rejected" && <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete rejected patch</Button>}
     </div>
   );
@@ -309,18 +302,24 @@ function PatchReview({ devId, selected, detail, onClose, onChanged }: {
 function RunHistory({ activity, open = false }: { activity: ProposalActivity[]; open?: boolean }) {
   if (!activity.length) return null;
   const attempts = [...new Set(activity.map((item) => item.revision))].sort((a, b) => a - b);
-  return <details class="agent-run-history" open={open}>
-    <summary><span><b>Agent run history</b><small>{activity.length} progress events · {attempts.length} attempt{attempts.length === 1 ? "" : "s"}</small></span><span class="faint xs">Show timeline</span></summary>
-    <div class="agent-run-timeline">{attempts.map((attempt) => <section class="agent-run-attempt" key={attempt}>
-      <h4>Attempt {attempt}</h4>
-      {activity.filter((item) => item.revision === attempt).map((item) => <article class={`agent-run-event agent-run-${item.kind}`} key={item.id}>
-        <span class="agent-run-marker" />
-        <div class="agent-run-event-body"><div class="agent-run-event-head"><b>{item.title}</b><span class="faint xs">{new Date(item.at).toLocaleTimeString()}{item.status ? ` · ${item.status}` : ""}</span></div>
-          {item.text && <p>{item.text}</p>}{item.output && <pre>{item.output}</pre>}
-        </div>
-      </article>)}
-    </section>)}</div>
-  </details>;
+  const latest = attempts.at(-1);
+  return <Disclosure icon="agent" title="Agent work sessions" meta={<span class="small">{attempts.length} session{attempts.length === 1 ? "" : "s"} · {activity.length} events</span>} defaultOpen={open}>
+    <div class="agent-run-sessions">{attempts.map((attempt) => {
+      const events = activity.filter((item) => item.revision === attempt);
+      return <Disclosure key={attempt} icon="terminal" title={`Work session ${attempt}`} meta={<span class="small">{events.length} events</span>} defaultOpen={open && attempt === latest}>
+        <List>{events.map((item) => {
+          const label = item.kind === "message" ? "Message" : item.kind === "tool" ? `Tool${item.status ? ` · ${item.status}` : ""}` : item.kind === "session" ? "Session" : item.kind === "step" ? `Step${item.status ? ` · ${item.status}` : ""}` : "Error";
+          const tone = item.kind === "error" || item.status === "error" ? "danger" : item.kind === "session" || item.status === "running" ? "accent" : item.status === "ok" ? "ok" : "neutral";
+          return <Item col key={item.id}>
+            <div class="agent-run-event-head"><span class="agent-run-event-title"><Badge tone={tone}>{label}</Badge><b>{item.stepIndex !== undefined ? `Step ${item.stepIndex} · ` : ""}{item.title}</b></span><time class="faint xs" dateTime={new Date(item.at).toISOString()}>{new Date(item.at).toLocaleTimeString()}</time></div>
+            {item.sessionId && <div class="agent-run-session-id"><span class="faint xs">Provider session ID</span><code class="mono">{item.sessionId}</code></div>}
+            {item.text && item.kind !== "session" && (item.kind === "tool" ? <div class="agent-run-event-detail"><span class="faint xs">Input</span><pre>{item.text}</pre></div> : <p class="agent-run-event-message">{item.text}</p>)}
+            {item.output && <div class="agent-run-event-detail"><span class="faint xs">Output</span><pre>{item.output}</pre></div>}
+          </Item>;
+        })}</List>
+      </Disclosure>;
+    })}</div>
+  </Disclosure>;
 }
 
 function AttachmentGallery({ devId, taskId, proposalId, revision, attachments }: {
@@ -337,15 +336,15 @@ function AttachmentGallery({ devId, taskId, proposalId, revision, attachments }:
     } catch (error) { toast((error as Error).message, true); }
     finally { setLoading(null); }
   };
-  return <section class="review-attachments"><div class="section-head"><div><span class="continuous-kicker">SUPPORTING MATERIAL</span><h3>Images and CLI output</h3></div><span class="faint xs">{attachments.length} file{attachments.length === 1 ? "" : "s"}</span></div>
+  return <Card class="review-attachments"><div class="section-head"><h3>Images and CLI output</h3><span class="faint xs">{attachments.length} file{attachments.length === 1 ? "" : "s"}</span></div>
     <div class="review-attachment-list">{attachments.map((attachment) => {
       const data = loaded[attachment.id];
-      return <article class="review-attachment" key={attachment.id}><div class="review-attachment-head"><span><b>{attachment.name}</b><small>{attachment.kind === "image" ? "Image" : "Text output"} · {(attachment.size / 1024).toFixed(1)} KiB</small></span>
+      return <article class="card review-attachment" key={attachment.id}><div class="review-attachment-head"><span><b>{attachment.name}</b><small>{attachment.kind === "image" ? "Image" : "Text output"} · {(attachment.size / 1024).toFixed(1)} KiB</small></span>
         {!data && <Button sm disabled={loading !== null} onClick={() => void show(attachment)}>{loading === attachment.id ? "Loading…" : "View"}</Button>}</div>
         {data?.mime.startsWith("image/") ? <img class="review-attachment-image" src={`data:${data.mime};base64,${data.data}`} alt={attachment.name} loading="lazy" /> : data && <pre class="review-attachment-text">{new TextDecoder().decode(Uint8Array.from(atob(data.data), (char) => char.charCodeAt(0)))}</pre>}
       </article>;
     })}</div>
-  </section>;
+  </Card>;
 }
 
 export function WorkspaceNotesSheet({ devId, wsId, onClose }: { devId: string; wsId: string; onClose: () => void }) {

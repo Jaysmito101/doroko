@@ -20,7 +20,7 @@ import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;
 const OUT_CAP = 2 * 1024 * 1024, PATCH_CAP = 1024 * 1024, TIMEOUT_MS = 15 * 60_000, MAX_TASKS = 30, MAX_REVISIONS = 20;
-const MAX_ACTIVITY = 64, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024;
+const MAX_ACTIVITY = 512, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024;
 const REVIEW_MIME: Record<string, { mime: string; kind: ReviewAttachment["kind"] }> = {
   ".svg": { mime: "image/svg+xml", kind: "image" }, ".png": { mime: "image/png", kind: "image" }, ".jpg": { mime: "image/jpeg", kind: "image" },
   ".jpeg": { mime: "image/jpeg", kind: "image" }, ".gif": { mime: "image/gif", kind: "image" }, ".webp": { mime: "image/webp", kind: "image" },
@@ -49,7 +49,7 @@ function load() {
     for (const file of readdirSync(dir())) {
       if (!/^[0-9a-f]{16}\.json$/.test(file)) continue;
       try {
-        const task = JSON.parse(readFileSync(join(dir(), file), "utf8")) as ContinuousTask & { prompt?: string; references?: WorkPrompt[] };
+        const task = JSON.parse(readFileSync(join(dir(), file), "utf8")) as ContinuousTask & { prompt?: string; references?: WorkPrompt[]; maxIterations?: number; completedIterations?: number };
         if (!task || task.id !== file.slice(0, 16) || !Array.isArray(task.proposals)) continue;
         if (!Array.isArray(task.prompts)) {
           const prompts: WorkPrompt[] = [];
@@ -59,6 +59,8 @@ function load() {
           task.prompts = prompts;
         }
         delete task.prompt; delete task.references;
+        task.iterationsStarted ??= task.completedIterations ?? task.proposals.length;
+        delete task.maxIterations; delete task.completedIterations;
         if (!Number.isInteger(task.maxActiveItems) || task.maxActiveItems < 1 || task.maxActiveItems > 24) task.maxActiveItems = 5;
         for (const proposal of task.proposals) {
           const legacy = proposal as ContinuousProposal & { reference?: string; referenceId?: string };
@@ -167,7 +169,7 @@ export function upload(id: string, seq: number, total: number, data: string) {
   return { done: true, id };
 }
 
-function config(id: string): { agent: string; prompts: StartPrompt[]; model?: string; effort?: string; baseBranch: string; maxIterations: number; maxActiveItems: number; maxCodeLines: number } {
+function config(id: string): { agent: string; prompts: StartPrompt[]; model?: string; effort?: string; baseBranch: string; maxActiveItems: number; maxCodeLines: number } {
   const upload = readyConfigs.get(id); readyConfigs.delete(id);
   if (!upload || Date.now() - upload.at > 5 * 60_000) throw new Error("continuous setup upload expired; submit it again");
   let raw: unknown;
@@ -178,10 +180,9 @@ function config(id: string): { agent: string; prompts: StartPrompt[]; model?: st
   if (typeof value.agent !== "string" || !agents.includes(value.agent)) throw new Error("unsupported agent");
   const baseBranch = refName(value.baseBranch);
   if (!baseBranch) throw new Error("invalid base branch");
-  const maxIterations = value.maxIterations === undefined ? 24 : value.maxIterations;
   const maxActiveItems = value.maxActiveItems === undefined ? 5 : value.maxActiveItems;
   const maxCodeLines = value.maxCodeLines === undefined ? 400 : value.maxCodeLines;
-  if (typeof maxIterations !== "number" || !Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 24 || typeof maxActiveItems !== "number" || !Number.isInteger(maxActiveItems) || maxActiveItems < 1 || maxActiveItems > 24 || typeof maxCodeLines !== "number" || !Number.isInteger(maxCodeLines) || maxCodeLines < 1 || maxCodeLines > 100_000) throw new Error("invalid iteration, open patch or code line limit");
+  if (typeof maxActiveItems !== "number" || !Number.isInteger(maxActiveItems) || maxActiveItems < 1 || maxActiveItems > 24 || typeof maxCodeLines !== "number" || !Number.isInteger(maxCodeLines) || maxCodeLines < 1 || maxCodeLines > 100_000) throw new Error("invalid open patch or code line limit");
   if (value.model !== undefined && (typeof value.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(value.model))) throw new Error("invalid model");
   if (value.effort !== undefined && (typeof value.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(value.effort))) throw new Error("invalid effort");
   if (!Array.isArray(value.prompts) || value.prompts.length < 1 || value.prompts.length > 24) throw new Error("add between 1 and 24 work prompts");
@@ -207,7 +208,7 @@ function config(id: string): { agent: string; prompts: StartPrompt[]; model?: st
     return { id: prompt.id, title: prompt.title.trim(), text: prompt.text.trim(), files: files as string[], images };
   });
   if (value.agent === "antigravity" && prompts.some((prompt) => prompt.images.length)) throw new Error("Antigravity CLI cannot take prompt images; remove them or select another agent");
-  return { agent: value.agent, prompts, baseBranch, maxIterations, maxActiveItems, maxCodeLines,
+  return { agent: value.agent, prompts, baseBranch, maxActiveItems, maxCodeLines,
     ...(typeof value.model === "string" ? { model: value.model } : {}), ...(typeof value.effort === "string" ? { effort: value.effort } : {}) };
 }
 
@@ -407,7 +408,7 @@ function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: Wor
   const shared = promptContext(task.ws);
   const delivery = `Required review document: create ${artifactDir}/explanation.md and write a concise but complete explanation of the problem, approach, behavior changes, affected files and how to review the patch. This document is mandatory even if no code change is worthwhile. You may add up to six useful .svg, .png, .jpg, .jpeg, .gif, .webp, .txt or .log files in ${artifactDir} when a diagram, before/after image or relevant CLI output helps explain the proposal. Keep diagrams self-contained; no scripts, external links, active SVG content or secrets. These are review attachments and will not be included in the source patch.`;
   if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
-  return `You are performing continuous development iteration ${proposal.iteration} of ${task.maxIterations} for this repository. Work only in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not create branches, commit or push. Do not access secrets or files outside this worktree.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
+  return `You are performing continuous development iteration ${proposal.iteration} for this repository. Work only in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not create branches, commit or push. Do not access secrets or files outside this worktree.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
 
 function quotaFailure(output: string) { return /(?:\b429\b|rate.?limit|quota.{0,30}(?:exhausted|exceeded|reached)|(?:exhausted|exceeded).{0,30}quota|too many requests|insufficient_quota|resource_exhausted|usage limit.{0,50}reset|hit.{0,20}limit)/i.test(output); }
@@ -444,8 +445,14 @@ const openProposals = (task: ContinuousTask) => task.proposals.filter((proposal)
 
 async function runOne(logger: Logger, task: ContinuousTask, proposal: ContinuousProposal, reworking: boolean) {
   const activityRevision = Math.max(0, ...proposal.activity.map((item) => item.revision)) + 1;
-  proposal.activity.push({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: reworking ? "Rework started" : "Iteration started", text: "Preparing an isolated worktree." });
-  if (proposal.activity.length > MAX_ACTIVITY) proposal.activity.splice(0, proposal.activity.length - MAX_ACTIVITY);
+  const appendActivity = (item: ProposalActivity) => {
+    proposal.activity.push(item);
+    if (proposal.activity.length > MAX_ACTIVITY) proposal.activity.splice(0, proposal.activity.length - MAX_ACTIVITY);
+  };
+  const prompt = task.prompts.find((item) => proposal.promptId ? item.id === proposal.promptId : item.title === proposal.promptTitle);
+  appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: reworking ? "Preparing patch rework" : "Preparing isolated worktree", text: `Starting from ${proposal.baseCommit.slice(0, 10)}.` });
+  if (reworking && proposal.comment) appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Your review comment", text: proposal.comment });
+  else if (prompt) appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Selected work prompt", text: [prompt.text, prompt.files.length ? `Workspace files: ${prompt.files.join(", ")}` : "", prompt.images.length ? `Reference images: ${prompt.images.map((image) => image.name).join(", ")}` : ""].filter(Boolean).join("\n\n") });
   proposal.currentWork = reworking ? "Preparing your feedback for rework…" : "Preparing an isolated worktree…";
   proposal.updatedAt = Date.now(); stamp(task);
   const root = ws.get(task.ws).path;
@@ -453,6 +460,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
   await cleanupWorktree(root, worktree);
   try {
     await git.runGit(root, ["worktree", "add", "--detach", worktree, proposal.baseCommit], { timeout: 90_000 });
+    appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Isolated worktree ready", text: `Created from ${proposal.baseCommit.slice(0, 10)}.` });
     if (reworking && proposal.revisions.length) {
       const patchPath = join(dir(), `${task.id}-${proposal.id}-rework.patch`);
       writeFileSync(patchPath, proposal.revisions.at(-1)!.diff, { mode: 0o600 });
@@ -460,9 +468,9 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
         await git.runGit(worktree, ["apply", "--binary", "--whitespace=nowarn", "--check", patchPath], { timeout: 30_000 });
         await git.runGit(worktree, ["apply", "--binary", "--whitespace=nowarn", patchPath], { timeout: 30_000 });
       } finally { rmSync(patchPath, { force: true }); }
+      appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Previous patch restored", text: "Applied the saved patch before sending your comment for rework." });
     }
     if (task.state !== "running") return;
-    const prompt = task.prompts.find((item) => proposal.promptId ? item.id === proposal.promptId : item.title === proposal.promptTitle);
     const imageDirName = `.doroko-reference-${proposal.id}`;
     const imageDir = join(worktree, imageDirName);
     if (existsSync(imageDir)) throw new Error("reference image path already exists in the base worktree");
@@ -480,10 +488,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     }
     const imagePaths = worktreeImages.map((image) => `${imageDirName}/${image.path.split(/[\\/]/).at(-1)}`);
     let pendingText = "", lastPersist = 0;
-    const appendActivity = (item: ProposalActivity) => {
-      proposal.activity.push(item);
-      if (proposal.activity.length > MAX_ACTIVITY) proposal.activity.splice(0, proposal.activity.length - MAX_ACTIVITY);
-    };
+    const sessionIds = new Set<string>();
     const flushText = () => {
       const text = pendingText.trim(); pendingText = "";
       if (!text) return;
@@ -497,7 +502,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
         if (pendingText.length >= 1800 || now - lastPersist >= 900) { flushText(); lastPersist = now; proposal.updatedAt = now; stamp(task); }
       } else if (event.t === "tool") {
         flushText();
-        appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "tool", title: event.name || "Tool", text: event.input.slice(0, 1200), toolId: event.id, status: "running" });
+        appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "tool", title: event.name || "Tool", text: event.input.slice(0, 1200), toolId: event.id, status: "running", ...(event.stepIndex !== undefined ? { stepIndex: event.stepIndex } : {}) });
         proposal.currentWork = `Using ${event.name || "a tool"}`; lastPersist = now; proposal.updatedAt = now; stamp(task);
       } else if (event.t === "toolres") {
         const item = [...proposal.activity].reverse().find((activity) => activity.revision === activityRevision && activity.kind === "tool" && activity.toolId === event.id);
@@ -507,11 +512,23 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       } else if (event.t === "error") {
         flushText(); appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "error", title: "Agent error", text: event.text.slice(0, 1200) });
         proposal.currentWork = event.text.slice(0, 180); lastPersist = now; proposal.updatedAt = now; stamp(task);
+      } else if (event.t === "session") {
+        if (!sessionIds.has(event.id)) {
+          sessionIds.add(event.id);
+          appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "session", title: "Provider session", text: "CLI session identifier", sessionId: event.id });
+          lastPersist = now; proposal.updatedAt = now; stamp(task);
+        }
+      } else if (event.t === "step") {
+        appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "step", title: event.name, text: event.detail ?? "", status: event.state, ...(event.stepIndex !== undefined ? { stepIndex: event.stepIndex } : {}) });
+        lastPersist = now; proposal.updatedAt = now; stamp(task);
       }
     };
+    appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Agent session started", text: `Running ${CONNECTORS.find((item) => item.id === task.agent)?.name ?? task.agent}.` });
+    proposal.updatedAt = Date.now(); stamp(task);
     let result: Awaited<ReturnType<typeof runAgent>>;
     try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, `.doroko-review-${proposal.id}`), worktreeImages, onProgress); }
     finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); }
+    appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: result.cancelled ? "Agent session interrupted" : "Agent session finished", text: result.cancelled ? "The run was stopped or paused while this session was active." : `CLI exit code ${result.exit}.`, status: result.cancelled ? undefined : result.exit === 0 ? "ok" : "error" });
     if (result.cancelled || task.state === "paused" || task.state === "stopped") {
       proposal.currentWork = undefined; proposal.updatedAt = Date.now(); stamp(task);
       return;
@@ -519,8 +536,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     if (quotaFailure(result.output)) {
       if (reworking) proposal.state = "reworking";
       proposal.currentWork = undefined;
-      proposal.activity.push({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Waiting for provider quota", text: "The provider reported a quota or rate limit. The run will resume when capacity returns." });
-      if (proposal.activity.length > MAX_ACTIVITY) proposal.activity.splice(0, proposal.activity.length - MAX_ACTIVITY);
+      appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Waiting for provider quota", text: "The provider reported a quota or rate limit. The run will resume when capacity returns." });
       task.lastError = "The provider reported a quota or rate limit. Waiting for its usage window to reset.";
       scheduleQuota(logger, task, await quotaCheckAt(task));
       return;
@@ -541,6 +557,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     revision.revision = (proposal.revisions.at(-1)?.revision ?? 0) + 1;
     if (result.response.trim()) revision.summary = `${revision.summary} ${result.response.trim().slice(-400)}`;
     proposal.revisions.push(revision);
+    appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Patch ready for review", text: `${revision.files.length} files changed · ${revision.codeLines} code lines · ${revision.attachments.length} supporting files.`, status: revision.withinLimit ? "ok" : "error" });
     proposal.state = revision.withinLimit ? "pending" : "over-limit";
     proposal.error = undefined; proposal.currentWork = undefined; proposal.updatedAt = Date.now();
     task.lastError = undefined;
@@ -559,10 +576,10 @@ async function runTask(logger: Logger, task: ContinuousTask) {
         for (const item of task.proposals) if (item.state === "working" || item.state === "reworking") item.currentWork = undefined;
         task.lastError = !agentPolicy().enabled ? "Agent sessions were disabled on this device." : "The device is in read-only mode."; stamp(task); break;
       }
-      let proposal = task.proposals.find((item) => item.state === "reworking" || item.state === "working");
+      // Resolve user feedback before creating another independent proposal.
+      let proposal = task.proposals.find((item) => item.state === "reworking") ?? task.proposals.find((item) => item.state === "working");
       const reworking = proposal?.state === "reworking";
       if (!proposal) {
-        if (task.completedIterations >= task.maxIterations) { task.state = "completed"; task.nextCheckAt = undefined; stamp(task); break; }
         if (openProposals(task).length >= task.maxActiveItems) {
           task.state = "waiting-review"; task.lastError = undefined; stamp(task); break;
         }
@@ -570,8 +587,8 @@ async function runTask(logger: Logger, task: ContinuousTask) {
         const baseCommit = (await git.runGit(root, ["rev-parse", "--verify", `refs/heads/${task.baseBranch}^{commit}`])).trim();
         if (!/^[0-9a-f]{40,64}$/.test(baseCommit)) throw new Error("could not resolve the selected base branch");
         const prompt = choosePrompt(task), now = Date.now();
-        proposal = { id: randomBytes(8).toString("hex"), iteration: ++task.completedIterations, promptTitle: prompt.title, promptId: prompt.id, baseCommit,
-          title: prompt.title || `Iteration ${task.completedIterations}`, state: "working", revisions: [], activity: [], createdAt: now, updatedAt: now };
+        proposal = { id: randomBytes(8).toString("hex"), iteration: ++task.iterationsStarted, promptTitle: prompt.title, promptId: prompt.id, baseCommit,
+          title: prompt.title || `Iteration ${task.iterationsStarted}`, state: "working", revisions: [], activity: [], createdAt: now, updatedAt: now };
         task.proposals.push(proposal); stamp(task);
       } else if (proposal.state === "working") {
         // A daemon restart interrupted this iteration; rerun it from its original base snapshot.
@@ -641,7 +658,7 @@ export async function start(logger: Logger, wsId: string, uploadId: string) {
       return { name: image.name, mime: uploaded.mime, path };
     }) }));
     task = { id, ws: wsId, agent: input.agent, prompts: storedPrompts, baseBranch: input.baseBranch,
-      maxIterations: input.maxIterations, maxActiveItems: input.maxActiveItems, maxCodeLines: input.maxCodeLines, completedIterations: 0, state: "running", proposals: [], createdAt: now, updatedAt: now,
+      maxActiveItems: input.maxActiveItems, maxCodeLines: input.maxCodeLines, iterationsStarted: 0, state: "running", proposals: [], createdAt: now, updatedAt: now,
       ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}) };
     tasks.set(task.id, task);
     stamp(task);

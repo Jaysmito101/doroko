@@ -8,9 +8,10 @@ import { LIMITS } from "../shared/agentchat.ts";
 export type AgentEvent =
   | { t: "textstart" }
   | { t: "text"; delta: string }
-  | { t: "tool"; id: string; name: string; input: string }
+  | { t: "tool"; id: string; name: string; input: string; stepIndex?: number }
   | { t: "toolres"; id: string; ok: boolean; output: string }
   | { t: "session"; id: string }
+  | { t: "step"; name: string; state: "running" | "ok" | "error"; detail?: string; stepIndex?: number }
   | { t: "usage"; input: number; output: number; cost?: number }
   | { t: "error"; text: string }
   | { t: "done" };
@@ -138,16 +139,49 @@ export function opencodeParser(): LineParser {
 // ---------------- Antigravity (agy): stream-json ----------------
 export function antigravityParser(): LineParser {
   let emitted = false;
+  const tools = new Set<string>();
+  const sessions = new Set<string>();
   return (line) => {
     const m = parse(line); if (!m) return [];
     const out: AgentEvent[] = [];
-    if (m.event === "step_update" && m.step_update?.step_type === "agent_response" && typeof m.step_update.text_delta === "string") {
-      if (!emitted) out.push({ t: "textstart" });
-      out.push({ t: "text", delta: clean(m.step_update.text_delta) }); emitted = true;
+    if (m.event === "init" && sid(m.conversation_id) && !sessions.has(m.conversation_id)) {
+      sessions.add(m.conversation_id); out.push({ t: "session", id: m.conversation_id });
+    } else if (m.event === "step_update" && m.step_update && typeof m.step_update === "object") {
+      const s = m.step_update, stepType = str(s.step_type), state = str(s.state).toUpperCase();
+      if (sid(s.conversation_id) && !sessions.has(s.conversation_id)) {
+        sessions.add(s.conversation_id); out.push({ t: "session", id: s.conversation_id });
+      }
+      if (stepType === "agent_response" && typeof s.text_delta === "string") {
+        if (!emitted) out.push({ t: "textstart" });
+        out.push({ t: "text", delta: clean(s.text_delta) }); emitted = true;
+      } else if (stepType === "tool") {
+        const info = s.tool_info && typeof s.tool_info === "object" ? s.tool_info : {};
+        const stepId = typeof s.step_index === "number" && Number.isInteger(s.step_index) ? String(s.step_index) : "unknown";
+        const id = `agy:${sid(s.conversation_id) || "session"}:${stepId}`;
+        const stepIndex = typeof s.step_index === "number" && Number.isInteger(s.step_index) && s.step_index >= 0 ? s.step_index : undefined;
+        if (!tools.has(id)) {
+          tools.add(id);
+          out.push({ t: "tool", id, name: cut(clean(str(info.name) || str(s.tool_name) || "tool"), 80), input: json(info.parameters ?? {}, LIMITS.toolInput), ...(stepIndex !== undefined ? { stepIndex } : {}) });
+        }
+        if (state === "DONE" || state === "ERROR") {
+          const error = info.error && typeof info.error === "object" ? str(info.error.message) : str(info.error);
+          const output = error ? `${error}${info.output ? `\n${str(info.output)}` : ""}` : str(info.output);
+          out.push({ t: "toolres", id, ok: state !== "ERROR" && !error, output: cut(clean(output), LIMITS.toolOutput) });
+        }
+      } else if (stepType !== "user_input") {
+        const detail = s.subagent_info && typeof s.subagent_info === "object" ? json(s.subagent_info, LIMITS.toolOutput) : "";
+        const stepIndex = typeof s.step_index === "number" && Number.isInteger(s.step_index) && s.step_index >= 0 ? s.step_index : undefined;
+        out.push({ t: "step", name: cut(clean(stepType || "Agent step"), 80), state: state === "ACTIVE" ? "running" : state === "ERROR" ? "error" : "ok", ...(detail ? { detail } : {}), ...(stepIndex !== undefined ? { stepIndex } : {}) });
+      }
     } else if (m.event === "result") {
-      const final = typeof m.result?.response === "string" ? m.result.response : "";
+      const result = m.result && typeof m.result === "object" ? m.result : {};
+      if (sid(result.conversation_id) && !sessions.has(result.conversation_id)) {
+        sessions.add(result.conversation_id); out.push({ t: "session", id: result.conversation_id });
+      }
+      const final = typeof result.response === "string" ? result.response : "";
       if (!emitted && final) out.push({ t: "textstart" }, { t: "text", delta: clean(final) });
-      if (m.result?.status === "ERROR" && typeof m.result.error === "string") out.push({ t: "error", text: cut(clean(m.result.error), 500) });
+      if (result.status === "ERROR" && typeof result.error === "string") out.push({ t: "error", text: cut(clean(result.error), 500) });
+      if (typeof result.num_turns === "number") out.push({ t: "step", name: "Agent session", state: result.status === "ERROR" ? "error" : "ok", detail: `${count(result.num_turns)} turn${count(result.num_turns) === 1 ? "" : "s"}` });
       out.push({ t: "done" });
     }
     return out;

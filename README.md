@@ -154,14 +154,15 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
   cannot be tagged.
 - Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the composer changes it for the next message.
 
-Continuous development runs up to 24 iterations. A run has one unified list of rich work prompts, with no separate goal field.
+Continuous development runs until you stop it or it reaches the configured maximum number of open patches. A run has one unified list of rich work prompts, with no separate goal field.
 Each prompt can include instructions, workspace files and images; the agent randomly selects one for each iteration.
 Runs also have a selected local base branch, model and effort, and a configurable maximum number of changed source-code
 lines (additions plus deletions). Configuration, documentation and other non-code files do not count toward that limit.
 You can cap the number of open patches; the run pauses for review at that count and resumes after you approve a patch into
-a local branch or reject it. Rejected patch history can be deleted. Each iteration starts from the selected branch in a
-disposable Git worktree and saves its patch locally for review while the next iteration continues. The dashboard shows
-current work and a bounded run history, including agent messages, tools and CLI output. Every proposal must include an
+a local branch or reject it. Patch comments are reworked before the agent starts another independent proposal. Rejected
+patch history can be deleted. Each iteration starts from the selected branch in a disposable Git worktree and saves its
+patch locally for review while the next iteration continues. The dashboard shows current work and per-session history,
+including agent messages, tool calls, steps and CLI output. Every proposal must include an
 explanation document. Useful diagrams, screenshots, and text or CLI output can be attached when relevant; these review
 artifacts are stored separately from the source patch. A patch above the code limit cannot be approved; send it back with
 a comment to request a smaller revision.
