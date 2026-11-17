@@ -39,7 +39,8 @@
 /* ---- the launch page ---- */
 .cx { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-4); width: 100%; max-width: 920px; margin: 0 auto; }
 .cx-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); }
-.cx-head-text { min-width: 0; }
+.cx-head { flex-wrap: wrap; }
+.cx-head-text { min-width: 0; flex: 1 1 15rem; }
 .cx-head h2 { margin: 0 0 2px; font-size: var(--fs-lg); }
 .cx-head p { margin: 0; max-width: 62ch; }
 .cx-head .btn { flex: none; }
