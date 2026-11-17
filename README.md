@@ -44,6 +44,7 @@ doroko status [--wait S] # connection state, last error, whether the server is r
 doroko start | stop | restart
 doroko logs [-f] [-n N]  # the daemon's master log (the same log the dashboard shows)
 doroko uninstall [--yes] # stop it and remove it from this machine (also removes the device from the dashboard)
+doroko doctor             # checks everything that can stop a device working: config, daemon, server, credentials, version, service, PATH, git, agents, policy
 ```
 
 If the daemon can't reach the server five times in a row it restarts itself with a clean network state, and `doroko status`

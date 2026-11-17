@@ -7,6 +7,7 @@ import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { Logger, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
+import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
@@ -320,6 +321,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko status [--wait S]  connection state (--wait S: wait up to S seconds to connect; --json for scripts)
   doroko start | stop | restart
   doroko logs [-f] [-n N]   daemon log (-f to follow)
+  doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
   doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
@@ -355,6 +357,7 @@ async function main() {
     case "restart": console.log(await stopDaemon()); console.log(startDaemon()); return;
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
+    case "doctor": process.exit(await runDoctor());
     case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "agents": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {

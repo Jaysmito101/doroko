@@ -91,6 +91,11 @@ try {
   ok(/connected for/.test(cli("status").stdout.toString()), "cli status prints a human summary");
   ok(/connected/.test(cli("logs", "-n", "10").stdout.toString()), "cli logs prints the daemon log");
   ok(cli("bogus").exitCode !== 0, "cli rejects unknown commands");
+  const doc = cli("doctor"), docOut = doc.stdout.toString();
+  ok(doc.exitCode === 0 && /connected to the server/.test(docOut) && /accepts this device's credentials/.test(docOut) && /daemon is up to date/.test(docOut) && /git version/.test(docOut), "cli doctor reports a healthy device (exit 0)", docOut);
+  const emptyHome = join(tmp, "home-empty"); mkdirSync(emptyHome, { recursive: true });
+  const docNone = Bun.spawnSync([process.execPath, "daemon/main.ts", "doctor"], { cwd: root, env: { ...dEnv, HOME: emptyHome, USERPROFILE: emptyHome, LOCALAPPDATA: join(emptyHome, "AppData", "Local"), XDG_CONFIG_HOME: join(emptyHome, ".config") } as any });
+  ok(docNone.exitCode === 1 && /not enrolled/.test(docNone.stdout.toString()), "cli doctor on an un-enrolled machine says so (exit 1)");
 
   // ---- a second device removed with `uninstall --yes` (CLI) disappears from the dashboard ----
   const home2 = join(tmp, "home2");
@@ -128,6 +133,8 @@ try {
   ok(/removed/i.test(cliAs(offDev.env, "status").stdout.toString()), "cli status tells the user the server removed the device");
   const offStart = cliAs(offDev.env, "start");
   ok(offStart.exitCode !== 0 && /removed/i.test(offStart.stderr.toString()), "cli start refuses for a removed device");
+  const docOff = cliAs(offDev.env, "doctor");
+  ok(docOff.exitCode === 1 && /removed this device/.test(docOff.stdout.toString()), "cli doctor diagnoses a device the server removed (exit 1)", docOff.stdout.toString());
 
   // (b) removed while ONLINE
   const onDev = await enrollHome("home-onDev");
