@@ -131,6 +131,14 @@ function release() {
   s?.close(1000);
 }
 
+// A phone that was in the background (or lost signal) comes back: reconnect now instead of waiting out the retry delay.
+function wake() {
+  if (typeof document === "undefined" || (document.hidden) || stopped || !inUse() || (sock && open)) return;
+  retry = 0; clearTimeout(timer); timer = undefined;
+  if (!sock) connect();
+}
+if (typeof document !== "undefined") { document.addEventListener("visibilitychange", wake); addEventListener("online", wake); }
+
 /** Send an allowlisted device RPC over the authenticated dashboard websocket. */
 export function dashboardRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
   requestSeq = (requestSeq + 1) % 0x7fffffff;
