@@ -81,7 +81,7 @@ function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
   const row = db.query<{ user_id: number; username: string; csrf: string; created_at: number; last_seen: number }, [string]>(
     "SELECT s.user_id, u.username, s.csrf, s.created_at, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?").get(dash.data.idHash);
   const now = Date.now();
-  if (!row) return null;
+  if (!row || row.user_id !== dash.data.userId) return null;
   if (now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
     db.query("DELETE FROM sessions WHERE id_hash = ?").run(dash.data.idHash);
     return null;
@@ -135,6 +135,8 @@ async function dashboardApi(
     ...(hasBody ? { body: JSON.stringify(m.body) } : {}),
   });
   const response = await handleApi({ req, url, ip: dash.data.ip, session });
+  if (response.status === 429 || response.status === 403 || response.status >= 500 || response.status === 401)
+    slog("http", { method: `WS ${m.method}`, path: url.pathname, status: response.status, ip: dash.data.ip });
   return { status: response.status, data: await response.json().catch(() => ({})) };
 }
 
@@ -434,10 +436,13 @@ const server = Bun.serve<WsData>({
         if (m.t === "sub") { for (const d of onDashMessage(dash, m)) pushWatch(d); return; }
         if (m.t === "rpc") {
           void dashboardRpc(session.userId, dash.data.ip, m.dev, m.method, m.params).then((r) => {
+            if (r.status === 429 || r.status === 403 || r.status >= 500)
+              slog("http", { method: "WS", path: `/api/devices/${m.dev}/rpc`, status: r.status, ip: dash.data.ip });
             if (r.status === 200) sendDash(dash, { t: "rpc_res", id: m.id, ok: true, result: r.result });
             else sendDash(dash, { t: "rpc_res", id: m.id, ok: false, error: r.error ?? "device error" });
           }).catch((e) => {
             console.error("dashboard rpc error", e instanceof Error ? e.message : e);
+            slog("http", { method: "WS", path: `/api/devices/${m.dev}/rpc`, status: 500, ip: dash.data.ip });
             sendDash(dash, { t: "rpc_res", id: m.id, ok: false, error: "internal error" });
           });
           return;
@@ -446,6 +451,7 @@ const server = Bun.serve<WsData>({
           sendDash(dash, { t: "api_res", id: m.id, status: r.status, data: r.data });
         }).catch((e) => {
           console.error("dashboard api error", e instanceof Error ? e.message : e);
+          slog("http", { method: `WS ${m.method}`, path: new URL(m.path, config.origin).pathname, status: 500, ip: dash.data.ip });
           sendDash(dash, { t: "api_res", id: m.id, status: 500, data: { error: "internal error" } });
         });
         return;

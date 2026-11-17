@@ -91,6 +91,7 @@ export type DashEvent =
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const MAX_DASH_REQUEST_BYTES = 16 * 1024;
+export const MAX_DASH_EVENT_BYTES = 16 * 1024 * 1024;
 
 export function parseDashMsg(raw: unknown): DashMsg | null {
   if (typeof raw !== "string" || raw.length > MAX_DASH_REQUEST_BYTES
@@ -110,7 +111,7 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       && typeof m.method === "string" && m.method.length > 0 && m.method.length < 64)
       return { t: "rpc", id: m.id, dev: m.dev, method: m.method, params: m.params };
     if (m?.t === "api" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
-      && typeof m.path === "string" && m.path.startsWith("/api/") && m.path.length <= 2048 && !/[\x00-\x1f\x7f#]/.test(m.path)
+      && typeof m.path === "string" && m.path.startsWith("/api/") && m.path.length <= MAX_DASH_REQUEST_BYTES && !/[\x00-\x1f\x7f#]/.test(m.path)
       && (m.method === "GET" || m.method === "POST" || m.method === "PATCH" || m.method === "DELETE")
       && typeof m.csrf === "string" && m.csrf.length <= 128)
       return { t: "api", id: m.id, path: m.path, method: m.method, csrf: m.csrf, body: m.body };
@@ -119,8 +120,8 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
 }
 
 export function parseDashEvent(raw: unknown): DashEvent | null {
-  if (typeof raw !== "string" || raw.length > MAX_WS_BYTES + 1024
-    || new TextEncoder().encode(raw).byteLength > MAX_WS_BYTES + 1024) return null;
+  if (typeof raw !== "string" || raw.length > MAX_DASH_EVENT_BYTES
+    || new TextEncoder().encode(raw).byteLength > MAX_DASH_EVENT_BYTES) return null;
   try {
     const m = JSON.parse(raw);
     if (m?.t === "hello") return { t: "hello" };
