@@ -171,6 +171,25 @@ try {
     await page.close();
   }
 
+  // ---------- before / after for a changed image ----------
+  {
+    const pngA = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    writeFileSync(join(repo, "pic.png"), pngA); git("add", "pic.png"); git("commit", "-qm", "add pic");
+    writeFileSync(join(repo, "pic.png"), Buffer.concat([pngA, Buffer.from("v2")])); // changed on disk
+    writeFileSync(join(repo, "fresh.png"), pngA);                                     // new
+    const page = await open(390, 844, true);
+    const visit = async (file: string) => {
+      await go(page, `${base}/git?g=changes&view=diff&mode=working&path=${encodeURIComponent(file)}`, 300);
+      await page.waitForSelector(".imgdiff"); await sleep(1200);
+      return page.evaluate(() => ({ badge: document.querySelector(".imgdiff-head .badge")?.textContent ?? "", rendered: [...document.querySelectorAll(".imgdiff img")].filter((i) => (i as HTMLImageElement).complete && (i as HTMLImageElement).naturalWidth > 0).length }));
+    };
+    const changed = await visit("pic.png");
+    ok(changed.badge === "changed" && changed.rendered === 2, "image diff: a changed image shows its before and after");
+    const added = await visit("fresh.png");
+    ok(added.badge === "added" && added.rendered === 1, "image diff: a new image shows only an after");
+    await page.close();
+  }
+
   // ---------- code viewer and keyboard (desktop) ----------
   {
     const long = Array.from({ length: 400 }, (_, i) => (i === 300 ? "const NEEDLE_HERE = 42;" : `// filler line ${i}`)).join(NL) + NL;

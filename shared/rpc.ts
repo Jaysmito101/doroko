@@ -88,6 +88,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (typeof p.message !== "string" || p.message.length > 4000 || p.message.includes("\0")) return null;
       return p.message.trim() ? { ws: w, message: p.message.trim() } : { ws: w };
     }
+    case "git.blob": {
+      const w = ws(); const path = relPath(p.path);
+      return w && path && (p.rev === "HEAD" || p.rev === "index") ? { ws: w, path, rev: p.rev } : null;
+    }
     case "git.revert":
     case "git.cherrypick":
     case "git.show": {

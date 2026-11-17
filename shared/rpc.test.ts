@@ -148,3 +148,22 @@ describe("validateRpc", () => {
     expect(validateRpc("fs.find", { ws, q: "app" })).not.toBeNull();
   });
 });
+
+describe("commit-addressed and image-addressed git calls stay distinct", () => {
+  const ws = "abcDEF123_-", h = "abcdef1234567";
+  test("revert, cherry-pick and show take a commit hash, and nothing else", () => {
+    for (const m of ["git.revert", "git.cherrypick", "git.show"]) {
+      expect(validateRpc(m, { ws, commit: h })).toEqual({ ws, commit: h });
+      expect(validateRpc(m, { ws, commit: "not-a-hash" })).toBeNull();
+      expect(validateRpc(m, { ws, path: "a.png", rev: "HEAD" })).toBeNull(); // another method's parameters do not satisfy it
+    }
+  });
+  test("git.blob takes a path and HEAD or index, and nothing else", () => {
+    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "HEAD" })).toEqual({ ws, path: "img/a.png", rev: "HEAD" });
+    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "index" })).toEqual({ ws, path: "img/a.png", rev: "index" });
+    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "HEAD~1" })).toBeNull();
+    expect(validateRpc("git.blob", { ws, path: "img/a.png", rev: "HEAD:../x" })).toBeNull();
+    expect(validateRpc("git.blob", { ws, path: "../a.png", rev: "HEAD" })).toBeNull();
+    expect(validateRpc("git.blob", { ws, commit: h })).toBeNull();
+  });
+});

@@ -2,9 +2,10 @@ import { useState } from "preact/hooks";
 import { ago, rpc, toast, useLoad } from "./api.ts";
 import { ConflictResolver } from "./conflicts.tsx";
 import { DiffView } from "./diff.tsx";
+import { ImageDiff } from "./imagediff.tsx";
 import { FileViewer } from "./files.tsx";
 import { go } from "./router.ts";
-import { type Run, type Status, dirOf } from "./wstypes.ts";
+import { type Run, type Status, dirOf, isImage } from "./wstypes.ts";
 import { Button, ErrorBox, Header, Spinner } from "./ui.tsx";
 
 type Show = { hash: string; author: string; at: number; parents: string[]; refs: string; message: string };
@@ -72,6 +73,7 @@ function DiffPane({ devId, wsId, base, view, path, mode, hash, status, run, busy
             </div>
           </div>
         )}
+        {!commit && path && isImage(path) && <ImageDiff devId={devId} wsId={wsId} path={path} mode={mode} />}
         {(diff.error || info.error) && <ErrorBox msg={(diff.error || info.error)!} />}
         {diff.loading && !diff.data && <Spinner />}
         {diff.data && (

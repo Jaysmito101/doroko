@@ -59,3 +59,15 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
 /* fingers need more than the text's own box */
 @media (pointer: coarse) { .crumbs a.btn-link { display: inline-flex; align-items: center; justify-content: center; min-height: 38px; min-width: 38px; padding: 0 6px; } .crumbs { gap: 0 2px; } }
 .crumbs .crumb { align-items: center; }
+
+/* before / after image comparison */
+.imgdiff { padding: var(--sp-3); border-bottom: 1px solid var(--border); }
+.imgdiff-head { margin-bottom: var(--sp-2); }
+.imgdiff-grid { display: grid; grid-template-columns: 1fr; gap: var(--sp-3); }
+@media (min-width: 640px) { .imgdiff-grid { grid-template-columns: 1fr 1fr; } }
+.imgdiff-side { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.imgdiff-side figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.imgdiff-side .md-imgbtn img { max-width: 100%; max-height: 320px; }
+.imgdiff-empty { display: flex; align-items: center; justify-content: center; min-height: 96px; border: 1px dashed var(--border-strong); border-radius: var(--r-2); padding: var(--sp-3); text-align: center; }
+/* icons and other tiny images: scale up with hard pixels so a change is visible */
+.imgdiff-side img.tiny { min-width: 96px; min-height: 96px; image-rendering: pixelated; object-fit: contain; }

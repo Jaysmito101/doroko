@@ -57,7 +57,7 @@ export function read(root: string, rel: string) {
   return { path: rel, binary: false, size: st.size, truncated, content: buf.subarray(0, MAX_READ).toString("utf8") };
 }
 
-const IMAGE_MIME: Record<string, string> = {
+export const IMAGE_MIME: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", ico: "image/x-icon", avif: "image/avif", svg: "image/svg+xml",
 };
 /** base64 inflates by a third and the websocket carries at most 4 MB per message. */

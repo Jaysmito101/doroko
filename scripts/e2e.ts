@@ -729,6 +729,27 @@ try {
   writeFileSync(join(sdirS, "x.png.txt"), "not an image"); // an image-looking name is not enough: the extension decides
   ok((await RS("fs.raw", { path: "x.png.txt" })).status === 422, "only the real extension counts");
 
+  // before/after image previews: git.blob serves an image as it is in HEAD or in the index
+  const blobA = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const blobB = Buffer.concat([blobA, Buffer.from("v2")]);
+  writeFileSync(join(sdirS, "blob.png"), blobA); gS("add", "blob.png"); gS("commit", "-qm", "blob v1");
+  writeFileSync(join(sdirS, "blob.png"), blobB); // changed in the working copy only
+  const bHead = (await RS("git.blob", { path: "blob.png", rev: "HEAD" })).data.result, bIdx0 = (await RS("git.blob", { path: "blob.png", rev: "index" })).data.result;
+  ok(bHead.data === blobA.toString("base64") && bIdx0.data === blobA.toString("base64") && bHead.mime === "image/png", "git.blob returns the committed image (HEAD and index agree while nothing is staged)");
+  gS("add", "blob.png");
+  const bIdx1 = (await RS("git.blob", { path: "blob.png", rev: "index" })).data.result, bHead1 = (await RS("git.blob", { path: "blob.png", rev: "HEAD" })).data.result;
+  ok(bIdx1.data === blobB.toString("base64") && bHead1.data === blobA.toString("base64"), "after staging, the index has the new image and HEAD still has the old one");
+  writeFileSync(join(sdirS, "brand-new.png"), blobA);
+  const bNew = (await RS("git.blob", { path: "brand-new.png", rev: "HEAD" })).data.result;
+  ok(bNew.missing === true && bNew.data === "", "a file that is not in that version is reported as missing (a new file has no 'before')");
+  ok((await RS("git.blob", { path: "conf.txt", rev: "HEAD" })).status === 422, "git.blob refuses anything that is not an image");
+  ok((await RS("git.blob", { path: "../escape.png", rev: "HEAD" })).status === 400 && (await RS("git.blob", { path: "blob.png", rev: "abc123" })).status === 400 && (await RS("git.blob", { path: "blob.png", rev: "HEAD:../../x" })).status === 400, "git.blob rejects traversal and any revision other than HEAD or index");
+  writeFileSync(join(sdirS, ".env.png"), blobA); gS("add", "-f", ".env.png");
+  ok((await RS("git.blob", { path: ".env.png", rev: "index" })).status === 422, "git.blob will not serve a secret-named file even if it is tracked");
+  gS("rm", "-q", "--cached", ".env.png"); rmSync(join(sdirS, ".env.png"), { force: true });
+  cli("readonly", "on");
+  ok((await RS("git.blob", { path: "blob.png", rev: "HEAD" })).status === 200, "git.blob is a read, so read-only mode still allows it");
+  cli("readonly", "off");
   // read-only mode blocks every new state-changing operation but not the reads
   cli("readonly", "on");
   for (const [m, params] of [["git.undo", {}], ["git.tag.create", { name: "ro-tag" }], ["git.op.abort", {}], ["git.resolve", { path: "conf.txt", mode: "ours" }], ["git.revert", { commit: rHashS }], ["git.cherrypick", { commit: pHashS }], ["git.stash", { action: "drop", index: 0 }]] as [string, any][])

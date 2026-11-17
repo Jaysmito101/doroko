@@ -24,7 +24,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -68,6 +68,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.revert": return ops.revert(root(), p.commit as string);
     case "git.cherrypick": return ops.cherryPick(root(), p.commit as string);
     case "git.show": return ops.show(root(), p.commit as string);
+    case "git.blob": return git.blobImage(root(), p.path as string, p.rev as "HEAD" | "index");
     case "git.op.abort": return ops.opAbort(root());
     case "git.op.continue": return ops.opContinue(root(), p.message as string | undefined);
     case "git.tag.list": return ops.tagList(root());

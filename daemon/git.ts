@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { join, resolve } from "node:path";
-import { DIFF_EXCLUDES, isSecretName, resolveIn } from "./policy.ts";
+import { IMAGE_MIME } from "./fs.ts";
+import { DIFF_EXCLUDES, inDeny, isSecretName, resolveIn } from "./policy.ts";
 
 const MAX_OUT = 2 * 1024 * 1024;
 
@@ -36,7 +37,7 @@ const BASE = [
 
 export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean };
 export const runGit = (cwd: string, args: string[], opts: Opts = {}) => exec(cwd, args, opts).then((r) => r.text);
-export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; truncated: boolean; code: number; err: string }> {
+export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; buf: Buffer; truncated: boolean; code: number; err: string }> {
   const proc = Bun.spawn(["git", ...BASE, ...args], {
     cwd, env: env(!!opts.network), stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true,
   });
@@ -44,7 +45,8 @@ export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ t
   const read = async (s: ReadableStream<Uint8Array>) => {
     const chunks: Uint8Array[] = []; let n = 0;
     for await (const c of s) { n += c.length; if (n <= MAX_OUT) chunks.push(c); }
-    return { text: Buffer.concat(chunks).toString("utf8"), truncated: n > MAX_OUT };
+    const buf = Buffer.concat(chunks);
+    return { text: buf.toString("utf8"), buf, truncated: n > MAX_OUT };
   };
   const [out, err] = await Promise.all([read(proc.stdout), read(proc.stderr)]);
   const code = await proc.exited;
@@ -52,6 +54,7 @@ export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ t
   if (code !== 0 && !opts.allowFail) throw new Error((err.text.trim() || out.text.trim() || `git exited with ${code}`).slice(0, 400));
   return { ...out, code, err: err.text };
 }
+
 
 export async function isRepoRoot(root: string): Promise<boolean> {
   try {
@@ -243,4 +246,21 @@ export async function push(root: string) {
   const plan = pushPlan({ branch, upstream, remotes, hasCommits });
   if ("error" in plan) throw new Error(plan.error);
   return { output: (await runGit(root, plan.args, { network: true, timeout: 90_000 })).slice(0, 500) };
+}
+
+/**
+ * An image file as it is in HEAD or in the index (not the working copy), for before/after previews. Images only, the same secret-name
+ * rule as every read, bounded size. `missing` when the file does not exist at that point (a new or deleted file).
+ */
+export async function blobImage(root: string, rel: string, rev: "HEAD" | "index") {
+  await repo(root);
+  const ext = (rel.split(".").pop() ?? "").toLowerCase();
+  const mime = IMAGE_MIME[ext];
+  if (!mime) throw new Error("only image files can be previewed");
+  if (rel.split("/").some((part) => isSecretName(part))) throw new Error("file is protected (secret)");
+  if (inDeny(resolve(root, ...rel.split("/")))) throw new Error("protected location"); // (the folder may no longer exist, so no realpath here)
+  const r = await exec(root, ["show", rev === "HEAD" ? `HEAD:${rel}` : `:${rel}`], { allowFail: true, timeout: 15_000 });
+  if (r.code !== 0) return { path: rel, mime, size: 0, missing: true, tooLarge: false, data: "" };
+  if (r.truncated) return { path: rel, mime, size: r.buf.length, missing: false, tooLarge: true, data: "" };
+  return { path: rel, mime, size: r.buf.length, missing: false, tooLarge: false, data: r.buf.toString("base64") };
 }
