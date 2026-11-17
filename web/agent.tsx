@@ -9,6 +9,14 @@ import { Transcript, sendMessage, useThread } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "./ui.tsx";
 
+/** Put a marker in the browser tab's title until the person comes back to the page. */
+function markTitle() {
+  const base = document.title.replace(/^● /, "");
+  document.title = "● " + base;
+  const clear = () => { if (!document.hidden) { document.title = base; document.removeEventListener("visibilitychange", clear); } };
+  document.addEventListener("visibilitychange", clear);
+}
+
 const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
 
 /** Files to offer when someone types @: matches by name through the device's own (policy-checked) search. */
@@ -101,7 +109,12 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
   const caps = installed.find((a) => a.id === meta?.agent);
   const running = !!meta?.running;
   const was = useRef(running);
-  useEffect(() => { if (was.current !== running) { was.current = running; onChanged(); } }, [running]); // keep the list's "answering" in step
+  useEffect(() => {
+    if (was.current === running) return;
+    const finished = was.current && !running;
+    was.current = running; onChanged(); // keep the list's "answering" in step
+    if (finished && document.hidden) markTitle(); // a reply finished while you were elsewhere
+  }, [running]);
 
   const send = async (o: Outgoing) => {
     if (!meta) return false;

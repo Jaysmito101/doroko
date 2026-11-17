@@ -308,6 +308,18 @@ try {
   const cfC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "FAIL now" });
   const dfC = await waitC(cfC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   ok(lastTurnC(dfC).state === "error" && lastTurnC(dfC).blocks.some((b: any) => b.k === "error" && /simulated failure/.test(b.text)), "a failing turn shows the agent's error");
+  // live: a dashboard watching this workspace is told when a chat reply changes (so it need not poll)
+  const evSockC = new WebSocket(B.replace("http", "ws") + "/ws/dashboard", { headers: { origin: B, cookie } } as any);
+  const evMsgsC: any[] = [];
+  evSockC.onmessage = (e) => { try { evMsgsC.push(JSON.parse(String(e.data))); } catch { /* ignore */ } };
+  await new Promise<void>((r) => { evSockC.onopen = () => r(); evSockC.onerror = () => r(); });
+  evSockC.send(JSON.stringify({ t: "sub", items: [{ dev: devId, ws }] }));
+  await Bun.sleep(900);
+  const ceC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "events please" });
+  await waitC(ceC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
+  await Bun.sleep(600);
+  ok(evMsgsC.some((m) => m.t === "changed" && m.ws === ws && m.ev === "chat") && evMsgsC.filter((m) => m.ev === "chat").length < 40, "a chat reply sends the watching dashboard a few 'chat changed' hints (coalesced, not one per word)");
+  evSockC.close();
   // delete
   ok((await rpc("chat.delete", { thread: thC })).status === 200, "a thread can be deleted");
   ok(!((await rpc("chat.threads", { ws })).data.result as any[]).some((x) => x.id === thC) && (await rpc("chat.thread", { thread: thC, rev: 0 })).status === 422, "a deleted thread is gone from the list and cannot be read");

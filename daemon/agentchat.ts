@@ -9,6 +9,7 @@ import { parserFor, type AgentEvent } from "./agentparse.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { agentPolicy, resolveIn } from "./policy.ts";
+import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 
 /**
@@ -271,7 +272,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   proc.stdin.end();
 
   const thread = t;
-  const touch = () => { turn.rev = ++thread.rev; thread.updatedAt = Date.now(); saveSoon(thread); };
+  const touch = () => { turn.rev = ++thread.rev; thread.updatedAt = Date.now(); saveSoon(thread); notify(thread.ws, "chat"); };
   const apply = (e: AgentEvent) => {
     const last = turn.blocks[turn.blocks.length - 1];
     if (e.t === "textstart") { if (!(last?.k === "text" && last.text === "")) turn.blocks.push({ k: "text", text: "" }); }

@@ -57,11 +57,21 @@ function stop(id: string) {
   active.delete(id);
 }
 
+let wanted = new Set<string>();
+let sink: Emit | null = null;
+const chatTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Something other than the files changed in a workspace a dashboard has open (e.g. a chat reply grew). Coalesced to a few per second. */
+export function notify(ws: string, ev: "chat") {
+  if (!sink || !wanted.has(ws) || chatTimers.has(ws)) return;
+  chatTimers.set(ws, setTimeout(() => { chatTimers.delete(ws); if (wanted.has(ws)) sink?.(ws, ev); }, 250));
+}
+
 /** Make the set of watched workspaces exactly `ids`. */
 export function setWatched(ids: string[], emit: Emit) {
   const want = new Set(ids.slice(0, MAX_WATCH));
+  wanted = want; sink = emit;
   for (const id of [...active.keys()]) if (!want.has(id)) stop(id);
   for (const id of want) if (!active.has(id)) start(id, emit);
 }
 
-export const stopAll = () => { for (const id of [...active.keys()]) stop(id); };
+export const stopAll = () => { wanted = new Set(); sink = null; for (const id of [...active.keys()]) stop(id); };
