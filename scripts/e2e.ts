@@ -412,6 +412,14 @@ try {
   ok(fd.results.includes("a.txt"), "file search finds files (case-insensitive)");
   ok(!(await rpc("fs.find", { ws, q: "env" })).data.result.results.some((p: string) => p.includes(".env")), "file search never returns secret files");
   ok(!(await rpc("fs.find", { ws, q: "config" })).data.result.results.some((p: string) => p.startsWith(".git/")), "file search skips .git");
+  {
+    mkdirSync(join(repo, "manydir", "inner"), { recursive: true });
+    const dd = (await rpc("fs.find", { ws, q: "manydir", dirs: true })).data.result.results as string[];
+    ok(dd.includes("manydir/"), "folder search finds folders and marks them with a trailing slash");
+    rmSync(join(repo, "manydir"), { recursive: true, force: true });
+    ok(!(await rpc("fs.find", { ws, q: "git", dirs: true })).data.result.results.some((p: string) => p.startsWith(".git")), "folder search still skips .git");
+    ok((await rpc("fs.find", { ws, q: "a", dirs: "yes" })).status === 400, "the folders option must be a boolean");
+  }
   ok((await rpc("fs.read", { ws, path: ".git/config" })).status === 400, "cannot read .git internals");
   // a malicious repo config must be refused
   git("config", "core.fsmonitor", "calc");

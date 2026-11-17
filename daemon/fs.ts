@@ -27,7 +27,7 @@ export function tree(root: string, rel: string) {
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "target", ".next", ".venv", "venv", "__pycache__", ".cache"]);
 
 /** Case-insensitive path search. Bounded (depth, visited files, results); never follows symlinks. */
-export function find(root: string, q: string) {
+export function find(root: string, q: string, dirs = false) {
   const needle = q.toLowerCase(), out: string[] = [];
   let visited = 0;
   const walk = (dir: string, rel: string, depth: number) => {
@@ -37,12 +37,20 @@ export function find(root: string, q: string) {
     for (const e of ents) {
       if (e.isSymbolicLink() || isSecretName(e.name)) continue;
       const r = rel ? rel + "/" + e.name : e.name;
-      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walk(join(dir, e.name), r, depth + 1); continue; }
+      if (e.isDirectory()) {
+        if (SKIP_DIRS.has(e.name)) continue;
+        if (dirs && r.toLowerCase().includes(needle)) { out.push(r + "/"); if (out.length >= 100) return; } // folders end with "/"
+        walk(join(dir, e.name), r, depth + 1); continue;
+      }
       if (++visited > 30000) return;
       if (r.toLowerCase().includes(needle)) { out.push(r); if (out.length >= 100) return; }
     }
   };
   walk(root, "", 0);
+  if (dirs) { // for autocomplete: names that start with what was typed first, then shorter paths
+    const base = (p: string) => p.replace(/\/$/, "").split("/").pop()!.toLowerCase();
+    out.sort((a, b) => Number(base(b).startsWith(needle)) - Number(base(a).startsWith(needle)) || a.length - b.length);
+  }
   return { q, results: out, capped: out.length >= 100 || visited > 30000 };
 }
 

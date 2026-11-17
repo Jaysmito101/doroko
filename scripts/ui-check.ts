@@ -163,6 +163,10 @@ try {
     page.on("dialog", (d: any) => void d.accept("Auth deep dive"));
     await go(page, `${base}/agent`);
     await page.waitForSelector("textarea");
+    await page.click("textarea"); await page.type("textarea", "@sr");
+    await page.waitForSelector(".suggest-opt", { timeout: 8000 }); await sleep(200);
+    ok((await page.$$eval(".suggest-opt", (els: Element[]) => els.map((e) => e.textContent))).some((t: string | null) => /^src\//.test(t ?? "")), `${name}: @ also offers folders`);
+    await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control"); await page.keyboard.press("Backspace"); await sleep(300);
     await page.click("textarea"); await page.type("textarea", "Explain RICH auth in @pix");
     await page.waitForSelector(".suggest-opt", { timeout: 8000 }); await sleep(200);
     ok((await page.$$eval(".suggest-opt", (els: Element[]) => els.map((e) => e.textContent))).some((t: string | null) => /pixel\.png/.test(t ?? "")), `${name}: @ offers matching files`);

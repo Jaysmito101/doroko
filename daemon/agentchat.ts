@@ -275,7 +275,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   };
   const history = RESUMES.has(a.agent) ? "" : replay(t);
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
-  const tagged = mentions.length ? `\n\nThe user referenced these files (read them as needed): ${mentions.join(", ")}` : "";
+  const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
   const body = a.prompt + tagged + promptContext(a.ws);
   const needsPreamble = a.agent !== "claude-code"; // claude gets it as a system prompt
   const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;

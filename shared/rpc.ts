@@ -178,8 +178,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "fs.find": {
       const w = ws();
-      if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 100 || CTRL.test(p.q)) return null;
-      return { ws: w, q: p.q };
+      if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 100 || CTRL.test(p.q) || (p.dirs !== undefined && typeof p.dirs !== "boolean")) return null;
+      return { ws: w, q: p.q, ...(p.dirs ? { dirs: true } : {}) };
     }
     case "git.stash": {
       const w = ws();

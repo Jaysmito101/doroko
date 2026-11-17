@@ -65,7 +65,10 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
       try {
         const r = await suggestFiles(m.query);
         if (my !== token.current) return;
-        setItems(r.slice(0, 8).map((p) => ({ id: p, label: p.split("/").pop() ?? p, hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: "file" as const })));
+        setItems(r.slice(0, 8).map((raw) => {
+          const dir = raw.endsWith("/"), p = dir ? raw.slice(0, -1) : raw; // a folder is offered as "name/", tagged as its path
+          return { id: p, label: (p.split("/").pop() ?? p) + (dir ? "/" : ""), hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: dir ? ("folder" as const) : ("file" as const) };
+        }));
         setActive(0); setListShown(true);
       } catch { if (my === token.current) setListShown(false); }
     }, 120);
