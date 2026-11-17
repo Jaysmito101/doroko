@@ -5,6 +5,7 @@ import { FilesTab } from "./files.tsx";
 import { GitTab } from "./git.tsx";
 import { type Route, go, href } from "./router.ts";
 import { useWatch } from "./live.ts";
+import { usePageTitle } from "./prefs.ts";
 import { Viewer } from "./viewer.tsx";
 import { type Run, type Status } from "./wstypes.ts";
 import { ErrorBoundary, Header, Tabs } from "./ui.tsx";
@@ -29,6 +30,7 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
   const st = useLoad(() => rpc<Status>(devId, "git.status", { ws: wsId }), [devId, wsId], 8000, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev !== "chat");
   const [busy, setBusy] = useState("");
   const me = ws.data?.find((w) => w.id === wsId);
+  usePageTitle(me?.name, tab === "git" ? "Git" : tab === "agent" ? "Agent" : "Files");
   const isGit = me ? me.isGit : !st.error?.includes("not a git repository");
   const s = st.data;
   // Keyboard: "/" jumps to the search box, Escape closes the open file / diff / commit (when you are not typing somewhere).

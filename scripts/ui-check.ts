@@ -111,6 +111,17 @@ try {
     await page.close();
   }
 
+  // ---------- the tab title says where you are ----------
+  {
+    const page = await open(390, 844, true);
+    const title = async (hash: string) => { await go(page, hash, 1300); return page.title(); };
+    ok(/^demo-app · Files · Doroko$/.test(await title(`${base}/files`)), "tab title: a workspace's Files tab");
+    ok(/^demo-app · Git · Doroko$/.test(await title(`${base}/git?g=changes`)), "tab title: a workspace's Git tab");
+    ok(/^Account · Doroko$/.test(await title("#/account")), "tab title: Account");
+    ok(/^Devices · Doroko$/.test(await title("#/")), "tab title: Devices");
+    await page.close();
+  }
+
   // ---------- agent chat at phone size: tag a file, attach an image, stream, markdown, tool call, image out, copy, retry, rename, delete ----------
   for (const [name, w, h, mobile] of [["phone", 390, 844, true], ["desktop", 1360, 860, false]] as const) {
     const page = await open(w, h, mobile);

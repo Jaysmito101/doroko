@@ -13,9 +13,8 @@ import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Sheet, Spinne
 
 /** Put a marker in the browser tab's title until the person comes back to the page. */
 function markTitle() {
-  const base = document.title.replace(/^● /, "");
-  document.title = "● " + base;
-  const clear = () => { if (!document.hidden) { document.title = base; document.removeEventListener("visibilitychange", clear); } };
+  if (!/^● /.test(document.title)) document.title = "● " + document.title;
+  const clear = () => { if (!document.hidden) { document.title = document.title.replace(/^● /, ""); document.removeEventListener("visibilitychange", clear); } };
   document.addEventListener("visibilitychange", clear);
 }
 

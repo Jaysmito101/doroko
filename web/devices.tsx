@@ -3,6 +3,7 @@ import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
+import { usePageTitle } from "./prefs.ts";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
 import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
@@ -47,6 +48,7 @@ function AddDevice({ onClose }: { onClose: () => void }) {
 }
 
 export function DevicesPage() {
+  usePageTitle("Devices");
   const { data, error, loading, reload } = useLoad(async () => {
     const r = await api<Device[]>("/api/devices");
     if (!r.ok) throw new Error("failed to load devices");
@@ -220,6 +222,7 @@ export function DevicePage({ id }: { id: string }) {
     return r.data.find((d) => d.id === id) ?? null;
   }, [id], 5000, (e) => e.t === "online" && e.dev === id);
   const online = !!dev.data?.online;
+  usePageTitle(dev.data?.name);
   const protocol = dev.data?.protocol ?? 1;
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
   const usage = useLoad(() => (online && protocol >= 4 ? rpc<AgentUsageInfo[]>(id, "agents.usage") : Promise.resolve([])), [id, online, protocol]);

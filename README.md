@@ -120,6 +120,8 @@ A workspace has three tabs (more can be added later).
   no force push, no `branch -D`.
 - **Agent**: see below.
 
+The browser tab's title says where you are (`demo-app · Git · Doroko`), so several open tabs can be told apart.
+
 Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or commit (neither fires while you are typing). In the agent message box `Enter` sends on desktop, `Shift+Enter` adds a line, and `@` completes file names.
 
 ### Live updates

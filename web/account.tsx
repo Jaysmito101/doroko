@@ -1,3 +1,4 @@
+import { usePageTitle } from "./prefs.ts";
 import { useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
@@ -138,6 +139,7 @@ function Totp({ enabled, onChange }: { enabled: boolean; onChange: () => void })
 }
 
 export function AccountPage({ onLogout }: { onLogout: () => void }) {
+  usePageTitle("Account");
   const { data, error, loading, reload } = useLoad(async () => {
     const r = await api<Account>("/api/account");
     if (!r.ok) throw new Error("failed to load account");

@@ -1,3 +1,4 @@
+import { usePageTitle } from "./prefs.ts";
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
@@ -246,6 +247,7 @@ export function LogPreview({ id }: { id: string }) {
 }
 
 export function LogsPage({ id, level }: { id: string; level?: string }) {
+  usePageTitle("Logs");
   const dev = useLoad(async () => {
     const r = await api<{ id: string; name: string }[]>("/api/devices");
     return r.ok ? r.data.find((d) => d.id === id) ?? null : null;
