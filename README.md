@@ -24,6 +24,8 @@ bun run start
 | `DOROKO_TRUST_PROXY` | off | Use rightmost `X-Forwarded-For` for rate limits |
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
 | `DOROKO_MIN_DAEMON_PROTOCOL` | `1` | Oldest daemon protocol the server accepts. Raise it to force every older daemon to update before it can connect (they update themselves when allowed) |
+| `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |
+| `DOROKO_LOG_DAYS` | `30` | Drop synced log entries older than this many days (`0` = no age limit); pruned hourly |
 
 CLI: `bun run cli user add|passwd|remove|list|totp-reset <name>`.
 
@@ -138,6 +140,11 @@ Its data folders (`~/.gemini`, `~/.antigravity`) hold credentials and a browser 
 Each device's daemon log is synced to the server, so it can be read while the device is offline. Open it from the device page (*Open full
 log*): filter by level (with counts), search with highlighting, live tail that pins to the newest entry and pauses when you scroll up, load
 older entries, wrap or one-line view, copy and download. The same log is on the device: `doroko logs [-f] [-n N]`.
+
+The log is shown one bounded page at a time (Older / Newer / Back to live, with a "201-400 of 4,980" readout), so it stays light however large it
+gets; the server keeps only the newest entries (`DOROKO_LOG_KEEP`) and drops very old ones (`DOROKO_LOG_DAYS`). **Clear** (trash icon) deletes the
+server's copy, everything or only entries older than N days, and the server remembers how far the log went so a reconnecting device does not send
+cleared entries again. The device's own file is cleared with `doroko logs --clear`.
 
 ## Dev
 

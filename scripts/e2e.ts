@@ -500,6 +500,29 @@ try {
   db.query("DELETE FROM device_logs WHERE device_id = ? AND seq >= 900000").run(devId);
   ok((await errCount()) === before, "the count drops back when the errors are gone");
 
+  // ---- clearing logs (server copy and local file); cleared entries must not come back ----
+  const lb = (await call(`/api/devices/${devId}/logs?limit=1`)).data;
+  ok(lb.total > 0 && typeof lb.pos === "number", "log API reports total and position for page ranges");
+  ok((await call(`/api/devices/${devId}/logs`, "DELETE", { olderThanDays: 0 })).status === 400 && (await call(`/api/devices/${devId}/logs`, "DELETE", { olderThanDays: "x" })).status === 400, "clearing rejects an invalid age");
+  const insOld = db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
+  for (let i = 0; i < 3; i++) insOld.run(devId, 800_001 + i, Date.now() - 60 * 86_400_000, "info", "e2e very old entry");
+  const clrOld = await call(`/api/devices/${devId}/logs`, "DELETE", { olderThanDays: 30 });
+  ok(clrOld.status === 200 && clrOld.data.removed >= 3, "clear older-than removes only old entries");
+  ok((await call(`/api/devices/${devId}/logs`)).data.total > 0, "recent entries survive clear older-than");
+  const clrAll = await call(`/api/devices/${devId}/logs`, "DELETE", {});
+  ok(clrAll.status === 200 && clrAll.data.removed >= 1, "clear everything removes the rest");
+  const emptied = (await call(`/api/devices/${devId}/logs`)).data;
+  ok(emptied.rows.length === 0 && emptied.total === 0 && emptied.counts.info === 0, "the log is empty after clearing");
+  await rpc("git.checkout", { ws, branch: "main" }); // makes the daemon write a fresh log line
+  let fresh: any = null;
+  for (let i = 0; i < 30 && !(fresh?.rows?.length > 0); i++) { await Bun.sleep(250); fresh = (await call(`/api/devices/${devId}/logs`)).data; }
+  ok(fresh.rows.length > 0 && fresh.rows.every((r: any) => r.seq > lb.newest || r.ts > Date.now() - 60_000), "new entries keep flowing in after a clear, and cleared ones are not re-sent");
+  ok((await call(`/api/devices/nope-nope/logs`, "DELETE", {})).status === 404, "you cannot clear logs of a device you do not own");
+  ok(((await call("/api/account/audit")).data as any[]).some((e) => e.event === "device_log_cleared"), "clearing a log is recorded in the audit trail");
+  const lc = cli("logs", "--clear", "--yes");
+  ok(lc.exitCode === 0 && /cleared \d+ entries|already empty/.test(lc.stdout.toString()), "doroko logs --clear empties the local log file", lc.stdout.toString() + lc.stderr.toString());
+  ok(cli("logs", "-n", "50").stdout.toString().split(String.fromCharCode(10)).filter((l) => l.trim()).length <= 4, "only the newest entry (plus anything logged since) is left locally");
+
   // ---- the server's own operations/security log: useful events, and never a secret ----
   await new Promise<void>((done) => { // a device presenting bad credentials: must fail, and must be logged
     const w = new WebSocket(B.replace("http", "ws") + "/ws/device", { headers: { authorization: "Bearer " + "a".repeat(16) + "." + "b".repeat(43) } } as any);
