@@ -68,6 +68,7 @@ const sleep = Bun.sleep;
 const browser = await puppeteer.launch({ executablePath: exe, headless: true, args: ["--no-sandbox"] });
 
 async function open(w: number, h: number, mobile: boolean, scheme: "dark" | "light" = "dark") {
+  if (mobile && process.env.UI_PHONE) { const [pw, ph] = process.env.UI_PHONE.split("x").map(Number); if (pw && ph) { w = pw; h = ph; } } // e.g. UI_PHONE=320x568 to stress a small phone
   const ctx = await browser.createBrowserContext();
   await ctx.overridePermissions(B, ["clipboard-read", "clipboard-write", "clipboard-sanitized-write"]); // so the copy buttons can be checked
   const page = await ctx.newPage();
