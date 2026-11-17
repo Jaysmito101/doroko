@@ -344,46 +344,53 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
 
   return (
     <div class="continuous-patch-page">
-      <header class="patch-page-top">
-        <div class="patch-page-crumbs"><Button sm ghost icon="chevron-left" onClick={() => go(base)}>All patches</Button><span class="faint">/</span><span class="faint">{task.baseBranch}</span><span class="faint">/</span><span>Patch #{proposal.iteration}</span></div>
-        <div class="patch-page-heading"><div><div class="row wrap"><Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge><span class="faint xs">#{proposal.iteration} · {revision ? `${revision.codeLines} changed code lines` : "work in progress"} · base {proposal.baseCommit.slice(0, 10)}</span></div><h1>{proposal.title}</h1><p class="faint small">{proposal.promptTitle ? `Prompt: ${proposal.promptTitle}` : task.promptPreview} · Branch from <span class="mono">{task.baseBranch}</span></p></div><Button sm onClick={() => void detail.reload()}>Refresh</Button></div>
+      <header class="patch-review-header">
+        <div class="patch-page-crumbs"><Button sm ghost icon="chevron-left" onClick={() => go(base)}>All patches</Button><span aria-hidden="true">/</span><span>{task.baseBranch}</span><span aria-hidden="true">/</span><span>Patch #{proposal.iteration}</span></div>
+        <div class="patch-page-heading">
+          <div class="patch-page-title"><h1 title={proposal.title}>{proposal.title}</h1><div class="patch-page-meta"><Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge><span>{revision ? `${revision.codeLines} / ${task.maxCodeLines} code lines` : "Work in progress"}</span><span>Base <code>{proposal.baseCommit.slice(0, 10)}</code></span></div></div>
+          <Button sm onClick={() => void detail.reload()}>Refresh</Button>
+        </div>
+        <p class="patch-page-prompt">{proposal.promptTitle ? `Prompt: ${proposal.promptTitle}` : task.promptPreview}</p>
       </header>
 
       {proposal.currentWork && <Notice tone="accent"><div class="continuous-work-details"><b>{proposal.state === "reworking" ? "Reworking this patch" : "Current work"}</b><span>{proposal.currentWork}</span></div></Notice>}
       {task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "soon"} and continue automatically.</Notice>}
       {proposal.error && <Notice tone="warn">{proposal.error}</Notice>}
 
-      <div class="patch-review-layout">
-        <aside class="patch-review-files">
-          <div class="patch-review-side-head"><b>Files changed</b><span class="faint xs">{revision?.files.length ?? 0}</span></div>
-          {files.length ? <nav aria-label="Changed files">{files.map((file) => <button type="button" key={file.path} class={"patch-file-link" + (activeFile?.path === file.path ? " selected" : "")} onClick={() => go([...base, "patch", task.id, proposal.id], { file: file.path })}>
-            <span class="patch-file-name mono">{file.path}</span><span class="patch-file-counts"><span>+{file.added}</span><span>−{file.removed}</span></span>
-          </button>)}</nav> : <p class="faint xs">No changed files yet.</p>}
-          <RunHistory activity={proposal.activity} open />
-        </aside>
+      {revision && <section class="patch-file-nav" aria-label="Changed files">
+        <div class="patch-file-nav-head"><div><h2>Changed files</h2><span>{revision.files.length} file{revision.files.length === 1 ? "" : "s"} · +{files.reduce((n, item) => n + item.added, 0)} −{files.reduce((n, item) => n + item.removed, 0)}</span></div><span class="patch-file-nav-help">Select a file to review its diff</span></div>
+        {files.length ? <nav>{files.map((file) => <button type="button" key={file.path} title={file.path} aria-current={activeFile?.path === file.path ? "true" : undefined} class={"patch-file-tab" + (activeFile?.path === file.path ? " selected" : "")} onClick={() => go([...base, "patch", task.id, proposal.id], { file: file.path })}>
+          <span class="patch-file-tab-path mono">{file.path}</span><span class="patch-file-counts"><span>+{file.added}</span><span>−{file.removed}</span></span>
+        </button>)}</nav> : <p class="faint xs">No text diff is available for this revision.</p>}
+      </section>}
 
+      <div class="patch-review-layout">
         <main class="patch-review-main">
           {revision ? <>
             {!revision.withinLimit && <Notice tone="danger">This patch is over the configured {task.maxCodeLines} changed code line limit. Send it for rework to reduce the patch.</Notice>}
-            <div class="patch-diff-toolbar"><div><b>{activeFile?.path ?? "Diff"}</b><span class="faint xs">Before and after · click a line number to comment</span></div>{revision.summary && <span class="faint xs">{revision.files.length} file{revision.files.length === 1 ? "" : "s"} · +{files.reduce((n, item) => n + item.added, 0)} −{files.reduce((n, item) => n + item.removed, 0)}</span>}</div>
-            {activeFile ? <SplitDiffFile key={activeFile.path} file={activeFile} comments={inlineComments.filter((item) => item.file === activeFile.path)} canComment={reviewable} onAdd={addInlineComment} /> : <Empty icon="file" title="No diff available">The agent has not saved changed files for this iteration yet.</Empty>}
+            {activeFile ? <ReviewDiffFile key={activeFile.path} file={activeFile} comments={inlineComments.filter((item) => item.file === activeFile.path)} canComment={reviewable} onAdd={addInlineComment} /> : <Empty icon="file" title="No diff available">The agent has not saved changed files for this iteration yet.</Empty>}
             <Card class="patch-explanation"><div class="section-head"><h3>What this patch does</h3><Badge tone={hasExplanation ? "ok" : "neutral"}>{hasExplanation ? "Explanation attached" : "No explanation attached"}</Badge></div><p class="faint small">{revision.summary}</p><Markdown text={revision.explanation || "No explanation was saved for this patch."} /></Card>
             {!!attachments.length && <AttachmentGallery devId={devId} taskId={task.id} proposalId={proposal.id} revision={revision.revision} attachments={attachments} />}
           </> : <Card class="patch-explanation"><b>The agent is preparing this patch.</b><p class="faint small">The diff, explanation and review attachments will appear here as soon as the first revision is ready.</p></Card>}
+          {!!proposal.activity.length && <Disclosure title="Agent work history" icon="terminal" meta={<span class="small">{new Set(proposal.activity.map((item) => item.revision)).size} sessions · {proposal.activity.length} events</span>}>
+            <RunHistory activity={proposal.activity} open />
+          </Disclosure>}
         </main>
 
         <aside class="patch-review-actions">
-          <Card class="patch-review-summary"><div class="patch-review-side-head"><b>Review summary</b><Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge></div>
-            {revision && <><div class="patch-review-stat"><span>Changed files</span><b>{revision.files.length}</b></div><div class="patch-review-stat"><span>Code lines</span><b>{revision.codeLines} / {task.maxCodeLines}</b></div><div class="patch-review-stat"><span>Review comments</span><b>{inlineComments.length}</b></div></>}
+          <Card class="patch-review-summary"><div class="patch-review-side-head"><h2>Review</h2><Badge tone={stateTone(proposal.state)}>{proposal.state}</Badge></div>
+            {revision && <div class="patch-review-stats"><div><b>{revision.files.length}</b><span>Files</span></div><div><b>{revision.codeLines} / {task.maxCodeLines}</b><span>Code lines</span></div><div><b>{inlineComments.length}</b><span>Line comments</span></div></div>}
             {reviewable && <>
-              <Field label="General feedback" hint="Add a summary here, or comment directly on lines in the diff.">
-                <textarea rows={5} maxLength={4000} value={comment} onInput={(event) => setComment((event.currentTarget as HTMLTextAreaElement).value)} placeholder="What should the agent change?" />
+              <Field label="Request changes" hint="Write an overall note, or add comments on lines in the diff.">
+                <textarea rows={4} maxLength={4000} value={comment} onInput={(event) => setComment((event.currentTarget as HTMLTextAreaElement).value)} placeholder="What should the agent change?" />
               </Field>
-              <div class="patch-review-submit"><Button block disabled={busy || uploading || !canRework} onClick={() => void action("rework")}>{busy ? "Sending…" : `Request changes${inlineComments.length ? ` · ${inlineComments.length} comments` : ""}`}</Button><Button block danger disabled={busy || uploading} onClick={() => void action("reject")}>Reject patch</Button></div>
+              <Button block primary disabled={busy || uploading || !canRework} onClick={() => void action("rework")}>{busy ? "Sending…" : "Send for rework"}</Button>
+              <Button block ghost danger disabled={busy || uploading} onClick={() => void action("reject")}>Reject patch</Button>
             </>}
             {proposal.state === "pending" && revision && <>
-              <Field label="Create local branch" hint={`From ${task.baseBranch} at ${proposal.baseCommit.slice(0, 10)}. The branch stays local.`}><input value={branch} maxLength={180} onInput={(event) => setBranch((event.currentTarget as HTMLInputElement).value)} /></Field>
-              <Button block primary disabled={busy || uploading || !revision.withinLimit || !revision.diff || !branch.trim()} onClick={() => void action("approve")}>Approve and create branch</Button>
+              <div class="patch-review-divider" />
+              <Field label="Branch name" hint={`Created locally from ${task.baseBranch}; it will not be pushed.`}><input value={branch} maxLength={180} onInput={(event) => setBranch((event.currentTarget as HTMLInputElement).value)} /></Field>
+              <Button block disabled={busy || uploading || !revision.withinLimit || !revision.diff || !branch.trim()} onClick={() => void action("approve")}>Approve and create branch</Button>
             </>}
             {proposal.branch && <Notice tone="ok">Approved on local branch <span class="mono">{proposal.branch}</span>.</Notice>}
             {proposal.state === "reworking" && <Notice>Rework is prioritized before new proposals and starts when the agent is available.</Notice>}
@@ -397,7 +404,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   );
 }
 
-function SplitDiffFile({ file, comments, canComment, onAdd }: { file: SplitFile; comments: PatchReviewComment[]; canComment: boolean; onAdd: (file: string, line: number, side: "before" | "after", text: string) => Promise<void> }) {
+function ReviewDiffFile({ file, comments, canComment, onAdd }: { file: SplitFile; comments: PatchReviewComment[]; canComment: boolean; onAdd: (file: string, line: number, side: "before" | "after", text: string) => Promise<void> }) {
   const [anchor, setAnchor] = useState<{ line: number; side: "before" | "after" } | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -408,18 +415,26 @@ function SplitDiffFile({ file, comments, canComment, onAdd }: { file: SplitFile;
     catch { /* The parent reports the device error and leaves this draft available. */ }
     finally { setBusy(false); }
   };
+  const lineButton = (line: number | undefined, side: "before" | "after") => line ? <button type="button" disabled={!canComment} aria-label={`Comment on ${file.path} line ${line} ${side}`} title={canComment ? "Add line comment" : "This patch is not accepting comments"} onClick={() => { setAnchor({ line, side }); setText(""); }}>{line}</button> : null;
+  const commentRows = (line: number, side: "before" | "after") => comments.filter((item) => item.line === line && item.side === side).map((item) => <tr class="patch-inline-comment" key={item.id}><td colspan={4}><b>{side === "before" ? "Before" : "After"} · {item.file}:{item.line}</b><p>{item.text}</p><time>{new Date(item.createdAt).toLocaleString()}</time></td></tr>);
+  const editorRow = (line: number, side: "before" | "after", key: string) => anchor?.line === line && anchor.side === side && <tr class="patch-inline-editor" key={key}><td colspan={4}><textarea aria-label={`Comment on ${file.path} line ${line}`} rows={3} maxLength={2000} value={text} onInput={(event) => setText((event.currentTarget as HTMLTextAreaElement).value)} placeholder={`Comment on line ${line}…`} /><div class="row"><span class="faint xs">{side === "before" ? "Before change" : "After change"}</span><div class="row"><Button sm ghost onClick={() => setAnchor(null)}>Cancel</Button><Button sm primary disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "Saving…" : "Add comment"}</Button></div></div></td></tr>;
+  const lineRow = (kind: "context" | "add" | "remove" | "change", before: string | undefined, after: string | undefined, oldLine: number | undefined, newLine: number | undefined, key: string) => {
+    return <Fragment key={key}>
+      <tr class={`patch-diff-line patch-diff-${kind}`}>
+        <td class="patch-diff-number">{lineButton(oldLine, "before")}</td>
+        <td class={`patch-diff-code patch-diff-before${kind === "remove" || kind === "change" ? " changed" : ""}`}>{before}</td>
+        <td class="patch-diff-number">{lineButton(newLine, "after")}</td>
+        <td class={`patch-diff-code patch-diff-after${kind === "add" || kind === "change" ? " changed" : ""}`}>{after}</td>
+      </tr>
+      {oldLine ? commentRows(oldLine, "before") : null}{newLine ? commentRows(newLine, "after") : null}
+      {oldLine ? editorRow(oldLine, "before", `${key}-before-editor`) : null}{newLine ? editorRow(newLine, "after", `${key}-after-editor`) : null}
+    </Fragment>;
+  };
   return <section class="patch-diff-file">
-    <div class="patch-diff-path"><b class="mono">{file.path}</b><span class="patch-file-counts"><span>+{file.added}</span><span>−{file.removed}</span></span></div>
-    <div class="patch-diff-scroll"><table class="patch-diff-table"><thead><tr><th colspan={2}>Before</th><th colspan={2}>After</th></tr></thead><tbody>
+    <div class="patch-diff-toolbar"><div><b class="mono">{file.path}</b><span class="faint xs">Click a line number to add a comment</span></div><span class="patch-file-counts"><span>+{file.added}</span><span>−{file.removed}</span></span></div>
+    <div class="patch-diff-scroll"><table class="patch-diff-table" aria-label={`${file.path} before and after diff`}><colgroup><col class="patch-diff-col-number" /><col class="patch-diff-col-code" /><col class="patch-diff-col-number" /><col class="patch-diff-col-code" /></colgroup><thead><tr><th colspan={2}>Before</th><th colspan={2}>After</th></tr></thead><tbody>
       {file.rows.map((row, index) => <Fragment key={`${file.path}-row-${index}`}>
-        {row.kind === "hunk" ? <tr class="patch-diff-hunk"><td colspan={4}>{row.hunk}</td></tr> : <>
-          <tr class={`patch-diff-row patch-diff-${row.kind}`}>
-            <td class="patch-diff-number">{row.oldLine ? <button type="button" disabled={!canComment} aria-label={`Comment on ${file.path} line ${row.oldLine} before`} title={canComment ? "Add comment on the old version" : "This patch is not accepting comments"} onClick={() => { setAnchor({ line: row.oldLine!, side: "before" }); setText(""); }}>{row.oldLine}</button> : null}</td><td class="patch-diff-code">{row.before}</td>
-            <td class="patch-diff-number">{row.newLine ? <button type="button" disabled={!canComment} aria-label={`Comment on ${file.path} line ${row.newLine} after`} title={canComment ? "Add comment on the new version" : "This patch is not accepting comments"} onClick={() => { setAnchor({ line: row.newLine!, side: "after" }); setText(""); }}>{row.newLine}</button> : null}</td><td class="patch-diff-code">{row.after}</td>
-          </tr>
-          {comments.filter((item) => item.line === row.oldLine && item.side === "before" || item.line === row.newLine && item.side === "after").map((item) => <tr class="patch-inline-comment" key={item.id}><td colspan={4}><b>{item.side === "before" ? "Before" : "After"} · {item.file}:{item.line}</b><p>{item.text}</p><time>{new Date(item.createdAt).toLocaleString()}</time></td></tr>)}
-          {anchor && (anchor.line === row.oldLine && anchor.side === "before" || anchor.line === row.newLine && anchor.side === "after") && <tr class="patch-inline-editor" key={`${file.path}-comment-${index}`}><td colspan={4}><textarea rows={3} maxLength={2000} value={text} onInput={(event) => setText((event.currentTarget as HTMLTextAreaElement).value)} placeholder={`Comment on ${file.path}:${anchor.line}…`} /><div class="row"><span class="faint xs">{anchor.side === "before" ? "Old version" : "New version"} · saved to this patch</span><div class="row"><Button sm ghost onClick={() => setAnchor(null)}>Cancel</Button><Button sm primary disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "Saving…" : "Add comment"}</Button></div></div></td></tr>}
-        </>}
+        {row.kind === "hunk" ? <tr class="patch-diff-hunk"><td colspan={4}>{row.hunk}</td></tr> : lineRow(row.kind, row.before, row.after, row.oldLine, row.newLine, `${index}`)}
       </Fragment>)}</tbody></table></div>
   </section>;
 }
@@ -428,8 +443,7 @@ function RunHistory({ activity, open = false }: { activity: ProposalActivity[]; 
   if (!activity.length) return null;
   const attempts = [...new Set(activity.map((item) => item.revision))].sort((a, b) => a - b);
   const latest = attempts.at(-1);
-  return <section class="agent-run-history">
-    <div class="section-head"><h3>Agent work history</h3><span class="faint xs">{attempts.length} session{attempts.length === 1 ? "" : "s"} · {activity.length} events</span></div>
+  return <div class="agent-run-history">
     <div class="agent-run-sessions">{attempts.map((attempt) => {
       const events = activity.filter((item) => item.revision === attempt);
       const startedAt = events[0]?.at;
@@ -446,7 +460,7 @@ function RunHistory({ activity, open = false }: { activity: ProposalActivity[]; 
         })}</ol>
       </Disclosure>;
     })}</div>
-  </section>;
+  </div>;
 }
 
 function AttachmentGallery({ devId, taskId, proposalId, revision, attachments }: {
