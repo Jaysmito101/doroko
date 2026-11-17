@@ -2,20 +2,39 @@ import { useState } from "preact/hooks";
 import { parseDiff, type Hunk, type Line } from "./diffparse.ts";
 import { Icon } from "./icons.tsx";
 import { useWrap } from "./prefs.ts";
+import { tokenize } from "./code.tsx";
 import { Badge, Button, Notice, type Tone } from "./ui.tsx";
 
 export { parseDiff, type FileDiff } from "./diffparse.ts";
 
-/** A diff line's text, with the changed span (if any) emphasised. */
-function LineText({ l }: { l: Line }) {
-  if (!l.hl) return <>{l.text}</>;
-  return <>{l.text.slice(0, l.hl[0])}<mark class="dw">{l.text.slice(l.hl[0], l.hl[1])}</mark>{l.text.slice(l.hl[1])}</>;
+/**
+ * A diff line's text: syntax colours (when `syn`), with the changed span (if any) emphasised on top. The whole line is tokenised first, so a
+ * string that straddles the changed part is not cut in two; tokens are then split only where the emphasis starts or stops.
+ */
+export function LineText({ l, syn }: { l: Line; syn?: boolean }) {
+  if (!syn) {
+    if (!l.hl) return <>{l.text}</>;
+    return <>{l.text.slice(0, l.hl[0])}<mark class="dw">{l.text.slice(l.hl[0], l.hl[1])}</mark>{l.text.slice(l.hl[1])}</>;
+  }
+  const [hs, he] = l.hl ?? [-1, -1];
+  let pos = 0;
+  return <>{tokenize(l.text).flatMap((t, i) => {
+    const a = pos, b = pos + t.v.length; pos = b;
+    const cuts = [a, ...(hs > a && hs < b ? [hs] : []), ...(he > a && he < b ? [he] : []), b];
+    return cuts.slice(0, -1).map((from, k) => {
+      const to = cuts[k + 1]!, text = t.v.slice(from - a, to - a);
+      const node = t.t ? <span class={"tk-" + t.t}>{text}</span> : <>{text}</>;
+      return l.hl && from >= hs && to <= he ? <mark class="dw" key={i + "." + k}>{node}</mark> : <span class="tkw" key={i + "." + k}>{node}</span>;
+    });
+  })}</>;
 }
 
 const MAX_LINES = 4000;
 const STATUS_TONE: Record<string, Tone> = { added: "ok", deleted: "danger", renamed: "accent", modified: "warn" };
 
-function Unified({ hunks }: { hunks: Hunk[] }) {
+const SYNTAX_MAX_LINES = 1500; // colouring is skipped for very large diffs to keep phones quick
+
+function Unified({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
   return (
     <div class="dtable" role="table">
       {hunks.map((h, i) => (
@@ -25,7 +44,7 @@ function Unified({ hunks }: { hunks: Hunk[] }) {
             <div class={"dl " + l.kind} key={j}>
               <span class="dn">{l.o ?? ""}</span><span class="dn">{l.n ?? ""}</span>
               <span class="ds">{l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}</span>
-              <span class="dt"><LineText l={l} /></span>
+              <span class="dt"><LineText l={l} syn={syn} /></span>
             </div>
           ))}
         </div>
@@ -35,7 +54,7 @@ function Unified({ hunks }: { hunks: Hunk[] }) {
 }
 
 /** Side-by-side: pairs consecutive deletions with additions. */
-function Split({ hunks }: { hunks: Hunk[] }) {
+function Split({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
   return (
     <div class="dtable split">
       {hunks.map((h, i) => {
@@ -57,10 +76,10 @@ function Split({ hunks }: { hunks: Hunk[] }) {
             {rows.map(([a, b], j) => (
               <div class="dl2" key={j}>
                 <div class={"dl half " + (a && a.kind === "del" ? "del" : a ? "ctx" : "empty")}>
-                  <span class="dn">{a?.o ?? ""}</span><span class="dt">{a ? <LineText l={a} /> : ""}</span>
+                  <span class="dn">{a?.o ?? ""}</span><span class="dt">{a ? <LineText l={a} syn={syn} /> : ""}</span>
                 </div>
                 <div class={"dl half " + (b && b.kind === "add" ? "add" : b ? "ctx" : "empty")}>
-                  <span class="dn">{b?.n ?? ""}</span><span class="dt">{b ? <LineText l={b} /> : ""}</span>
+                  <span class="dn">{b?.n ?? ""}</span><span class="dt">{b ? <LineText l={b} syn={syn} /> : ""}</span>
                 </div>
               </div>
             ))}
@@ -103,7 +122,7 @@ export function DiffView({ diff, truncated, onOpenFile, extra }: { diff: string;
               <span class="dcount"><b class="add-c">+{f.adds}</b> <b class="del-c">-{f.dels}</b></span>
             </header>
             {show && (f.binary ? (extra?.(f) ?? <p class="faint small pad">Binary or large file not shown.</p>) : (
-              <div class="dscroll">{split ? <Split hunks={f.hunks} /> : <Unified hunks={f.hunks} />}</div>
+              <div class="dscroll">{split ? <Split hunks={f.hunks} syn={lines <= SYNTAX_MAX_LINES} /> : <Unified hunks={f.hunks} syn={lines <= SYNTAX_MAX_LINES} />}</div>
             ))}
             {show && onOpenFile && f.status !== "deleted" && <Button sm link onClick={() => onOpenFile(f.path)}>View file</Button>}
             {!show && !collapsed[f.path] && <p class="faint small pad">Hidden: diff is very large. Collapse other files to see this one.</p>}

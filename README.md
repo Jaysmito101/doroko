@@ -111,7 +111,7 @@ Not yet done: code-signing of daemon binaries, per-device capability scoping, a 
 A workspace has three tabs (more can be added later).
 
 - **Files** (the default): the project as it is now. Changed files carry their git state (M / A / ? / !) and folders that contain changes get a dot; images
-  preview inline (fit or actual size, download), and a changed image shows its before and after side by side in the diff view, in a commit as well as in working changes; Markdown files open as a rendered preview (with the images they reference, resolved against the file's folder, and links to other files in the workspace open them) and a Source toggle that is remembered; files can be searched by name or contents; each file links to its diff and its history.
+  preview inline (fit or actual size, download), and a changed image shows its before and after side by side in the diff view, in a commit as well as in working changes; diff lines carry syntax colours (skipped for very large diffs); Markdown files open as a rendered preview (with the images they reference, resolved against the file's folder, and links to other files in the workspace open them) and a Source toggle that is remembered; files can be searched by name or contents; each file links to its diff and its history.
 - **Git**: Fetch / Pull / Push (Publish for a new branch) with a fast-forward-only or merge pull; changes (stage, unstage, discard, commit, amend, undo last
   commit); history (whole repo or one file) with Revert, Cherry-pick, Check out, Branch here and Tag on each commit; branches (switch, merge, delete, check out remote
   branches) and tags; stashes (push with a message, apply, pop, drop). A merge, revert or cherry-pick that hits conflicts shows a banner (Resolve, Commit,

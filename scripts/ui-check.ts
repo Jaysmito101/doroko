@@ -179,6 +179,19 @@ try {
     await page.close();
   }
 
+  // ---------- syntax colours in diff lines, with the text exactly as git produced it ----------
+  {
+    writeFileSync(join(repo, "src", "app.ts"), appLines.join(NL).replace("demo-v2", "demo-v3").replace("serve(port, name)", "serve(port, name, 1)"));
+    const page = await open(390, 844, true);
+    await go(page, `${base}/git?g=changes&view=diff&mode=working&path=src%2Fapp.ts`, 300);
+    await page.waitForSelector(".dl.add"); await sleep(500);
+    const dom = await page.evaluate(() => ({ kw: document.querySelectorAll(".dl .dt .tk-k").length, added: [...document.querySelectorAll(".dl.add .dt")].map((e) => e.textContent ?? "") }));
+    const diff: string = (await rpc("git.diff", { ws, mode: "working", path: "src/app.ts" })).diff;
+    const add = diff.split(NL).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
+    ok(dom.kw > 0 && add.length > 0 && JSON.stringify(add) === JSON.stringify(dom.added), "diff syntax: keywords are coloured and every added line's text is exactly what git produced");
+    await page.close();
+  }
+
   // ---------- before / after for a changed image ----------
   {
     const pngA = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
