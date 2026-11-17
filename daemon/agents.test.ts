@@ -6,8 +6,10 @@ import { join } from "node:path";
 // agents.ts reads these env vars when it is first imported, so point them at a temp home BEFORE the dynamic import.
 const tmp = mkdtempSync(join(tmpdir(), "doroko-agents-"));
 const home = join(tmp, "home");
-const saved = { h: process.env.HOME, u: process.env.USERPROFILE, l: process.env.LOCALAPPDATA, a: process.env.APPDATA };
+const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+const saved = { h: process.env.HOME, u: process.env.USERPROFILE, l: process.env.LOCALAPPDATA, a: process.env.APPDATA, p: process.env[pathKey] };
 process.env.HOME = home; process.env.USERPROFILE = home;
+process.env[pathKey] = ""; // hermetic: a real agy/claude/codex installed on the machine running the tests must not be found instead of the fake
 process.env.LOCALAPPDATA = join(tmp, "local"); process.env.APPDATA = join(tmp, "roaming");
 const win = process.platform === "win32";
 // where the official installer puts agy: %LOCALAPPDATA%\agy\bin on Windows, ~/.local/bin elsewhere
@@ -18,6 +20,7 @@ writeFileSync(fake, win ? "MZ" : "#!/bin/sh\necho 'agy 9.9.9'\n"); try { chmodSy
 
 afterAll(() => {
   for (const [k, v] of [["HOME", saved.h], ["USERPROFILE", saved.u], ["LOCALAPPDATA", saved.l], ["APPDATA", saved.a]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  if (saved.p === undefined) delete process.env[pathKey]; else process.env[pathKey] = saved.p;
   rmSync(tmp, { recursive: true, force: true });
 });
 

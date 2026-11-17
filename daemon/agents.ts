@@ -46,15 +46,18 @@ export const CONNECTORS: Connector[] = [
 
 const exts = win ? [".exe", ".cmd", ".bat", ""] : [""];
 
+/** Bun.which with the PATH as it is NOW (by default it keeps the PATH the process started with). */
+const which = (name: string) => Bun.which(name, { PATH: process.env.PATH ?? "" });
+
 export function findBinary(c: Connector): string | null {
   for (const b of c.bins) {
     // Prefer the native Windows executable over a PATH .cmd/.bat shim. Bun can execute
     // the .exe directly without routing CLI arguments through a command shell.
     if (win) {
-      const executable = Bun.which(`${b}.exe`);
+      const executable = which(`${b}.exe`);
       if (executable) return executable;
     }
-    const w = Bun.which(b);
+    const w = which(b);
     if (w && (!win || !/\.(cmd|bat)$/i.test(w))) return w;
   }
   const dirs = [...c.extraDirs, ...(process.env.PATH ?? "").split(delimiter)];
