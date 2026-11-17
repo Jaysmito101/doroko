@@ -8,7 +8,7 @@ import { Logger, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { handleRpc } from "./rpc.ts";
-import { isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
+import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 
@@ -251,7 +251,13 @@ async function updateCmd(args: string[]): Promise<number> {
   console.log("");
   const r = await applyUpdate(cfg, { force: args.includes("--force"), log: (m) => console.log("  " + m) });
   if (!r) { console.log("Already up to date."); return 0; }
-  if (wasRunning) { console.log("  restarting the daemon"); await stopDaemon(); console.log("  " + startDaemon()); return status({ wait: 40, json: false }); }
+  if (wasRunning) {
+    console.log("  restarting the daemon"); await stopDaemon(); console.log("  " + startDaemon());
+    // report with the NEW binary: this process is still the old one and would print its own (stale) version
+    const r = Bun.spawnSync([installedExe(), "status", "--wait", "40"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true });
+    process.stdout.write(r.stdout.toString()); process.stderr.write(r.stderr.toString());
+    return r.exitCode ?? 1;
+  }
   console.log(`Updated to v${r.to}. The daemon was not running; start it with: doroko start`);
   return 0;
 }

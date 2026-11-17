@@ -5,7 +5,7 @@ import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
 import { loadConfig } from "./config.ts";
 import { uninstall } from "./service.ts";
-import { checkUpdate, remoteUpdatesAllowed, updateAndRestart } from "./update.ts";
+import { checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 
@@ -56,6 +56,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.push": return git.push(root());
     case "daemon.update": {
       if (!remoteUpdatesAllowed()) throw new Error("remote updates are disabled on this device (policy.json: updates.allowRemote)");
+      if (updateInProgress()) return { updating: true, inProgress: true };
       const cfg = loadConfig();
       const chk = await checkUpdate(cfg);
       if (chk.state !== "outdated" && p.force !== true) return { updating: false, current: chk.current, latest: chk.latest, reason: chk.state === "ahead" ? "this daemon is newer than the server" : "already up to date" };

@@ -1,4 +1,4 @@
-import { chmodSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { arch, platform } from "node:os";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, type Freshness } from "../shared/version.ts";
@@ -39,6 +39,37 @@ export async function checkUpdate(cfg: Config): Promise<UpdateCheck & { release:
 
 const exePath = () => installedExe();
 
+/**
+ * Streams `url` to `dest`. Gives up if no data arrives for `stallMs` (a dead connection must not wedge the updater),
+ * or if the whole transfer takes longer than `totalMs`. Logs progress roughly every 20%.
+ */
+export async function downloadTo(url: string, dest: string, opts: { size?: number; stallMs?: number; totalMs?: number; log?: (m: string) => void } = {}) {
+  const { size = 0, stallMs = 30_000, totalMs = 15 * 60_000, log = () => {} } = opts;
+  const ctl = new AbortController();
+  let stall: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => { clearTimeout(stall); stall = setTimeout(() => ctl.abort(new Error(`download stalled (no data for ${Math.round(stallMs / 1000)}s)`)), stallMs); };
+  const total = setTimeout(() => ctl.abort(new Error("download took too long")), totalMs);
+  arm();
+  try {
+    const res = await fetch(url, { redirect: "error", signal: ctl.signal });
+    if (!res.ok || !res.body) throw new Error(`download failed (${res.status})`);
+    const fd = openSync(dest, "w", 0o700); // plain fd: closed deterministically (Windows will not run an exe that is still open)
+    let got = 0, nextPct = 20;
+    try {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        arm();
+        writeSync(fd, chunk);
+        got += chunk.length;
+        if (size && (got / size) * 100 >= nextPct) { log(`downloaded ${Math.min(100, Math.round((got / size) * 100))}%`); nextPct += 20; }
+      }
+    } finally { closeSync(fd); }
+    return got;
+  } catch (e) {
+    rmSync(dest, { force: true });
+    throw ctl.signal.aborted && ctl.signal.reason instanceof Error ? ctl.signal.reason : e;
+  } finally { clearTimeout(stall); clearTimeout(total); }
+}
+
 /** Download, verify and install the server's release. Returns null when already current (and !force). Does NOT restart. */
 export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m: string) => void } = {}): Promise<{ from: string; to: string } | null> {
   const log = opts.log ?? (() => {});
@@ -52,9 +83,7 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
   const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new", old = `${exe}.old-${Date.now()}`; // Windows only runs files that end in .exe
   rmSync(next, { force: true });
   log(`downloading ${chk.latest} for ${chk.platform} (${(asset.size / 1048576).toFixed(0)} MB)`);
-  const res = await fetch(`${cfg.server}/dl/${chk.platform}`, { redirect: "error", signal: AbortSignal.timeout(15 * 60_000) });
-  if (!res.ok) throw new Error(`download failed (${res.status})`);
-  await Bun.write(next, res);
+  await downloadTo(`${cfg.server}/dl/${chk.platform}`, next, { size: asset.size, log });
 
   const got = new Bun.CryptoHasher("sha256").update(readFileSync(next)).digest("hex");
   if (got !== asset.sha256) { rmSync(next, { force: true }); throw new Error("checksum mismatch: the download is corrupt or was tampered with; not installing"); }
@@ -64,8 +93,14 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
 
   log("running a self-check on the new binary");
   // prove the new binary runs and is the release the server advertised
-  const probe = Bun.spawnSync([next, "version"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, timeout: 20_000 });
-  const reported = probe.stdout.toString().trim();
+  // Retry briefly: antivirus often holds a freshly written executable for a moment (EBUSY/EACCES on Windows).
+  let probe: ReturnType<typeof Bun.spawnSync> | null = null, probeErr: unknown = null;
+  for (let i = 0; i < 12 && !probe; i++) {
+    try { probe = Bun.spawnSync([next, "version"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, timeout: 20_000 }); }
+    catch (e) { probeErr = e; await Bun.sleep(500); }
+  }
+  if (!probe) { rmSync(next, { force: true }); throw new Error(`could not run the downloaded binary: ${probeErr instanceof Error ? probeErr.message : probeErr}`); }
+  const reported = probe.stdout?.toString().trim() ?? "";
   if (probe.exitCode !== 0 || reported !== chk.latest) { rmSync(next, { force: true }); throw new Error(`the downloaded binary failed its self-check (reported "${reported.slice(0, 40)}", expected ${chk.latest}); not installing`); }
 
   log("self-check passed; swapping the binary");
@@ -90,9 +125,10 @@ export function cleanupOldBinary() {
 }
 
 let busy = false;
+export const updateInProgress = () => busy;
 /** Daemon-side: update, then restart the process (exit 75 under a supervisor, or re-launch if unsupervised). */
 export async function updateAndRestart(logger: Logger, cfg: Config, reason: string, force = false) {
-  if (busy) return;
+  if (busy) { logger.warn(`update: ignoring request (${reason}); an update is already in progress`); return; }
   busy = true;
   try {
     logger.info(`update: starting (${reason})`);
