@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { toast } from "../api.ts";
+import { tokenize } from "../code.tsx";
 import { Icon } from "../icons.tsx";
 import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
 
@@ -12,6 +13,7 @@ export type ImageRenderer = (path: string, alt: string) => ComponentChildren;
 
 export function CodeBlock({ lang, text, open }: { lang?: string; text: string; open?: boolean }) {
   const [copied, setCopied] = useState(false);
+  const plain = /^(text|txt|diff|patch|log|output|console)$/i.test(lang ?? "") || text.length > 20_000; // big or non-code blocks are left alone
   const copy = async () => {
     try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { toast("Could not copy", true); }
   };
@@ -21,7 +23,7 @@ export function CodeBlock({ lang, text, open }: { lang?: string; text: string; o
         <span class="faint xs">{lang || "text"}</span>
         <button type="button" class="md-copy" onClick={copy} aria-label="Copy code"><Icon name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button>
       </div>
-      <pre tabIndex={0}><code>{text}{open ? "▍" : ""}</code></pre>
+      <pre tabIndex={0}><code>{plain ? text : text.split("\n").map((l, i) => <span key={i}>{i > 0 && "\n"}{tokenize(l).map((t, j) => (t.t ? <span class={"tk-" + t.t} key={j}>{t.v}</span> : t.v))}</span>)}{open ? "▍" : ""}</code></pre>
     </div>
   );
 }

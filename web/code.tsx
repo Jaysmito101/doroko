@@ -10,7 +10,7 @@ const KEYWORDS = new Set(("abstract as async await break case catch class const 
 type Tok = { t: "c" | "s" | "n" | "k" | ""; v: string };
 
 /** Tiny language-agnostic tokenizer (comments, strings, numbers, keywords). Output is plain text nodes. */
-function tokenize(line: string): Tok[] {
+export function tokenize(line: string): Tok[] {
   const out: Tok[] = [];
   const re = /(\/\/.*|#.*|\/\*.*?\*\/|--.*)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`(?:[^`\\]|\\.)*`?)|(\b\d[\d_.xa-fA-F]*\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
   let last = 0, m: RegExpExecArray | null;
