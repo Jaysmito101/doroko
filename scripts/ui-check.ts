@@ -379,7 +379,9 @@ try {
     await page.keyboard.press("Enter"); await sleep(700);
     ok(/\/git/.test(page.url()) && !(await page.$(".palette")), "quick switcher: Enter jumps there and closes it");
     await page.keyboard.down("Control"); await page.keyboard.press("k"); await page.keyboard.up("Control");
-    await page.waitForSelector(".palette input"); await page.type(".palette input", "pixel"); await sleep(900);
+    await page.waitForSelector(".palette input"); await sleep(900);
+    ok(!!(await page.$(".palette-group")) && /^Git/.test(await page.$eval(".palette .suggest-opt", (e: Element) => e.textContent ?? "")), "quick switcher: with nothing typed it lists what you opened last");
+    await page.type(".palette input", "pixel"); await sleep(900);
     ok((await page.$$eval(".palette .suggest-opt", (els: Element[]) => els.map((e) => e.textContent ?? ""))).some((t: string) => /pixel\.png/.test(t)), "quick switcher: inside a workspace it finds files by name");
     await page.keyboard.press("Escape"); await sleep(300);
     ok(!(await page.$(".palette")), "quick switcher: Escape closes it");

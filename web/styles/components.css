@@ -230,3 +230,4 @@
   .palette-foot { display: flex; }
   .palette-x { display: none; }
 }
+.palette-group { padding: 8px var(--sp-3) 2px; text-transform: uppercase; letter-spacing: .04em; }

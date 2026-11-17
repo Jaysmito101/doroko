@@ -1,5 +1,22 @@
 /** One thing the quick switcher can jump to. */
-export type Target = { id: string; label: string; hint?: string; icon: "monitor" | "user" | "folder" | "file" | "branch" | "terminal" | "agent"; go: () => void };
+export type TargetIcon = "monitor" | "user" | "folder" | "file" | "branch" | "terminal" | "agent";
+/** `hash` is where it goes (an address like "#/d/abc/w/xyz/git"). */
+export type Target = { id: string; label: string; hint?: string; icon: TargetIcon; hash: string };
+
+const KEY = "doroko:recent-targets", MAX_RECENT = 6;
+const ICONS = new Set<string>(["monitor", "user", "folder", "file", "branch", "terminal", "agent"]);
+/** The places opened from the switcher, newest first (kept in this browser only). */
+export function readRecent(storage: Pick<Storage, "getItem"> | undefined = typeof localStorage === "undefined" ? undefined : localStorage): Target[] {
+  try {
+    const list = JSON.parse(storage?.getItem(KEY) ?? "[]");
+    if (!Array.isArray(list)) return [];
+    return list.filter((t) => t && typeof t.id === "string" && typeof t.label === "string" && typeof t.hash === "string" && t.hash.startsWith("#/") && ICONS.has(t.icon)
+      && (t.hint === undefined || typeof t.hint === "string")).slice(0, MAX_RECENT).map((t) => ({ id: t.id, label: t.label, hint: t.hint, icon: t.icon, hash: t.hash }));
+  } catch { return []; }
+}
+export function pushRecent(t: Target, storage: Pick<Storage, "getItem" | "setItem"> | undefined = typeof localStorage === "undefined" ? undefined : localStorage) {
+  try { storage?.setItem(KEY, JSON.stringify([t, ...readRecent(storage).filter((x) => x.id !== t.id)].slice(0, MAX_RECENT))); } catch { /* private mode or full: the list is a convenience */ }
+}
 
 /**
  * Keeps the targets that match every word of the query (case-insensitive, in the label or the hint) and ranks them:
