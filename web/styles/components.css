@@ -99,7 +99,7 @@
 
 /* ---- segmented control ---- */
 .seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-2); }
-.seg button { min-height: calc(var(--ctl-h-sm) - 2px); padding: 0 12px; border-radius: var(--r-1); font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
+.seg button { min-height: var(--ctl-h-sm); padding: 0 12px; border-radius: var(--r-1); font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 0 0 1px var(--border-strong); }
 
 /* ---- tabs ---- */
