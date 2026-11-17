@@ -386,6 +386,23 @@ try {
     await page.keyboard.press("Escape"); await sleep(300);
     ok(!(await page.$(".palette")), "quick switcher: Escape closes it");
     await page.close();
+    // keyboard shortcuts: "g" then a letter, and "/" for the switcher; never while typing
+    const kb = await open(1360, 860, false);
+    await go(kb, `${base}/files`, 1000);
+    await kb.keyboard.press("g"); await kb.keyboard.press("g"); await sleep(500);
+    ok(/\/git/.test(kb.url()), "shortcuts: g then g opens the Git tab");
+    await kb.keyboard.press("g"); await kb.keyboard.press("a"); await sleep(500);
+    ok(/\/agent/.test(kb.url()), "shortcuts: g then a opens the Agent tab");
+    await kb.keyboard.press("g"); await kb.keyboard.press("f"); await sleep(500);
+    ok(/\/files/.test(kb.url()), "shortcuts: g then f opens the Files tab");
+    await go(kb, `${base}/git`, 1000);
+    await kb.keyboard.press("/"); await sleep(400);
+    ok(!!(await kb.$(".palette")), "shortcuts: / opens the quick switcher");
+    await kb.keyboard.press("Escape"); await sleep(300);
+    await go(kb, `${base}/agent`, 1000);
+    await kb.click("textarea"); await kb.keyboard.press("g"); await kb.keyboard.press("g"); await sleep(400);
+    ok(/\/agent/.test(kb.url()) && (await kb.$eval("textarea", (e: any) => e.value as string)) === "gg", "shortcuts: typing in a text box never triggers them");
+    await kb.close();
     const phone = await open(390, 844, true);
     await go(phone, `${base}/files`, 1000);
     await phone.evaluate(() => document.querySelector<HTMLButtonElement>(".nav-search")!.click());

@@ -103,7 +103,7 @@ export function Palette({ route, onClose }: { route: Route; onClose: () => void 
           ))}
           {items.length === 0 && <li class="suggest-empty faint small">{targets.length ? "Nothing matches." : "Loading…"}</li>}
         </ul>
-        <div class="palette-foot faint xs"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span></div>
+        <div class="palette-foot faint xs"><span>↑↓ to move</span><span>Enter to open</span><span>Esc to close</span><span>g then f / g / a: Files, Git, Agent</span></div>
       </div>
     </div>
   );

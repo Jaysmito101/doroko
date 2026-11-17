@@ -1,5 +1,5 @@
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { AccountPage } from "./account.tsx";
 import { api, setCsrf, useToasts } from "./api.ts";
 import { DevicePage, DevicesPage } from "./devices.tsx";
@@ -8,6 +8,7 @@ import { Login } from "./login.tsx";
 import { LogsPage } from "./logs.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
+import { chordTarget, isTyping } from "./shortcuts.ts";
 import { applyTheme } from "./theme.ts";
 import { ErrorBoundary } from "./ui.tsx";
 import { WorkspacePage } from "./workspace.tsx";
@@ -42,8 +43,22 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const onAccount = a === "account";
   const online = useOnline();
   const [searching, setSearching] = useState(false);
+  const parts = useRef(route.parts);
+  parts.current = route.parts;
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearching((v) => !v); } };
+    let chord = 0; // set for a second after "g": the next key picks where to go
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setSearching((v) => !v); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.isComposing || isTyping(document.activeElement) || document.querySelector(".palette, .sheet, .lightbox")) return;
+      if (chord) {
+        clearTimeout(chord); chord = 0;
+        const to = chordTarget(e.key, parts.current);
+        if (to) { e.preventDefault(); location.hash = to; }
+        return;
+      }
+      if (e.key === "/") { e.preventDefault(); setSearching(true); }
+      else if (e.key === "g") chord = window.setTimeout(() => { chord = 0; }, 1000);
+    };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, []);
