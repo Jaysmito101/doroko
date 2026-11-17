@@ -180,3 +180,23 @@ function blocks(lines: string[], depth: number): Block[] {
   endPara();
   return out;
 }
+
+/**
+ * For previewing a markdown FILE: its images are written relative to the file (`![x](img/a.png)`, `../a.png`, `/docs/a.png`). Turn those
+ * into workspace image addresses (`doroko-image:path`), resolved against the file's folder. An address that would leave the workspace,
+ * or that names a web or data address, is left as it is (and so never becomes an image).
+ */
+export function localizeImages(src: string, fileDir: string): string {
+  return src.replace(/!\[([^\]\n]*)\]\(<?([^)\s>]+)>?((?:\s+"[^"]*")?)\)/g, (whole, alt: string, url: string, title: string) => {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url) || url.startsWith("//") || url.startsWith("#")) return whole; // has a scheme (http:, data:, …) or is protocol-relative
+    let clean = url.split(/[?#]/)[0]!;
+    try { clean = decodeURIComponent(clean); } catch { return whole; }
+    const parts = clean.startsWith("/") ? [] : fileDir.split("/").filter(Boolean); // "/x" means the workspace root
+    for (const seg of clean.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") { if (!parts.length) return whole; parts.pop(); continue; } // would leave the workspace
+      parts.push(seg);
+    }
+    return parts.length ? `![${alt}](${IMAGE_SCHEME}${parts.map(encodeURIComponent).join("/")}${title})` : whole;
+  });
+}

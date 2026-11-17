@@ -190,6 +190,21 @@ try {
     await page.close();
   }
 
+  // ---------- a markdown file opens as a rendered preview, with its relative images ----------
+  {
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    writeFileSync(join(repo, "docs", "guide.md"), ["# Guide", "", "Some **bold** text.", "", "![the pixel](../pixel.png)", ""].join(NL));
+    const page = await open(390, 844, true);
+    await go(page, `${base}/files?view=file&path=docs%2Fguide.md&dir=docs`, 1500);
+    ok(await page.evaluate(() => !!document.querySelector(".viewbody .md h3") && !!document.querySelector(".viewbody .md strong")), "markdown preview: a .md file opens rendered");
+    await page.waitForFunction(() => !!document.querySelector(".viewbody .md-imgbtn img"), { timeout: 8000 }).catch(() => {});
+    ok(await page.evaluate(() => { const i = document.querySelector(".viewbody .md-imgbtn img") as HTMLImageElement | null; return !!i && i.complete && i.naturalWidth > 0; }), "markdown preview: its relative image is found and shown");
+    await page.evaluate(() => { [...document.querySelectorAll(".seg button")].find((b) => b.textContent === "Source")!.click(); });
+    await sleep(400);
+    ok(await page.evaluate(() => !document.querySelector(".viewbody .md") && !!document.querySelector(".viewbody .cl")), "markdown preview: Source shows the numbered lines");
+    await page.close();
+  }
+
   // ---------- code viewer and keyboard (desktop) ----------
   {
     const long = Array.from({ length: 400 }, (_, i) => (i === 300 ? "const NEEDLE_HERE = 42;" : `// filler line ${i}`)).join(NL) + NL;

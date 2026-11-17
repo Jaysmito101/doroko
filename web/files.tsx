@@ -4,6 +4,10 @@ import { CodeView, type FileContent } from "./code.tsx";
 import { Icon } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
 import { type Entry, type Status, dirOf, isImage, letterOf } from "./wstypes.ts";
+import { WorkspaceImage } from "./chat/image.tsx";
+import { Markdown } from "./chat/Markdown.tsx";
+import { localizeImages } from "./chat/markdown.ts";
+import { useFlag } from "./prefs.ts";
 import { Badge, Button, ErrorBox, FilePath, Header, IconButton, Item, List, Notice, Segmented, Spinner, type Tone } from "./ui.tsx";
 
 const LETTER: Record<string, [string, Tone]> = { M: ["M", "warn"], A: ["A", "ok"], D: ["D", "danger"], R: ["R", "accent"], C: ["C", "accent"], T: ["T", "warn"], U: ["!", "danger"], "?": ["?", "ok"] };
@@ -135,6 +139,9 @@ export function FileViewer({ devId, wsId, base, path, status, line, onClose }: {
   const text = useLoad(async () => (img ? null : rpc<FileContent>(devId, "fs.read", { ws: wsId, path })), [devId, wsId, path], 0, (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "fs");
   const entry = status?.entries.find((e) => e.path === path);
   const name = path.split("/").pop() ?? path;
+  const isMd = /\.(md|markdown)$/i.test(path);
+  const [preview, setPreview] = useFlag("mdPreview", true); // remembered: most people want the rendered README
+  const showPreview = isMd && preview && !line; // a link to a specific line means the source
   // Tapping a line number puts it in the address (replacing the entry, so Back is not filled with clicks): a link to that line.
   const selectLine = (n: number) => {
     const [pathPart, query = ""] = location.hash.split("?");
@@ -152,13 +159,18 @@ export function FileViewer({ devId, wsId, base, path, status, line, onClose }: {
         <Button sm onClick={() => go([...base, "git"], { g: "history", path })}>History</Button>
         <IconButton icon="copy" label="Copy path" onClick={copyPath} />
       </Header>
+      {isMd && text.data && !text.data.binary && (
+        <div class="pad"><Segmented label="View as" value={showPreview ? "preview" : "source"} onChange={(v) => { setPreview(v === "preview"); if (line) selectLine(0); }} options={[["preview", "Preview"], ["source", "Source"]]} /></div>
+      )}
       <div class="viewbody">
         {img && <ImageView devId={devId} wsId={wsId} path={path} />}
         {!img && text.error && <ErrorBox msg={text.error} />}
         {!img && text.loading && !text.data && <Spinner />}
         {!img && text.data && (text.data.binary
           ? <div class="pad"><Notice>Binary file ({fmtSize(text.data.size)}). There is no preview for this type.</Notice></div>
-          : <CodeView file={text.data} line={line} onLine={selectLine} />)}
+          : showPreview
+            ? <div class="pad"><Markdown text={localizeImages(text.data.content, dirOf(path) ?? "")} img={(p, alt) => <WorkspaceImage devId={devId} wsId={wsId} path={p} alt={alt} />} />{text.data.truncated && <p class="faint small">The file is long; only the first part is shown.</p>}</div>
+            : <CodeView file={text.data} line={line} onLine={selectLine} />)}
       </div>
     </div>
   );

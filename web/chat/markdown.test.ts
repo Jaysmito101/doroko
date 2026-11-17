@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { imagePath, parseInline, parseMarkdown, safeHref } from "./markdown.ts";
+import { imagePath, localizeImages, parseInline, parseMarkdown, safeHref } from "./markdown.ts";
 
 const txt = (i: any[]): string => i.map((x) => (x.t === "text" || x.t === "code" ? x.s : x.c ? txt(x.c) : x.t === "br" ? "\n" : "")).join("");
 
@@ -70,5 +70,29 @@ describe("markdown inline", () => {
     const i = parseInline("<img src=x onerror=alert(1)> <script>alert(1)</script>");
     expect(i.every((x) => x.t === "text")).toBe(true);
     expect(txt(i)).toContain("<script>");
+  });
+});
+
+describe("previewing a markdown file: its relative images become workspace images", () => {
+  test("resolved against the file's folder", () => {
+    expect(localizeImages("![a](img/x.png)", "docs")).toBe("![a](doroko-image:docs/img/x.png)");
+    expect(localizeImages("![a](./x.png)", "docs/guide")).toBe("![a](doroko-image:docs/guide/x.png)");
+    expect(localizeImages("![a](../x.png)", "docs/guide")).toBe("![a](doroko-image:docs/x.png)");
+    expect(localizeImages("![a](img/x.png)", "")).toBe("![a](doroko-image:img/x.png)");
+    expect(localizeImages("![a](/assets/x.png)", "docs")).toBe("![a](doroko-image:assets/x.png)"); // a leading slash is the workspace root
+    expect(localizeImages("![a](img/my%20pic.png)", "")).toBe("![a](doroko-image:img/my%20pic.png)");
+  });
+  test("anything that would leave the workspace, or that names another place, is left alone", () => {
+    for (const same of ["![a](../x.png)", "![a](../../x.png)", "![a](https://e.example/x.png)", "![a](data:image/png;base64,AAAA)", "![a](//e.example/x.png)", "![a](javascript:alert(1))", "![a](file:///etc/passwd)"])
+      expect(localizeImages(same, same.includes("../../") ? "docs" : same.includes("(../x") ? "" : "docs")).toBe(same);
+  });
+  test("what it produces renders as a workspace image, and what it leaves alone never does", () => {
+    const ok = parseInline(localizeImages("![shot](shots/a.png)", "docs"));
+    expect(ok[0]).toEqual({ t: "img", path: "docs/shots/a.png", alt: "shot" });
+    expect(parseInline(localizeImages("![x](../../etc/passwd)", "docs")).some((n) => n.t === "img")).toBe(false);
+  });
+  test("links and plain text are untouched", () => {
+    const md = "see [the docs](docs/a.md) and text ![not closed";
+    expect(localizeImages(md, "x")).toBe(md);
   });
 });
