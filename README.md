@@ -2,7 +2,7 @@
 
 Self-hosted agent organizer: a small Bun + TypeScript server with a mobile-first dashboard, and a daemon that runs on each of your machines and keeps a live connection to the server.
 
-From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode), add folders/clone repos, manage git (status, stage, commit, branches, fetch/pull/push), and view diffs and code.
+From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), add folders/clone repos, manage git (status, stage, commit, branches, fetch/pull/push), and view diffs and code.
 
 ## Run
 
@@ -126,6 +126,16 @@ files stay hidden even inside allowed folders. Allowing a whole drive works but 
 - The prompt is sent on stdin, never on a command line. The environment is minimal, output is capped, runs time out after 15 minutes, at most 2 run at once.
 - Repos containing agent config that can execute code (`.claude`, `.codex`, `.opencode`, `.mcp.json`, `opencode.json`) are refused unless you run `doroko agents --trust-repo-config on` on the device.
 - Starting and stopping runs is written to the device log (the prompt text is not).
+**Antigravity CLI (`agy`)** is detected (binary, version, config) and shown on the device page as *Detection only*, but the Agent tab does not
+start sessions with it. Its documented CLI has no enforced read-only mode (`--mode plan` only prefixes the prompt; tool limits live in the
+user's own `settings.json`, and headless runs merely soft-deny actions that need approval), and these sessions promise read-only.
+Its data folders (`~/.gemini`, `~/.antigravity`) hold credentials and a browser profile, so they are always protected from the dashboard.
+
+## Log viewer
+
+Each device's daemon log is synced to the server, so it can be read while the device is offline. Open it from the device page (*Open full
+log*): filter by level (with counts), search with highlighting, live tail that pins to the newest entry and pauses when you scroll up, load
+older entries, wrap or one-line view, copy and download. The same log is on the device: `doroko logs [-f] [-n N]`.
 
 ## Dev
 

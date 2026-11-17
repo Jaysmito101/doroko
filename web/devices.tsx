@@ -86,7 +86,7 @@ export function DevicesPage() {
 }
 
 // ---------------- device detail ----------------
-type Agent = { id: string; name: string; installed: boolean; path: string; version: string; hasConfig: boolean };
+type Agent = { id: string; name: string; installed: boolean; path: string; version: string; hasConfig: boolean; sessions?: boolean; note?: string };
 type Ws = { id: string; name: string; path: string; isGit: boolean; state?: string };
 
 function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () => void; onAdded: () => void }) {
@@ -268,9 +268,9 @@ export function DevicePage({ id }: { id: string }) {
                 <div class="list">
                   {agents.data.map((a) => (
                     <Disclosure flat key={a.id} icon="agent" title={a.name}
-                      meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span><Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
+                      meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span>{a.installed && a.sessions === false && <Badge>Detection only</Badge>}<Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
                       {a.installed ? (
-                        <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd></dl>
+                        <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
                       ) : <p class="faint small">Not detected on this device (PATH and common install locations were searched).</p>}
                     </Disclosure>
                   ))}

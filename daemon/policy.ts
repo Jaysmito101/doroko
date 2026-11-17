@@ -67,7 +67,8 @@ export function denyDirs(): string[] {
   if (cache?.deny) return cache.deny;
   const h = real(homedir());
   const d = [".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config/gcloud", ".config/gh", ".password-store",
-    ".claude", ".codex", ".opencode", ".config/opencode", ".local/share/opencode", ".npm", ".cargo/registry", ".doroko", ".config/doroko"];
+    ".claude", ".codex", ".opencode", ".config/opencode", ".local/share/opencode", ".gemini", ".antigravity", ".antigravity-ide",
+    ".npm", ".cargo/registry", ".doroko", ".config/doroko"];
   const out = d.map((x) => join(h, ...x.split("/")));
   if (platform() === "win32") out.push(join(h, "AppData"), join(h, "NTUSER.DAT"));
   if (platform() === "darwin") out.push(join(h, "Library"));

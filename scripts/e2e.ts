@@ -158,7 +158,7 @@ try {
   ok((await rpc("git.checkout", { ws: "x", branch: "--upload-pack=calc" })).status === 400, "option-injection ref rejected");
   ok((await rpc("fs.read", { ws: "x", path: "../../etc/passwd" })).status === 400, "path traversal rejected at the server");
   const ag = await rpc("agents.detect");
-  ok(ag.status === 200 && ag.data.result.map((a: any) => a.id).join() === "claude-code,codex,opencode", "agent detection returns all connectors");
+  ok(ag.status === 200 && ag.data.result.map((a: any) => a.id).join() === "claude-code,codex,opencode,antigravity", "agent detection returns all connectors");
 
   // ---- workspaces ----
   ok((await rpc("ws.add", { path: home })).status === 422, "cannot expose the whole home dir");
@@ -459,6 +459,34 @@ try {
   ok(cli("policy", "set", "bogus", "on").exitCode !== 0 && cli("policy", "set", "allowedRoots", "x").exitCode !== 0, "cli policy set rejects unknown keys and folder lists");
   ok(/readOnly/.test(cli("policy", "keys").stdout.toString()), "cli policy keys lists the available settings");
   ok(cli("policy", "reset", "--yes").exitCode === 0 && /Read-only mode\s+off/.test(cli("policy").stdout.toString()), "cli policy reset restores the defaults");
+
+  // ---- Antigravity CLI: detected, but no sessions (its CLI has no enforceable read-only mode); its data folders are protected ----
+  const detected = (await rpc("agents.detect")).data.result as { id: string; sessions: boolean; note: string }[];
+  const agy = detected.find((a) => a.id === "antigravity");
+  ok(!!agy && agy.sessions === false && /read-only/.test(agy.note), "agents.detect lists Antigravity CLI as detection-only");
+  ok(detected.filter((a) => a.id !== "antigravity").every((a) => a.sessions === true), "the other agents keep sessions");
+  ok((await rpc("agent.run", { ws, agent: "antigravity", prompt: "hello" })).status === 400, "starting an Antigravity session is rejected (not a runnable agent)");
+  for (const d of [".gemini", ".antigravity"]) mkdirSync(join(home, d), { recursive: true });
+  const hiddenList = ((await rpc("ws.browse", { path: home, hidden: true })).data.result.dirs as any[]).map((x) => x.name);
+  ok(!hiddenList.includes(".gemini") && !hiddenList.includes(".antigravity"), "Antigravity/Gemini data folders never appear in the browser, even with hidden folders shown");
+  ok((await rpc("ws.add", { path: join(home, ".gemini") })).status === 422, "the Gemini/Antigravity data folder cannot be added as a workspace");
+
+  // ---- log viewer API: paging, filters, search, validation ----
+  let lp: any = null;
+  for (let i = 0; i < 40 && !(lp?.rows?.length >= 2); i++) { lp = (await call(`/api/devices/${devId}/logs?limit=50`)).data; if (!(lp?.rows?.length >= 2)) await Bun.sleep(250); }
+  ok(Array.isArray(lp?.rows) && lp.rows.length >= 2 && typeof lp.counts?.info === "number" && lp.newest >= lp.rows.at(-1).seq, "log API returns rows, per-level counts and the newest seq");
+  ok(lp.rows.every((r: any, i: number) => i === 0 || r.seq > lp.rows[i - 1].seq), "log rows are ordered oldest to newest");
+  const two = (await call(`/api/devices/${devId}/logs?limit=2`)).data;
+  ok(two.rows.length === 2 && two.hasMore === true && two.rows[1].seq === lp.rows.at(-1).seq, "limit returns the newest entries and says there are older ones");
+  const older = (await call(`/api/devices/${devId}/logs?limit=2&before=${two.rows[0].seq}`)).data;
+  ok(older.rows.length >= 1 && older.rows.every((r: any) => r.seq < two.rows[0].seq), "before pages back to older entries");
+  const tail = (await call(`/api/devices/${devId}/logs?after=${lp.rows[0].seq}&limit=500`)).data;
+  ok(tail.rows.every((r: any) => r.seq > lp.rows[0].seq), "after returns only newer entries (live tail)");
+  const found = (await call(`/api/devices/${devId}/logs?q=${encodeURIComponent("CONNECTED")}`)).data;
+  ok(found.rows.length > 0 && found.rows.every((r: any) => /connected/i.test(r.msg)), "log search is case-insensitive");
+  ok((await call(`/api/devices/${devId}/logs?level=error`)).data.rows.every((r: any) => r.level === "error"), "log level filter works");
+  ok((await call(`/api/devices/${devId}/logs?before=abc`)).status === 400 && (await call(`/api/devices/${devId}/logs?level=debug`)).status === 400, "bad log parameters are rejected");
+  ok((await call(`/api/devices/nope-nope/logs`)).status === 404, "logs of a device you do not own are not found");
 
   // ---- security audit trail ----
   const au = await call("/api/account/audit");

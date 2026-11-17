@@ -3,7 +3,7 @@ import { ago, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { Badge, Button, Empty, ErrorBox, Field, Item, List, Notice, Section, Spinner } from "./ui.tsx";
 
-type AgentInfo = { id: string; name: string; installed: boolean };
+type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; note?: string };
 type RunInfo = { id: string; agent: string; ws: string; startedAt: number; running: boolean; exit: number | null; prompt: string };
 type Poll = RunInfo & { offset: number; text: string; truncated: boolean };
 
@@ -56,7 +56,9 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState("");
 
-  const installed = agents.data?.filter((a) => a.installed) ?? [];
+  const detected = agents.data?.filter((a) => a.installed) ?? [];
+  const installed = detected.filter((a) => a.sessions !== false); // sessions only for agents that can be held read-only
+  const detectedOnly = detected.filter((a) => a.sessions === false);
   const sel = agent || installed[0]?.id || "";
   const mine = runs.data?.filter((r) => r.ws === wsId) ?? [];
 
@@ -71,7 +73,12 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
 
   if (agents.loading && !agents.data) return <Spinner />;
   if (agents.error) return <ErrorBox msg={agents.error} retry={agents.reload} />;
-  if (!installed.length) return <Empty icon="agent" title="No agent detected">Claude Code, Codex and opencode were not found on this device.</Empty>;
+  if (!installed.length) return (
+    <div class="stack">
+      <Empty icon="agent" title="No supported agent detected">Claude Code, Codex and opencode were not found on this device.</Empty>
+      {detectedOnly.map((a) => <Notice key={a.id}>{a.name} is installed. {a.note}</Notice>)}
+    </div>
+  );
 
   return (
     <div class="stack loose">
@@ -79,6 +86,7 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
         Read-only sessions: the agent can read and explain code but cannot edit files or run commands.
         Enable them on the device itself with <code>doroko agents on</code>.
       </Notice>
+      {detectedOnly.map((a) => <Notice key={a.id}>{a.name} is installed on this device. {a.note}</Notice>)}
       <div class="stack">
         <Field label="Agent" id="ag">
           <select id="ag" value={sel} onChange={(e) => setAgent((e.target as HTMLSelectElement).value)}>
