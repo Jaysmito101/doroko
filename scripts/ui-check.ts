@@ -172,6 +172,10 @@ try {
     await page.click(".composer textarea"); await page.type(".composer textarea", "FAIL now"); await page.click(".composer-send");
     await page.waitForFunction(() => /Try again/.test(document.body.innerText), { timeout: 15000 });
     ok(/simulated failure/.test(await text(page)), `${name}: a failed reply shows the agent's error and offers Try again`);
+    await page.click(".composer textarea"); await page.keyboard.press("ArrowUp");
+    ok((await page.$eval(".composer textarea", (e: any) => e.value as string)) === "FAIL now", `${name}: up arrow in an empty message box recalls the last message sent`);
+    await page.keyboard.type("!"); // typing continues at the end of the recalled text
+    ok((await page.$eval(".composer textarea", (e: any) => e.value as string)) === "FAIL now!", `${name}: and the caret is at the end of it`);
     if (mobile) { await page.click(".chat-back"); await sleep(600); }
     await page.click('.thread button[aria-label^="Delete"]'); await sleep(1000);
     ok(!(await page.$(".thread")), `${name}: deleting removes the conversation`);

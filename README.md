@@ -124,7 +124,7 @@ A banner across the top says so while the browser has no connection (the screen 
 
 The browser tab's title says where you are (`demo-app · Git · Doroko`), so several open tabs can be told apart.
 
-Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or commit (neither fires while you are typing). In the agent message box `Enter` sends on desktop, `Shift+Enter` adds a line, and `@` completes file names.
+Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or commit (neither fires while you are typing). In the agent message box the up and down arrows recall earlier messages (only from an empty box, so they never steal the arrow while you are editing); `Enter` sends on desktop, `Shift+Enter` adds a line, and `@` completes file names.
 
 ### Live updates
 

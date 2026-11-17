@@ -3,11 +3,15 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { MAX_IMAGES, type Picked, prepareImage } from "./images.ts";
+import { back, forward, fresh, remember } from "./history.ts";
 import { SuggestList, type Suggestion, suggestKey } from "./suggest.tsx";
 
 export type Outgoing = { text: string; images: Picked[]; mentions: string[] };
 
 const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+const HIST = "doroko-sent";
+const loadHistory = (): string[] => { try { const v = JSON.parse(sessionStorage.getItem(HIST) ?? "[]"); return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(-30) : []; } catch { return []; } };
+const saveHistory = (l: string[]) => { try { sessionStorage.setItem(HIST, JSON.stringify(l)); } catch { /* private mode */ } };
 const draftKey = (k: string) => "doroko-draft-" + k;
 const readDraft = (k: string) => { try { return sessionStorage.getItem(draftKey(k)) ?? ""; } catch { return ""; } };
 const writeDraft = (k: string, v: string) => { try { v ? sessionStorage.setItem(draftKey(k), v) : sessionStorage.removeItem(draftKey(k)); } catch { /* private mode */ } };
@@ -45,6 +49,7 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
   const box = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const token = useRef(0);
+  const recall = useRef(fresh());
 
   useEffect(() => { setText(readDraft(id)); setImages([]); chosen.current = new Set(); }, [id]);
   useEffect(() => { writeDraft(id, text); }, [text, id]);
@@ -91,12 +96,17 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
     setSending(true);
     try {
       const ok = await onSend({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
-      if (ok !== false) { setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
+      if (ok !== false) {
+        saveHistory(remember(loadHistory(), text)); recall.current = fresh(); setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
     } finally { setSending(false); }
   };
 
   const onKey = (e: KeyboardEvent) => {
     if (open && suggestKey(e, { count: items.length, active, setActive, pick: () => pick(items[active]), close: () => setListShown(false) })) return;
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !open) {
+      const step = e.key === "ArrowUp" ? back(loadHistory(), recall.current, text) : forward(loadHistory(), recall.current);
+      if (step) { e.preventDefault(); recall.current = step.r; setText(step.text); setCaret(step.text.length); return; } // the browser puts the caret at the end of a value that is set programmatically
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.ctrlKey || e.metaKey || !coarse())) { e.preventDefault(); void send(); }
   };
 
@@ -121,7 +131,7 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
         aria-haspopup={suggestFiles ? "listbox" : undefined} aria-expanded={suggestFiles ? open : undefined} aria-controls={open ? id + "-sug" : undefined} aria-autocomplete={suggestFiles ? "list" : undefined}
         aria-activedescendant={open && items[active] ? `${id}-sug-${active}` : undefined}
         enterkeyhint="send" autocapitalize="sentences"
-        onInput={(e) => { const t = e.target as HTMLTextAreaElement; setText(t.value); setCaret(t.selectionStart ?? t.value.length); }}
+        onInput={(e) => { const t = e.target as HTMLTextAreaElement; recall.current = fresh(); setText(t.value); setCaret(t.selectionStart ?? t.value.length); }}
         onKeyDown={onKey}
         onKeyUp={(e) => { const t = e.target as HTMLTextAreaElement; if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) setCaret(t.selectionStart ?? 0); }}
         onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
