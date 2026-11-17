@@ -205,3 +205,64 @@ export class ErrorBoundary extends Component<{ children?: ComponentChildren; res
     );
   }
 }
+
+/**
+ * A select you can search: type to filter, arrow keys + Enter to choose, Escape to close. Pure UI (no data of its own), so it works
+ * the same for a handful of options or hundreds of models.
+ */
+export function SearchSelect({ id, value, options, onChange, disabled, placeholder = "Search…" }: {
+  id: string; value: string; options: { id: string; label: string }[]; onChange: (id: string) => void; disabled?: boolean; placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [at, setAt] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const needle = q.trim().toLowerCase();
+  const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle) || o.id.toLowerCase().includes(needle)) : options;
+  const current = options.find((o) => o.id === value);
+
+  const close = (refocus = true) => { setOpen(false); setQ(""); if (refocus) root.current?.querySelector<HTMLButtonElement>("button.ss-btn")?.focus(); };
+  const choose = (o: { id: string }) => { onChange(o.id); close(); };
+  useEffect(() => { if (open) { setAt(Math.max(0, options.findIndex((o) => o.id === value))); input.current?.focus(); } }, [open]);
+  useEffect(() => { setAt(0); }, [q]);
+  useEffect(() => { list.current?.children[at]?.scrollIntoView({ block: "nearest" }); }, [at, open]);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => { if (!root.current?.contains(e.target as Node)) close(false); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+
+  const key = (e: KeyboardEvent) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); setAt((i) => Math.min(shown.length - 1, i + 1)); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setAt((i) => Math.max(0, i - 1)); }
+    else if (e.key === "Enter") { e.preventDefault(); if (shown[at]) choose(shown[at]!); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === "Tab") close(false);
+  };
+  return (
+    <div class="ss" ref={root}>
+      <button type="button" id={id} class="ss-btn" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span class="truncate">{current?.label ?? value}</span><Icon name="chevron-down" size={16} />
+      </button>
+      {open && (
+        <div class="ss-pop">
+          <input ref={input} type="text" class="ss-input" role="combobox" aria-expanded="true" aria-controls={id + "-list"} aria-autocomplete="list"
+            aria-activedescendant={shown[at] ? `${id}-o${at}` : undefined} aria-label="Search options" placeholder={placeholder} value={q}
+            autocapitalize="none" autocorrect="off" spellcheck={false} onInput={(e) => setQ((e.target as HTMLInputElement).value)} onKeyDown={key} />
+          <ul class="ss-list" id={id + "-list"} role="listbox" ref={list}>
+            {shown.map((o, i) => (
+              <li key={o.id} id={`${id}-o${i}`} role="option" aria-selected={o.id === value} class={"ss-opt" + (i === at ? " active" : "")}
+                onPointerMove={() => i !== at && setAt(i)} onClick={() => choose(o)}>
+                <span class="truncate">{o.label}</span>{o.id === value && <Icon name="check" size={14} />}
+              </li>
+            ))}
+            {shown.length === 0 && <li class="ss-empty faint small">No match for “{q.trim()}”.</li>}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

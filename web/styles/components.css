@@ -198,3 +198,17 @@
 .item-off .item-sub { white-space: normal; }
 .btn-on { background: var(--accent-soft); color: var(--accent); }
 .item-main { display: flex; flex-direction: column; min-width: 0; }
+
+/* Searchable select */
+.ss { position: relative; flex: 1; min-width: 0; }
+.ss-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: var(--ctl-h); padding: 0 12px; text-align: left;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-2); color: var(--text); }
+.ss-btn:disabled { opacity: .55; }
+.ss-pop { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: var(--r-2); box-shadow: 0 8px 24px rgb(0 0 0 / .28); overflow: hidden; }
+.ss-input { width: 100%; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.ss-list { list-style: none; margin: 0; padding: 0; max-height: min(320px, 46vh); overflow-y: auto; overscroll-behavior: contain; }
+.ss-opt { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 0 12px; cursor: pointer; }
+.ss-opt.active { background: var(--surface-2); }
+.ss-opt[aria-selected="true"] { color: var(--accent); }
+.ss-empty { padding: 12px; }

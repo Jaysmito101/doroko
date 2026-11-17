@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ago, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { Badge, Button, Empty, ErrorBox, Field, Item, List, Notice, Section, Spinner } from "./ui.tsx";
+import { Badge, Button, Empty, ErrorBox, Field, Item, List, Notice, SearchSelect, Section, Spinner } from "./ui.tsx";
 import type { AgentModelCatalog } from "../shared/agentusage.ts";
 
 type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; note?: string };
@@ -132,11 +132,9 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
         </Field>
         <Field label="Model" id="agent-model" hint="Load the models available to this CLI account. Leave the default selected to use its normal model.">
           <div class="row">
-            <select id="agent-model" value={modelId} disabled={!catalog || !catalog.models.length}
-              onChange={(e) => setSelectedModels((previous) => ({ ...previous, [sel]: (e.target as HTMLSelectElement).value }))}>
-              <option value="">CLI default</option>
-              {catalog?.models.map((item) => <option value={item.id} key={item.id}>{item.label}</option>)}
-            </select>
+            <SearchSelect id="agent-model" value={modelId} disabled={!catalog || !catalog.models.length} placeholder="Search models"
+              options={[{ id: "", label: "CLI default" }, ...(catalog?.models.map((item) => ({ id: item.id, label: item.label })) ?? [])]}
+              onChange={(v) => setSelectedModels((previous) => ({ ...previous, [sel]: v }))} />
             <Button sm disabled={loadingCatalog === sel} onClick={loadModels}>{loadingCatalog === sel ? "Loading…" : catalog ? "Refresh models" : "Load models"}</Button>
           </div>
         </Field>
