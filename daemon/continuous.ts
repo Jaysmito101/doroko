@@ -16,6 +16,7 @@ import { configDir } from "./paths.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
+import { titleFromExplanation } from "./patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;
@@ -73,6 +74,8 @@ function load() {
             if (!Array.isArray(revision.attachments)) revision.attachments = [];
             if (!Array.isArray(revision.reviewComments)) revision.reviewComments = [];
           }
+          const latest = legacy.revisions?.at(-1);
+          if (latest && !latest.explanation.startsWith("This saved patch predates")) legacy.title = titleFromExplanation(latest.explanation) ?? legacy.title;
         }
         tasks.set(task.id, task);
       } catch { /* Ignore a corrupt task without blocking the daemon. */ }
@@ -451,7 +454,7 @@ function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: Wor
   const selected = prompt ? `Selected work prompt: ${prompt.title}\n${prompt.text}${prompt.files.length ? `\nReferenced workspace files: ${prompt.files.join(", ")}` : ""}${imagePaths.length ? `\nPrompt images in the worktree: ${imagePaths.join(", ")}` : ""}` : "No work prompt was selected.";
   const size = `Strict code size ceiling: no more than ${task.maxCodeLines} changed lines total (additions plus deletions) across source-code files. Configuration, documentation and other non-code files do not count. If a code change would exceed the ceiling, reduce it before finishing.`;
   const shared = promptContext(task.ws);
-  const delivery = `Required review document: create ${artifactDir}/explanation.md and write a concise but complete explanation of the problem, approach, behavior changes, affected files and how to review the patch. This document is mandatory even if no code change is worthwhile. You may add up to six useful .svg, .png, .jpg, .jpeg, .gif, .webp, .txt or .log files in ${artifactDir} when a diagram, before/after image or relevant CLI output helps explain the proposal. Keep diagrams self-contained; no scripts, external links, active SVG content or secrets. These are review attachments and will not be included in the source patch.`;
+  const delivery = `Required review document: create ${artifactDir}/explanation.md and write a concise but complete explanation of the problem, approach, behavior changes, affected files and how to review the patch. Begin it with ONE heading line (# Title): a plain description of what this patch changes, under 80 characters, phrased as the result (for example \"Retry failed uploads with exponential backoff\"); never the prompt's wording and never a task name. This document is mandatory even if no code change is worthwhile. You may add up to six useful .svg, .png, .jpg, .jpeg, .gif, .webp, .txt or .log files in ${artifactDir} when a diagram, before/after image or relevant CLI output helps explain the proposal. Embed each image in explanation.md exactly where it helps, using markdown image syntax with the exact file name and a short caption as the alt text (for example ![Before and after](before-after.svg)), and put the most important image near the top. Keep diagrams self-contained; no scripts, external links, active SVG content or secrets. These are review attachments and will not be included in the source patch.`;
   if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Use full CLI permissions. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}${reviewImagePaths.length ? `\nReviewer screenshots in the worktree: ${reviewImagePaths.join(", ")}` : ""}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
   return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
@@ -589,7 +592,8 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, reviewerImagePaths, `.doroko-review-${proposal.id}`), worktreeImages, onProgress); }
     finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); }
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: result.cancelled ? "Agent session interrupted" : "Agent session finished", text: result.cancelled ? "The run was stopped or paused while this session was active." : `CLI exit code ${result.exit}.`, status: result.cancelled ? undefined : result.exit === 0 ? "ok" : "error" });
-    if (result.cancelled || task.state === "paused" || task.state === "stopped") {
+    const stateNow = task.state as ContinuousTask["state"]; // may have changed while the agent ran (pause / stop), which flow analysis cannot see
+    if (result.cancelled || stateNow === "paused" || stateNow === "stopped") {
       proposal.currentWork = undefined; proposal.updatedAt = Date.now(); stamp(task);
       return;
     }
@@ -618,6 +622,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     revision.reviewComments = [];
     if (result.response.trim()) revision.summary = `${revision.summary} ${result.response.trim().slice(-400)}`;
     proposal.revisions.push(revision);
+    proposal.title = titleFromExplanation(revision.explanation) ?? proposal.title; // named after what it does, not after the prompt that started it
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Patch ready for review", text: `${revision.files.length} files changed · ${revision.codeLines} code lines · ${revision.attachments.length} supporting files.`, status: revision.withinLimit ? "ok" : "error" });
     proposal.state = revision.withinLimit ? "pending" : "over-limit";
     proposal.error = undefined; proposal.currentWork = undefined; proposal.comment = undefined; proposal.updatedAt = Date.now();
@@ -659,7 +664,7 @@ async function runTask(logger: Logger, task: ContinuousTask) {
       }
       try { await runOne(logger, task, proposal, !!reworking); }
       catch (error) {
-        if (task.state === "paused" || task.state === "stopped") break;
+        if ((task.state as ContinuousTask["state"]) === "paused" || (task.state as ContinuousTask["state"]) === "stopped") break; // changed while runOne ran
         const message = error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500);
         proposal.state = "error"; proposal.error = message; proposal.currentWork = undefined;
         proposal.activity.push({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: proposal.activity.at(-1)?.revision ?? 1, kind: "error", title: "Iteration stopped", text: message });

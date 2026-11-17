@@ -290,7 +290,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
 
   const owner = `chat:${t.id}`;
   agentlock.claim(owner, "chat", a.ws);
-  let proc: Bun.Subprocess;
+  let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;

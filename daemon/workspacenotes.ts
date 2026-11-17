@@ -16,8 +16,8 @@ function read(): Store {
     const value = JSON.parse(readFileSync(file(), "utf8")) as unknown;
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     const out: Store = {};
-    for (const [key, value] of Object.entries(value)) if (Array.isArray(value))
-      out[key] = value.filter((n): n is WorkspaceNote => !!n && typeof n === "object" && ID.test(n.id) && typeof n.title === "string" && typeof n.content === "string" && typeof n.createdAt === "number" && typeof n.updatedAt === "number").slice(0, MAX_NOTES);
+    for (const [key, list] of Object.entries(value)) if (Array.isArray(list))
+      out[key] = list.filter((n): n is WorkspaceNote => !!n && typeof n === "object" && ID.test(n.id) && typeof n.title === "string" && typeof n.content === "string" && typeof n.createdAt === "number" && typeof n.updatedAt === "number").slice(0, MAX_NOTES);
     return out;
   } catch { return {}; }
 }

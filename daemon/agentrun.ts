@@ -58,7 +58,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   args.splice(optionIndex, 0, ...selected);
   const owner = `run:${id}`;
   agentlock.claim(owner, "single run", wsId);
-  let proc: Bun.Subprocess;
+  let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); throw e; }
   run.proc = proc;
