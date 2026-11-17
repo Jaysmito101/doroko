@@ -3,12 +3,16 @@
 //    the same commit, so the server's DAEMON_VERSION is "the latest daemon". (Builds can pin it with
 //    --define process.env.DOROKO_BUILD_VERSION='"x.y.z"', which is how tests make an "old" daemon.)
 //  - PROTOCOL_VERSION: wire-compatibility level. Bump it when messages change in a way old peers can't understand.
-//    MIN_PEER_PROTOCOL is the oldest peer this build still talks to. Each side checks the other, so either can be "outdated".
+//    The protocol is part of the version: a build on an older protocol is always "outdated" (see freshness), and MIN_PEER_PROTOCOL
+//    is the current protocol, so a protocol bump forces every older daemon (and an older server, as seen by a daemon) to update before it connects.
+//    Bumping it also needs a package.json version bump: PROTOCOL_FIRST_VERSION records which release introduced each protocol (a test enforces it).
 import pkg from "../package.json" with { type: "json" };
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
 export const PROTOCOL_VERSION = 8; // 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
-export const MIN_PEER_PROTOCOL = 8;
+export const MIN_PEER_PROTOCOL = PROTOCOL_VERSION;
+/** The release that introduced each protocol level. Add a line (and bump package.json) whenever PROTOCOL_VERSION changes. */
+export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3" };
 
 /** Compare dotted numeric versions ("0.10.2" > "0.9.9"); ignores any "-prerelease" suffix. */
 export function cmpVersion(a: string, b: string): -1 | 0 | 1 {
@@ -22,8 +26,12 @@ export function cmpVersion(a: string, b: string): -1 | 0 | 1 {
 }
 
 export type Freshness = "current" | "outdated" | "ahead";
-/** Where `mine` stands relative to `latest`. */
-export const freshness = (mine: string, latest: string): Freshness => {
+/**
+ * Where `mine` stands relative to `latest`. When both protocols are given they count first: a lower protocol is outdated
+ * (and a higher one ahead) whatever the version numbers say, so a protocol change always forces an update.
+ */
+export const freshness = (mine: string, latest: string, myProtocol?: number, latestProtocol?: number): Freshness => {
+  if (myProtocol !== undefined && latestProtocol !== undefined && myProtocol !== latestProtocol) return myProtocol < latestProtocol ? "outdated" : "ahead";
   const c = cmpVersion(mine, latest);
   return c < 0 ? "outdated" : c > 0 ? "ahead" : "current";
 };

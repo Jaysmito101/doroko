@@ -33,7 +33,7 @@ export type UpdateCheck = { current: string; latest: string; protocol: number; s
 export async function checkUpdate(cfg: Config): Promise<UpdateCheck & { release: Release }> {
   const release = await fetchRelease(cfg);
   const key = platformKey(platform(), arch());
-  const state = freshness(DAEMON_VERSION, release.version);
+  const state = freshness(DAEMON_VERSION, release.version, PROTOCOL_VERSION, release.protocol);
   return { current: DAEMON_VERSION, latest: release.version, protocol: PROTOCOL_VERSION, serverProtocol: release.protocol, state, platform: key, available: state === "outdated" && !!key && !!release.platforms[key], release };
 }
 

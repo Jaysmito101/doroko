@@ -23,7 +23,7 @@ bun run start
 | `DOROKO_DATA` | `./data` | SQLite DB + `secret.key` (0600). Keep **outside** the repo/deploy dir |
 | `DOROKO_TRUST_PROXY` | off | Use rightmost `X-Forwarded-For` for rate limits |
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
-| `DOROKO_MIN_DAEMON_PROTOCOL` | `1` | Oldest daemon protocol the server accepts. Raise it to force every older daemon to update before it can connect (they update themselves when allowed) |
+| `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already forces older daemons to update; this can only raise it further). Raise it to force every older daemon to update before it can connect (they update themselves when allowed) |
 | `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |
 | `DOROKO_LOG_DAYS` | `30` | Drop synced log entries older than this many days (`0` = no age limit); pruned hourly |
 
@@ -73,6 +73,7 @@ with its own, plus the newest daemon it serves. Either side can be the outdated 
 - **Daemon behind the server**: the dashboard shows *Update available*, `doroko status` shows `UPDATE AVAILABLE`.
 - **Daemon ahead of the server** (e.g. you updated a device but not the server): the dashboard says to update the server, and
   the daemon logs that the server is older than it.
+- **The protocol is part of the version.** A device on an older protocol than the server counts as outdated even when the version numbers match, and a protocol bump is always a forced update (developers: add the new protocol to `PROTOCOL_FIRST_VERSION` in `shared/version.ts` and bump `package.json`; a test checks).
 - **Too old to talk** (`DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a future protocol break): the server refuses the connection
   with a clear reason, and the daemon updates itself and reconnects (unless remote updates are disabled).
 

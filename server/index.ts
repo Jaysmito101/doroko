@@ -290,7 +290,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json(rows.map((d) => ({
       ...d, online: conns.has(d.id), latest: DAEMON_VERSION, errors24h: errs.get(d.id) ?? 0,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
-      freshness: freshness(d.version || "0.0.0", DAEMON_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
+      freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));
   }
   if (path === "/api/enroll" && method === "POST") {

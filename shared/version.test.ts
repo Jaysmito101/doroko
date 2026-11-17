@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseDeviceMsg, parseServerMsg } from "./protocol.ts";
-import { cmpVersion, freshness, platformKey, protocolOk } from "./version.ts";
+import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_FIRST_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, protocolOk } from "./version.ts";
 
 describe("cmpVersion", () => {
   test("numeric, not lexical", () => {
@@ -19,6 +19,19 @@ describe("freshness / protocolOk / platformKey", () => {
     expect(freshness("0.2.0", "0.3.0")).toBe("outdated");
     expect(freshness("0.3.0", "0.3.0")).toBe("current");
     expect(freshness("0.4.0", "0.3.0")).toBe("ahead");
+  });
+  test("the protocol is part of the version: a lower protocol is outdated even at the same version number", () => {
+    expect(freshness("0.3.3", "0.3.3", 7, 8)).toBe("outdated");
+    expect(freshness("0.3.3", "0.3.3", 9, 8)).toBe("ahead");
+    expect(freshness("0.3.3", "0.3.3", 8, 8)).toBe("current");
+    expect(freshness("0.3.2", "0.3.3", 8, 8)).toBe("outdated");
+    expect(freshness("0.4.0", "0.3.3", 7, 8)).toBe("outdated"); // a newer version number does not rescue an older protocol
+  });
+  test("a protocol bump needs a release bump, and forces an update", () => {
+    const first = PROTOCOL_FIRST_VERSION[PROTOCOL_VERSION];
+    expect(first).toBeDefined(); // add the new protocol to PROTOCOL_FIRST_VERSION in shared/version.ts
+    expect(cmpVersion(DAEMON_VERSION, first!)).toBeGreaterThanOrEqual(0); // and bump the version in package.json
+    expect(MIN_PEER_PROTOCOL).toBe(PROTOCOL_VERSION);
   });
   test("a peer with no protocol is protocol 1", () => {
     expect(protocolOk(undefined, 1)).toBe(true);
