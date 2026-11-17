@@ -5,6 +5,7 @@ import type { AgentUsage, AgentUsageModel, AgentUsageWindow } from "../shared/ag
 
 const TIMEOUT_MS = 15_000;
 const OUTPUT_CAP = 48 * 1024;
+export const MODEL_OUTPUT_CAP = 4 * 1024 * 1024;
 const WINDOWS = process.platform === "win32";
 const HOME = homedir();
 const ENV_KEEP = [
@@ -32,7 +33,7 @@ function environment() {
 
 function command(bin: string, args: string[]) {
   if (!WINDOWS || !/\.(cmd|bat)$/i.test(bin)) return { argv: [bin, ...args], wrapped: false };
-  // These are fixed, non-user-controlled usage commands. Reject shell metacharacters in the
+  // These are fixed, non-user-controlled CLI inspection commands. Reject shell metacharacters in the
   // discovered path and arguments before using cmd.exe for a Windows package-manager shim.
   if (/[%!&|<>^\r\n]/.test(bin) || args.some((arg) => !/^[A-Za-z0-9_./:=+-]+$/.test(arg)))
     throw new Error("unsafe Windows CLI shim path or arguments");
@@ -66,10 +67,23 @@ function kill(proc: Bun.Subprocess, wrapped: boolean) {
   } else proc.kill();
 }
 
-async function runCli(bin: string, args: string[]) {
+const cliLocks = new Map<string, Promise<void>>();
+
+export async function withAgentCliLock<T>(bin: string, operation: () => Promise<T>): Promise<T> {
+  const previous = cliLocks.get(bin) ?? Promise.resolve();
+  let unlock!: () => void;
+  const current = new Promise<void>((resolve) => { unlock = resolve; });
+  const tail = previous.then(() => current);
+  cliLocks.set(bin, tail);
+  await previous;
+  try { return await operation(); }
+  finally { unlock(); if (cliLocks.get(bin) === tail) cliLocks.delete(bin); }
+}
+
+async function runCliUnlocked(bin: string, args: string[], outputCap = OUTPUT_CAP) {
   const spec = command(bin, args);
   const proc = Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
-  const stdoutTask = readCapped(proc.stdout as ReadableStream<Uint8Array>, OUTPUT_CAP);
+  const stdoutTask = readCapped(proc.stdout as ReadableStream<Uint8Array>, outputCap);
   const stderrTask = readCapped(proc.stderr as ReadableStream<Uint8Array>, 4 * 1024);
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; kill(proc, spec.wrapped); }, TIMEOUT_MS);
@@ -77,18 +91,29 @@ async function runCli(bin: string, args: string[]) {
   try { exit = await proc.exited; }
   finally { clearTimeout(timer); }
   const [stdout, stderr] = await Promise.all([stdoutTask, stderrTask]);
-  if (timedOut) throw new Error("usage command timed out");
-  if (stdout.overflow || stderr.overflow) throw new Error("usage command returned too much output");
+  if (timedOut) throw new Error("CLI command timed out");
+  if (stdout.overflow || stderr.overflow) throw new Error("CLI command returned too much output");
   if (exit !== 0) {
     const hint = stderr.text.split("\n").map((line) => line.trim()).find(Boolean);
-    throw new Error(hint ? hint.slice(0, 180) : `usage command exited with code ${exit}`);
+    throw new Error(hint ? hint.slice(0, 180) : `CLI command exited with code ${exit}`);
   }
-  if (!stdout.text) throw new Error("usage command returned no data");
+  if (!stdout.text) throw new Error("CLI command returned no data");
   return stdout.text;
+}
+
+export function runCli(bin: string, args: string[], outputCap = OUTPUT_CAP) {
+  return withAgentCliLock(bin, () => runCliUnlocked(bin, args, outputCap));
 }
 
 function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return null; }
+}
+
+function parseJsonOutput(text: string): unknown {
+  const value = parseJson(text);
+  if (value !== null) return value;
+  const rows = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map(parseJson).filter((item) => item !== null);
+  return rows.length ? rows : null;
 }
 
 function collectWindows(value: unknown, out: AgentUsageWindow[] = [], depth = 0, prefix = ""): AgentUsageWindow[] {
@@ -147,17 +172,20 @@ function textWindows(text: string): AgentUsageWindow[] {
   for (const rawLine of text.split(/\r?\n/).slice(0, 100)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const columns = rawLine.split("\t").map((part) => part.trim()).filter(Boolean);
+    const columns = rawLine.split(/\t+|\s{2,}/).map((part) => part.trim()).filter(Boolean);
     if (columns.length >= 3) {
       const value = columns.find((column) => /\d+(?:\.\d+)?\s*%/.test(column));
       if (value) {
         const valueMatch = value.match(/(\d+(?:\.\d+)?)\s*%/);
         if (valueMatch) {
           const percentColumn = columns.findIndex((column) => column === value);
-          const descriptor = columns[Math.max(0, percentColumn - 1)] ?? "Quota";
-          const model = columns.slice(0, Math.max(0, percentColumn - 1)).join(" · ");
-          const label = [model, descriptor.replace(/\bLimit\b/ig, "").replace(/\b(?:Remaining|Left|Used)\b/ig, "").trim()].filter(Boolean).join(" · ");
-          const reset = columns.slice(percentColumn + 1).find((column) => column && column !== "-") ?? "";
+          const inlineDescriptor = value.slice(0, value.indexOf(valueMatch[0])).trim();
+          const descriptorColumn = inlineDescriptor ? percentColumn : Math.max(0, percentColumn - 1);
+          const descriptor = inlineDescriptor || columns[descriptorColumn] || "Quota";
+          const model = columns.slice(0, descriptorColumn).join(" · ");
+          const period = descriptor.replace(/\bLimit\b/ig, "").replace(/\b(?:Remaining|Left|Used)\b/ig, "").trim();
+          const label = [model, period].filter(Boolean).join(" · ");
+          const reset = [value.slice(value.indexOf(valueMatch[0]) + valueMatch[0].length), ...columns.slice(percentColumn + 1)].map((part) => part.trim()).find((part) => part && part !== "-") ?? "";
           const direction = /\b(?:Remaining|Left)\b/i.test(descriptor) ? "remaining" : "used";
           add(label, Number(valueMatch[1]), direction, reset, reset);
           continue;
@@ -166,11 +194,13 @@ function textWindows(text: string): AgentUsageWindow[] {
     }
 
     const resetMatch = line.match(/\bresets?\s+(.+?)(?=\s+\d+(?:\.\d+)?\s*%\s*(?:used|remaining|left)\b|$)/i);
-    const resetText = resetMatch?.[1]?.trim().replace(/[.·|]+$/, "") ?? "";
+    const dateMatch = line.match(/\b\d{4}-\d\d-\d\dT[^\s]+/);
+    const resetText = resetMatch?.[1]?.trim().replace(/[.·|]+$/, "") ?? dateMatch?.[0] ?? "";
     const resetRaw = resetText.match(/\d{4}-\d\d-\d\dT[^\s]+/)?.[0] ?? "";
-    const beforeReset = resetMatch ? line.replace(resetMatch[0], " ").trim() : line;
-    const match = beforeReset.match(/(\d+(?:\.\d+)?)\s*%\s*(used|remaining|left)/i);
-    if (!match) {
+    const beforeReset = resetMatch ? line.replace(resetMatch[0], " ").trim() : dateMatch ? line.replace(dateMatch[0], " ").trim() : line;
+    const afterPercent = beforeReset.match(/(\d+(?:\.\d+)?)\s*%\s*(used|remaining|left)/i);
+    const beforePercent = beforeReset.match(/\b(used|remaining|left)\s+(\d+(?:\.\d+)?)\s*%/i);
+    if (!afterPercent && !beforePercent) {
       if (/\breset/i.test(line) && !/^Last\s+(?:24h|7d)/i.test(line)) {
         pendingHeader = line;
         pendingReset = resetText;
@@ -181,14 +211,17 @@ function textWindows(text: string): AgentUsageWindow[] {
       continue;
     }
 
-    let label = beforeReset.replace(match[0], "").replace(/[|•·\s:–-]+/g, " ").trim();
+    const number = Number(afterPercent?.[1] ?? beforePercent?.[2]);
+    const direction = afterPercent?.[2] ?? beforePercent?.[1] ?? "used";
+    const token = afterPercent?.[0] ?? beforePercent?.[0] ?? "";
+    let label = beforeReset.replace(token, "").replace(/\bLimit\b/ig, "").replace(/[|•·\s:–-]+/g, " ").trim();
     let carryReset = "";
     if (!label && pendingHeader) {
       const header = pendingHeader.match(/^(.*?)\s*[·|:]?\s*resets?\b/i);
       label = (header?.[1] ?? pendingHeader).replace(/[|•\s:–-]+/g, " ").trim();
       carryReset = pendingReset;
     }
-    add(label, Number(match[1]), match[2]!, resetText || carryReset, resetRaw);
+    add(label, number, direction, resetText || carryReset, resetRaw);
     pendingHeader = "";
     pendingReset = "";
   }
@@ -207,6 +240,16 @@ function responseValue(value: unknown): unknown {
   if (isRecord(value.result)) return value.result;
   if (Array.isArray(value.content)) return value.content.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").filter(Boolean).join("\n");
   return value;
+}
+
+function reportText(value: unknown, depth = 0): string {
+  if (depth > 8 || value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map((item) => reportText(item, depth + 1)).filter(Boolean).join("\n");
+  if (!isRecord(value)) return "";
+  const preferred = ["response", "result", "content", "text", "message", "messages", "parts", "items", "output", "report", "data", "usage", "quota"];
+  const parts = preferred.flatMap((key) => key in value ? [reportText(value[key], depth + 1)] : []).filter(Boolean);
+  return [...new Set(parts)].join("\n");
 }
 
 function make(c: typeof CONNECTORS[number], installed: boolean, kind: AgentUsage["kind"], summary: string, windows: AgentUsageWindow[] = [], extras: { models?: AgentUsageModel[]; note?: string } = {}): AgentUsage {
@@ -246,7 +289,7 @@ function rateLimitWindows(value: unknown): AgentUsageWindow[] {
   return windows;
 }
 
-function codexChannel(stream: ReadableStream<Uint8Array>) {
+function codexChannel(stream: ReadableStream<Uint8Array>, maxBytes = OUTPUT_CAP) {
   const waiting = new Map<number, { resolve: (message: JsonRpcMessage) => void; reject: (error: Error) => void }>();
   const received = new Map<number, JsonRpcMessage>();
   let ended = false;
@@ -264,7 +307,7 @@ function codexChannel(stream: ReadableStream<Uint8Array>) {
         const { done, value } = await reader.read();
         if (done) break;
         total += value.byteLength;
-        if (total > OUTPUT_CAP) throw new Error("Codex usage response was too large");
+        if (total > maxBytes) throw new Error("Codex app-server response was too large");
         buffer += decoder.decode(value, { stream: true });
         let newline = buffer.indexOf("\n");
         while (newline >= 0) {
@@ -325,69 +368,97 @@ async function codexUsage(bin: string) {
   }
 }
 
+export function getCodexModels(bin: string): Promise<unknown[]> {
+  return withAgentCliLock(bin, async () => {
+    const spec = command(bin, ["app-server", "--listen", "stdio://"]);
+    const proc = Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+    const channel = codexChannel(proc.stdout as ReadableStream<Uint8Array>, 512 * 1024);
+    const stderrTask = readCapped(proc.stderr as ReadableStream<Uint8Array>, 4 * 1024);
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; channel.fail(new Error("Codex model list timed out")); kill(proc, spec.wrapped); }, TIMEOUT_MS);
+    const send = (message: unknown) => { proc.stdin.write(JSON.stringify(message) + "\n"); };
+    try {
+      send({ id: 1, method: "initialize", params: { clientInfo: { name: "doroko", version: DAEMON_VERSION } } });
+      const initialized = await channel.wait(1);
+      if (initialized.error) throw new Error(initialized.error.message || "Codex app-server initialization failed");
+      send({ method: "initialized", params: {} });
+
+      const models: unknown[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const id = page + 2;
+        send({ id, method: "model/list", params: { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) } });
+        const response = await channel.wait(id);
+        if (response.error) throw new Error(response.error.message || "Codex did not return its model list");
+        if (!isRecord(response.result)) break;
+        if (Array.isArray(response.result.data)) models.push(...response.result.data.slice(0, 100));
+        const next = response.result.nextCursor;
+        if (typeof next !== "string" || !next || next === cursor) break;
+        cursor = next;
+      }
+      proc.stdin.end();
+      return models;
+    } finally {
+      clearTimeout(timer);
+      try { proc.stdin.end(); } catch {}
+      if (!timedOut && proc.exitCode === null) await Promise.race([proc.exited.catch(() => -1), new Promise((resolve) => setTimeout(resolve, 500))]);
+      if (proc.exitCode === null) kill(proc, spec.wrapped);
+      await Promise.all([proc.exited.catch(() => -1), stderrTask]);
+    }
+  });
+}
+
 function activityNote(text: string) {
   const rows = [...new Set(text.split(/\r?\n/).map((line) => line.trim()).filter((line) => /^Last\s+(?:24h|7d)\s*[·|:]\s*[\d,]+\s+requests?\s*[·,]\s*[\d,]+\s+sessions?$/i.test(line)))];
   return rows.length ? `Activity · ${rows.join(" · ")}` : undefined;
 }
 
-function numeric(value: unknown): number | undefined {
-  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value.replace(/,/g, "").trim()) : NaN;
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+function scaledCount(value: string) {
+  const match = value.replace(/,/g, "").match(/^(\d+(?:\.\d+)?)([KMB])?$/i);
+  if (!match) return undefined;
+  const factor = match[2]?.toUpperCase() === "K" ? 1_000 : match[2]?.toUpperCase() === "M" ? 1_000_000 : match[2]?.toUpperCase() === "B" ? 1_000_000_000 : 1;
+  return Number(match[1]) * factor;
 }
 
-function firstNumber(record: Record<string, unknown>, ...keys: string[]) {
-  for (const key of keys) {
-    const value = numeric(record[key]);
-    if (value !== undefined) return value;
+function openCodeStatsText(text: string): AgentUsageModel[] {
+  const models: AgentUsageModel[] = [];
+  let current: AgentUsageModel | null = null;
+  const flush = () => { if (current && Object.values(current).some((value) => typeof value === "number")) models.push(current); current = null; };
+  for (const rawLine of text.split(/\r?\n/).slice(0, 500)) {
+    const line = rawLine.replace(/^\s*[│|]\s?/, "").replace(/\s*[│|]\s*$/, "").trim();
+    const model = line.match(/^([A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+)$/);
+    if (model) { flush(); current = { name: model[1]! }; continue; }
+    if (!current) continue;
+    const field = line.match(/^(Messages|Requests|Input Tokens|Prompt Tokens|Output Tokens|Completion Tokens|Total Tokens|Tokens|Cost)\s*(?::)?\s+([\d,.]+[KMB]?|\$[\d,.]+)$/i);
+    if (!field) continue;
+    const label = field[1]!.toLowerCase();
+    const raw = field[2]!.replace(/^\$/, "");
+    const amount = label === "cost" ? Number(raw.replace(/,/g, "")) : scaledCount(raw);
+    if (amount === undefined || !Number.isFinite(amount)) continue;
+    if (/^(messages|requests)$/.test(label)) current.requests = amount;
+    else if (/^(input tokens|prompt tokens)$/.test(label)) current.inputTokens = amount;
+    else if (/^(output tokens|completion tokens)$/.test(label)) current.outputTokens = amount;
+    else if (/^(total tokens|tokens)$/.test(label)) current.totalTokens = amount;
+    else if (label === "cost") current.costUsd = amount;
   }
-  return undefined;
+  flush();
+  return models;
 }
 
-function openCodeModels(value: unknown): AgentUsageModel[] {
-  const totals = new Map<string, AgentUsageModel>();
-  const generic = /^(data|result|response|usage|stats|models?|modelStats|model_stats|tokens|costs|totals|days|summary)$/i;
-  const walk = (entry: unknown, hint = "", depth = 0) => {
-    if (depth > 8 || entry === null || entry === undefined) return;
-    if (Array.isArray(entry)) { for (const item of entry.slice(0, 200)) walk(item, hint, depth + 1); return; }
-    if (!isRecord(entry)) return;
-
-    const tokenData = isRecord(entry.tokens) ? entry.tokens : {};
-    const explicitName = [entry.modelDisplayName, entry.modelName, entry.model, entry.modelID, entry.model_id, entry.name, entry.slug].find((v) => typeof v === "string");
-    const name = typeof explicitName === "string" ? explicitName.trim() : hint;
-    const metrics: AgentUsageModel = {
-      name,
-      requests: firstNumber(entry, "requests", "requestCount", "request_count", "count", "calls"),
-      inputTokens: firstNumber(entry, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens", "input", "prompt") ?? firstNumber(tokenData, "input", "prompt", "inputTokens", "input_tokens", "promptTokens", "prompt_tokens"),
-      outputTokens: firstNumber(entry, "outputTokens", "output_tokens", "completionTokens", "completion_tokens", "output", "completion") ?? firstNumber(tokenData, "output", "completion", "outputTokens", "output_tokens", "completionTokens", "completion_tokens"),
-      totalTokens: firstNumber(entry, "totalTokens", "total_tokens", "tokensUsed", "tokens_used", "total") ?? (typeof entry.tokens === "number" ? numeric(entry.tokens) : firstNumber(tokenData, "total", "totalTokens", "total_tokens")),
-      costUsd: firstNumber(entry, "costUsd", "cost_usd", "totalCost", "total_cost", "cost", "amount"),
-    };
-    if (name && Object.values(metrics).some((metric) => typeof metric === "number")) {
-      if (metrics.totalTokens === undefined && (metrics.inputTokens !== undefined || metrics.outputTokens !== undefined)) metrics.totalTokens = (metrics.inputTokens ?? 0) + (metrics.outputTokens ?? 0);
-      const current = totals.get(name) ?? { name };
-      for (const key of ["requests", "inputTokens", "outputTokens", "totalTokens", "costUsd"] as const) {
-        const amount = metrics[key];
-        if (amount !== undefined) current[key] = (current[key] ?? 0) + amount;
-      }
-      totals.set(name, current);
-      return;
-    }
-
-    for (const [key, child] of Object.entries(entry)) {
-      if (isRecord(child) || Array.isArray(child)) walk(child, generic.test(key) ? hint : key, depth + 1);
-    }
-  };
-  walk(value);
-  return [...totals.values()].sort((a, b) => (b.totalTokens ?? b.requests ?? 0) - (a.totalTokens ?? a.requests ?? 0));
+async function readOpenCodeUsage(bin: string) {
+  const report = await runCli(bin, ["stats", "--days", "7", "--models"]);
+  const models = openCodeStatsText(report);
+  if (!models.length) throw new Error("OpenCode stats returned no model breakdown for the last 7 days");
+  return models;
 }
 
 async function readOne(c: typeof CONNECTORS[number], bin: string): Promise<AgentUsage> {
   if (c.id === "antigravity") {
     const raw = await runCli(bin, ["-p", "/usage", "--output-format", "json"]);
-    const parsed = parseJson(raw);
+    const parsed = parseJsonOutput(raw);
     if (isRecord(parsed) && parsed.status === "ERROR") throw new Error(typeof parsed.error === "string" ? parsed.error : "Antigravity could not read quota status");
     const report = responseValue(parsed ?? raw);
-    const windows = quotaWindows(report, typeof report === "string" ? report : "");
+    const windows = quotaWindows(report, reportText(parsed ?? raw) || (typeof report === "string" ? report : ""));
     return make(c, true, "quota", windows.length ? "Model quota" : "Quota report", windows, windows.length ? {} : { note: "No quota windows were included in the CLI report." });
   }
   if (c.id === "claude-code") {
@@ -399,16 +470,14 @@ async function readOne(c: typeof CONNECTORS[number], bin: string): Promise<Agent
     return make(c, true, "quota", windows.length ? "Plan usage" : "Plan and session usage", windows, { note: activityNote(reportText) });
   }
   if (c.id === "codex") {
-    const rateLimits = await codexUsage(bin);
+    const rateLimits = await withAgentCliLock(bin, () => codexUsage(bin));
     const windows = rateLimitWindows(rateLimits);
     const credits = isRecord(rateLimits) && isRecord(rateLimits.credits) ? rateLimits.credits : undefined;
     const note = credits?.unlimited === true ? "Unlimited credits" : credits?.hasCredits === true && typeof credits.balance === "number" ? `Additional credit balance · ${credits.balance}` : undefined;
     return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, { note });
   }
   if (c.id === "opencode") {
-    const raw = await runCli(bin, ["stats", "--json", "--days", "7", "--cost"]);
-    const parsed = parseJson(raw);
-    const models = openCodeModels(parsed);
+    const models = await readOpenCodeUsage(bin);
     return make(c, true, "usage", "Usage over the last 7 days", [], {
       models,
       note: models.length ? "From local OpenCode history" : "No per-model usage totals were reported for the last 7 days.",

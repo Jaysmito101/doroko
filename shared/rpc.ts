@@ -34,7 +34,7 @@ const int = (v: unknown, min: number, max: number, dflt: number): number | null 
 };
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000,
+  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -50,6 +50,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "agents.usage":
     case "ws.list":
       return {};
+    case "agent.models":
+      return ["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string) ? { agent: p.agent } : null;
     case "ws.browse": {
       const path = p.path === undefined ? "" : p.path;
       if (typeof path !== "string" || path.length > 1024 || CTRL.test(path)) return null;
@@ -196,7 +198,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || !["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string)) return null;
       // Prompt goes to the agent on stdin (never argv/shell). Newlines/tabs allowed, other control chars not.
       if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
-      return { ws: w, agent: p.agent, prompt: p.prompt.trim() };
+      if (p.model !== undefined && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model))) return null;
+      if (p.effort !== undefined && (typeof p.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.effort))) return null;
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}) };
     }
     case "agent.poll": {
       if (typeof p.run !== "string" || !ID.test(p.run)) return null;

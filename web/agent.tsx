@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ago, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { Badge, Button, Empty, ErrorBox, Field, Item, List, Notice, Section, Spinner } from "./ui.tsx";
+import type { AgentModelCatalog } from "../shared/agentusage.ts";
 
 type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; note?: string };
 type RunInfo = { id: string; agent: string; ws: string; startedAt: number; running: boolean; exit: number | null; prompt: string };
@@ -55,17 +56,51 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState("");
+  const [catalogs, setCatalogs] = useState<Record<string, AgentModelCatalog>>({});
+  const [catalogErrors, setCatalogErrors] = useState<Record<string, string>>({});
+  const [loadingCatalog, setLoadingCatalog] = useState("");
+  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({});
+  const [selectedEfforts, setSelectedEfforts] = useState<Record<string, string>>({});
 
   const detected = agents.data?.filter((a) => a.installed) ?? [];
   const installed = detected.filter((a) => a.sessions !== false); // sessions only for agents that can be held read-only
   const detectedOnly = detected.filter((a) => a.sessions === false);
   const sel = agent || installed[0]?.id || "";
   const mine = runs.data?.filter((r) => r.ws === wsId) ?? [];
+  const catalog = catalogs[sel];
+  const requestedModel = selectedModels[sel];
+  const modelId = !catalog ? "" : requestedModel === "" ? "" : requestedModel && catalog.models.some((item) => item.id === requestedModel)
+    ? requestedModel : catalog.defaultModel && catalog.models.some((item) => item.id === catalog.defaultModel) ? catalog.defaultModel : "";
+  const model = catalog?.models.find((item) => item.id === modelId);
+  const effortKey = `${sel}:${modelId}`;
+  const savedEffort = selectedEfforts[effortKey];
+  const effort = model ? (savedEffort === undefined || (savedEffort !== "" && !model.efforts.some((item) => item.id === savedEffort))
+    ? model.defaultEffort ?? "" : savedEffort) : "";
+
+  const loadModels = async () => {
+    setLoadingCatalog(sel);
+    setCatalogErrors((previous) => ({ ...previous, [sel]: "" }));
+    try {
+      const result = await rpc<AgentModelCatalog>(devId, "agent.models", { agent: sel });
+      setCatalogs((previous) => ({ ...previous, [sel]: result }));
+      setSelectedModels((previous) => previous[sel] !== undefined ? previous : { ...previous, [sel]: result.defaultModel ?? "" });
+    } catch (error) {
+      const message = (error as Error).message;
+      setCatalogErrors((previous) => ({ ...previous, [sel]: /invalid request|unknown method/i.test(message)
+        ? "Update this device daemon to protocol 5 to load provider models."
+        : message }));
+    } finally { setLoadingCatalog(""); }
+  };
 
   const start = async () => {
     setBusy(true);
     try {
-      const r = await rpc<RunInfo>(devId, "agent.run", { ws: wsId, agent: sel, prompt });
+      const mappedModel = effort && model?.modelIdsByEffort?.[effort];
+      const options = model && modelId ? {
+        model: mappedModel ?? modelId,
+        ...(!mappedModel && effort ? { effort } : {}),
+      } : {};
+      const r = await rpc<RunInfo>(devId, "agent.run", { ws: wsId, agent: sel, prompt, ...options });
       setOpen(r.id); setPrompt(""); runs.reload();
     } catch (e) { toast((e as Error).message, true); }
     setBusy(false);
@@ -95,6 +130,24 @@ export function AgentPanel({ devId, wsId }: { devId: string; wsId: string }) {
             {installed.map((a) => <option value={a.id} key={a.id}>{a.name}</option>)}
           </select>
         </Field>
+        <Field label="Model" id="agent-model" hint="Load the models available to this CLI account. Leave the default selected to use its normal model.">
+          <div class="row">
+            <select id="agent-model" value={modelId} disabled={!catalog || !catalog.models.length}
+              onChange={(e) => setSelectedModels((previous) => ({ ...previous, [sel]: (e.target as HTMLSelectElement).value }))}>
+              <option value="">CLI default</option>
+              {catalog?.models.map((item) => <option value={item.id} key={item.id}>{item.label}</option>)}
+            </select>
+            <Button sm disabled={loadingCatalog === sel} onClick={loadModels}>{loadingCatalog === sel ? "Loading…" : catalog ? "Refresh models" : "Load models"}</Button>
+          </div>
+        </Field>
+        {model && model.efforts.length > 0 && <Field label={catalog?.effortLabel ?? "Effort"} id="agent-effort">
+          <select id="agent-effort" value={effort} onChange={(e) => setSelectedEfforts((previous) => ({ ...previous, [effortKey]: (e.target as HTMLSelectElement).value }))}>
+            <option value="">CLI default</option>
+            {model.efforts.map((item) => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </Field>}
+        {catalog?.note && <p class="faint small">{catalog.note}</p>}
+        {catalogErrors[sel] && <Notice tone="warn">{catalogErrors[sel]}</Notice>}
         <Field label="Prompt" id="pr">
           <textarea id="pr" rows={4} maxLength={8000} value={prompt} placeholder="e.g. Explain how authentication works in this repo"
             onInput={(e) => setPrompt((e.target as HTMLTextAreaElement).value)} />

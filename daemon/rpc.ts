@@ -2,6 +2,7 @@ import { validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts"
 import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
 import { getAgentUsage } from "./agentusage.ts";
+import { getAgentModels } from "./agentmodels.ts";
 import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
@@ -22,7 +23,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -51,6 +52,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   switch (m) {
     case "agents.detect": return detectAgents();
     case "agents.usage": return getAgentUsage();
+    case "agent.models": return getAgentModels(p.agent as string);
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);
     case "ws.add": return ws.add(p.path as string);
@@ -102,7 +104,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       }, 800);
       return { ok: true };
     }
-    case "agent.run": return agentrun.start(logger, p.ws as string, p.agent as string, p.prompt as string);
+    case "agent.run": return agentrun.start(logger, p.ws as string, p.agent as string, p.prompt as string, { model: p.model as string | undefined, effort: p.effort as string | undefined });
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
     case "agent.list": return agentrun.list();

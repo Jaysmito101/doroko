@@ -42,7 +42,7 @@ const view = (r: Run) => ({ id: r.id, agent: r.agent, ws: r.ws, startedAt: r.sta
 
 export function list() { return [...runs.values()].sort((a, b) => b.startedAt - a.startedAt).map(view); }
 
-export function start(logger: Logger, wsId: string, agent: string, prompt: string) {
+export function start(logger: Logger, wsId: string, agent: string, prompt: string, options: { model?: string; effort?: string } = {}) {
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
   if ([...runs.values()].filter((r) => r.endedAt === 0).length >= MAX_RUNS) throw new Error("too many agent runs in progress");
   const c = CONNECTORS.find((x) => x.id === agent);
@@ -59,7 +59,15 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   env.HOME ??= homedir();
   const id = randomBytes(8).toString("hex");
   const run: Run = { id, agent, ws: wsId, startedAt: Date.now(), endedAt: 0, exit: null, out: "", dropped: 0, proc: null, prompt };
-  const proc = Bun.spawn([bin, ...ARGV[agent]!], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const args = [...ARGV[agent]!];
+  if (agent === "codex" && options.effort) args.unshift("-c", `model_reasoning_effort=${options.effort}`);
+  const inputOption = args.lastIndexOf("-");
+  const selected: string[] = [];
+  if (options.model) selected.push("--model", agent === "opencode" && options.effort ? `${options.model}#${options.effort}` : options.model);
+  if (options.effort && agent !== "codex" && agent !== "opencode") selected.push("--effort", options.effort);
+  const optionIndex = agent === "claude-code" || agent === "opencode" ? 1 : inputOption >= 0 ? inputOption : args.length;
+  args.splice(optionIndex, 0, ...selected);
+  const proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
   run.proc = proc;
   runs.set(id, run);
   logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (read-only)`);

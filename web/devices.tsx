@@ -317,6 +317,7 @@ export function DevicePage({ id }: { id: string }) {
             <Section title="Agents" action={online && protocol >= 4 && <Button sm disabled={usage.loading} onClick={() => usage.reload()}>Refresh usage</Button>}>
               {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
               {online && protocol < 4 && <Notice tone="warn">Update this daemon to protocol 4 to read CLI usage and run Antigravity sessions.</Notice>}
+              {online && protocol >= 4 && protocol < 5 && <Notice tone="accent">Update this daemon to protocol 5 to load CLI model catalogs and choose a model or reasoning level in the Agent tab.</Notice>}
               {usage.error && <ErrorBox msg={usage.error} retry={usage.reload} />}
               {agents.data && (
                 <div class="list">
