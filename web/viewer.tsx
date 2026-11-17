@@ -67,6 +67,7 @@ function DiffPane({ devId, wsId, base, view, path, mode, hash, status, run, busy
               <Button sm disabled={!!busy || info.data.parents.length > 1 || isHead} onClick={() => after("Cherry-pick", "git.cherrypick", { commit: hash }, "Apply this commit's changes onto the current branch?")}>Cherry-pick</Button>
               <Button sm disabled={!!busy} onClick={() => after("Check out", "git.checkout", { branch: hash, detach: true }, "Check out this commit (detached HEAD)? Switch back to a branch afterwards.")}>Check out</Button>
               <Button sm disabled={!!busy} onClick={() => { const n = prompt("Tag name for this commit:"); if (n?.trim()) void after("Tag", "git.tag.create", { name: n.trim(), commit: hash }); }}>Tag</Button>
+              <Button sm disabled={!!busy} onClick={() => { const n = prompt("Name for a new branch starting at this commit (it will be checked out):"); if (n?.trim()) void after("Branch", "git.branch.create", { name: n.trim(), from: hash }); }}>Branch here</Button>
               {isHead && <Button sm disabled={!!busy} onClick={() => after("Undo commit", "git.undo", {}, "Undo this commit? Its changes stay staged so nothing is lost.")}>Undo</Button>}
             </div>
           </div>
