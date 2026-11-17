@@ -52,6 +52,8 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
 .conflict-pick { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); }
 .ctx { margin: 0; padding: 4px var(--sp-3); font: 12px/1.45 var(--font-mono); color: var(--text-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
 .crumbs .crumb { display: inline-flex; gap: 6px; }
 .crumbs > a:last-child:not(:first-child) { margin-left: auto; }
+.crumbs a.btn-link { font-size: inherit; padding: 0; min-height: 0; line-height: 1.4; }
+.crumbs .crumb { align-items: center; }
