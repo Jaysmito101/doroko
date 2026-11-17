@@ -18,6 +18,17 @@ function Toasts() {
   return <div class="toasts" aria-live="polite">{list.map((t) => <div class={"toast" + (t.bad ? " toast-bad" : "")} key={t.id}>{t.msg}</div>)}</div>;
 }
 
+/** Whether this browser has a network connection (the browser's own best guess; it updates the moment the connection drops or returns). */
+function useOnline() {
+  const [on, setOn] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
+  useEffect(() => {
+    const up = () => setOn(true), down = () => setOn(false);
+    addEventListener("online", up); addEventListener("offline", down);
+    return () => { removeEventListener("online", up); removeEventListener("offline", down); };
+  }, []);
+  return on;
+}
+
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const route = useRoute();
   const [a, b, c, d] = route.parts;
@@ -28,6 +39,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
   else page = <DevicesPage />;
   const onAccount = a === "account";
+  const online = useOnline();
   return (
     <div class="app">
       <nav class="nav" aria-label="Main">
@@ -36,7 +48,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <a class="nav-link" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
-      <main class="main"><ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
+      <main class="main">{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       <Toasts />
     </div>
   );

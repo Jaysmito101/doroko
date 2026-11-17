@@ -111,6 +111,20 @@ try {
     await page.close();
   }
 
+  // ---------- losing the connection is said out loud, and the screen stays ----------
+  {
+    const page = await open(390, 844, true);
+    await go(page, `${base}/files`, 1200);
+    ok(!(await page.$(".offline")), "offline banner: not shown while online");
+    await page.setOfflineMode(true);
+    await page.waitForSelector(".offline", { timeout: 5000 });
+    ok(!!(await page.$(".crumbs")), "offline banner: appears when the connection drops, and the screen stays");
+    await page.setOfflineMode(false);
+    await page.waitForFunction(() => !document.querySelector(".offline"), { timeout: 5000 });
+    ok(true, "offline banner: goes away when the connection returns");
+    await page.close();
+  }
+
   // ---------- the tab title says where you are ----------
   {
     const page = await open(390, 844, true);

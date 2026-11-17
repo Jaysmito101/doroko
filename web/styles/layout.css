@@ -93,3 +93,6 @@
 .cols { display: flex; flex-direction: column; gap: var(--sp-5); min-width: 0; }
 .cols > * { min-width: 0; }
 @media (min-width: 1000px) { .cols { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; } }
+
+/* shown across the top while the browser has no connection */
+.offline { display: flex; align-items: center; gap: 8px; padding: calc(8px + var(--sat)) var(--sp-3) 8px; background: var(--warn-soft); border-bottom: 1px solid var(--warn); color: var(--text); font-size: var(--fs-sm); }
