@@ -254,7 +254,9 @@ function Stashes({ devId, wsId, run, busy }: { devId: string; wsId: string; run:
         <Button primary disabled={!!busy} onClick={async () => { await act("Stash", "push"); setMsg(""); }}>Stash</Button>
       </div>
       <p class="faint xs">Stashes tracked changes (staged and unstaged); untracked files stay where they are.</p>
-      {error && <ErrorBox msg={error} retry={reload} />}
+      {error && (/invalid request/i.test(error)
+        ? <Notice tone="warn">This device or the server is running an older version that does not support listing stashes. Update both (<span class="mono">doroko update</span> on the device, then restart the server) to use Stashes.</Notice>
+        : <ErrorBox msg={error} retry={reload} />)}
       {loading && !data && <Spinner />}
       <List>
         {data?.stashes.map((s) => (
