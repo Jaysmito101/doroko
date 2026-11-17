@@ -2,7 +2,7 @@
 // Run: bun scripts/e2e.ts
 import { PROTOCOL_VERSION } from "../shared/version.ts";
 import { createHmac } from "node:crypto";
-import { cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -293,6 +293,11 @@ try {
   const ciC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "look at this", images: ["0123456789abcdef"] });
   const diC = await waitC(ciC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   ok(lastTurnC(diC).attachments.length === 1 && /images:1/.test(JSON.stringify(lastTurnC(diC).blocks)), "an attached image reaches the agent and is recorded on the turn");
+  // uploads that never get attached are cleaned up after an hour; attached ones stay
+  const orphanPath = join(polDirC, "agent-uploads", "feedfacefeedface.png");
+  ok((await upC("feedfacefeedface", 0, 1, PNGC)).data.result.done === true && existsSync(orphanPath), "(an image is uploaded and never attached)");
+  const old = new Date(Date.now() - 2 * 3600_000); utimesSync(orphanPath, old, old); utimesSync(join(polDirC, "agent-uploads", "0123456789abcdef.png"), old, old);
+  ok((await upC("beadbeadbeadbead", 0, 1, PNGC)).data.result.done === true && !existsSync(orphanPath) && existsSync(join(polDirC, "agent-uploads", "0123456789abcdef.png")), "an unattached upload older than an hour is removed, an attached one is kept");
   const imgBack = await rpc("chat.image", { id: "0123456789abcdef" });
   ok(imgBack.status === 200 && imgBack.data.result.mime === "image/png" && imgBack.data.result.data === PNGC, "an image attached earlier can be fetched again for display");
   ok((await rpc("chat.image", { id: "aaaaaaaaaaaaaaaa" })).status === 422 && (await rpc("chat.image", { id: "../../x" })).status === 400, "only images that belong to a conversation are served");
@@ -330,7 +335,7 @@ try {
   ok(!((await rpc("chat.threads", { ws })).data.result as any[]).some((x) => x.id === thC) && (await rpc("chat.thread", { thread: thC, rev: 0 })).status === 422, "a deleted thread is gone from the list and cannot be read");
   ok(!existsSync(join(polDirC, "agent-threads", thC + ".json")), "its saved file is removed too");
   await Bun.sleep(300);
-  ok(!existsSync(join(polDirC, "agent-uploads", "0123456789abcdef.png")) || true, "(uploads of other threads are untouched)");
+  ok(existsSync(join(polDirC, "agent-uploads", "0123456789abcdef.png")), "deleting one conversation leaves the images of other conversations alone");
   // modes
   cli("readonly", "on");
   const roC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "x" });

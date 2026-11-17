@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -33,6 +33,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function load() {
   if (loaded) return; loaded = true;
+  queueMicrotask(() => pruneUploads()); // after the threads below are known
   try {
     for (const f of readdirSync(dir())) {
       if (!/^[0-9a-f]{16}\.json$/.test(f)) continue;
@@ -115,6 +116,22 @@ const MAGIC: [string, string, (b: Buffer) => boolean][] = [
   ["image/webp", "webp", (b) => b.length > 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP"],
 ];
 const MAX_PENDING = 8, MAX_PENDING_CHARS = 8 * 1024 * 1024;
+const ORPHAN_AFTER_MS = 60 * 60_000;
+
+/** Uploaded images that never made it into a message (the person changed their mind, or the page closed) are removed after an hour. */
+export function pruneUploads(now = Date.now()): number {
+  let removed = 0;
+  try {
+    const used = new Set<string>();
+    for (const t of threads.values()) for (const x of t.turnList) for (const a of x.attachments) used.add(a.id);
+    for (const f of readdirSync(updir())) {
+      const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp)$/.exec(f);
+      if (!m || used.has(m[1]!)) continue;
+      try { if (now - statSync(join(updir(), f)).mtimeMs > ORPHAN_AFTER_MS) { rmSync(join(updir(), f), { force: true }); removed++; } } catch { /* already gone */ }
+    }
+  } catch { /* no folder yet */ }
+  return removed;
+}
 
 /** Receive one chunk of an image. When the last chunk arrives the bytes are checked (real image, size) and stored; returns the stored id. */
 export function upload(id: string, seq: number, total: number, data: string): { done: boolean; id?: string; mime?: string; size?: number } {
@@ -141,6 +158,7 @@ export function upload(id: string, seq: number, total: number, data: string): { 
   const kind = MAGIC.find(([, , ok]) => ok(buf));
   if (!kind) throw new Error("that is not a png, jpeg, gif or webp image");
   secureDir(updir());
+  pruneUploads();
   const f = join(updir(), `${id}.${kind[1]}`);
   writeFileSync(f, buf, { mode: 0o600 });
   return { done: true, id, mime: kind[0], size: buf.length };

@@ -132,7 +132,7 @@ enabled on the device itself, from its own terminal: `doroko agents on` (and `do
 - **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the
   existing image preview (policy checked, image types only) and shows it inline. Web images in a reply are never fetched.
 - **Images in:** paste, drop or attach up to three images (Antigravity cannot take them). They are shrunk in the browser, sent to the device in small pieces,
-  and checked there as real png/jpeg/gif/webp by their bytes.
+  and checked there as real png/jpeg/gif/webp by their bytes. An image that is uploaded but never sent is removed from the device after an hour.
 - **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
   cannot be tagged.
 - Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the composer changes it for the next message.
