@@ -71,3 +71,4 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
 .imgdiff-empty { display: flex; align-items: center; justify-content: center; min-height: 96px; border: 1px dashed var(--border-strong); border-radius: var(--r-2); padding: var(--sp-3); text-align: center; }
 /* icons and other tiny images: scale up with hard pixels so a change is visible */
 .imgdiff-side img.tiny { min-width: 96px; min-height: 96px; image-rendering: pixelated; object-fit: contain; }
+.commitbtns { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }

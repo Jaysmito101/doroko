@@ -111,6 +111,14 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
     const r = await run(amend ? "Amend" : "Commit", "git.commit", { message: msg, ...(amend ? { amend: true } : {}) });
     if (r) { setMsg(""); setAmend(false); }
   };
+  // Commit and push in one go: only when the branch already tracks a remote branch (a plain push), and never with "amend" (that would need a force push).
+  const canPush = !!status.upstream && status.branch !== "(detached)" && status.hasRemote !== false && !amend;
+  const doCommitPush = async () => {
+    const r = await run("Commit", "git.commit", { message: msg });
+    if (!r) return;
+    setMsg(""); setAmend(false);
+    await run("Push", "git.push"); // if this fails the commit is still there and the error says why
+  };
   void devId; void wsId;
   return (
     <div class="stack loose">
@@ -128,7 +136,10 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
       <div class="commitbar">
         <textarea rows={2} aria-label="Commit message" value={msg} maxLength={4000} onInput={(e) => setMsg((e.target as HTMLTextAreaElement).value)}
           placeholder={amend ? "New message (leave empty to keep the old one)" : staged.length ? `Commit message (${staged.length} staged)` : "Stage changes to commit"} />
-        <Button primary disabled={!canCommit} onClick={doCommit}>{amend ? "Amend" : "Commit"}</Button>
+        <div class="commitbtns">
+          <Button primary disabled={!canCommit} onClick={doCommit}>{amend ? "Amend" : "Commit"}</Button>
+          {canPush && <Button sm disabled={!canCommit} onClick={doCommitPush} title={`Commit, then push to ${status.upstream}`}>Commit &amp; push</Button>}
+        </div>
       </div>
       <label class="inline-check"><input type="checkbox" checked={amend} onChange={(e) => setAmend((e.target as HTMLInputElement).checked)} /> Amend last commit <span class="faint xs">(rewrites it; avoid once pushed)</span></label>
       {conflicts.length > 0 && <p class="faint xs">Resolve the conflicts before committing.</p>}

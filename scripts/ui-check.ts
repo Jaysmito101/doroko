@@ -262,6 +262,33 @@ try {
     ok(/line=10/.test(page.url()), "desktop: tapping a line number puts it in the address");
     await page.close();
   }
+
+  // ---------- commit & push: offered only with a tracked upstream, never with amend; a failed push leaves the commit and says why ----------
+  {
+    git("checkout", "-q", "main"); git("add", "-A"); git("commit", "-qm", "baseline for commit-and-push");
+    git("remote", "add", "origin", "https://invalid.invalid/none.git"); // unreachable on purpose: the push must fail fast
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("config", "branch.main.remote", "origin"); git("config", "branch.main.merge", "refs/heads/main");
+    writeFileSync(join(repo, "feature.txt"), "new work" + NL);
+    const page = await open(390, 844, true);
+    await go(page, `${base}/git?g=changes`, 1000);
+    await page.waitForSelector(".commitbar");
+    const labels = () => page.evaluate(() => [...document.querySelectorAll(".commitbtns button")].map((b) => b.textContent ?? ""));
+    ok((await labels()).some((t) => /Commit & push/.test(t)), "commit & push: offered when the branch tracks a remote branch");
+    await page.evaluate(() => { document.querySelector<HTMLButtonElement>('.frow button.check[aria-label^="Stage"]')!.click(); });
+    await sleep(900);
+    await page.type(".commitbar textarea", "Add feature"); await sleep(200);
+    await page.evaluate(() => document.querySelector<HTMLInputElement>(".inline-check input")!.click()); await sleep(300);
+    ok(!(await labels()).some((t) => /Commit & push/.test(t)), "commit & push: hidden while 'Amend' is ticked");
+    await page.evaluate(() => document.querySelector<HTMLInputElement>(".inline-check input")!.click()); await sleep(300);
+    const before = Number(gitout("rev-list", "--count", "HEAD"));
+    await page.evaluate(() => { [...document.querySelectorAll(".commitbtns button")].find((x) => /Commit & push/.test(x.textContent ?? ""))!.click(); });
+    const seen = new Set<string>();
+    for (let i = 0; i < 40; i++) { for (const t of (await page.$$eval(".toast", (e: Element[]) => e.map((x) => x.textContent ?? ""))) as string[]) seen.add(t); await sleep(150); }
+    ok(Number(gitout("rev-list", "--count", "HEAD")) === before + 1 && gitout("log", "-1", "--format=%s") === "Add feature", "commit & push: the commit is made");
+    ok([...seen].some((t) => /Could not resolve host|unable to access/.test(t)), "commit & push: the failed push is reported with git's reason");
+    await page.close();
+  }
 } catch (e) { results.push("FAIL exception " + (e as Error).message); }
 finally {
   await browser.close();
