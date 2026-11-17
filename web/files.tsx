@@ -36,7 +36,7 @@ export function FilesTab({ devId, wsId, base, route, status }: { devId: string; 
         if (mode === "text") {
           const r = await rpc<{ hits: Hit[]; truncated: boolean }>(devId, "git.grep", { ws: wsId, q: term });
           setLines(r.hits); setMore(r.truncated); setNames(null);
-        } else { setNames((await rpc<{ results: string[] }>(devId, "fs.find", { ws: wsId, q: term })).results); setLines(null); }
+        } else { const r = await rpc<{ results: string[]; capped?: boolean }>(devId, "fs.find", { ws: wsId, q: term }); setNames(r.results); setMore(!!r.capped); setLines(null); }
       } catch (e) { toast((e as Error).message, true); }
     }, 300);
     return () => clearTimeout(t);
@@ -67,6 +67,7 @@ export function FilesTab({ devId, wsId, base, route, status }: { devId: string; 
       {names && <List>
         {names.map((p) => <Item key={p} href={fileHref(p)}><FilePath path={p} /></Item>)}
         {names.length === 0 && <p class="faint small pad">No matches.</p>}
+        {more && names.length > 0 && <p class="faint xs pad">Showing the first {names.length} matches (large folders are searched only partly). Type more of the name to narrow it down.</p>}
       </List>}
       {!searching && <>
         <nav class="crumbs small faint" aria-label="Breadcrumb">
