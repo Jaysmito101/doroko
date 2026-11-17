@@ -79,12 +79,13 @@ step "Setting up the background service (starts at login, restarts on failure)"
 SERVICE_OK=0
 if [ "$os" = darwin ]; then
   mkdir -p "$HOME/Library/LaunchAgents"
+  BIN_XML=$(printf '%s' "$BIN" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g') # the path goes into XML: escape it
   cat > "$PLIST" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>dev.doroko.daemon</string>
-<key>ProgramArguments</key><array><string>$BIN</string><string>run</string></array>
+<key>ProgramArguments</key><array><string>$BIN_XML</string><string>run</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
 </dict></plist>
 PL
