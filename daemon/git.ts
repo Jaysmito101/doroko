@@ -1,5 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { platform } from "node:os";
+import { join, resolve } from "node:path";
 import { DIFF_EXCLUDES, isSecretName, resolveIn } from "./policy.ts";
 
 const MAX_OUT = 2 * 1024 * 1024;
@@ -33,9 +34,9 @@ const BASE = [
   "-c", "diff.external=",
 ];
 
-type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean };
+export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean };
 export const runGit = (cwd: string, args: string[], opts: Opts = {}) => exec(cwd, args, opts).then((r) => r.text);
-async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; truncated: boolean }> {
+export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; truncated: boolean; code: number; err: string }> {
   const proc = Bun.spawn(["git", ...BASE, ...args], {
     cwd, env: env(!!opts.network), stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true,
   });
@@ -48,8 +49,8 @@ async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: st
   const [out, err] = await Promise.all([read(proc.stdout), read(proc.stderr)]);
   const code = await proc.exited;
   clearTimeout(timer);
-  if (code !== 0 && !opts.allowFail) throw new Error((err.text.trim() || `git exited with ${code}`).slice(0, 400));
-  return out;
+  if (code !== 0 && !opts.allowFail) throw new Error((err.text.trim() || out.text.trim() || `git exited with ${code}`).slice(0, 400));
+  return { ...out, code, err: err.text };
 }
 
 export async function isRepoRoot(root: string): Promise<boolean> {
@@ -66,9 +67,23 @@ export async function auditRepo(root: string) {
   if (bad.length) throw new Error(`repo config has unsafe settings (${[...new Set(bad)].slice(0, 3).join(", ")}); remove them locally to use this repo`);
 }
 
-async function repo(root: string) {
+export async function repo(root: string) {
   if (!(await isRepoRoot(root))) throw new Error("not a git repository");
   await auditRepo(root);
+}
+
+export type Op = "merge" | "revert" | "cherry-pick" | "rebase";
+/** The multi-step operation in progress (a merge stopped on conflicts, ...), found from git's own state files. No process is spawned. */
+export function operation(root: string): Op | null {
+  let gd = join(root, ".git");
+  try {
+    if (statSync(gd).isFile()) { const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gd, "utf8")); if (!m) return null; gd = resolve(root, m[1]!.trim()); } // worktrees, submodules
+  } catch { return null; }
+  if (existsSync(join(gd, "MERGE_HEAD"))) return "merge";
+  if (existsSync(join(gd, "REVERT_HEAD"))) return "revert";
+  if (existsSync(join(gd, "CHERRY_PICK_HEAD"))) return "cherry-pick";
+  if (existsSync(join(gd, "rebase-merge")) || existsSync(join(gd, "rebase-apply"))) return "rebase";
+  return null;
 }
 
 export async function status(root: string) {
@@ -90,14 +105,16 @@ export async function status(root: string) {
     else if (l.startsWith("? ")) entries.push({ path: l.slice(2), index: ".", worktree: "?", untracked: true });
   }
   const hasRemote = upstream ? true : (await runGit(root, ["remote"], { allowFail: true })).trim().length > 0;
-  return { branch, oid, upstream, ahead, behind, hasRemote, entries: entries.filter((e) => !e.path.split("/").some((p) => isSecretName(p))) };
+  return { branch, oid, upstream, ahead, behind, hasRemote, op: operation(root), entries: entries.filter((e) => !e.path.split("/").some((p) => isSecretName(p))) };
 }
 
-export async function log(root: string, a: { limit: number; skip: number; ref?: string }) {
+export async function log(root: string, a: { limit: number; skip: number; ref?: string; path?: string }) {
   await repo(root);
   const args = ["log", `-n${a.limit}`, `--skip=${a.skip}`, "--format=%H%x1f%an%x1f%at%x1f%s%x1f%D%x1e"];
+  if (a.path) args.push("--follow"); // history of one file, across renames
   if (a.ref) args.push(a.ref);
   args.push("--");
+  if (a.path) args.push(a.path);
   const out = await runGit(root, args, { allowFail: true });
   return out.split("\x1e").map((r) => r.trim()).filter(Boolean).map((r) => {
     const [hash, author, at, subject, refs] = r.split("\x1f");
@@ -173,32 +190,17 @@ export async function discard(root: string, paths: string[]) {
   await runGit(root, ["restore", "--worktree", "--", ...paths]);
   return {};
 }
-export async function commit(root: string, message: string) {
+/** Commit the staged changes (this also completes a merge in progress). `amend` rewrites the last commit (keeping its message if none is given). */
+export async function commit(root: string, message: string, amend = false) {
   await repo(root);
-  const out = await runGit(root, ["commit", "--no-verify", "-m", message], { timeout: 60_000 });
+  const out = await runGit(root, ["commit", "--no-verify", ...(amend ? ["--amend"] : []), ...(message ? ["-m", message] : amend ? ["--no-edit"] : [])], { timeout: 60_000 });
   return { output: out.slice(0, 500) };
 }
-/** Stash tracked changes (staged + unstaged), restore the newest stash, or count stashes. Untracked files are never stashed. */
-export async function stash(root: string, action: "push" | "pop" | "count") {
-  await repo(root);
-  if (action === "count") return { count: (await runGit(root, ["stash", "list"], { allowFail: true })).split(String.fromCharCode(10)).filter(Boolean).length };
-  if (action === "push") {
-    const out = await runGit(root, ["stash", "push", "-m", "doroko stash"]);
-    return { output: out.slice(0, 300) };
-  }
-  return { output: (await runGit(root, ["stash", "pop"])).slice(0, 300) };
-}
-export async function checkout(root: string, branch: string) { await repo(root); await runGit(root, ["switch", branch]); return {}; }
+export async function checkout(root: string, branch: string, detach = false) { await repo(root); await runGit(root, ["switch", ...(detach ? ["--detach"] : []), branch]); return {}; }
 /** Deletes a LOCAL branch only if it is fully merged (`git branch -d`); git itself refuses the checked-out branch. */
 export async function deleteBranch(root: string, name: string) {
   await repo(root);
   const out = await runGit(root, ["branch", "-d", name]);
-  return { output: out.slice(0, 300) };
-}
-/** Fast-forward-only merge into the current branch: never creates a merge commit or a conflicted state. */
-export async function merge(root: string, name: string) {
-  await repo(root);
-  const out = await runGit(root, ["merge", "--ff-only", name], { timeout: 60_000 });
   return { output: out.slice(0, 300) };
 }
 export async function createBranch(root: string, name: string, from?: string) {
@@ -207,7 +209,6 @@ export async function createBranch(root: string, name: string, from?: string) {
   return {};
 }
 export async function fetch(root: string) { await repo(root); await runGit(root, ["fetch", "--prune"], { network: true, timeout: 90_000 }); return {}; }
-export async function pull(root: string) { await repo(root); return { output: (await runGit(root, ["pull", "--ff-only"], { network: true, timeout: 90_000 })).slice(0, 500) }; }
 /**
  * Decides how to push. A branch that already tracks an upstream just pushes; a NEW branch is published with --set-upstream
  * to the only remote (or "origin" when there are several). Pure, so it can be tested without a network.

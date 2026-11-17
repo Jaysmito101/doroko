@@ -3,6 +3,7 @@ import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
 import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
+import * as ops from "./gitops.ts";
 import { loadConfig } from "./config.ts";
 import { ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
@@ -16,17 +17,18 @@ const MAX_ACTIVE = 4;
 const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "daemon.uninstall",
+  "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "fs.tree", "fs.read", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
   const own = ownerPolicy();
-  if (own.readOnly && CHANGES_THINGS.has(method) && !(method === "git.stash" && p.action === "count"))
+  if (own.readOnly && CHANGES_THINGS.has(method) && !(method === "git.stash" && (p.action === "count" || p.action === "list")))
     return { ok: false, error: "this device is read-only for the dashboard (the owner can change that on the device: doroko readonly off)" };
   if (!own.gitNetwork && NETWORK.has(method))
     return { ok: false, error: "network git operations are switched off on this device (the owner can change that there: doroko network on)" };
@@ -56,18 +58,29 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.log": return git.log(root(), p as any);
     case "git.branches": return git.branches(root());
     case "git.diff": return git.diff(root(), p as any);
-    case "git.stash": return git.stash(root(), p.action as "push" | "pop" | "count");
+    case "git.stash": return ops.stash(root(), p as any);
+    case "git.undo": return ops.undoCommit(root());
+    case "git.revert": return ops.revert(root(), p.commit as string);
+    case "git.cherrypick": return ops.cherryPick(root(), p.commit as string);
+    case "git.show": return ops.show(root(), p.commit as string);
+    case "git.op.abort": return ops.opAbort(root());
+    case "git.op.continue": return ops.opContinue(root(), p.message as string | undefined);
+    case "git.tag.list": return ops.tagList(root());
+    case "git.tag.create": return ops.tagCreate(root(), p.name as string, p.commit as string | undefined, p.message as string | undefined);
+    case "git.tag.delete": return ops.tagDelete(root(), p.name as string);
+    case "git.conflicts": return ops.conflicts(root(), p.path as string);
+    case "git.resolve": return ops.resolve(root(), p.path as string, p as any);
     case "git.grep": return git.grep(root(), p.q as string);
     case "git.stage": return git.stage(root(), p.paths as string[]);
     case "git.unstage": return git.unstage(root(), p.paths as string[]);
     case "git.discard": return git.discard(root(), p.paths as string[]);
-    case "git.commit": return git.commit(root(), p.message as string);
-    case "git.checkout": return git.checkout(root(), p.branch as string);
+    case "git.commit": return git.commit(root(), p.message as string, p.amend === true);
+    case "git.checkout": return git.checkout(root(), p.branch as string, p.detach === true);
     case "git.branch.delete": return git.deleteBranch(root(), p.name as string);
-    case "git.merge": return git.merge(root(), p.name as string);
+    case "git.merge": return ops.merge(root(), p.name as string, p.mode as "ff-only" | "merge");
     case "git.branch.create": return git.createBranch(root(), p.name as string, p.from as string | undefined);
     case "git.fetch": return git.fetch(root());
-    case "git.pull": return git.pull(root());
+    case "git.pull": return ops.pull(root(), p.mode as "ff-only" | "merge");
     case "git.push": return git.push(root());
     case "daemon.update": {
       if (!remoteUpdatesAllowed()) throw new Error("remote updates are disabled on this device (re-enable there with: doroko updates --remote on)");
@@ -94,6 +107,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "fs.tree": return fsx.tree(root(), p.path as string);
     case "fs.find": return fsx.find(root(), p.q as string);
     case "fs.read": return fsx.read(root(), p.path as string);
+    case "fs.raw": return fsx.raw(root(), p.path as string);
     default: throw new Error("unknown method");
   }
 }

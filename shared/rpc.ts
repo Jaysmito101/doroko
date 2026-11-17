@@ -69,13 +69,50 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "git.status":
     case "git.branches":
     case "git.fetch":
-    case "git.pull":
     case "git.push": { const w = ws(); return w ? { ws: w } : null; }
+    case "git.pull": {
+      const w = ws();
+      if (!w || (p.mode !== undefined && p.mode !== "ff-only" && p.mode !== "merge")) return null;
+      return { ws: w, mode: p.mode === "merge" ? "merge" : "ff-only" };
+    }
+    case "git.undo": { const w = ws(); return w ? { ws: w } : null; }
+    case "git.op.abort": { const w = ws(); return w ? { ws: w } : null; }
+    case "git.op.continue": {
+      const w = ws();
+      if (!w) return null;
+      if (p.message === undefined) return { ws: w };
+      if (typeof p.message !== "string" || p.message.length > 4000 || p.message.includes("\0")) return null;
+      return p.message.trim() ? { ws: w, message: p.message.trim() } : { ws: w };
+    }
+    case "git.revert":
+    case "git.cherrypick":
+    case "git.show": {
+      const w = ws();
+      return w && typeof p.commit === "string" && HASH.test(p.commit) ? { ws: w, commit: p.commit } : null;
+    }
+    case "git.tag.list": { const w = ws(); return w ? { ws: w } : null; }
+    case "git.tag.create": {
+      const w = ws(); const name = refName(p.name);
+      const commit = p.commit === undefined ? undefined : (typeof p.commit === "string" && HASH.test(p.commit) ? p.commit : null);
+      const message = p.message === undefined ? undefined : (typeof p.message === "string" && p.message.length <= 200 && !CTRL.test(p.message) ? p.message.trim() : null);
+      if (!w || !name || commit === null || message === null) return null;
+      return { ws: w, name, ...(commit ? { commit } : {}), ...(message ? { message } : {}) };
+    }
+    case "git.tag.delete": { const w = ws(); const name = refName(p.name); return w && name ? { ws: w, name } : null; }
+    case "git.conflicts": { const w = ws(); const path = relPath(p.path); return w && path ? { ws: w, path } : null; }
+    case "git.resolve": {
+      const w = ws(); const path = relPath(p.path);
+      if (!w || !path) return null;
+      if (p.mode !== undefined) return p.mode === "ours" || p.mode === "theirs" ? { ws: w, path, mode: p.mode } : null; // whole file from one side
+      if (!Array.isArray(p.choices) || p.choices.length < 1 || p.choices.length > 500 || !p.choices.every((c) => c === "ours" || c === "theirs" || c === "both")) return null;
+      return { ws: w, path, choices: p.choices }; // block by block: the caller only ever picks sides, never supplies content
+    }
     case "git.log": {
       const w = ws(); const limit = int(p.limit, 1, 100, 30); const skip = int(p.skip, 0, 100000, 0);
       const ref = p.ref === undefined ? undefined : refName(p.ref);
-      if (!w || limit === null || skip === null || ref === null) return null;
-      return { ws: w, limit, skip, ...(ref ? { ref } : {}) };
+      const path = p.path === undefined ? undefined : relPath(p.path);
+      if (!w || limit === null || skip === null || ref === null || path === null) return null;
+      return { ws: w, limit, skip, ...(ref ? { ref } : {}), ...(path ? { path } : {}) };
     }
     case "git.diff": {
       const w = ws();
@@ -97,14 +134,18 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "git.commit": {
       const w = ws();
-      if (!w || typeof p.message !== "string") return null;
+      if (!w || (p.amend !== undefined && typeof p.amend !== "boolean")) return null;
+      const amend = p.amend === true;
+      if (p.message === undefined && amend) return { ws: w, message: "", amend }; // amend, keeping the message
+      if (typeof p.message !== "string") return null;
       const message = p.message.trim();
-      if (!message || message.length > 4000 || message.includes("\0")) return null;
-      return { ws: w, message };
+      if ((!message && !amend) || message.length > 4000 || message.includes("\0")) return null;
+      return { ws: w, message, ...(amend ? { amend } : {}) };
     }
     case "git.checkout": {
       const w = ws(); const branch = refName(p.branch);
-      return w && branch ? { ws: w, branch } : null;
+      if (p.detach !== undefined && typeof p.detach !== "boolean") return null;
+      return w && branch ? { ws: w, branch, ...(p.detach === true ? { detach: true } : {}) } : null;
     }
     case "git.branch.create": {
       const w = ws(); const name = refName(p.name);
@@ -112,10 +153,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || !name || from === null) return null;
       return { ws: w, name, ...(from ? { from } : {}) };
     }
-    case "git.branch.delete":
-    case "git.merge": {
+    case "git.branch.delete": {
       const w = ws(); const name = refName(p.name);
       return w && name ? { ws: w, name } : null;
+    }
+    case "git.merge": {
+      const w = ws(); const name = refName(p.name);
+      if (!w || !name || (p.mode !== undefined && p.mode !== "ff-only" && p.mode !== "merge")) return null;
+      return { ws: w, name, mode: p.mode === "merge" ? "merge" : "ff-only" };
     }
     case "fs.tree": {
       const w = ws(); const path = relPath(p.path === undefined ? "" : p.path, true);
@@ -128,14 +173,20 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "git.stash": {
       const w = ws();
-      return w && ["push", "pop", "count"].includes(p.action as string) ? { ws: w, action: p.action } : null;
+      if (!w || !["push", "pop", "count", "list", "apply", "drop"].includes(p.action as string)) return null;
+      const index = p.index === undefined ? undefined : int(p.index, 0, 99, 0);
+      const message = p.message === undefined ? undefined : (typeof p.message === "string" && p.message.length <= 200 && !CTRL.test(p.message) ? p.message.trim() : null);
+      if (index === null || message === null) return null;
+      if ((p.action === "apply" || p.action === "drop") && index === undefined) return null; // a named stash is required for these
+      return { ws: w, action: p.action, ...(index !== undefined ? { index } : {}), ...(message ? { message } : {}) };
     }
     case "git.grep": {
       const w = ws();
       if (!w || typeof p.q !== "string" || p.q.length < 2 || p.q.length > 100 || CTRL.test(p.q)) return null;
       return { ws: w, q: p.q };
     }
-    case "fs.read": {
+    case "fs.read":
+    case "fs.raw": { // fs.raw returns an image file as base64 (image extensions only; enforced again by the daemon)
       const w = ws(); const path = relPath(p.path);
       return w && path ? { ws: w, path } : null;
     }

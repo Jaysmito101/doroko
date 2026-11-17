@@ -359,7 +359,8 @@ const server = Bun.serve<WsData>({
         return;
       }
       if (m.t === "logs") {
-        if (!hit(`logs:${ws.data.deviceId}`, 60, 60_000)) return ws.close(1008, "rate limit");
+        // Throttle, never hang up: dropping the batch un-acked makes the device re-send it after a pause, and its log is not lost.
+        if (!hit(`logs:${ws.data.deviceId}`, 120, 60_000)) return;
         const id = ws.data.deviceId;
         db.transaction(() => {
           const ins = db.query("INSERT OR IGNORE INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");

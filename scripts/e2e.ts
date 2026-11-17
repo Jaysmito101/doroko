@@ -500,6 +500,128 @@ try {
   db.query("DELETE FROM device_logs WHERE device_id = ? AND seq >= 900000").run(devId);
   ok((await errCount()) === before, "the count drops back when the errors are gone");
 
+  // ---- the full git suite, against real git: conflicting merge, resolution, abort, amend, undo, revert, cherry-pick, stash, tags ----
+  const sdirS = join(home, "suite"); mkdirSync(sdirS, { recursive: true });
+  const gS = (...a: string[]) => sh(sdirS, "git", "-c", "user.name=t", "-c", "user.email=t@t", ...a);
+  const goutS = (...a: string[]) => gS(...a).stdout.toString().trim();
+  const putS = (f: string, t: string) => writeFileSync(join(sdirS, f), t);
+  const commitAllS = (m: string) => { gS("add", "-A"); gS("commit", "-qm", m); };
+  gS("init", "-q", "-b", "main");
+  putS("conf.txt", "line1\nshared\nline3\n"); commitAllS("base");
+  const baseHashS = goutS("rev-parse", "HEAD");
+  gS("checkout", "-q", "-b", "feat"); putS("conf.txt", "line1\nFEAT version\nline3\n"); putS("feat-only.txt", "f\n"); commitAllS("feat change");
+  gS("checkout", "-q", "main"); putS("conf.txt", "line1\nMAIN version\nline3\n"); commitAllS("main change");
+  const swS = (await rpc("ws.add", { path: sdirS })).data.result.id as string;
+  const RS = (method: string, params: any = {}) => rpc(method, { ws: swS, ...params });
+  const statS = async () => (await RS("git.status")).data.result;
+
+  ok((await statS()).op === null, "no operation in progress on a clean repo");
+  const ffS = await RS("git.merge", { name: "feat", mode: "ff-only" });
+  ok(ffS.status === 422 && /fast-forward/i.test(ffS.data.error), "a fast-forward-only merge of diverged branches is refused with git's reason");
+  const mgS = await RS("git.merge", { name: "feat", mode: "merge" });
+  ok(mgS.status === 200 && mgS.data.result.conflicts === true, "a real merge that conflicts is reported as conflicts, not an error");
+  let stS = await statS();
+  ok(stS.op === "merge" && stS.entries.some((e: any) => e.path === "conf.txt" && e.conflict), "status shows a merge in progress and the conflicted file");
+  const cfS = (await RS("git.conflicts", { path: "conf.txt" })).data.result;
+  ok(cfS.count === 1 && !cfS.malformed && cfS.segments.some((x: any) => x.kind === "conflict" && x.ours === "MAIN version\n" && x.theirs === "FEAT version\n"), "git.conflicts returns the blocks (ours and theirs)");
+  ok((await RS("git.op.continue")).status === 422, "continuing while conflicts remain is refused");
+  ok((await RS("git.resolve", { path: "feat-only.txt", mode: "ours" })).status === 422, "resolving a file that is not in conflict is refused");
+  ok((await RS("git.resolve", { path: "conf.txt", choices: ["ours", "theirs"] })).status === 422, "the number of choices must match the number of conflicts");
+  ok((await RS("git.resolve", { path: "conf.txt", choices: ["both"] })).status === 200, "resolve block by block (keep both)");
+  ok(await Bun.file(join(sdirS, "conf.txt")).text() === "line1\nMAIN version\nFEAT version\nline3\n", "the file on disk is exactly the chosen result, with no markers");
+  stS = await statS();
+  ok(!stS.entries.some((e: any) => e.conflict) && stS.op === "merge", "after resolving, no conflicts remain but the merge is still open");
+  ok((await RS("git.op.continue", { message: "Merge feat into main" })).status === 200 && (await statS()).op === null, "continuing completes the merge");
+  const headS = (await RS("git.log", { limit: 1 })).data.result[0];
+  ok(headS.subject === "Merge feat into main" && (await RS("git.show", { commit: headS.hash })).data.result.parents.length === 2, "the result is a merge commit with two parents");
+
+  // abort path: a second conflicting branch, merged then aborted
+  gS("checkout", "-q", "-b", "feat2", baseHashS); putS("conf.txt", "line1\nFEAT2 version\nline3\n"); commitAllS("feat2 change");
+  gS("checkout", "-q", "main");
+  ok((await RS("git.merge", { name: "feat2", mode: "merge" })).data.result.conflicts === true, "a second conflicting merge stops on conflicts");
+  ok((await RS("git.resolve", { path: "conf.txt", mode: "theirs" })).status === 200 && (await Bun.file(join(sdirS, "conf.txt")).text()).includes("FEAT2"), "resolve the whole file from one side (theirs)");
+  ok((await RS("git.op.abort")).status === 200 && (await statS()).op === null, "abort cancels the merge");
+  ok(await Bun.file(join(sdirS, "conf.txt")).text() === "line1\nMAIN version\nFEAT version\nline3\n", "abort restores the files exactly as they were beforeS the merge");
+  ok((await RS("git.op.abort")).status === 422, "abort with nothing in progress is refused");
+
+  // amend / undo
+  putS("a.txt", "first\n"); commitAllS("to amend");
+  const beforeS = (await RS("git.log", { limit: 5 })).data.result;
+  putS("a.txt", "first\nsecond\n"); gS("add", "-A");
+  ok((await RS("git.commit", { amend: true })).status === 200, "amend the last commit (keeping its message)");
+  let afterS = (await RS("git.log", { limit: 5 })).data.result;
+  ok(afterS.length === beforeS.length && afterS[0].hash !== beforeS[0].hash && afterS[0].subject === "to amend", "amend replaces the last commit, same message, new hash");
+  putS("a.txt", "first\nsecond\nthird\n"); gS("add", "-A");
+  const amMsg = await RS("git.commit", { amend: true, message: "amended subject" });
+  ok(amMsg.status === 200 && (await RS("git.log", { limit: 1 })).data.result[0].subject === "amended subject", "amend with a new message", JSON.stringify(amMsg.data));
+  const undo = await RS("git.undo");
+  ok(undo.status === 200 && (await RS("git.log", { limit: 1 })).data.result[0].subject !== "amended subject", "undo last commit moves HEAD back", JSON.stringify(undo.data));
+  const stAfterUndo = await RS("git.status");
+  ok(stAfterUndo.status === 200 && (stAfterUndo.data.result.entries as any[]).some((e) => e.path === "a.txt" && e.index !== "."), "undo keeps the changes staged (nothing is lost)", JSON.stringify(stAfterUndo.data).slice(0, 300));
+  gS("commit", "-qm", "recommitted");
+
+  // revert / cherry-pick
+  putS("r.txt", "revert me\n"); commitAllS("add r.txt");
+  const rHashS = goutS("rev-parse", "HEAD");
+  ok((await RS("git.revert", { commit: rHashS })).data.result.conflicts === false && !(await Bun.file(join(sdirS, "r.txt")).exists()), "revert undoes a commit with a new commit");
+  ok((await RS("git.log", { limit: 1 })).data.result[0].subject.startsWith("Revert"), "the revert is recorded as a commit");
+  gS("checkout", "-q", "-b", "pick", "main"); putS("p.txt", "picked\n"); commitAllS("add p.txt");
+  const pHashS = goutS("rev-parse", "HEAD");
+  gS("checkout", "-q", "main");
+  ok((await RS("git.cherrypick", { commit: pHashS })).data.result.conflicts === false && await Bun.file(join(sdirS, "p.txt")).exists(), "cherry-pick applies a commit from another branch");
+  ok((await RS("git.revert", { commit: headS.hash })).status === 422, "reverting a merge commit is refused (needs a parent choice)");
+
+  // stashes
+  putS("a.txt", "stash me\n");
+  ok((await RS("git.stash", { action: "push", message: "my wip" })).status === 200, "stash with a message");
+  let slS = (await RS("git.stash", { action: "list" })).data.result.stashes;
+  ok(slS.length === 1 && slS[0].index === 0 && /my wip/.test(slS[0].message), "the stash list shows the message");
+  ok((await RS("git.stash", { action: "apply", index: 0 })).data.result.conflicts === false && (await Bun.file(join(sdirS, "a.txt")).text()) === "stash me\n", "apply restores the changes");
+  ok((await RS("git.stash", { action: "list" })).data.result.stashes.length === 1, "apply keeps the stash");
+  ok((await RS("git.stash", { action: "drop", index: 0 })).status === 200 && (await RS("git.stash", { action: "list" })).data.result.stashes.length === 0, "drop removes it");
+  gS("checkout", "--", "a.txt");
+
+  // tags
+  ok((await RS("git.tag.create", { name: "v1-light" })).status === 200 && (await RS("git.tag.create", { name: "v1-note", message: "release one" })).status === 200, "create a lightweight and an annotated tag");
+  const tlS = (await RS("git.tag.list")).data.result as any[];
+  ok(tlS.some((t) => t.name === "v1-light" && !t.annotated) && tlS.some((t) => t.name === "v1-note" && t.annotated && /release one/.test(t.subject)), "the tag list tells them apart");
+  ok((await RS("git.tag.delete", { name: "v1-light" })).status === 200 && !((await RS("git.tag.list")).data.result as any[]).some((t) => t.name === "v1-light"), "delete a tag");
+
+  // file history, commit details, detached checkout
+  const fhS = (await RS("git.log", { path: "conf.txt", limit: 20 })).data.result as any[];
+  ok(fhS.length >= 2 && fhS.every((c) => c.subject !== "add p.txt") && fhS.some((c) => c.subject === "main change"), "file history lists only the commits that touched the file");
+  const sh1S = (await RS("git.show", { commit: rHashS })).data.result;
+  ok(sh1S.message.startsWith("add r.txt") && sh1S.author === "t" && sh1S.parents.length === 1, "git.show returns the commit details");
+  ok((await RS("git.checkout", { branch: rHashS, detach: true })).status === 200 && (await statS()).branch === "(detached)", "checkout a commit (detached HEAD)");
+  ok((await RS("git.checkout", { branch: "main" })).status === 200 && (await statS()).branch === "main", "and back to the branch");
+
+  // image preview
+  const PNGS = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  writeFileSync(join(sdirS, "pixel.png"), Buffer.from(PNGS, "base64"));
+  putS("icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>');
+  const imS = (await RS("fs.raw", { path: "pixel.png" })).data.result;
+  ok(imS.mime === "image/png" && imS.data === PNGS && !imS.tooLarge, "fs.raw returns an image as base64 with its mime type");
+  ok((await RS("fs.raw", { path: "icon.svg" })).data.result.mime === "image/svg+xml", "svg previews too");
+  ok((await RS("fs.raw", { path: "conf.txt" })).status === 422, "fs.raw refuses anything that is not an image");
+  writeFileSync(join(sdirS, "huge.png"), Buffer.alloc(3 * 1024 * 1024));
+  ok((await RS("fs.raw", { path: "huge.png" })).data.result.tooLarge === true, "oversized images are reported, not sent");
+  ok((await RS("fs.raw", { path: "../escape.png" })).status === 400 && (await RS("fs.raw", { path: "/etc/hosts.png" })).status === 400, "path traversal and absolute paths never reach fs.raw");
+  writeFileSync(join(sdirS, "x.png.txt"), "not an image"); // an image-looking name is not enough: the extension decides
+  ok((await RS("fs.raw", { path: "x.png.txt" })).status === 422, "only the real extension counts");
+
+  // read-only mode blocks every new state-changing operation but not the reads
+  cli("readonly", "on");
+  for (const [m, params] of [["git.undo", {}], ["git.tag.create", { name: "ro-tag" }], ["git.op.abort", {}], ["git.resolve", { path: "conf.txt", mode: "ours" }], ["git.revert", { commit: rHashS }], ["git.cherrypick", { commit: pHashS }], ["git.stash", { action: "drop", index: 0 }]] as [string, any][])
+    ok((await RS(m, params)).status === 422 && /read-only/.test((await RS(m, params)).data.error), `read-only mode blocks ${m}`);
+  ok((await RS("git.tag.list")).status === 200 && (await RS("git.show", { commit: rHashS })).status === 200 && (await RS("git.stash", { action: "list" })).status === 200 && (await RS("fs.raw", { path: "pixel.png" })).status === 200, "read-only mode still allows reading tags, commits, stashes and images");
+  cli("readonly", "off");
+
+  // regression: a burst of logged operations must never get the device disconnected (it used to hit the log-upload rate limit)
+  const burstStart = Date.now();
+  for (let i = 0; i < 70; i++) await RS("git.checkout", { branch: "main" }); // each one writes a log line
+  const devNow = ((await call("/api/devices")).data as any[]).find((d) => d.id === devId);
+  ok(devNow.online === true, `the device stays connected through a burst of 70 logged operations (${Date.now() - burstStart} ms)`);
+
   // ---- clearing logs (server copy and local file); cleared entries must not come back ----
   const lb = (await call(`/api/devices/${devId}/logs?limit=1`)).data;
   ok(lb.total > 0 && typeof lb.pos === "number", "log API reports total and position for page ranges");

@@ -73,7 +73,9 @@ function run() {
     inflightAt = Date.now();
     ws.send(JSON.stringify({ t: "logs", entries: batch }));
   };
-  logger.onEntry = flush;
+  // Coalesce uploads: a burst of activity (many dashboard actions in a second) becomes a few batches, not one per line.
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  logger.onEntry = () => { if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = undefined; flush(); }, 300); };
   setInterval(flush, 2000);
 
   logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}, server ${cfg.server}`);

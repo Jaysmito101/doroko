@@ -51,3 +51,23 @@ export function read(root: string, rel: string) {
   const truncated = buf.length > MAX_READ;
   return { path: rel, binary: false, size: st.size, truncated, content: buf.subarray(0, MAX_READ).toString("utf8") };
 }
+
+const IMAGE_MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", ico: "image/x-icon", avif: "image/avif", svg: "image/svg+xml",
+};
+/** base64 inflates by a third and the websocket carries at most 4 MB per message. */
+export const MAX_IMAGE = 2.5 * 1024 * 1024;
+
+/**
+ * An image file as base64, for preview. Image extensions only (this is not a general file download): the same path rules and
+ * secret-file protections as every read. SVG is shown by the browser as an <img>, where scripts never run.
+ */
+export function raw(root: string, rel: string) {
+  const mime = IMAGE_MIME[(rel.split(".").pop() ?? "").toLowerCase()];
+  if (!mime) throw new Error("only image files can be previewed");
+  const f = resolveIn(root, rel, { forRead: true });
+  const st = statSync(f);
+  if (!st.isFile()) throw new Error("not a file");
+  if (st.size > MAX_IMAGE) return { path: rel, mime, size: st.size, tooLarge: true, data: "" };
+  return { path: rel, mime, size: st.size, tooLarge: false, data: readFileSync(f).toString("base64") };
+}

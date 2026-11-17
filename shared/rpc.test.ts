@@ -63,14 +63,78 @@ describe("validateRpc", () => {
     expect(validateRpc("daemon.update", { url: "https://evil.example/x.exe" })).toEqual({ force: false }); // unknown keys are dropped
   });
   test("branch delete / merge take a safe ref name only", () => {
-    for (const m of ["git.branch.delete", "git.merge"]) {
-      expect(validateRpc(m, { ws, name: "feature/x-1" })).toEqual({ ws, name: "feature/x-1" });
+    expect(validateRpc("git.branch.delete", { ws, name: "feature/x-1" })).toEqual({ ws, name: "feature/x-1" });
+    expect(validateRpc("git.merge", { ws, name: "feature/x-1" })).toEqual({ ws, name: "feature/x-1", mode: "ff-only" });
+    for (const m of ["git.branch.delete", "git.merge"])
       for (const bad of ["-D", "--abort", "a..b", "a b", "", undefined, 5, "x;rm"]) expect(validateRpc(m, { ws, name: bad })).toBeNull();
+  });
+  test("merge and pull strategies are a closed set", () => {
+    expect(validateRpc("git.merge", { ws, name: "b", mode: "merge" })).toEqual({ ws, name: "b", mode: "merge" });
+    expect(validateRpc("git.merge", { ws, name: "b", mode: "rebase" })).toBeNull();
+    expect(validateRpc("git.pull", { ws })).toEqual({ ws, mode: "ff-only" });
+    expect(validateRpc("git.pull", { ws, mode: "merge" })).toEqual({ ws, mode: "merge" });
+    expect(validateRpc("git.pull", { ws, mode: "--force" })).toBeNull();
+  });
+  test("commit can amend; a message is optional only when amending", () => {
+    expect(validateRpc("git.commit", { ws, message: "x" })).toEqual({ ws, message: "x" });
+    expect(validateRpc("git.commit", { ws, message: "x", amend: true })).toEqual({ ws, message: "x", amend: true });
+    expect(validateRpc("git.commit", { ws, amend: true })).toEqual({ ws, message: "", amend: true });
+    expect(validateRpc("git.commit", { ws })).toBeNull();
+    expect(validateRpc("git.commit", { ws, message: "x", amend: "yes" })).toBeNull();
+  });
+  test("undo / abort / continue / revert / cherry-pick / show", () => {
+    for (const m of ["git.undo", "git.op.abort"]) { expect(validateRpc(m, { ws })).toEqual({ ws }); expect(validateRpc(m, {})).toBeNull(); }
+    expect(validateRpc("git.op.continue", { ws })).toEqual({ ws });
+    expect(validateRpc("git.op.continue", { ws, message: "  merge it " })).toEqual({ ws, message: "merge it" });
+    expect(validateRpc("git.op.continue", { ws, message: "x".repeat(4001) })).toBeNull();
+    for (const m of ["git.revert", "git.cherrypick", "git.show"]) {
+      expect(validateRpc(m, { ws, commit: "abc1234" })).toEqual({ ws, commit: "abc1234" });
+      for (const bad of ["--abort", "HEAD", "main", "xyz", "", undefined, "abc123"]) expect(validateRpc(m, { ws, commit: bad })).toBeNull();
     }
+  });
+  test("stash: list/apply/drop need the right parameters", () => {
+    expect(validateRpc("git.stash", { ws, action: "list" })).toEqual({ ws, action: "list" });
+    expect(validateRpc("git.stash", { ws, action: "push", message: " wip " })).toEqual({ ws, action: "push", message: "wip" });
+    expect(validateRpc("git.stash", { ws, action: "apply", index: 2 })).toEqual({ ws, action: "apply", index: 2 });
+    expect(validateRpc("git.stash", { ws, action: "drop", index: 0 })).toEqual({ ws, action: "drop", index: 0 });
+    expect(validateRpc("git.stash", { ws, action: "drop" })).toBeNull();          // dropping needs an explicit stash
+    expect(validateRpc("git.stash", { ws, action: "apply", index: 100 })).toBeNull();
+    expect(validateRpc("git.stash", { ws, action: "apply", index: "0; rm" })).toBeNull();
+    expect(validateRpc("git.stash", { ws, action: "push", message: "a" + String.fromCharCode(10) + "b" })).toBeNull();
+    expect(validateRpc("git.stash", { ws, action: "clear" })).toBeNull();
+  });
+  test("tags", () => {
+    expect(validateRpc("git.tag.list", { ws })).toEqual({ ws });
+    expect(validateRpc("git.tag.create", { ws, name: "v1.0", message: "release", commit: "abc1234" })).toEqual({ ws, name: "v1.0", commit: "abc1234", message: "release" });
+    expect(validateRpc("git.tag.create", { ws, name: "-d" })).toBeNull();
+    expect(validateRpc("git.tag.create", { ws, name: "v1", commit: "--all" })).toBeNull();
+    expect(validateRpc("git.tag.delete", { ws, name: "v1" })).toEqual({ ws, name: "v1" });
+    expect(validateRpc("git.tag.delete", { ws, name: "--force" })).toBeNull();
+  });
+  test("conflict resolution accepts sides only, never content", () => {
+    expect(validateRpc("git.conflicts", { ws, path: "src/a.ts" })).toEqual({ ws, path: "src/a.ts" });
+    expect(validateRpc("git.conflicts", { ws, path: "../x" })).toBeNull();
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", mode: "ours" })).toEqual({ ws, path: "a.ts", mode: "ours" });
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", mode: "theirs" })).toEqual({ ws, path: "a.ts", mode: "theirs" });
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", mode: "both" })).toBeNull();
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", choices: ["ours", "both", "theirs"] })).toEqual({ ws, path: "a.ts", choices: ["ours", "both", "theirs"] });
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", choices: ["ours", "my own text"] })).toBeNull();
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", choices: [] })).toBeNull();
+    expect(validateRpc("git.resolve", { ws, path: "a.ts" })).toBeNull();
+    expect(validateRpc("git.resolve", { ws, path: "a.ts", content: "rm -rf" })).toBeNull(); // no way to supply file content
+    expect(validateRpc("git.resolve", { ws, path: ".git/config", mode: "ours" })).toBeNull();
+  });
+  test("checkout can detach; log can take a file path; fs.raw takes a safe path", () => {
+    expect(validateRpc("git.checkout", { ws, branch: "abc1234", detach: true })).toEqual({ ws, branch: "abc1234", detach: true });
+    expect(validateRpc("git.checkout", { ws, branch: "main", detach: "x" })).toBeNull();
+    expect(validateRpc("git.log", { ws, path: "src/a.ts" })).toEqual({ ws, limit: 30, skip: 0, path: "src/a.ts" });
+    expect(validateRpc("git.log", { ws, path: "../a" })).toBeNull();
+    expect(validateRpc("fs.raw", { ws, path: "img/logo.png" })).toEqual({ ws, path: "img/logo.png" });
+    expect(validateRpc("fs.raw", { ws, path: "/etc/passwd" })).toBeNull();
   });
   test("git.stash actions", () => {
     expect(validateRpc("git.stash", { ws, action: "push" })).toEqual({ ws, action: "push" });
-    for (const a of ["drop", "clear", "--all", "", undefined]) expect(validateRpc("git.stash", { ws, action: a })).toBeNull();
+    for (const a of ["drop", "clear", "--all", "", undefined]) expect(validateRpc("git.stash", { ws, action: a })).toBeNull(); // drop only with an explicit index
   });
   test("git.grep length", () => {
     expect(validateRpc("git.grep", { ws, q: "a" })).toBeNull();
