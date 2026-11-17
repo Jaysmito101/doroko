@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { Icon } from "./icons.tsx";
+import { useWrap } from "./prefs.ts";
 import { Badge, Button, Notice, type Tone } from "./ui.tsx";
 
 type Line = { kind: "ctx" | "add" | "del" | "meta"; text: string; o?: number; n?: number };
@@ -97,15 +98,19 @@ function Split({ hunks }: { hunks: Hunk[] }) {
 export function DiffView({ diff, truncated, onOpenFile }: { diff: string; truncated?: boolean; onOpenFile?: (p: string) => void }) {
   const files = parseDiff(diff);
   const [split, setSplit] = useState(false);
+  const [wrap, setWrap] = useWrap();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   if (!diff.trim()) return <p class="faint small pad">No changes.</p>;
   let budget = MAX_LINES;
   const adds = files.reduce((a, f) => a + f.adds, 0), dels = files.reduce((a, f) => a + f.dels, 0);
   return (
-    <div class="diffview">
+    <div class={"diffview" + (wrap ? " wrap" : "")}>
       <div class="dsummary">
         <span>{files.length} file{files.length === 1 ? "" : "s"} <b class="add-c">+{adds}</b> <b class="del-c">-{dels}</b></span>
-        <Button sm class="desk-only" onClick={() => setSplit(!split)}>{split ? "Unified" : "Split"}</Button>
+        <span class="cluster">
+          <Button sm ghost aria-pressed={wrap} class={wrap ? "btn-on" : ""} onClick={() => setWrap(!wrap)}>Wrap lines</Button>
+          <Button sm class="desk-only" onClick={() => setSplit(!split)}>{split ? "Unified" : "Split"}</Button>
+        </span>
       </div>
       {truncated && <Notice tone="warn">Diff was truncated (too large).</Notice>}
       {files.map((f) => {

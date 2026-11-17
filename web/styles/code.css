@@ -20,3 +20,9 @@
 .dtable.split { min-width: 100%; }
 .codemeta { padding: 8px var(--sp-3); font-size: var(--fs-xs); color: var(--text-3); border-bottom: 1px solid var(--border); }
 .tk-c { color: var(--tk-comment); font-style: italic; } .tk-s { color: var(--tk-string); } .tk-n { color: var(--tk-number); } .tk-k { color: var(--tk-keyword); }
+
+/* soft-wrap mode (toggle in the viewers; default on for phones) */
+.wrap .dtable, .wrap .ctable { min-width: 0; }
+.wrap .dt { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.wrap .dl, .wrap .cl { align-items: flex-start; }
+.wrap .dhunk { position: static; }

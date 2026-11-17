@@ -1,5 +1,7 @@
 import { useMemo } from "preact/hooks";
 import { fmtSize } from "./api.ts";
+import { useWrap } from "./prefs.ts";
+import { Button } from "./ui.tsx";
 
 const KEYWORDS = new Set(("abstract as async await break case catch class const continue def default defer del delete do elif else enum except export extends " +
   "false fn final finally for from func function go if impl import in instanceof interface is lambda let match mod mut namespace new nil none null of override pass " +
@@ -28,11 +30,15 @@ export type FileContent = { path: string; binary: boolean; size: number; truncat
 
 export function CodeView({ file }: { file: FileContent }) {
   const lines = useMemo(() => file.content.split("\n"), [file.content]);
+  const [wrap, setWrap] = useWrap();
   if (file.binary) return <p class="faint small pad">Binary file ({fmtSize(file.size)}) not shown.</p>;
   const hl = lines.length <= 3000; // keep huge files snappy on phones
   return (
-    <div class="code">
-      <div class="codemeta">{lines.length} lines · {fmtSize(file.size)}{file.truncated ? " · truncated" : ""}</div>
+    <div class={"code" + (wrap ? " wrap" : "")}>
+      <div class="codemeta row">
+        <span>{lines.length} lines · {fmtSize(file.size)}{file.truncated ? " · truncated" : ""}</span>
+        <Button sm ghost aria-pressed={wrap} class={wrap ? "btn-on" : ""} onClick={() => setWrap(!wrap)}>Wrap lines</Button>
+      </div>
       <div class="dscroll">
         <div class="ctable">
           {lines.map((l, i) => (
