@@ -327,6 +327,13 @@ try {
   const gd = await rpc("git.grep", { ws, q: "--open-files-in-pager=calc" });
   ok(gd.status === 200 && gd.data.result.hits.length === 0, "search term starting with dashes is treated as text, not an option");
   ok((await rpc("git.grep", { ws, q: "x" })).status === 400, "too-short search rejected");
+  writeFileSync(join(repo, "fresh-untracked.txt"), "UNTRACKEDNEEDLE here\n");
+  writeFileSync(join(repo, "ignored-by-exclude.log"), "UNTRACKEDNEEDLE ignored\n");
+  mkdirSync(join(repo, ".git", "info"), { recursive: true });
+  writeFileSync(join(repo, ".git", "info", "exclude"), "ignored-by-exclude.log\n");
+  const gu = (await rpc("git.grep", { ws, q: "UNTRACKEDNEEDLE" })).data.result.hits.map((h: any) => h.path);
+  ok(gu.includes("fresh-untracked.txt") && !gu.includes("ignored-by-exclude.log"), "content search also covers new untracked files but not ignored ones");
+  rmSync(join(repo, "fresh-untracked.txt"), { force: true }); rmSync(join(repo, "ignored-by-exclude.log"), { force: true });
   writeFileSync(join(repo, "a.txt"), ["one", "TWO", "three", "four-stash-me", ""].join(String.fromCharCode(10)));
   ok((await rpc("git.stash", { ws, action: "push" })).status === 200, "stash push");
   ok(!(await rpc("git.status", { ws })).data.result.entries.some((e: any) => e.path === "a.txt"), "stash cleans tracked changes");

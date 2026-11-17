@@ -125,7 +125,7 @@ export async function log(root: string, a: { limit: number; skip: number; ref?: 
 /** Content search over tracked text files (fixed string, case-insensitive). Secret-looking files are excluded. */
 export async function grep(root: string, q: string) {
   await repo(root);
-  const out = await runGit(root, ["grep", "-I", "-n", "-z", "--fixed-strings", "-i", "--no-color", "--max-count=5", "-e", q, "--", ".", ...DIFF_EXCLUDES], { allowFail: true });
+  const out = await runGit(root, ["grep", "-I", "--untracked", "-n", "-z", "--fixed-strings", "-i", "--no-color", "--max-count=5", "-e", q, "--", ".", ...DIFF_EXCLUDES], { allowFail: true });
   const hits: { path: string; line: number; text: string }[] = [];
   let truncated = false;
   for (const row of out.split("\n")) {
