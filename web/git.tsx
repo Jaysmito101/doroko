@@ -72,7 +72,7 @@ export function GitTab({ devId, wsId, base, route, status, run, busy, loading }:
     </nav>
   );
   return (
-    <div class="stack loose">
+    <div class="stack loose gittab">
       <SyncBar status={status} run={run} busy={busy} />
       {status && <OpBanner status={status} run={run} busy={busy} base={base} />}
       {nav}

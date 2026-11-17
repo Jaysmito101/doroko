@@ -78,3 +78,9 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
   .subnav a { padding: 0 7px; gap: 4px; }
   .subnav .chip { padding: 0 5px; }
 }
+
+/* short phones (or a landscape phone): give the Git sections more of the screen */
+@media (max-height: 700px) {
+  .stack.loose.gittab { gap: var(--sp-3); }
+  .gittab .syncbar { padding: var(--sp-1) var(--sp-2); }
+}
