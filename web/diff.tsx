@@ -1,39 +1,15 @@
 import { useState } from "preact/hooks";
+import { parseDiff, type Hunk, type Line } from "./diffparse.ts";
 import { Icon } from "./icons.tsx";
 import { useWrap } from "./prefs.ts";
 import { Badge, Button, Notice, type Tone } from "./ui.tsx";
 
-type Line = { kind: "ctx" | "add" | "del" | "meta"; text: string; o?: number; n?: number };
-type Hunk = { header: string; lines: Line[] };
-export type FileDiff = { path: string; oldPath: string; status: string; adds: number; dels: number; binary: boolean; hunks: Hunk[] };
+export { parseDiff, type FileDiff } from "./diffparse.ts";
 
-/** Parses `git diff` unified output. Pure string handling; the result is rendered as text nodes only. */
-export function parseDiff(text: string): FileDiff[] {
-  const files: FileDiff[] = [];
-  let f: FileDiff | null = null, h: Hunk | null = null, o = 0, n = 0;
-  for (const raw of text.split("\n")) {
-    if (raw.startsWith("diff --git ")) {
-      const m = /^diff --git a\/(.+) b\/(.+)$/.exec(raw);
-      f = { path: m?.[2] ?? raw.slice(11), oldPath: m?.[1] ?? "", status: "modified", adds: 0, dels: 0, binary: false, hunks: [] };
-      files.push(f); h = null; continue;
-    }
-    if (!f) continue;
-    if (raw.startsWith("new file mode")) f.status = "added";
-    else if (raw.startsWith("deleted file mode")) f.status = "deleted";
-    else if (raw.startsWith("rename from ")) { f.status = "renamed"; f.oldPath = raw.slice(12); }
-    else if (raw.startsWith("Binary files") || raw.startsWith("Binary or large")) f.binary = true;
-    else if (raw.startsWith("@@")) {
-      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
-      o = m ? +m[1]! : 0; n = m ? +m[2]! : 0;
-      h = { header: raw, lines: [] }; f.hunks.push(h);
-    } else if (h) {
-      if (raw.startsWith("+")) { h.lines.push({ kind: "add", text: raw.slice(1), n: n++ }); f.adds++; }
-      else if (raw.startsWith("-")) { h.lines.push({ kind: "del", text: raw.slice(1), o: o++ }); f.dels++; }
-      else if (raw.startsWith(" ")) h.lines.push({ kind: "ctx", text: raw.slice(1), o: o++, n: n++ });
-      else if (raw.startsWith("\\")) h.lines.push({ kind: "meta", text: raw });
-    }
-  }
-  return files;
+/** A diff line's text, with the changed span (if any) emphasised. */
+function LineText({ l }: { l: Line }) {
+  if (!l.hl) return <>{l.text}</>;
+  return <>{l.text.slice(0, l.hl[0])}<mark class="dw">{l.text.slice(l.hl[0], l.hl[1])}</mark>{l.text.slice(l.hl[1])}</>;
 }
 
 const MAX_LINES = 4000;
@@ -49,7 +25,7 @@ function Unified({ hunks }: { hunks: Hunk[] }) {
             <div class={"dl " + l.kind} key={j}>
               <span class="dn">{l.o ?? ""}</span><span class="dn">{l.n ?? ""}</span>
               <span class="ds">{l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}</span>
-              <span class="dt">{l.text}</span>
+              <span class="dt"><LineText l={l} /></span>
             </div>
           ))}
         </div>
@@ -81,10 +57,10 @@ function Split({ hunks }: { hunks: Hunk[] }) {
             {rows.map(([a, b], j) => (
               <div class="dl2" key={j}>
                 <div class={"dl half " + (a && a.kind === "del" ? "del" : a ? "ctx" : "empty")}>
-                  <span class="dn">{a?.o ?? ""}</span><span class="dt">{a?.text ?? ""}</span>
+                  <span class="dn">{a?.o ?? ""}</span><span class="dt">{a ? <LineText l={a} /> : ""}</span>
                 </div>
                 <div class={"dl half " + (b && b.kind === "add" ? "add" : b ? "ctx" : "empty")}>
-                  <span class="dn">{b?.n ?? ""}</span><span class="dt">{b?.text ?? ""}</span>
+                  <span class="dn">{b?.n ?? ""}</span><span class="dt">{b ? <LineText l={b} /> : ""}</span>
                 </div>
               </div>
             ))}
