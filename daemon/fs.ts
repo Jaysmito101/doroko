@@ -4,19 +4,24 @@ import { isSecretName, resolveIn } from "./policy.ts";
 
 const MAX_READ = 512 * 1024;
 
+export const TREE_LIMIT = 2000;
 export function tree(root: string, rel: string) {
   const dir = rel ? resolveIn(root, rel) : root;
   if (!statSync(dir).isDirectory()) throw new Error("not a directory");
-  const entries: { name: string; type: "dir" | "file"; size: number }[] = [];
+  // Names and kinds come from the directory listing itself; only the entries that are actually returned are stat'ed (for their size),
+  // so a folder with tens of thousands of files stays cheap.
+  const all: { name: string; dir: boolean }[] = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     if (e.name === ".git" || isSecretName(e.name) || e.isSymbolicLink()) continue;
-    try {
-      const st = statSync(join(dir, e.name));
-      entries.push({ name: e.name, type: st.isDirectory() ? "dir" : "file", size: st.isDirectory() ? 0 : st.size });
-    } catch {}
+    all.push({ name: e.name, dir: e.isDirectory() });
   }
-  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
-  return { path: rel, entries: entries.slice(0, 2000) };
+  all.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+  const entries: { name: string; type: "dir" | "file"; size: number }[] = [];
+  for (const e of all.slice(0, TREE_LIMIT)) {
+    if (e.dir) { entries.push({ name: e.name, type: "dir", size: 0 }); continue; }
+    try { entries.push({ name: e.name, type: "file", size: statSync(join(dir, e.name)).size }); } catch { /* vanished meanwhile */ }
+  }
+  return { path: rel, entries, total: all.length };
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", "build", "target", ".next", ".venv", "venv", "__pycache__", ".cache"]);

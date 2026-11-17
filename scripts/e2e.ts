@@ -346,6 +346,11 @@ try {
   const gd = await rpc("git.grep", { ws, q: "--open-files-in-pager=calc" });
   ok(gd.status === 200 && gd.data.result.hits.length === 0, "search term starting with dashes is treated as text, not an option");
   ok((await rpc("git.grep", { ws, q: "x" })).status === 400, "too-short search rejected");
+  mkdirSync(join(repo, "many"), { recursive: true });
+  for (let i = 0; i < 2100; i++) writeFileSync(join(repo, "many", `f${String(i).padStart(4, "0")}.txt`), "x");
+  const big = (await rpc("fs.tree", { ws, path: "many" })).data.result;
+  ok(big.entries.length === 2000 && big.total === 2100 && big.entries[0].size === 1, "a huge folder is cut at 2000 entries and the real total is reported");
+  rmSync(join(repo, "many"), { recursive: true, force: true });
   writeFileSync(join(repo, "fresh-untracked.txt"), "UNTRACKEDNEEDLE here\n");
   writeFileSync(join(repo, "ignored-by-exclude.log"), "UNTRACKEDNEEDLE ignored\n");
   mkdirSync(join(repo, ".git", "info"), { recursive: true });

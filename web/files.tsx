@@ -12,7 +12,7 @@ export function StatusBadge({ letter }: { letter: string }) {
   return <Badge tone={tone} class="st">{text}</Badge>;
 }
 
-type Tree = { path: string; entries: { name: string; type: "dir" | "file"; size: number }[] };
+type Tree = { path: string; entries: { name: string; type: "dir" | "file"; size: number }[]; total?: number };
 type Hit = { path: string; line: number; text: string };
 
 /**
@@ -94,6 +94,7 @@ export function FilesTab({ devId, wsId, base, route, status }: { devId: string; 
             );
           })}
           {data?.entries.length === 0 && <p class="faint small pad">Empty folder.</p>}
+          {data?.total !== undefined && data.total > data.entries.length && <p class="faint small pad">Showing the first {data.entries.length.toLocaleString()} of {data.total.toLocaleString()} entries. Use search to find the rest.</p>}
         </List>
       </>}
     </div>
