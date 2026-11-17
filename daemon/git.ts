@@ -207,4 +207,27 @@ export async function createBranch(root: string, name: string, from?: string) {
 }
 export async function fetch(root: string) { await repo(root); await runGit(root, ["fetch", "--prune"], { network: true, timeout: 90_000 }); return {}; }
 export async function pull(root: string) { await repo(root); return { output: (await runGit(root, ["pull", "--ff-only"], { network: true, timeout: 90_000 })).slice(0, 500) }; }
-export async function push(root: string) { await repo(root); return { output: (await runGit(root, ["push"], { network: true, timeout: 90_000 })).slice(0, 500) }; }
+/**
+ * Decides how to push. A branch that already tracks an upstream just pushes; a NEW branch is published with --set-upstream
+ * to the only remote (or "origin" when there are several). Pure, so it can be tested without a network.
+ */
+export function pushPlan(o: { branch: string; upstream: string; remotes: string[] }): { args: string[] } | { error: string } {
+  if (!o.branch || o.branch === "(detached)") return { error: "cannot push a detached HEAD; switch to a branch first" };
+  if (o.upstream) return { args: ["push"] };
+  const safe = (x: string) => /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/.test(x) && !x.includes("..");
+  if (!o.remotes.length) return { error: "this repository has no remote; on the device run: git remote add origin <url>" };
+  const remote = o.remotes.includes("origin") ? "origin" : o.remotes.length === 1 ? o.remotes[0]! : "";
+  if (!remote) return { error: "this repository has several remotes and none is called origin; on the device run: git push -u <remote> " + o.branch };
+  if (!safe(remote) || !safe(o.branch)) return { error: "unsafe remote or branch name; push it from the device instead" };
+  return { args: ["push", "--set-upstream", remote, o.branch] };
+}
+
+export async function push(root: string) {
+  await repo(root);
+  const branch = (await runGit(root, ["symbolic-ref", "--short", "-q", "HEAD"], { allowFail: true })).trim();
+  const upstream = (await runGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], { allowFail: true })).trim();
+  const remotes = (await runGit(root, ["remote"], { allowFail: true })).split(String.fromCharCode(10)).map((r) => r.trim()).filter(Boolean);
+  const plan = pushPlan({ branch, upstream, remotes });
+  if ("error" in plan) throw new Error(plan.error);
+  return { output: (await runGit(root, plan.args, { network: true, timeout: 90_000 })).slice(0, 500) };
+}

@@ -52,7 +52,9 @@ export function WorkspacePage({ devId, wsId, tab, route }: { devId: string; wsId
           {isGit && <>
             <Button sm disabled={!!busy} onClick={() => run("Fetch", "git.fetch")}>Fetch</Button>
             <Button sm disabled={!!busy || !s?.behind} onClick={() => run("Pull", "git.pull")}>Pull{s?.behind ? ` ${s.behind}` : ""}</Button>
-            <Button sm disabled={!!busy || !s?.ahead} onClick={() => run("Push", "git.push")}>Push{s?.ahead ? ` ${s.ahead}` : ""}</Button>
+            {s && !s.upstream && s.branch !== "(detached)"
+              ? <Button sm primary disabled={!!busy} title="Push this new branch and set its upstream" onClick={() => run("Publish", "git.push")}>Publish</Button>
+              : <Button sm disabled={!!busy || !s?.ahead} onClick={() => run("Push", "git.push")}>Push{s?.ahead ? ` ${s.ahead}` : ""}</Button>}
           </>}
         </Header>
         <Tabs items={tabs} current={tab} />

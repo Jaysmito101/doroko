@@ -392,6 +392,13 @@ try {
   ok((await rpc("git.branch.delete", { ws, name: "main" })).status === 422, "the checked-out branch cannot be deleted");
   ok((await rpc("git.merge", { ws, name: "--abort" })).status === 400 && (await rpc("git.branch.delete", { ws, name: "-D" })).status === 400, "option-like branch names are rejected before reaching git");
 
+  // publishing a new branch: with no remote configured the user gets guidance, not a raw git error
+  ok((await rpc("git.branch.create", { ws, name: "pub-x" })).status === 200, "create a branch to publish");
+  const pub = await rpc("git.push", { ws });
+  ok(pub.status === 422 && /no remote/i.test(pub.data.error) && /git remote add/.test(pub.data.error), "publishing without a remote explains how to add one");
+  await rpc("git.checkout", { ws, branch: "main" });
+  ok((await rpc("git.branch.delete", { ws, name: "pub-x" })).status === 200, "cleanup: delete the publish-test branch");
+
   // ---- security audit trail ----
   const au = await call("/api/account/audit");
   const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);
