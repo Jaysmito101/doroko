@@ -3,7 +3,7 @@ import type { AgentModelCatalog } from "../../shared/agentusage.ts";
 import { rpc } from "../api.ts";
 import { Button, Field, Notice, SearchSelect } from "../ui.tsx";
 
-export type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; images?: boolean; note?: string };
+export type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; images?: boolean; enabled?: boolean; note?: string };
 
 /**
  * Which agent, which model, which effort. Model lists come from the agent's own CLI on the device, on demand, so this keeps the

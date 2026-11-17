@@ -249,6 +249,7 @@ try {
   const PNGC = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
   const detC = (await rpc("agents.detect")).data.result as any[];
   ok(detC.find((x) => x.id === "claude-code")?.installed === true, "the fake claude is detected on this device");
+  ok(detC.every((x) => x.enabled === true), "agents.detect reports that the device owner has enabled agent sessions");
   const pollC = async (thread: string, rev = 0) => (await rpc("chat.thread", { thread, rev })).data.result;
   const waitC = async (thread: string, pred: (r: any) => boolean, ms = 12000) => { const t0 = Date.now(); let r: any; while (Date.now() - t0 < ms) { r = await pollC(thread); if (pred(r)) return r; await Bun.sleep(250); } return r; };
   const lastTurnC = (r: any) => r.turns[r.turns.length - 1];
@@ -334,6 +335,8 @@ try {
   rmSync(join(polDirC, "policy.json"), { force: true });
   const offC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "x" });
   ok(offC.status === 422 && /disabled/.test(offC.data.error), "chats are refused unless the device owner enabled agents");
+  await Bun.sleep(700); // the device re-reads its policy file at most every half second
+  ok(((await rpc("agents.detect")).data.result as any[]).every((x) => x.enabled === false), "agents.detect reports that sessions are switched off, so the dashboard can say so up front");
   const gr = (await rpc("git.grep", { ws, q: "THREE" })).data.result;
   ok(gr.hits.some((h: any) => h.path === "a.txt" && h.line === 3), "content search finds text case-insensitively");
   const gd = await rpc("git.grep", { ws, q: "--open-files-in-pager=calc" });

@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, join } from "node:path";
+import { agentPolicy } from "./policy.ts";
 
 /**
  * Agent connector registry. Each connector describes how to FIND an installed coding agent.
@@ -79,6 +80,7 @@ export async function detectAgents() {
       hasConfig: cfg, // a config dir exists => it has been run on this machine before
       sessions: c.sessions, note: c.note ?? "",
       images: c.id !== "antigravity", // can take pasted images in a chat (see agentchat.ts)
+      enabled: agentPolicy().enabled, // the device owner has switched agent sessions on (doroko agents on)
     };
   }));
 }

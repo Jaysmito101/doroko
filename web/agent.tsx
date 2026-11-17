@@ -76,8 +76,19 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   );
 }
 
+/** Shown when the device owner has not enabled agent sessions: it can only be switched on from the device itself. */
+function DisabledNotice() {
+  return (
+    <Notice tone="warn">
+      Agent sessions are switched off on this device. Run <span class="mono">doroko agents on</span> in a terminal on the device to enable them
+      (and <span class="mono">doroko agents off</span> to turn them off again). This can only be changed from the device itself.
+    </Notice>
+  );
+}
+
 function NewChat({ devId, wsId, base, installed, choice, onSent }: { devId: string; wsId: string; base: string[]; installed: AgentInfo[]; choice: AgentChoice; onSent: () => void }) {
   const caps = installed.find((a) => a.id === choice.sel);
+  const off = installed.length > 0 && installed.every((a) => a.enabled === false);
   const send = async (o: Outgoing) => {
     const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
     if (!t) return false;
@@ -92,9 +103,10 @@ function NewChat({ devId, wsId, base, installed, choice, onSent }: { devId: stri
           <h2>Ask an agent about this project</h2>
           <p class="faint small">It can read and search the files here and explain them. It cannot change anything or run commands. Tag files with <span class="mention">@</span>, paste or attach screenshots.</p>
         </div>
+        {off && <DisabledNotice />}
         <Card><AgentPicker choice={choice} installed={installed} /></Card>
       </div>
-      <Composer id={`new-${wsId}`} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
+      <Composer id={`new-${wsId}`} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
         placeholder="Ask about this project…" />
     </div>
   );
