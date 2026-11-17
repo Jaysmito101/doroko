@@ -2,7 +2,7 @@
 // at phone and desktop sizes. Optional: it needs `puppeteer-core` (bun add -d puppeteer-core) and a Chrome/Edge/Chromium install
 // (or CHROME_PATH). Without them it says so and exits 0, so it never blocks a plain checkout.
 //   bun scripts/ui-check.ts
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -326,6 +326,31 @@ try {
     for (let i = 0; i < 40; i++) { for (const t of (await page.$$eval(".toast", (e: Element[]) => e.map((x) => x.textContent ?? ""))) as string[]) seen.add(t); await sleep(150); }
     ok(Number(gitout("rev-list", "--count", "HEAD")) === before + 1 && gitout("log", "-1", "--format=%s") === "Add feature", "commit & push: the commit is made");
     ok([...seen].some((t) => /Could not resolve host|unable to access/.test(t)), "commit & push: the failed push is reported with git's reason");
+    await page.close();
+  }
+  // ---------- git changes: optional folder tree, and a discard button beside stage on every changed file ----------
+  {
+    const tracked = gitout("ls-files").split("\n").map((f: string) => f.trim()).filter((f) => f.includes("/"));
+    const nested = tracked[0]!; const dir = nested.slice(0, nested.lastIndexOf("/"));
+    writeFileSync(join(repo, nested), readFileSync(join(repo, nested), "utf8") + "// edited by the ui check" + NL);
+    const page = await open(390, 844, true);
+    page.on("dialog", (d: any) => void d.accept());
+    await go(page, `${base}/git?g=changes`, 1000);
+    await page.waitForSelector(".frow");
+    ok((await page.$$(".frow .fdiscard")).length > 0, "git changes: a changed file has a discard button beside stage");
+    ok((await page.$$('.section .frow:has(button[aria-label^="Discard"]) button[aria-label^="Stage"]')).length > 0, "git changes: the discard button sits on the same row as stage");
+    await page.evaluate(() => { [...document.querySelectorAll(".fview .seg button")].find((b) => b.textContent === "Tree")!.click(); });
+    await sleep(300);
+    ok((await page.$$(".fdirrow")).length > 0 && (await page.$eval(".fdirrow", (e: Element) => e.textContent ?? "")).includes(dir.split("/")[0]!), "git changes: the tree shows folders");
+    await page.evaluate(() => document.querySelector<HTMLButtonElement>(".fdirrow .fmain")!.click()); await sleep(200);
+    ok((await page.$eval(".fdirrow .fmain", (e: Element) => e.getAttribute("aria-expanded"))) === "false", "git changes: a folder collapses");
+    await page.evaluate(() => document.querySelector<HTMLButtonElement>(".fdirrow .fmain")!.click()); await sleep(200);
+    ok(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), "git changes: the tree has no sideways scrolling on a phone");
+    await page.reload({ waitUntil: "networkidle0" }); await sleep(600);
+    ok((await page.$$(".fdirrow")).length > 0, "git changes: the tree choice is remembered");
+    await page.evaluate((n: string) => { document.querySelector<HTMLButtonElement>(`.fdiscard[aria-label="Discard changes to ${n}"]`)!.click(); }, nested);
+    await sleep(1200);
+    ok(!gitout("status", "--porcelain", "--", nested).trim(), "git changes: discard reverts that file");
     await page.close();
   }
 } catch (e) { results.push("FAIL exception " + (e as Error).message); }
