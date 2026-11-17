@@ -1,0 +1,4 @@
+# One line-ending convention for the whole repo: LF. (Mixed CRLF/LF made diffs noisy, and a CRLF shell script breaks `curl | sh` on Linux.)
+* text=auto eol=lf
+*.sh text eol=lf
+*.ps1 text eol=lf
