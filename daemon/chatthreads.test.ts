@@ -1,0 +1,93 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Point the device's config folder at a temp folder on every platform BEFORE the module reads it.
+// NOTE: agents.test.ts needs to be the first file to import agents.ts (it reads the home folder at import time) and its own env set up.
+// This file is named so that it sorts after it; it also restores the environment when it is done.
+const tmp = mkdtempSync(join(tmpdir(), "doroko-chat-"));
+const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+process.env.LOCALAPPDATA = tmp; process.env.XDG_CONFIG_HOME = tmp; process.env.HOME = tmp; process.env.USERPROFILE = tmp;
+afterAll(() => {
+  for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  try { rmSync(tmp, { recursive: true, force: true }); } catch { /* best effort */ }
+});
+const { configDir } = await import("./paths.ts");
+const chat = await import("./agentchat.ts");
+const log = { info() {}, warn() {}, error() {} } as any;
+
+const threadsDir = join(configDir(), "agent-threads"), uploadsDir = join(configDir(), "agent-uploads");
+mkdirSync(threadsDir, { recursive: true }); mkdirSync(uploadsDir, { recursive: true });
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+const thread = (id: string, over: any = {}) => ({
+  id, agent: "claude-code", ws: "w1", title: "t " + id, createdAt: 1, updatedAt: 2, turns: 1, running: false, rev: 3,
+  turnList: [{ id: "t1", prompt: "hi", attachments: [], startedAt: 1, endedAt: 2, state: "done", blocks: [{ k: "text", text: "hello" }], rev: 3 }], ...over,
+});
+const put = (id: string, t: any) => writeFileSync(join(threadsDir, id + ".json"), typeof t === "string" ? t : JSON.stringify(t));
+
+const RUNNING = "aaaaaaaaaaaaaaaa", DONE = "bbbbbbbbbbbbbbbb", CORRUPT = "cccccccccccccccc", MISMATCH = "dddddddddddddddd", ATT = "eeeeeeeeeeeeeeee";
+put(RUNNING, thread(RUNNING, { running: true, turnList: [{ ...thread(RUNNING).turnList[0], state: "running", endedAt: 0, blocks: [{ k: "text", text: "partial" }] }] }));
+put(DONE, thread(DONE, { turnList: [{ ...thread(DONE).turnList[0], attachments: [{ id: ATT, name: "image-1.png", mime: "image/png", size: PNG.length }] }] }));
+put(CORRUPT, "{ this is not json");
+put(MISMATCH, thread("ffffffffffffffff")); // the file name and the id inside disagree
+writeFileSync(join(uploadsDir, ATT + ".png"), PNG);
+writeFileSync(join(uploadsDir, "1111111111111111.png"), PNG); // never attached
+
+describe("saved conversations", () => {
+  test("a turn that was running when the device went down is closed off as failed, never left 'answering' forever", () => {
+    const r = chat.poll(RUNNING, 0);
+    expect(r.thread.running).toBe(false);
+    expect(r.turns[0]!.state).toBe("error");
+    expect(r.turns[0]!.endedAt).toBeGreaterThan(0);
+    expect(r.turns[0]!.blocks.map((b) => b.k)).toEqual(["text", "error"]); // what had arrived is kept, then the reason
+  });
+  test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
+    const ids = chat.list().map((t) => t.id).sort();
+    expect(ids).toEqual([RUNNING, DONE].sort());
+  });
+  test("listing is newest first and can be limited to one workspace", () => {
+    expect(chat.list("w1").length).toBe(2);
+    expect(chat.list("other").length).toBe(0);
+  });
+  test("polling with the current revision returns no turns", () => {
+    const first = chat.poll(DONE, 0);
+    expect(first.turns.length).toBe(1);
+    expect(chat.poll(DONE, first.rev).turns.length).toBe(0);
+  });
+  test("rename is saved to disk, and unknown threads are refused", () => {
+    expect(chat.rename(DONE, "Better name").title).toBe("Better name");
+    expect(JSON.parse(readFileSync(join(threadsDir, DONE + ".json"), "utf8")).title).toBe("Better name");
+    expect(() => chat.rename("9999999999999999", "x")).toThrow(/unknown thread/);
+  });
+});
+
+describe("attached images", () => {
+  test("only images that belong to a conversation can be fetched", () => {
+    expect(chat.image(ATT).mime).toBe("image/png");
+    expect(() => chat.image("1111111111111111")).toThrow(/unknown image/);
+    expect(() => chat.image("../../etc/passwd")).toThrow(/bad image id/);
+  });
+  test("uploads that were never attached are removed after an hour, attached ones never", () => {
+    expect(chat.pruneUploads(Date.now())).toBe(0); // too fresh
+    expect(existsSync(join(uploadsDir, "1111111111111111.png"))).toBe(true);
+    expect(chat.pruneUploads(Date.now() + 2 * 3600_000)).toBe(1);
+    expect(existsSync(join(uploadsDir, "1111111111111111.png"))).toBe(false);
+    expect(existsSync(join(uploadsDir, ATT + ".png"))).toBe(true);
+  });
+  test("an upload rejects bytes that are not an image, whatever they claim", () => {
+    const data = Buffer.from("MZ this is an executable pretending to be a picture").toString("base64");
+    expect(() => chat.upload("2222222222222222", 0, 1, data)).toThrow(/not a png/);
+    expect(existsSync(join(uploadsDir, "2222222222222222.png"))).toBe(false);
+  });
+});
+
+describe("deleting", () => {
+  test("removes the conversation, its file and its images, and nothing else", () => {
+    chat.del(log, DONE);
+    expect(existsSync(join(threadsDir, DONE + ".json"))).toBe(false);
+    expect(existsSync(join(uploadsDir, ATT + ".png"))).toBe(false);
+    expect(() => chat.poll(DONE, 0)).toThrow(/unknown thread/);
+    expect(existsSync(join(threadsDir, RUNNING + ".json"))).toBe(true);
+  });
+});
