@@ -27,6 +27,15 @@ bun run start
 | `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |
 | `DOROKO_LOG_DAYS` | `30` | Drop synced log entries older than this many days (`0` = no age limit); pruned hourly |
 
+Variables the device side reads (you rarely need these):
+
+| Variable | Meaning |
+|---|---|
+| `DOROKO_TOKEN` | The one-time enrolment token. The install command sets it for you; it is passed in the environment, never on a command line (other local users can see those) |
+| `DOROKO_UNSUPERVISED` | Set by the daemon on a copy it started itself (no system service): that copy then restarts itself after an update instead of relying on a supervisor |
+| `DOROKO_TASK` | Name of the Windows scheduled task (default `DorokoDaemon`); an override exists so tests never touch the real one |
+| `DOROKO_BUILD_VERSION` | Build-time version pin for a daemon binary (`bun build --define`), used by tests to make an "old" daemon |
+
 CLI: `bun run cli user add|passwd|remove|list|totp-reset <name>`.
 
 Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). Re-running the same command without a token updates the daemon.
