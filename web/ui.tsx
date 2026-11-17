@@ -1,5 +1,5 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
-import type { ComponentChildren, JSX } from "preact";
+import { Component, type ComponentChildren, type JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
@@ -157,4 +157,26 @@ export function Sheet({ title, onClose, children, large }: { title: string; onCl
 export function FilePath({ path }: { path: string }) {
   const i = path.lastIndexOf("/");
   return <span class="fpath"><span class="fname">{path.slice(i + 1)}</span>{i > 0 && <span class="fdir">{path.slice(0, i)}</span>}</span>;
+}
+
+/**
+ * Keeps a rendering crash inside one screen: the navigation stays usable and the user gets a message and a way out instead of
+ * a blank page. Give it a `key` that changes with the route so moving to another screen clears the error.
+ */
+export class ErrorBoundary extends Component<{ children?: ComponentChildren }, { err: Error | null }> {
+  override state = { err: null as Error | null };
+  override componentDidCatch(err: Error) { this.setState({ err }); }
+  override render() {
+    const { err } = this.state;
+    if (!err) return this.props.children;
+    return (
+      <div class="page">
+        <Notice tone="danger" action={<Button sm onClick={() => location.reload()}>Reload</Button>}>
+          Something went wrong while showing this screen.
+          <div class="faint xs mono">{String(err.message || err).slice(0, 160)}</div>
+        </Notice>
+        <div><Button onClick={() => this.setState({ err: null })}>Try again</Button></div>
+      </div>
+    );
+  }
 }
