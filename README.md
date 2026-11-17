@@ -166,6 +166,7 @@ including agent messages, tool calls, steps and CLI output. Every proposal must 
 explanation document. Useful diagrams, screenshots, and text or CLI output can be attached when relevant; these review
 artifacts are stored separately from the source patch. A patch above the code limit cannot be approved; send it back with
 a comment to request a smaller revision.
+Each patch is named after what it does, taken from the title heading (`# Title`) of its `explanation.md` (not from the prompt that started it). Images the agent saves are shown inline where `explanation.md` embeds them with `![caption](file.svg)`. The launch page leads with the review queue, then the runs, then a guided three-step setup; the review page has Overview, Changes and Activity tabs, a unified diff on phones (split on wide screens), and a bottom action bar on phones.
 Approval creates a local branch and commit from the patch's base snapshot; it never pushes. If the provider reports exhausted quota, the task waits, checks its
 usage at the reported reset time when available (otherwise every five minutes), and continues when capacity returns. Runs can be paused, resumed or stopped from the dashboard.
 

@@ -16,7 +16,7 @@ import { configDir } from "./paths.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
-import { titleFromExplanation } from "./patchtitle.ts";
+import { titleFromExplanation } from "../shared/patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;

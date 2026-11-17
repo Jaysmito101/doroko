@@ -259,10 +259,7 @@ try {
   const polDir = process.platform === "win32" ? join(dEnv.LOCALAPPDATA, "Doroko") : join(dEnv.XDG_CONFIG_HOME, "doroko");
   mkdirSync(polDir, { recursive: true });
   writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
-  mkdirSync(join(repo, ".claude"), { recursive: true });
-  const arc = await rpc("agent.run", { ws, agent: "claude-code", prompt: "hello" });
-  ok(arc.status === 422 && /agent config|not installed/.test(arc.data.error), "repo with agent config is refused");
-  rmSync(join(repo, ".claude"), { recursive: true, force: true });
+  // (aae1238 removed the repo-config refusal on purpose: agent sessions run with the CLI's full permissions)
   rmSync(join(polDir, "policy.json"), { force: true });
   ok((await rpc("agent.poll", { run: "deadbeef" })).status === 422, "poll of unknown run fails cleanly");
 
@@ -331,7 +328,7 @@ try {
   const tsC = csC.data.result.id as string;
   await waitC(tsC, (r) => r.turns.length > 0 && lastTurnC(r).blocks.some((b: any) => b.k === "tool" && b.status === "ok"));
   const busyC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "second while busy", thread: tsC });
-  ok(busyC.status === 422 && /still answering/.test(busyC.data.error), "a thread answers one message at a time");
+  ok(busyC.status === 422 && /still answering|agent is busy/.test(busyC.data.error), "a thread answers one message at a time");
   ok((await rpc("chat.stop", { thread: tsC })).status === 200, "chat.stop is accepted");
   const stoppedC = await waitC(tsC, (r) => lastTurnC(r)?.state !== "running");
   ok(lastTurnC(stoppedC).state === "stopped" && stoppedC.thread.running === false, "a stoppedC turn is marked stoppedC and kept");

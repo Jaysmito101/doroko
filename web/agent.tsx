@@ -11,7 +11,8 @@ import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from ".
 import { Transcript, sendMessage, useThread } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { fileSuggester } from "./chat/file-suggester.ts";
-import { ContinuousPanel, ContinuousPatchPage, WorkspaceNotesSheet } from "./continuous.tsx";
+import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
+import { ContinuousPatchPage } from "./patchreview.tsx";
 import { Badge, Button, Card, Empty, ErrorBox, IconButton, Notice, Segmented, Sheet, Spinner } from "./ui.tsx";
 
 /** Put a marker in the browser tab's title until the person comes back to the page. */
@@ -22,7 +23,7 @@ function markTitle() {
 }
 
 const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
-const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat · full access"], ["continuous", "Continuous · worktree"]];
+const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat"], ["continuous", "Continuous"]];
 
 export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
@@ -67,7 +68,7 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
         <Segmented value={mode} options={agentModes} onChange={changeMode} label="Agent mode" />
         <div class="agent-mode-actions">
           {active.data && active.data.mode !== selectedMode && <span class="faint xs">Agent is busy in {active.data.mode} mode</span>}
-          <Button sm onClick={() => setNotesOpen(true)}>Workspace notes</Button>
+          <Button sm onClick={() => setNotesOpen(true)} title="Notes every agent in this workspace is given">Notes</Button>
         </div>
       </div>}
       {mode === "continuous" ? reviewingPatch
