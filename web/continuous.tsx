@@ -218,7 +218,10 @@ function RunCard({ task, base, onAction }: { task: ContinuousTaskSummary; base: 
   const finished = task.proposals.filter((p) => p.state === "approved" || p.state === "rejected");
   const working = task.state === "running" ? task.proposals.find((p) => p.state === "working" || p.state === "reworking") : undefined;
   const live = working && (working.currentWork || working.activity.at(-1)?.text || working.activity.at(-1)?.output);
-  const error = task.lastError && task.state !== "waiting-quota" ? task.lastError : "";
+  // a message on a run that is still going (retrying after a hiccup) or only paused is not a failure: say so in its own words
+  const retrying = task.state === "running" && task.lastError ? task.lastError : "";
+  const pausedWhy = task.state === "paused" && task.lastError ? task.lastError : "";
+  const error = task.lastError && !["waiting-quota", "running", "paused"].includes(task.state) ? task.lastError : "";
   const hint = error ? runErrorHint(error) : "";
   const shown = [...open].sort((a, b) => Number(NEEDS_REVIEW.includes(b.state)) - Number(NEEDS_REVIEW.includes(a.state)) || b.iteration - a.iteration);
   return (
@@ -238,9 +241,11 @@ function RunCard({ task, base, onAction }: { task: ContinuousTaskSummary; base: 
       </header>
 
       {task.state === "running" && <div class="cx-meter" role="img" aria-label={`${open.length} of ${task.maxActiveItems} patches open`}><i style={{ width: `${Math.min(100, (open.length / task.maxActiveItems) * 100)}%` }} /></div>}
-      {live && <div class="cx-live" role="status"><Spinner /><span><b>Iteration {working!.iteration}</b> · {live}</span></div>}
+      {live && !retrying && <div class="cx-live" role="status"><i class="cx-pulse" aria-hidden="true" /><span><b>Iteration {working!.iteration}</b> · {live}</span></div>}
       {task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "soon"} and carry on by itself.</Notice>}
       {task.state === "waiting-review" && <Notice tone="warn">This run has {task.maxActiveItems} patches waiting. Approve or reject one and it carries on.</Notice>}
+      {retrying && <Notice tone="warn"><b>Retrying after a temporary failure.</b> {retrying}</Notice>}
+      {pausedWhy && <Notice tone="warn"><b>Paused.</b> {pausedWhy}</Notice>}
       {error && <Notice tone="danger"><div class="cx-error"><b>The run stopped</b><p>{hint || error}</p>{hint && <Disclosure title="CLI output" flat><pre class="cx-cli">{error}</pre></Disclosure>}</div></Notice>}
 
       {!task.proposals.length && <p class="faint small cx-pad">Preparing the first patch…</p>}

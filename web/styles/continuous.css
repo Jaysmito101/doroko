@@ -85,6 +85,9 @@
 .cx-meter { height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
 .cx-meter i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .cx-live { display: flex; align-items: flex-start; gap: 10px; padding: 8px 12px; border-radius: var(--r-2); background: var(--accent-soft); font-size: var(--fs-sm); min-width: 0; }
+.cx-pulse { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--accent); animation: cx-pulse 1.2s ease-in-out infinite; }
+@keyframes cx-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .cx-pulse { animation: none; } }
 .cx-live > span { min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cx-error p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .cx-cli { max-height: 180px; overflow: auto; margin: 0; font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
