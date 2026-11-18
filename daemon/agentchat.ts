@@ -1,10 +1,10 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
-import { ENV_KEEP, AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
+import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
+import { agentEnv } from "./agentenv.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
@@ -16,8 +16,8 @@ import { promptContext } from "./workspacenotes.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
- * Agent sessions are opt-in per device and use full CLI permissions. Prompts go on stdin, with a minimal environment,
- * output caps; this module stores and displays the conversation.
+ * Agent sessions are opt-in per device and use full CLI permissions with a terminal's environment (agentenv.ts).
+ * Prompts go on stdin, with output caps; this module stores and displays the conversation.
  */
 const MAX_RUNNING = 2;
 const dir = () => join(configDir(), "agent-threads");
@@ -283,10 +283,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   const args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream });
 
-  const env: Record<string, string> = {};
-  for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }
-  env.HOME ??= homedir();
-  if (a.agent === "opencode") env.OPENCODE_CONFIG_CONTENT = OPENCODE_FULL_ACCESS;
+  const env = agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {});
 
   const owner = `chat:${t.id}`;
   agentlock.claim(owner, "chat", a.ws);

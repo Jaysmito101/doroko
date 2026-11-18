@@ -44,6 +44,21 @@ function textOf(c: unknown): string {
   return "";
 }
 
+/** What went wrong, from Claude Code's final "result" message: its own text, its error list, or a plain reading of its subtype. */
+function resultError(m: any): string {
+  const listed = Array.isArray(m.errors) ? m.errors.map((e: unknown) => (typeof e === "string" ? e : str((e as any)?.message))).filter(Boolean).join("; ") : "";
+  const own = str(m.result) || listed;
+  const why: Record<string, string> = {
+    error_max_turns: "the agent stopped because it reached its turn limit",
+    error_during_execution: "the agent's session failed while it was running",
+    error_max_budget_usd: "the agent stopped because it reached its spending limit",
+  };
+  const sub = str(m.subtype);
+  if (!sub || sub === "success") return own || "the agent reported an error";
+  const reason = why[sub] ?? `the agent stopped (${sub})`;
+  return own ? `${reason}: ${own}` : reason;
+}
+
 // ---------------- Claude Code: --output-format stream-json --verbose --include-partial-messages ----------------
 export function claudeParser(): LineParser {
   const streamed = new Set<string>(); // assistant messages whose text already arrived as deltas
@@ -70,7 +85,7 @@ export function claudeParser(): LineParser {
         out.push({ t: "toolres", id: b.tool_use_id, ok: b.is_error !== true, output: cut(clean(textOf(b.content)), LIMITS.toolOutput) });
     } else if (m.type === "result") {
       if (!any && typeof m.result === "string" && m.result) out.push({ t: "textstart" }, { t: "text", delta: clean(m.result) });
-      if (m.is_error === true) out.push({ t: "error", text: cut(clean(str(m.result) || "the agent reported an error"), 500) });
+      if (m.is_error === true || (typeof m.subtype === "string" && m.subtype.startsWith("error"))) out.push({ t: "error", text: cut(clean(resultError(m)), 500) });
       const u = m.usage;
       if (u && typeof u === "object") out.push(...usage(count(u.input_tokens) + count(u.cache_creation_input_tokens) + count(u.cache_read_input_tokens), count(u.output_tokens), money(m.total_cost_usd)));
       out.push({ t: "done" });

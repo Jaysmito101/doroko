@@ -1,5 +1,5 @@
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { agentEnv } from "./agentenv.ts";
 import { randomBytes } from "node:crypto";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import type { Logger } from "./log.ts";
@@ -8,8 +8,8 @@ import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
 
-/** Agent CLI sessions use full provider permissions. Sessions remain opt-in per device, with fixed argv, minimal env,
- * output caps and a concurrency cap. Prompts go on stdin, never on the command line. */
+/** Agent CLI sessions use full provider permissions and the same environment as a new terminal (see agentenv.ts).
+ * Sessions remain opt-in per device, with fixed argv, output caps and a concurrency cap. Prompts go on stdin, never on the command line. */
 const MAX_RUNS = 2, OUT_CAP = 256 * 1024, KEEP = 20;
 
 export const AGY_SETTINGS = JSON.stringify({ agentMode: "accept-edits", toolPermission: "always-proceed", enableTerminalSandbox: false, allowNonWorkspaceAccess: true });
@@ -22,9 +22,6 @@ const ARGV: Record<string, string[]> = {
   // Streaming input keeps the user prompt off argv; the permission flag enables full CLI access.
   antigravity: ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS],
 };
-export const ENV_KEEP = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USER", "USERNAME", "LANG",
-  "HOMEDRIVE", "HOMEPATH", "ProgramData", "ProgramFiles", "COMSPEC", "PATHEXT", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-  "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
 type Run = { id: string; agent: string; ws: string; startedAt: number; endedAt: number; exit: number | null; out: string; dropped: number; proc: Bun.Subprocess | null; prompt: string };
 const runs = new Map<string, Run>();
@@ -42,10 +39,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   if (!bin) throw new Error("agent not installed");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
   const root = ws.get(wsId).path;
-  const env: Record<string, string> = {};
-  for (const k of ENV_KEEP) { const v = process.env[k]; if (v !== undefined) env[k] = v; }
-  env.HOME ??= homedir();
-  if (agent === "opencode") env.OPENCODE_CONFIG_CONTENT = OPENCODE_FULL_ACCESS;
+  const env = agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {});
   const id = randomBytes(8).toString("hex");
   const run: Run = { id, agent, ws: wsId, startedAt: Date.now(), endedAt: 0, exit: null, out: "", dropped: 0, proc: null, prompt };
   const args = [...ARGV[agent]!];

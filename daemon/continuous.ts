@@ -1,13 +1,13 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ContinuousProposal, ContinuousTask, ContinuousTaskSummary, PatchReviewComment, PatchRevision, ProposalActivity, WorkPrompt, ReviewAttachment } from "../shared/continuous.ts";
 import { uploadedImage } from "./agentchat.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { getAgentUsage } from "./agentusage.ts";
-import { AGY_SETTINGS, ENV_KEEP, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
+import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
+import { agentEnv } from "./agentenv.ts";
 import { agentPolicy, DIFF_EXCLUDES, isInside, isSecretName } from "./policy.ts";
 import * as git from "./git.ts";
 import * as agentlock from "./agentlock.ts";
@@ -376,20 +376,16 @@ function removeStoredAttachments(taskId: string, proposalId: string, attachments
 }
 
 function envFor(agent: string, worktree: string) {
-  const env: Record<string, string> = {};
-  for (const key of ENV_KEEP) { const value = process.env[key]; if (value !== undefined) env[key] = value; }
-  env.HOME ??= homedir();
-  if (agent === "opencode") env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+  return agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({
     ...JSON.parse(OPENCODE_FULL_ACCESS),
     instructions: [`Make code changes in ${worktree}; do not create branches, commit or push.`],
-  });
-  return env;
+  }) } : {});
 }
 
 function argsFor(agent: string, options: { model?: string; effort?: string; images: { path: string }[] }) {
   const model = options.model ? (agent === "opencode" && options.effort ? `${options.model}#${options.effort}` : options.model) : "";
   const imageArgs = (flag: string) => options.images.flatMap((image) => [flag, image.path]);
-  if (agent === "claude-code") return ["-p", ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : []), "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", "--max-turns", "35", ...(options.images.length ? ["--input-format", "stream-json"] : []), "--append-system-prompt", "Work only in the isolated worktree. Do not change git branches, commit or push. Keep code changes within the supplied line budget."];
+  if (agent === "claude-code") return ["-p", ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : []), "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", ...(options.images.length ? ["--input-format", "stream-json"] : []), "--append-system-prompt", "Work only in the isolated worktree. Do not change git branches, commit or push. Keep code changes within the supplied line budget."];
   if (agent === "codex") return ["exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(options.effort ? ["-c", `model_reasoning_effort=${options.effort}`] : []), ...(model ? ["--model", model] : []), ...imageArgs("--image"), "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"];
   if (agent === "opencode") return ["run", "--agent", "build", "--auto", "--format", "json", ...imageArgs("--file"), ...(model ? ["--model", model] : [])];
   if (agent === "antigravity") {

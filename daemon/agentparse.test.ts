@@ -37,6 +37,13 @@ describe("claude stream-json", () => {
     expect(ev).toContainEqual({ t: "toolres", id: "t1", ok: false, output: "denied" });
     expect(ev).toContainEqual({ t: "error", text: "boom" });
   });
+  test("an error result says why it stopped, from its subtype and error list", () => {
+    const run1 = (m: unknown) => claudeParser()(JSON.stringify(m)).filter((e) => e.t === "error");
+    expect(run1({ type: "result", subtype: "error_max_turns", is_error: true })).toEqual([{ t: "error", text: "the agent stopped because it reached its turn limit" }]);
+    expect(run1({ type: "result", subtype: "error_during_execution", errors: ["API Error: 529 overloaded"] }))
+      .toEqual([{ t: "error", text: "the agent's session failed while it was running: API Error: 529 overloaded" }]);
+    expect(run1({ type: "result", subtype: "success", is_error: false, result: "ok" })).toEqual([]);
+  });
 });
 
 describe("codex exec --json", () => {
