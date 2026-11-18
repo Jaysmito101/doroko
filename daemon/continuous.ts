@@ -20,7 +20,7 @@ import { titleFromExplanation } from "../shared/patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;
-const OUT_CAP = 2 * 1024 * 1024, PATCH_CAP = 1024 * 1024, MAX_TASKS = 30, MAX_REVISIONS = 20;
+const PATCH_CAP = 1024 * 1024, MAX_TASKS = 30, MAX_REVISIONS = 20;
 const MAX_ACTIVITY = 512, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024, MAX_REVIEW_COMMENTS = 80, MAX_INLINE_FEEDBACK = 7_500;
 const REVIEW_MIME: Record<string, { mime: string; kind: ReviewAttachment["kind"] }> = {
   ".svg": { mime: "image/svg+xml", kind: "image" }, ".png": { mime: "image/png", kind: "image" }, ".jpg": { mime: "image/jpeg", kind: "image" },
@@ -410,7 +410,8 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
       { type: "text", text: prompt }, ...images.map((image) => ({ type: "image", source: { type: "base64", media_type: image.mime, data: readFileSync(image.path).toString("base64") } })),
     ] } }) + "\n" : prompt;
   try { proc.stdin.write(input); proc.stdin.end(); } catch { try { proc.kill(); } catch {} }
-  let output = "", response = "", lineBuffer = "", outBytes = 0, overflow = false;
+  // No limit on how much an agent may print: only the newest part is kept for display (appendTail), and the agent is never stopped for it.
+  let output = "", response = "", lineBuffer = "";
   const parser = parserFor(task.agent);
   const parseLine = (line: string) => {
     for (const event of parser?.(line) ?? []) {
@@ -421,16 +422,14 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   const pump = async (stream: ReadableStream<Uint8Array>, parseEvents: boolean) => {
     const decoder = new TextDecoder();
     for await (const chunk of stream) {
-      outBytes += chunk.byteLength;
       const text = decoder.decode(chunk, { stream: true });
       output = appendTail(output, text);
       if (parseEvents && parser) {
         lineBuffer += text;
         let newline = lineBuffer.indexOf("\n");
         while (newline >= 0) { parseLine(lineBuffer.slice(0, newline)); lineBuffer = lineBuffer.slice(newline + 1); newline = lineBuffer.indexOf("\n"); }
-        if (lineBuffer.length > 1_000_000) lineBuffer = "";
+        if (lineBuffer.length > 16_000_000) lineBuffer = ""; // one unfinished line this long is not an event we can show; drop it, keep running
       }
-      if (outBytes > OUT_CAP && !overflow) { overflow = true; try { proc.kill(); } catch {} }
     }
     const final = decoder.decode();
     if (final) { output = appendTail(output, final); if (parseEvents && parser) lineBuffer += final; }
@@ -439,7 +438,6 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   try {
     await Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, true), pump(proc.stderr as ReadableStream<Uint8Array>, false), proc.exited]);
   } finally { live.delete(task.id); }
-  if (overflow) output = `${output}\nagent output exceeded the 2 MiB limit`;
   return { exit: proc.exitCode ?? -1, output, response, cancelled: active.cancel !== null || task.state === "paused" || task.state === "stopped" };
 }
 

@@ -17,7 +17,8 @@ import { promptContext } from "./workspacenotes.ts";
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
  * Agent sessions are opt-in per device and use full CLI permissions with a terminal's environment (agentenv.ts).
- * Prompts go on stdin, with output caps; this module stores and displays the conversation.
+ * Prompts go on stdin. An agent may print as much as it likes; only a bounded part is kept for display.
+ * This module stores and displays the conversation.
  */
 const MAX_RUNNING = 2;
 const dir = () => join(configDir(), "agent-threads");
@@ -323,7 +324,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       buf += dec.decode(chunk, { stream: true });
       let i: number;
       while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
-      if (buf.length > 1_000_000) buf = ""; // a line this long is not ours to keep
+      if (buf.length > 16_000_000) buf = ""; // one unfinished line this long is not an event we can show; drop it, the agent keeps running
     }
     if (buf.trim()) line(buf);
   };

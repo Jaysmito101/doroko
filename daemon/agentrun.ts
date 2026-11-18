@@ -9,7 +9,7 @@ import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
 
 /** Agent CLI sessions use full provider permissions and the same environment as a new terminal (see agentenv.ts).
- * Sessions remain opt-in per device, with fixed argv, output caps and a concurrency cap. Prompts go on stdin, never on the command line. */
+ * Sessions remain opt-in per device, with fixed argv and a concurrency cap; output is never cut off (the newest 256 KB is kept for display). Prompts go on stdin, never on the command line. */
 const MAX_RUNS = 2, OUT_CAP = 256 * 1024, KEEP = 20;
 
 export const AGY_SETTINGS = JSON.stringify({ agentMode: "accept-edits", toolPermission: "always-proceed", enableTerminalSandbox: false, allowNonWorkspaceAccess: true });
