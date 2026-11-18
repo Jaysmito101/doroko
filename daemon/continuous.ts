@@ -452,6 +452,25 @@ function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: Wor
   return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
 
+/**
+ * A failure that is likely to pass by itself: the provider was overloaded or erroring, or the network dropped.
+ * Such an iteration is retried a few times, spaced out, before the run stops with an error.
+ */
+export function transientFailure(output: string) {
+  return /(?:\b(?:500|502|503|504|529)\b.{0,40}(?:error|overloaded|unavailable|gateway|timeout)|(?:error|status)\D{0,12}\b(?:500|502|503|504|529)\b|overloaded(?:_error)?|internal server error|service unavailable|bad gateway|gateway time-?out|temporarily unavailable|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network (?:error|is unreachable)|connection (?:error|reset|refused|closed)|stream (?:disconnected|error)|request timed out|timed out waiting)/i.test(output);
+}
+export const RETRY_WAITS_MS = [30_000, 2 * 60_000, 5 * 60_000];
+
+/** Waits `ms`, ending early (false) when the run is paused or stopped meanwhile. */
+async function waitWhileRunning(task: ContinuousTask, ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (task.state !== "running") return false;
+    await Bun.sleep(Math.min(1000, until - Date.now()));
+  }
+  return task.state === "running";
+}
+
 function quotaFailure(output: string) {
   return /(?:\b429\b|too many requests|insufficient[_\s-]?quota|resource[_\s-]?exhausted|rate[_\s-]?limit(?:[_\s-]?(?:error|exceeded|reached|hit)|\s+(?:(?:has|was|is)\s+)?(?:been\s+)?(?:exceeded|reached|hit))|quota.{0,30}(?:exhausted|exceeded|reached)|(?:exhausted|exceeded|reached).{0,30}quota|usage limit.{0,50}(?:reset|reached|exceeded)|hit.{0,20}(?:quota|usage|request|token|session|weekly|hourly|5.hour).{0,10}limit)/i.test(output);
 }
@@ -598,6 +617,17 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       scheduleQuota(logger, task, await quotaCheckAt(task));
       return;
     }
+    if (result.exit !== 0 && transientFailure(result.output) && (proposal.retries ?? 0) < RETRY_WAITS_MS.length) {
+      const attempt = (proposal.retries ?? 0) + 1, wait = RETRY_WAITS_MS[attempt - 1]!;
+      proposal.retries = attempt; proposal.currentWork = undefined;
+      const when = wait >= 60_000 ? `${Math.round(wait / 60_000)} minutes` : `${Math.round(wait / 1000)} seconds`;
+      appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Temporary failure; retrying",
+        text: `The provider or the network failed in a way that usually passes. Doroko will start this iteration again in ${when} (retry ${attempt} of ${RETRY_WAITS_MS.length}).` });
+      task.lastError = `A temporary provider or network failure; retrying in ${when} (${attempt} of ${RETRY_WAITS_MS.length}).`;
+      proposal.updatedAt = Date.now(); stamp(task);
+      await waitWhileRunning(task, wait); // the run loop then starts this same iteration again (or stops, if you paused it)
+      return;
+    }
     if (result.exit !== 0) throw new Error(result.output.trim().slice(-500) || `agent exited with code ${result.exit}`);
     const reviewDir = join(worktree, `.doroko-review-${proposal.id}`);
     let artifacts: { explanation: string; attachments: ReviewAttachment[] };
@@ -618,7 +648,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     proposal.title = titleFromExplanation(revision.explanation) ?? proposal.title; // named after what it does, not after the prompt that started it
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Patch ready for review", text: `${revision.files.length} files changed · ${revision.codeLines} code lines · ${revision.attachments.length} supporting files.`, status: revision.withinLimit ? "ok" : "error" });
     proposal.state = revision.withinLimit ? "pending" : "over-limit";
-    proposal.error = undefined; proposal.currentWork = undefined; proposal.comment = undefined; proposal.updatedAt = Date.now();
+    proposal.error = undefined; proposal.currentWork = undefined; proposal.comment = undefined; proposal.retries = undefined; proposal.updatedAt = Date.now();
     task.lastError = undefined;
     stamp(task);
     logger.info(`continuous proposal ${proposal.id} ready (${revision.files.length} files, ${revision.codeLines} code lines)`);
@@ -782,7 +812,7 @@ export function rework(logger: Logger, taskId: string, proposalId: string, comme
   ].filter(Boolean).join("\n\n");
   if (!feedback) throw new Error("add a general or inline review comment before requesting rework");
   if (feedback.length > 12_000) throw new Error("review feedback is too long; shorten the comments before requesting rework");
-  proposal.comment = feedback; proposal.state = "reworking"; proposal.error = undefined; proposal.updatedAt = Date.now();
+  proposal.comment = feedback; proposal.state = "reworking"; proposal.error = undefined; proposal.retries = undefined; proposal.updatedAt = Date.now();
   const wasWaiting = task.state === "waiting-quota";
   if (!wasWaiting) { task.state = "running"; task.lastError = undefined; }
   stamp(task);

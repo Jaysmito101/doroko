@@ -50,6 +50,8 @@ export type ContinuousProposal = {
   comment?: string;
   branch?: string;
   error?: string;
+  /** automatic retries used after temporary provider or network failures (reset when the patch is delivered) */
+  retries?: number;
   createdAt: number;
   updatedAt: number;
 };
