@@ -410,6 +410,20 @@ try {
     ok(!(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) && (await phone.$$(".palette .suggest-opt")).length > 0, "quick switcher: the Search button opens it on a phone, without sideways scrolling");
     await phone.close();
   }
+
+  // ---------- one agent at a time: the other mode says what holds the agent and links to it (kept last: it leaves a slow reply running) ----------
+  {
+    const page = await open(320, 640, true);
+    await go(page, `${base}/agent?new=1`, 1200);
+    await page.waitForSelector("textarea");
+    await page.click("textarea"); await page.type("textarea", "SLOW busy check");
+    await page.click(".composer-send"); await sleep(1500);
+    await go(page, `${base}/agent/continuous`, 2000); // switching mode re-reads what holds the agent (no waiting for a poll)
+    const link = await page.$eval(".agent-busy", (e: Element) => ({ tag: e.tagName, href: e.getAttribute("href") ?? "", text: e.textContent ?? "" })).catch(() => null);
+    ok(!!link && link.tag === "A" && /\/agent\/chat$/.test(link.href) && /chat/.test(link.text), `busy agent: continuous mode links to the chat that holds the agent (${JSON.stringify(link)})`);
+    ok(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)), "busy agent: the notice fits a 320px phone");
+    await page.close();
+  }
 } catch (e) { results.push("FAIL exception " + (e as Error).message); }
 finally {
   await browser.close();

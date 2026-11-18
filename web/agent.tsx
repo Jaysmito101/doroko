@@ -25,6 +25,18 @@ function markTitle() {
 const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
 const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat"], ["continuous", "Continuous"]];
 
+/**
+ * Only one agent runs on a device at a time. When something else holds it, say what, and link to it so it can be
+ * paused or stopped there (it may be in another workspace).
+ */
+function BusyLink({ devId, wsId, active }: { devId: string; wsId: string; active: { mode: string; ws: string } }) {
+  const tab = active.mode === "chat" ? "chat" : active.mode === "continuous development" ? "continuous" : "";
+  const where = active.ws === wsId ? "" : " in another workspace";
+  const text = `Agent busy: ${active.mode}${where}`;
+  if (!tab || !active.ws) return <span class="faint xs agent-busy">{text}</span>;
+  return <a class="xs agent-busy" href={href(["d", devId, "w", active.ws, "agent", tab])} title="Open it to pause or stop it">{text} · View</a>;
+}
+
 export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
   const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000); // a thread starting or finishing is reported by its own pane (onChanged), not per chat hint
@@ -32,7 +44,9 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
   const mode = route.parts[5] === "continuous" ? "continuous" : "chat";
   const reviewingPatch = mode === "continuous" && route.parts[6] === "patch";
   const [notesOpen, setNotesOpen] = useState(false);
-  const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId], 5000);
+  // what holds the device's one agent: re-read when a chat or continuous run here changes, and when you switch modes
+  const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId, mode], 5000,
+    (e) => e.t === "changed" && e.dev === devId && (e.ev === "chat" || e.ev === "continuous"));
 
   const installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);
   const choice = useAgentChoice(devId, installed);
@@ -67,7 +81,7 @@ export function AgentPanel({ devId, wsId, base, route }: { devId: string; wsId: 
       {!reviewingPatch && <div class="agent-modebar">
         <Segmented value={mode} options={agentModes} onChange={changeMode} label="Agent mode" />
         <div class="agent-mode-actions">
-          {active.data && active.data.mode !== selectedMode && <span class="faint xs">Agent is busy in {active.data.mode} mode</span>}
+          {active.data && active.data.mode !== selectedMode && <BusyLink devId={devId} wsId={wsId} active={active.data} />}
           <Button sm onClick={() => setNotesOpen(true)} title="Notes every agent in this workspace is given">Notes</Button>
         </div>
       </div>}

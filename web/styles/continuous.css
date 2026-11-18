@@ -29,7 +29,8 @@
 .workspace-note p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .workspace-note-editor { display: flex; flex-direction: column; gap: var(--sp-3); }
 .agentpanel-review .agent-modebar { display: none; }
-.agent-modebar .seg { max-width: 100%; }
+.agent-modebar .seg { max-width: 100%; flex: none; }
+.agent-busy { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 900px) { .agentpanel { height: calc(100dvh - var(--header-h) - 45px); } }
 @media (min-width: 1000px) { .agentpanel .agentview { flex-direction: row; } }
 @media (max-width: 560px) {
