@@ -7,6 +7,7 @@ import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
+import { handleShares, serveShare } from "./shares.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
@@ -116,6 +117,9 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
+  if (pathname === "/api/shares") return method === "GET" || method === "POST";
+  if (pathname === "/api/shares/revoke") return method === "POST";
+  if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
   if (["/api/account/password", "/api/account/sessions/revoke", "/api/account/totp/setup", "/api/account/totp/enable", "/api/account/totp/disable"].includes(pathname)) return method === "POST";
   return false;
 }
@@ -269,6 +273,13 @@ async function handleApi(c: Ctx): Promise<Response> {
     const r = await handleAccount(req, s, path, ip);
     return r ?? err(404, "not found");
   }
+  if (path === "/api/shares" || path.startsWith("/api/shares/")) {
+    const r = await handleShares(req, s, path, ip, (dev, params) => {
+      const p = validateRpc("continuous.attachment", params); // the same checks as any request to the device
+      return p ? callDevice(dev, "continuous.attachment", p, RPC_DEFAULT_TIMEOUT_MS) : Promise.resolve({ ok: false, error: "invalid request" });
+    });
+    return r ?? err(404, "not found");
+  }
   const rpc = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/rpc$/.exec(path);
   if (rpc && method === "POST") {
     const b = await readJson(req);
@@ -382,6 +393,8 @@ const server = Bun.serve<WsData>({
       }
 
       if (req.method !== "GET" && req.method !== "HEAD") return respond("method not allowed", 405);
+
+      if (path.startsWith("/s/")) return serveShare(req, path, ip) ?? respond("not found", 404); // public links to images you shared
 
       if (path === "/install.ps1" || path === "/install.sh") {
         if (!hit(`install:${ip}`, 30, 60_000)) return respond("slow down", 429);

@@ -2,7 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision, ProposalActivity, ReviewAttachment } from "../shared/continuous.ts";
 import { buildReport, reportZip, slug, type LoadedAttachment } from "./patchexport.ts";
-import { rpc, toast, useLoad } from "./api.ts";
+import { api, rpc, toast, useLoad } from "./api.ts";
 import { Lightbox } from "./chat/image.tsx";
 import { prepareImage, uploadImage } from "./chat/images.ts";
 import { Markdown } from "./chat/Markdown.tsx";
@@ -170,18 +170,37 @@ async function copyLater(types: string[], produce: Promise<Record<string, string
   await navigator.clipboard.writeText((await produce)["text/plain"] ?? "");
 }
 
-function ExportSheet({ devId, task, proposal, revision, link, onClose, onPrint }: {
-  devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision; link: string; onClose: () => void; onPrint: () => void;
+function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
+  devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision; onClose: () => void; onPrint: () => void;
 }) {
   const [includeDiff, setIncludeDiff] = useFlag("exportDiff", true);
   const [includeNotes, setIncludeNotes] = useFlag("exportNotes", true);
+  const [embed, setEmbed] = useFlag("exportEmbed", false); // images as public links unless you choose to embed them
+  const [days, setDays] = useState(() => { try { return Number(localStorage.getItem("doroko:shareDays")) || 30; } catch { return 30; } });
   const [busy, setBusy] = useState("");
-  const images = revision.attachments.filter((a) => a.kind === "image").length;
-  const loadAll = () => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
+  const imageAtts = revision.attachments.filter((a) => a.kind === "image");
+  const images = imageAtts.length;
+  /** Loads what the export needs from the device: text notes always, image bytes only when they go into the export itself. */
+  const loadAll = (withImages: boolean) => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
+    if (att.kind === "image" && !withImages) return { att, mime: att.mime, base64: "" };
     const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
     return { att, mime: d.mime, base64: d.data };
   }));
-  const build = async (mode: "inline" | "files") => buildReport(task, proposal, revision, await loadAll(), { images: mode, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state), link });
+  /** One public link per image (the server keeps a copy, logs every view, and reuses the link for the same image). */
+  const shareLinks = async () => {
+    const out = new Map<string, string>();
+    for (const att of imageAtts) {
+      const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { dev: devId, task: task.id, proposal: proposal.id, revision: revision.revision, attachment: att.id, label: proposal.title.slice(0, 160), name: att.name, days });
+      if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not make a shared link");
+      out.set(att.id, r.data.url);
+    }
+    return out;
+  };
+  const build = async (mode: "auto" | "files") => {
+    const links = mode === "auto" && !embed && images ? await shareLinks() : undefined;
+    const images_ = mode === "files" ? "files" : links ? "links" : "inline";
+    return buildReport(task, proposal, revision, await loadAll(images_ !== "links"), { images: images_, links, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state) });
+  };
   const run = (id: string, done: string, work: () => Promise<unknown>) => async () => {
     setBusy(id);
     try { await work(); toast(done); onClose(); }
@@ -189,6 +208,7 @@ function ExportSheet({ devId, task, proposal, revision, link, onClose, onPrint }
     finally { setBusy(""); }
   };
   const canShare = typeof navigator.share === "function";
+  const imageHint = !images ? "" : embed ? `${images} image${images === 1 ? "" : "s"} embedded` : `${images} image${images === 1 ? "" : "s"} as public links`;
   const Item = ({ id, icon, label, hint, onClick, disabled }: { id: string; icon: Parameters<typeof Icon>[0]["name"]; label: string; hint?: string; onClick: () => void; disabled?: boolean }) => (
     <button type="button" class="menu-item" disabled={!!busy || disabled} onClick={onClick}>
       {busy === id ? <Spinner /> : <Icon name={icon} size={16} />}<span>{label}{hint && <small class="faint">{hint}</small>}</span>
@@ -198,28 +218,42 @@ function ExportSheet({ devId, task, proposal, revision, link, onClose, onPrint }
     <Sheet title="Export this report" onClose={onClose}>
       <div class="menu-list">
         <div class="pr-export-opts">
+          {images > 0 && <>
+            <div class="seg pr-export-seg" role="group" aria-label="Images">
+              <button type="button" aria-pressed={!embed} onClick={() => setEmbed(false)}>Link images</button>
+              <button type="button" aria-pressed={embed} onClick={() => setEmbed(true)}>Embed images</button>
+            </div>
+            {!embed && <div class="pr-export-note small">
+              <span>Each image gets a public link on this server: anyone with it can open the image, and every view is logged with its time and IP address.</span>
+              <label class="pr-export-days">Links expire after
+                <select value={days} onChange={(e) => { const v = Number((e.currentTarget as HTMLSelectElement).value); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}>
+                  {[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days`}</option>)}
+                </select>
+              </label>
+              <a href={href(["account"], { v: "shares" })} onClick={onClose}>See views or revoke links</a>
+            </div>}
+          </>}
           <label class="pr-export-check"><input type="checkbox" checked={includeDiff} onChange={(e) => setIncludeDiff((e.currentTarget as HTMLInputElement).checked)} />Include the code changes</label>
           <label class="pr-export-check"><input type="checkbox" checked={includeNotes} onChange={(e) => setIncludeNotes((e.currentTarget as HTMLInputElement).checked)} />Include notes and CLI output</label>
         </div>
         <div class="menu-label">Copy</div>
-        <Item id="md" icon="copy" label="Copy as Markdown" hint={images ? `With ${images} image${images === 1 ? "" : "s"} embedded` : "For a PR, an issue or notes"}
-          onClick={run("md", "Report copied as Markdown", () => copyLater(["text/plain"], build("inline").then((r) => ({ "text/plain": r.markdown }))))} />
-        <Item id="rich" icon="copy" label="Copy for docs and email" hint="Formatted, with images: paste into a doc, wiki, chat or mail"
-          onClick={run("rich", "Report copied with formatting", () => copyLater(["text/html", "text/plain"], build("inline").then((r) => ({ "text/html": r.html, "text/plain": r.markdown }))))} />
+        <Item id="md" icon="copy" label="Copy as Markdown" hint={imageHint || "For a PR, an issue or notes"}
+          onClick={run("md", "Report copied as Markdown", () => copyLater(["text/plain"], build("auto").then((r) => ({ "text/plain": r.markdown }))))} />
+        <Item id="rich" icon="copy" label="Copy for docs and email" hint={`Formatted${imageHint ? `, ${imageHint}` : ""}: paste into a doc, wiki, chat or mail`}
+          onClick={run("rich", "Report copied with formatting", () => copyLater(["text/html", "text/plain"], build("auto").then((r) => ({ "text/html": r.html, "text/plain": r.markdown }))))} />
         {revision.diff && <Item id="diff" icon="changes" label="Copy the diff" onClick={run("diff", "Diff copied", () => navigator.clipboard.writeText(revision.diff))} />}
-        <Item id="link" icon="link" label="Copy link to this patch" onClick={run("link", "Link copied", () => navigator.clipboard.writeText(link))} />
         <div class="menu-label">Save</div>
         <Item id="zip" icon="download" label="Download .zip" hint={`Markdown${images ? ", image files" : ""}${revision.diff ? " and the .patch" : ""}: ready for a repo or wiki`}
           onClick={run("zip", "Report downloaded", async () => { const r = await build("files"); saveFile(`${r.fileName}.zip`, reportZip(r, includeDiff ? revision.diff : ""), "application/zip"); })} />
-        <Item id="mdfile" icon="download" label="Download Markdown (.md)" hint={images ? "One file, images embedded" : undefined}
-          onClick={run("mdfile", "Report downloaded", async () => { const r = await build("inline"); saveFile(`${r.fileName}.md`, r.markdown, "text/markdown"); })} />
+        <Item id="mdfile" icon="download" label="Download Markdown (.md)" hint={imageHint || undefined}
+          onClick={run("mdfile", "Report downloaded", async () => { const r = await build("auto"); saveFile(`${r.fileName}.md`, r.markdown, "text/markdown"); })} />
         {revision.diff && <Item id="patch" icon="download" label="Download .patch" hint="Apply it with git apply"
           onClick={run("patch", "Patch downloaded", async () => saveFile(`${slug(proposal.title)}.patch`, revision.diff.endsWith("\n") ? revision.diff : revision.diff + "\n", "text/x-diff"))} />}
         <Item id="print" icon="printer" label="Print or save as PDF" onClick={() => { onClose(); onPrint(); }} />
         {canShare && <><div class="menu-label">Share</div>
           <Item id="share" icon="share" label="Share…" hint="To another app on this device, as a Markdown file"
             onClick={run("share", "Shared", async () => {
-              const r = await build("inline");
+              const r = await build("auto");
               const file = new File([r.markdown], `${r.fileName}.md`, { type: "text/markdown" });
               if (navigator.canShare?.({ files: [file] })) await navigator.share({ title: r.title, files: [file] });
               else await navigator.share({ title: r.title, text: r.markdown });
@@ -228,7 +262,6 @@ function ExportSheet({ devId, task, proposal, revision, link, onClose, onPrint }
     </Sheet>
   );
 }
-
 // ---------------------------------------------------------------- the page
 type PatchDetail = { task: ContinuousTaskSummary; proposal: ContinuousProposal };
 type Tab = "overview" | "changes" | "activity";
@@ -448,7 +481,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
           </button>
         ))}</div>
       </Sheet>}
-      {exporting && revision && <ExportSheet devId={devId} task={task} proposal={proposal} revision={revision} link={location.href.split("#")[0] + href(here)} onClose={() => setExporting(false)}
+      {exporting && revision && <ExportSheet devId={devId} task={task} proposal={proposal} revision={revision} onClose={() => setExporting(false)}
         onPrint={async () => {
           // print the overview, with its images loaded first
           open("overview");

@@ -1,0 +1,163 @@
+import { randomBytes } from "node:crypto";
+import { db } from "./db.ts";
+import { config } from "./config.ts";
+import { sha256, token } from "./crypto.ts";
+import { audit } from "./audit.ts";
+import { err, json, readJson, respond } from "./http.ts";
+import { hit } from "./ratelimit.ts";
+import { open, seal } from "./secrets.ts";
+import type { Session } from "./auth.ts";
+
+/**
+ * Public links to images of a patch report, made only when you share one (an export that links images instead of embedding
+ * them). The image is copied to the server, so the link keeps working while the device is off. Anyone with the link can view
+ * it until it expires or you revoke it, and every view is logged (time, IP, user agent, referrer) where only you can see it
+ * (Account → Shared links). The link's token is stored hashed for lookup and encrypted (to show it to you again), never in plain.
+ */
+db.run(`CREATE TABLE IF NOT EXISTS shares (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_sealed TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  device_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  label TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  bytes BLOB NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  views INTEGER NOT NULL DEFAULT 0,
+  last_view INTEGER NOT NULL DEFAULT 0
+)`);
+db.run("CREATE INDEX IF NOT EXISTS shares_user ON shares (user_id, created_at)");
+db.run(`CREATE TABLE IF NOT EXISTS share_views (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL, ip TEXT NOT NULL, ua TEXT NOT NULL, referer TEXT NOT NULL
+)`);
+db.run("CREATE INDEX IF NOT EXISTS share_views_share ON share_views (share_id, id)");
+
+const MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]);
+const MAX_BYTES = 2 * 1024 * 1024, MAX_USER_BYTES = 200 * 1024 * 1024, MAX_ACTIVE = 1000, KEEP_VIEWS = 2000;
+const DAYS = new Set([1, 7, 30, 90, 365]);
+const HEX16 = /^[0-9a-f]{16}$/;
+const clean = (s: string, max: number) => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, max);
+const safeName = (s: string) => clean(s, 100).replace(/[^A-Za-z0-9._ -]+/g, "_").replace(/^[.\s]+/, "") || "image";
+export const shareUrl = (tok: string, name: string) => `${config.origin}/s/${tok}/${encodeURIComponent(safeName(name))}`;
+
+type FetchAttachment = (deviceId: string, params: { task: string; proposal: string; revision: number; attachment: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+type Row = { id: string; token_sealed: string; label: string; name: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string };
+
+function view(r: Row, withLog = 5) {
+  const log = db.query<{ ts: number; ip: string; ua: string; referer: string }, [string, number]>(
+    "SELECT ts, ip, ua, referer FROM share_views WHERE share_id = ? ORDER BY id DESC LIMIT ?").all(r.id, withLog);
+  const active = !r.revoked && r.expires_at > Date.now();
+  return { id: r.id, url: active ? shareUrl(open(r.token_sealed), r.name) : "", label: r.label, name: r.name, mime: r.mime, size: r.size, createdAt: r.created_at,
+    expiresAt: r.expires_at, revoked: !!r.revoked, active, views: r.views, lastView: r.last_view, log };
+}
+
+/** /api/shares…: create (or reuse) a link, list them with their views, see one link's whole log, revoke. */
+export async function handleShares(req: Request, s: Session, path: string, ip: string, fetchAttachment: FetchAttachment): Promise<Response | null> {
+  const method = req.method;
+  if (path === "/api/shares" && method === "GET") {
+    const rows = db.query<Row, [number]>("SELECT * FROM shares WHERE user_id = ? ORDER BY created_at DESC LIMIT 500").all(s.userId);
+    return json(rows.map((r) => view(r)));
+  }
+  const one = /^\/api\/shares\/([0-9a-f]{16})$/.exec(path);
+  if (one && method === "GET") {
+    const r = db.query<Row, [string, number]>("SELECT * FROM shares WHERE id = ? AND user_id = ?").get(one[1]!, s.userId);
+    return r ? json(view(r, 500)) : err(404, "not found");
+  }
+  if (method !== "POST") return null;
+  const b = await readJson(req);
+
+  if (path === "/api/shares") {
+    if (!hit(`share:create:${s.userId}`, 120, 3600_000)) return err(429, "too many links made; try again later");
+    const { dev, task, proposal, revision, attachment, label, days } = b ?? {};
+    if (typeof dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(dev) || typeof task !== "string" || !HEX16.test(task) || typeof proposal !== "string" || !HEX16.test(proposal)
+      || !Number.isInteger(revision) || revision < 1 || revision > 20 || typeof attachment !== "string" || !HEX16.test(attachment)
+      || typeof label !== "string" || !DAYS.has(days)) return err(400, "invalid request");
+    const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
+    if (!owned) return err(404, "not found");
+    const source = `${dev}/${task}/${proposal}/${revision}/${attachment}`, now = Date.now();
+    const existing = db.query<Row, [number, string, number]>("SELECT * FROM shares WHERE user_id = ? AND source = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1").get(s.userId, source, now + 86_400_000);
+    if (existing) return json(view(existing, 0)); // the same image keeps its link (and its view log)
+    const counts = db.query<{ n: number; bytes: number }, [number, number]>("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
+    if (counts.n >= MAX_ACTIVE) return err(409, `you have ${MAX_ACTIVE} active shared links; revoke some first`);
+    const r = await fetchAttachment(dev, { task, proposal, revision, attachment });
+    if (!r.ok) return err(r.error === "offline" ? 409 : 422, r.error === "offline" ? "device is offline" : r.error ?? "device error");
+    const got = r.result as { mime?: unknown; data?: unknown } | undefined;
+    if (!got || typeof got.mime !== "string" || !MIME.has(got.mime) || typeof got.data !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(got.data)) return err(422, "only images can be shared as links");
+    const bytes = Buffer.from(got.data, "base64");
+    if (bytes.length < 1 || bytes.length > MAX_BYTES) return err(422, "image is too large to share");
+    if (counts.bytes + bytes.length > MAX_USER_BYTES) return err(409, "shared images use all the space allowed; revoke some first");
+    if (got.mime === "image/svg+xml") { // the device checks too; a shared SVG must never carry active content
+      const svg = bytes.toString("utf8");
+      if (!/<svg\b/i.test(svg) || /<!DOCTYPE|<!ENTITY|<\s*(?:script|foreignObject)\b|\son[a-z]+\s*=|(?:xlink:)?href\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import|javascript:/i.test(svg)) return err(422, "this SVG cannot be shared");
+    }
+    const tok = token(24), shareId = randomBytes(8).toString("hex");
+    const name = safeName(typeof (b as any).name === "string" ? (b as any).name : "image");
+    db.query(`INSERT INTO shares (id, token_hash, token_sealed, user_id, device_id, source, label, name, mime, size, bytes, created_at, expires_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(shareId, sha256(tok), seal(tok), s.userId, dev, source, clean(label, 160), name, got.mime, bytes.length, bytes, now, now + days * 86_400_000);
+    audit(s.userId, "share_created", `public link to ${name} (${clean(label, 80)}), ${days} day${days === 1 ? "" : "s"}`, ip);
+    return json(view(db.query<Row, [string]>("SELECT * FROM shares WHERE id = ?").get(shareId)!, 0));
+  }
+
+  if (path === "/api/shares/revoke") {
+    const now = Date.now();
+    if (b?.id === "all") {
+      const n = db.query("UPDATE shares SET revoked = 1, bytes = x'' WHERE user_id = ? AND revoked = 0").run(s.userId).changes;
+      audit(s.userId, "share_revoked", `all shared links (${n})`, ip);
+      return json({ revoked: n });
+    }
+    if (typeof b?.id !== "string" || !HEX16.test(b.id)) return err(400, "invalid request");
+    const r = db.query<{ name: string }, [string, number]>("SELECT name FROM shares WHERE id = ? AND user_id = ?").get(b.id, s.userId);
+    if (!r) return err(404, "not found");
+    db.query("UPDATE shares SET revoked = 1, bytes = x'', expires_at = MIN(expires_at, ?) WHERE id = ? AND user_id = ?").run(now, b.id, s.userId);
+    audit(s.userId, "share_revoked", r.name, ip);
+    return json({ revoked: 1 });
+  }
+  return null;
+}
+
+/** GET /s/<token>[/<name>]: the shared image, for anyone with the link, while it is active. Every view is logged. */
+export function serveShare(req: Request, path: string, ip: string): Response | null {
+  const m = /^\/s\/([A-Za-z0-9_-]{20,64})(?:\/[^/]{0,200})?$/.exec(path);
+  if (!m) return null;
+  if (!hit(`share:view:${ip}`, 240, 60_000)) return respond("slow down", 429, { "Cache-Control": "no-store" });
+  const now = Date.now();
+  const r = db.query<{ id: string; mime: string; bytes: Uint8Array; name: string }, [string, number]>(
+    "SELECT id, mime, bytes, name FROM shares WHERE token_hash = ? AND revoked = 0 AND expires_at > ?").get(sha256(m[1]!), now);
+  if (!r || !MIME.has(r.mime) || !r.bytes?.length) return respond("not found", 404, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+  if (req.method === "GET") {
+    db.query("INSERT INTO share_views (share_id, ts, ip, ua, referer) VALUES (?,?,?,?,?)").run(r.id, now, clean(ip, 64), clean(req.headers.get("user-agent") ?? "", 300), clean(req.headers.get("referer") ?? "", 300));
+    db.query("UPDATE shares SET views = views + 1, last_view = ? WHERE id = ?").run(now, r.id);
+    if (Math.random() < 0.05) db.query("DELETE FROM share_views WHERE share_id = ? AND id <= (SELECT MAX(id) FROM share_views WHERE share_id = ?) - ?").run(r.id, r.id, KEEP_VIEWS);
+  }
+  return new Response(req.method === "HEAD" ? null : (r.bytes as unknown as BodyInit), {
+    status: 200,
+    headers: {
+      "Content-Type": r.mime,
+      "Content-Disposition": `inline; filename="${r.name.replace(/"/g, "")}"`,
+      // opened directly, the image is a sandboxed document with nothing active; embedded elsewhere, it is just an image
+      "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+      "Referrer-Policy": "no-referrer",
+      "X-Robots-Tag": "noindex, nofollow",
+      "Cache-Control": "no-store, private", // every view comes back here, so it is counted
+      ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
+    },
+  });
+}
+
+/** Expired and revoked links give their storage back; their view logs go after 90 days. */
+export function pruneShares() {
+  const now = Date.now();
+  db.query("UPDATE shares SET bytes = x'' WHERE (revoked = 1 OR expires_at <= ?) AND length(bytes) > 0").run(now);
+  db.query("DELETE FROM shares WHERE expires_at <= ? AND last_view <= ?").run(now - 90 * 86_400_000, now - 90 * 86_400_000);
+}
+setInterval(pruneShares, 3600_000).unref();

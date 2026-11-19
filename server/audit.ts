@@ -29,5 +29,5 @@ export const recentAudit = (userId: number, limit = 100): AuditRow[] =>
 /** Device methods that change something (reads are not logged). */
 export const AUDITED_RPC = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.commit", "git.push", "git.pull", "git.checkout", "git.branch.create", "git.branch.delete", "git.merge", "git.discard",
-  "git.stash", "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve", "agent.run", "chat.send", "chat.delete", "chat.stop", "continuous.start", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "agent.stop", "daemon.update", "daemon.uninstall",
+  "git.stash", "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve", "agent.run", "chat.send", "chat.delete", "chat.stop", "continuous.start", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.patch.edit", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "agent.stop", "daemon.update", "daemon.uninstall",
 ]);

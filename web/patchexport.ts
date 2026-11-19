@@ -1,5 +1,6 @@
-// Exports of a continuous patch report: Markdown (images inline as data URIs, or as files next to it), HTML for pasting into
-// docs and mail, and a .zip with the Markdown, its images and the patch. Pure functions, so they are easy to test.
+// Exports of a continuous patch report: Markdown (images as public share links, inline as data URIs, or as files next to it),
+// HTML for pasting into docs and mail, and a .zip with the Markdown, its images and the patch. Pure functions, so they are easy to test.
+// Doroko itself is private: an export never links to the dashboard, and only the images you share become public (server/shares.ts).
 import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision, ReviewAttachment } from "../shared/continuous.ts";
 import { parseMarkdown, type Block, type Inline } from "./chat/markdown.ts";
 import { embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.ts";
@@ -7,13 +8,13 @@ import { embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.t
 /** An attachment with its bytes, as the device sends them (base64). */
 export type LoadedAttachment = { att: ReviewAttachment; mime: string; base64: string };
 export type ReportOptions = {
-  /** "inline": images become data: URIs inside the Markdown (one self-contained file); "files": they point at images/<name> (for the .zip) */
-  images: "inline" | "files";
+  /** "links": images point at public share links (see `links`); "inline": data: URIs inside the Markdown (one self-contained file); "files": images/<name> (for the .zip) */
+  images: "inline" | "files" | "links";
+  /** attachment id -> public link, for images: "links" */
+  links?: Map<string, string>;
   includeDiff: boolean;
   includeNotes: boolean;
   stateLabel: string;
-  /** a link back to this patch in Doroko */
-  link?: string;
 };
 export type ReportFile = { path: string; bytes: Uint8Array; mime: string };
 export type Report = { title: string; markdown: string; html: string; files: ReportFile[]; fileName: string };
@@ -43,6 +44,7 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const taken = new Set<string>();
   const imageUrl = new Map<string, string>();
   for (const l of loaded.filter((x) => x.att.kind === "image")) {
+    if (opts.images === "links") { const u = opts.links?.get(l.att.id); if (u) imageUrl.set(l.att.id, u); continue; }
     if (opts.images === "inline") { imageUrl.set(l.att.id, `data:${l.mime};base64,${l.base64}`); continue; }
     let name = safeName(l.att.name, `image-${l.att.id.slice(0, 6)}`);
     if (taken.has(name.toLowerCase())) name = `${l.att.id.slice(0, 6)}-${name}`;
@@ -51,7 +53,8 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
     files.push({ path, bytes: decode64(l.base64), mime: l.mime });
     imageUrl.set(l.att.id, path.split("/").map(encodeURIComponent).join("/"));
   }
-  const imageHtmlSrc = (id: string) => { const l = byId.get(id); return l ? `data:${l.mime};base64,${l.base64}` : undefined; }; // HTML is pasted elsewhere: always self-contained
+  // HTML is pasted elsewhere: a public link when there is one, otherwise the image itself
+  const imageHtmlSrc = (id: string) => { if (opts.images === "links" && opts.links?.has(id)) return opts.links.get(id); const l = byId.get(id); return l ? `data:${l.mime};base64,${l.base64}` : undefined; };
 
   const diffFiles = splitDiff(revision.diff, revision.files);
   const added = diffFiles.reduce((n, f) => n + f.added, 0), removed = diffFiles.reduce((n, f) => n + f.removed, 0);
@@ -72,7 +75,6 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
 
   // ---- Markdown
   const md: string[] = [`# ${proposal.title}`, "", meta, "", where, ""];
-  if (opts.link) md.push(`[Open this patch in Doroko](${opts.link})`, "");
   md.push(body ? body.replace(/\]\(doroko-image:attachment\/([0-9a-f]{16})/g, (whole, id: string) => imageUrl.has(id) ? `](${imageUrl.get(id)}` : whole).trim() : "_This patch was saved before explanation documents existed._", "");
   if (loose.length) { md.push("## More images", ""); for (const a of loose) md.push(`![${a.name.replace(/[[\]]/g, "")}](${imageUrl.get(a.id)})`, ""); }
   if (notes.length) { md.push("## Notes and CLI output", ""); for (const a of notes) md.push(`### ${a.name}`, "", fence(utf8(decode64(byId.get(a.id)!.base64)), "text"), ""); }
@@ -87,7 +89,6 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
 
   // ---- HTML (for pasting into a document, a wiki or an email: images always inline)
   const h: string[] = [`<h1>${esc(proposal.title)}</h1>`, `<p>${inlineHtml(parseMarkdown(meta)[0])}</p>`, `<p>${inlineHtml(parseMarkdown(where)[0])}</p>`];
-  if (opts.link) h.push(`<p><a href="${esc(opts.link)}">Open this patch in Doroko</a></p>`);
   h.push(body ? markdownToHtml(body, (path, alt) => { const id = /^attachment\/([0-9a-f]{16})$/.exec(path)?.[1]; const src = id && imageHtmlSrc(id); return src ? `<img src="${esc(src)}" alt="${esc(alt)}" style="max-width:100%">` : undefined; }) : "<p><em>This patch was saved before explanation documents existed.</em></p>");
   const looseHtml = revision.attachments.filter((a) => a.kind === "image" && !used.has(a.id) && byId.has(a.id));
   if (looseHtml.length) { h.push("<h2>More images</h2>"); for (const a of looseHtml) h.push(`<p><img src="${esc(imageHtmlSrc(a.id)!)}" alt="${esc(a.name)}" style="max-width:100%"></p>`); }

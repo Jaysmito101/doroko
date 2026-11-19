@@ -1,5 +1,5 @@
 import { disableNotifications, enableNotifications, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
@@ -19,6 +19,7 @@ const EVENTS: Record<string, [string, Tone]> = {
   recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
   enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_renamed: ["Device renamed", "neutral"],
   device_removed: ["Device removed", "danger"], device_uninstalled: ["Device uninstalled", "danger"], device_action: ["Device action", "neutral"],
+  share_created: ["Public image link made", "warn"], share_revoked: ["Public link revoked", "neutral"],
 };
 type AuditRow = { id: number; ts: number; event: string; detail: string; ip: string };
 
@@ -46,6 +47,74 @@ function Activity() {
           </div>
         );
       })}
+    </div>
+  );
+}
+
+type ShareView = { ts: number; ip: string; ua: string; referer: string };
+type Share = { id: string; url: string; label: string; name: string; size: number; createdAt: number; expiresAt: number; revoked: boolean; active: boolean; views: number; lastView: number; log: ShareView[] };
+const host = (u: string) => { try { return new URL(u).host; } catch { return u; } };
+
+/** Every view of one shared link: when, from which address, with what, and from which page. */
+function ShareLog({ id }: { id: string }) {
+  const { data, error } = useLoad(async () => {
+    const r = await api<Share>(`/api/shares/${id}`);
+    if (!r.ok) throw new Error("failed to load the views");
+    return r.data;
+  }, [id]);
+  if (error) return <ErrorBox msg={error} />;
+  if (!data) return <Spinner />;
+  if (!data.log.length) return <p class="faint small">Nobody has opened this link yet.</p>;
+  return (
+    <div class="list share-log">
+      {data.log.map((v, i) => (
+        <div class="item" key={i}>
+          <div class="item-main">
+            <div class="item-title mono small">{v.ip || "unknown address"}</div>
+            <div class="item-sub">{shortUa(v.ua)}{v.referer ? ` · from ${host(v.referer)}` : ""}</div>
+          </div>
+          <div class="item-end" title={new Date(v.ts).toLocaleString()}>{ago(v.ts) === "just now" ? "just now" : `${ago(v.ts)} ago`}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Public links to images you shared from patch reports: who opened them, and a way to turn them off. */
+function SharedLinks() {
+  const { data, error, reload } = useLoad(async () => {
+    const r = await api<Share[]>("/api/shares");
+    if (!r.ok) throw new Error("failed to load shared links");
+    return r.data;
+  }, []);
+  const revoke = async (id: string) => {
+    if (!confirm(id === "all" ? "Revoke every shared link? The images stop loading wherever they were pasted." : "Revoke this link? The image stops loading wherever it was pasted.")) return;
+    const r = await api("/api/shares/revoke", "POST", { id });
+    if (r.ok) { toast(id === "all" ? "All shared links revoked" : "Link revoked"); reload(); } else toast("Could not revoke", true);
+  };
+  const copy = async (url: string) => { try { await navigator.clipboard.writeText(url); toast("Link copied"); } catch { toast("Could not copy", true); } };
+  const active = (data ?? []).filter((s) => s.active);
+  return (
+    <div id="shares">
+      <Section title="Shared links" action={active.length > 1 && <Button sm danger onClick={() => revoke("all")}>Revoke all</Button>}>
+        {error ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : !data.length
+          ? <p class="faint small">Nothing is shared. When you export a patch report with linked images, each image gets a public link here; everything else in Doroko stays private.</p>
+          : <div class="list">
+            {data.map((s) => (
+              <div class="item share-item" key={s.id}>
+                <div class="item-main">
+                  <div class="item-title cluster"><span class="truncate">{s.name}</span>{s.revoked ? <Badge>Revoked</Badge> : !s.active ? <Badge>Expired</Badge> : <Badge tone="warn">Public</Badge>}</div>
+                  <div class="item-sub">{s.label} · {s.views} view{s.views === 1 ? "" : "s"}{s.lastView ? `, last ${ago(s.lastView) === "just now" ? "just now" : `${ago(s.lastView)} ago`}` : ""} · {s.active ? `expires ${new Date(s.expiresAt).toLocaleDateString()}` : `made ${new Date(s.createdAt).toLocaleDateString()}`}</div>
+                  {s.views > 0 && <Disclosure flat title="Who opened it" meta={<span class="small">{s.views}</span>}><ShareLog id={s.id} /></Disclosure>}
+                </div>
+                {s.active && <div class="share-actions">
+                  <Button sm onClick={() => copy(s.url)}>Copy</Button>
+                  <Button sm danger onClick={() => revoke(s.id)}>Revoke</Button>
+                </div>}
+              </div>
+            ))}
+          </div>}
+      </Section>
     </div>
   );
 }
@@ -174,6 +243,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
   }, []);
   const revoke = async (id: string) => { await api("/api/account/sessions/revoke", "POST", { id }); toast("Session signed out"); reload(); };
   const logout = async () => { await api("/api/logout", "POST"); onLogout(); };
+  useEffect(() => { if (data && /[?&]v=shares/.test(location.hash)) document.getElementById("shares")?.scrollIntoView({ block: "start" }); }, [!!data]);
   return (
     <>
       <Header title="Account" sub={data?.username} />
@@ -185,6 +255,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
           <Notifications />
           <Password />
           <Totp enabled={data.totp} onChange={reload} />
+          <SharedLinks />
           <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>
             <div class="list">
               {data.sessions.map((s) => (

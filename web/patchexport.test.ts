@@ -23,7 +23,7 @@ const loaded: LoadedAttachment[] = [
 ];
 const task = { maxCodeLines: 400, baseBranch: "main" } as ContinuousTaskSummary;
 const proposal = { title: "Reject low ports", baseCommit: "0123456789abcdef0123", promptTitle: "Harden startup", state: "pending" } as ContinuousProposal;
-const opts = { includeDiff: true, includeNotes: true, stateLabel: "Ready for review", link: "https://doroko.example/#/d/x/patch" } as const;
+const opts = { includeDiff: true, includeNotes: true, stateLabel: "Ready for review" } as const;
 
 test("Markdown with images embedded where the explanation puts them", () => {
   const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "inline" });
@@ -37,7 +37,7 @@ test("Markdown with images embedded where the explanation puts them", () => {
   expect(r.markdown).toContain("`src/app.ts:1` (after): why b?");
   expect(r.markdown).toContain("Keep it small");
   expect(r.markdown).toContain("```diff\ndiff --git");
-  expect(r.markdown).toContain("[Open this patch in Doroko](https://doroko.example/#/d/x/patch)");
+  expect(r.markdown).not.toMatch(/Doroko\]\(|#\/d\//); // Doroko is private: an export never links to the dashboard
   expect(r.files).toEqual([]);
 });
 
@@ -88,4 +88,16 @@ test("the zip is a valid archive whose files read back exactly", () => {
   expect(new TextDecoder().decode(out["reject-low-ports/images/flow.svg"])).toBe(svg);
   expect(new TextDecoder().decode(out["reject-low-ports/reject-low-ports.patch"])).toBe(revision.diff);
   expect(zip([]).length).toBe(22);
+});
+
+test("with public links, images point at their shared links and nothing is embedded", () => {
+  const links = new Map([["aaaaaaaaaaaaaaaa", "https://doroko.example/s/tok1/flow.svg"], ["cccccccccccccccc", "https://doroko.example/s/tok2/extra.png"]]);
+  const noBytes = loaded.map((l) => l.att.kind === "image" ? { ...l, base64: "" } : l);
+  const r = buildReport(task, proposal, revision, noBytes, { ...opts, images: "links", links });
+  expect(r.markdown).toContain("![Retry flow](https://doroko.example/s/tok1/flow.svg)");
+  expect(r.markdown).toContain("(https://doroko.example/s/tok2/extra.png)");
+  expect(r.markdown).not.toContain("data:image");
+  expect(r.html).toContain('<img src="https://doroko.example/s/tok1/flow.svg" alt="Retry flow"');
+  expect(r.html).not.toContain("data:image");
+  expect(r.files).toEqual([]);
 });

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +16,8 @@ beforeAll(() => {
   for (let i = 1; i <= 30; i++) ins.run("d1", i, 1_000 + i, i % 10 === 0 ? "error" : i % 5 === 0 ? "warn" : "info", i === 7 ? "100% done_ok" : `line ${i}`);
   ins.run("d2", 1, 1, "info", "someone else's");
 });
-afterAll(() => { try { db.close(); } catch {} try { rmSync(dir, { recursive: true, force: true }); } catch {} }); // Windows: the db file must be closed before it can be deleted
+// Test files share one module cache (and so one database handle): close and delete it when the process ends, not when this file does.
+process.once("exit", () => { try { db.close(); } catch {} try { rmSync(dir, { recursive: true, force: true }); } catch {} }); // Windows: the db file must be closed before it can be deleted
 
 const q = (o: Partial<Parameters<typeof queryLogs>[2]> = {}) => queryLogs("d1", 1, { limit: 10, ...o })!;
 
