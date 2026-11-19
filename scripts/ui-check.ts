@@ -188,11 +188,21 @@ try {
     ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
     ok(/1\.2k in/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line shows tokens used`);
     await page.bringToFront(); // the clipboard only works for a focused page
-    await page.click('button[aria-label="Copy conversation as markdown"]'); await sleep(400);
+    // on a phone the conversation's actions are in its ⋯ menu; on a desktop they are icons in its header
+    const headAction = async (item: RegExp, icon: string) => {
+      if (!mobile) { await page.click(`button[aria-label="${icon}"]`); return; }
+      await page.click('button[aria-label="Conversation options"]'); await sleep(400);
+      await page.evaluate((src: string) => { ([...document.querySelectorAll(".menu-item")].find((x) => new RegExp(src).test(x.textContent ?? "")) as HTMLElement).click(); }, item.source);
+    };
+    if (mobile) {
+      const room = await page.evaluate(() => ({ nav: getComputedStyle(document.querySelector(".nav")!).display, top: document.querySelector(".top") ? getComputedStyle(document.querySelector(".top")!).display : "none", transcript: document.querySelector(".transcript")!.getBoundingClientRect().height, vh: innerHeight, composer: document.querySelector(".composer")!.getBoundingClientRect().height }));
+      ok(room.nav === "none" && room.top === "none" && room.transcript > room.vh * 0.7 && room.composer < 70, `${name}: an open conversation gets the whole phone screen (${JSON.stringify(room)})`);
+    }
+    await headAction(/Copy conversation/, "Copy conversation as markdown"); await sleep(400);
     const clip: string = await page.evaluate(() => navigator.clipboard.readText()).catch((e: Error) => "ERR " + e.message);
     const copied = /## You/.test(clip) && /## Agent/.test(clip) && /> Tool: Glob/.test(clip) && /How auth works/.test(clip);
     ok(copied, `${name}: Copy conversation puts the whole thread on the clipboard as markdown` + (copied ? "" : " [got " + JSON.stringify(clip.slice(0, 300)) + "]"));
-    await page.click('button[aria-label="Rename conversation"]'); await sleep(900);
+    await headAction(/^Rename/, "Rename conversation"); await sleep(900);
     ok(/Auth deep dive/.test(await page.$eval(".chat-title", (e: Element) => e.textContent ?? "")), `${name}: Rename changes the title`);
     await page.click(".composer textarea"); await page.type(".composer textarea", "FAIL now"); await page.click(".composer-send");
     await page.waitForFunction(() => /Try again/.test(document.body.innerText), { timeout: 15000 });
