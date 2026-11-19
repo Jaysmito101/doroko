@@ -8,6 +8,7 @@ import { Login } from "./login.tsx";
 import { LogsPage } from "./logs.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
+import { SharedAssetsPage } from "./shared-assets.tsx";
 import { chordTarget, isTyping } from "./shortcuts.ts";
 import { applyTheme } from "./theme.ts";
 import { ErrorBoundary } from "./ui.tsx";
@@ -36,11 +37,13 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const [a, b, c, d] = route.parts;
   let page;
   if (a === "account") page = <AccountPage onLogout={onLogout} />;
+  else if (a === "shares") page = <SharedAssetsPage id={b} />;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "files"} route={route} />;
   else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
   else page = <DevicesPage />;
   const onAccount = a === "account";
+  const onShares = a === "shares";
   const online = useOnline();
   const [searching, setSearching] = useState(false);
   const parts = useRef(route.parts);
@@ -66,7 +69,8 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     <div class="app">
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} />Doroko</div>
-        <a class="nav-link" href={href([])} aria-current={!onAccount ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href([])} aria-current={!onAccount && !onShares ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href(["shares"])} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span>Shared assets</span></a>
         <a class="nav-link" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>

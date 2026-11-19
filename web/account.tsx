@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
+import { href } from "./router.ts";
 
 type Account = { username: string; totp: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
@@ -51,69 +52,20 @@ function Activity() {
   );
 }
 
-type ShareView = { ts: number; ip: string; ua: string; referer: string };
-type Share = { id: string; url: string; label: string; name: string; size: number; createdAt: number; expiresAt: number; revoked: boolean; active: boolean; views: number; lastView: number; log: ShareView[] };
-const host = (u: string) => { try { return new URL(u).host; } catch { return u; } };
-
-/** Every view of one shared link: when, from which address, with what, and from which page. */
-function ShareLog({ id }: { id: string }) {
-  const { data, error } = useLoad(async () => {
-    const r = await api<Share>(`/api/shares/${id}`);
-    if (!r.ok) throw new Error("failed to load the views");
-    return r.data;
-  }, [id]);
-  if (error) return <ErrorBox msg={error} />;
-  if (!data) return <Spinner />;
-  if (!data.log.length) return <p class="faint small">Nobody has opened this link yet.</p>;
-  return (
-    <div class="list share-log">
-      {data.log.map((v, i) => (
-        <div class="item" key={i}>
-          <div class="item-main">
-            <div class="item-title mono small">{v.ip || "unknown address"}</div>
-            <div class="item-sub">{shortUa(v.ua)}{v.referer ? ` · from ${host(v.referer)}` : ""}</div>
-          </div>
-          <div class="item-end" title={new Date(v.ts).toLocaleString()}>{ago(v.ts) === "just now" ? "just now" : `${ago(v.ts)} ago`}</div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** Public links to images you shared from patch reports: who opened them, and a way to turn them off. */
+/** Entry point to the dedicated view for previews, patch source and per-asset view history. */
 function SharedLinks() {
   const { data, error, reload } = useLoad(async () => {
-    const r = await api<Share[]>("/api/shares");
+    const r = await api<{ id: string; active: boolean }[]>("/api/shares");
     if (!r.ok) throw new Error("failed to load shared links");
     return r.data;
   }, []);
-  const revoke = async (id: string) => {
-    if (!confirm(id === "all" ? "Revoke every shared link? The images stop loading wherever they were pasted." : "Revoke this link? The image stops loading wherever it was pasted.")) return;
-    const r = await api("/api/shares/revoke", "POST", { id });
-    if (r.ok) { toast(id === "all" ? "All shared links revoked" : "Link revoked"); reload(); } else toast("Could not revoke", true);
-  };
-  const copy = async (url: string) => { try { await navigator.clipboard.writeText(url); toast("Link copied"); } catch { toast("Could not copy", true); } };
   const active = (data ?? []).filter((s) => s.active);
   return (
     <div id="shares">
-      <Section title="Shared links" action={active.length > 1 && <Button sm danger onClick={() => revoke("all")}>Revoke all</Button>}>
+      <Section title="Shared assets">
         {error ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : !data.length
-          ? <p class="faint small">Nothing is shared. When you export a patch report with linked images, each image gets a public link here; everything else in Doroko stays private.</p>
-          : <div class="list">
-            {data.map((s) => (
-              <div class="item share-item" key={s.id}>
-                <div class="item-main">
-                  <div class="item-title cluster"><span class="truncate">{s.name}</span>{s.revoked ? <Badge>Revoked</Badge> : !s.active ? <Badge>Expired</Badge> : <Badge tone="warn">Public</Badge>}</div>
-                  <div class="item-sub">{s.label} · {s.views} view{s.views === 1 ? "" : "s"}{s.lastView ? `, last ${ago(s.lastView) === "just now" ? "just now" : `${ago(s.lastView)} ago`}` : ""} · {s.active ? `expires ${new Date(s.expiresAt).toLocaleDateString()}` : `made ${new Date(s.createdAt).toLocaleDateString()}`}</div>
-                  {s.views > 0 && <Disclosure flat title="Who opened it" meta={<span class="small">{s.views}</span>}><ShareLog id={s.id} /></Disclosure>}
-                </div>
-                {s.active && <div class="share-actions">
-                  <Button sm onClick={() => copy(s.url)}>Copy</Button>
-                  <Button sm danger onClick={() => revoke(s.id)}>Revoke</Button>
-                </div>}
-              </div>
-            ))}
-          </div>}
+          ? <div class="stack"><p class="faint small">Nothing is shared. Linked images from patch exports will appear here.</p><LinkButton block href={href(["shares"])}>Open shared assets</LinkButton></div>
+          : <div class="stack"><p class="faint small">{data.length} asset{data.length === 1 ? "" : "s"} · {active.length} active public link{active.length === 1 ? "" : "s"}</p><LinkButton block href={href(["shares"])}>View shared assets</LinkButton></div>}
       </Section>
     </div>
   );

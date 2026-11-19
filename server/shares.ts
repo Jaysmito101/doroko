@@ -12,7 +12,7 @@ import type { Session } from "./auth.ts";
  * Public links to images of a patch report, made only when you share one (an export that links images instead of embedding
  * them). The image is copied to the server, so the link keeps working while the device is off. Anyone with the link can view
  * it until it expires or you revoke it, and every view is logged (time, IP, user agent, referrer) where only you can see it
- * (Account → Shared links). The link's token is stored hashed for lookup and encrypted (to show it to you again), never in plain.
+ * (Shared assets). The link's token is stored hashed for lookup and encrypted (to show it to you again), never in plain.
  */
 db.run(`CREATE TABLE IF NOT EXISTS shares (
   id TEXT PRIMARY KEY,
@@ -26,12 +26,19 @@ db.run(`CREATE TABLE IF NOT EXISTS shares (
   mime TEXT NOT NULL,
   size INTEGER NOT NULL,
   bytes BLOB NOT NULL,
+  workspace_id TEXT NOT NULL DEFAULT '',
+  base_branch TEXT NOT NULL DEFAULT '',
+  branch TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked INTEGER NOT NULL DEFAULT 0,
   views INTEGER NOT NULL DEFAULT 0,
   last_view INTEGER NOT NULL DEFAULT 0
 )`);
+const shareColumns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(shares)").all().map((column) => column.name));
+for (const [name, declaration] of [["workspace_id", "TEXT NOT NULL DEFAULT ''"], ["base_branch", "TEXT NOT NULL DEFAULT ''"], ["branch", "TEXT NOT NULL DEFAULT ''"]] as const) {
+  if (!shareColumns.has(name)) db.run(`ALTER TABLE shares ADD COLUMN ${name} ${declaration}`);
+}
 db.run("CREATE INDEX IF NOT EXISTS shares_user ON shares (user_id, created_at)");
 db.run(`CREATE TABLE IF NOT EXISTS share_views (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -49,22 +56,49 @@ const safeName = (s: string) => clean(s, 100).replace(/[^A-Za-z0-9._ -]+/g, "_")
 export const shareUrl = (tok: string, name: string) => `${config.origin}/s/${tok}/${encodeURIComponent(safeName(name))}`;
 
 type FetchAttachment = (deviceId: string, params: { task: string; proposal: string; revision: number; attachment: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
-type Row = { id: string; token_sealed: string; label: string; name: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string };
+type Row = { id: string; token_sealed: string; label: string; name: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
 
 function view(r: Row, withLog = 5) {
   const log = db.query<{ ts: number; ip: string; ua: string; referer: string }, [string, number]>(
     "SELECT ts, ip, ua, referer FROM share_views WHERE share_id = ? ORDER BY id DESC LIMIT ?").all(r.id, withLog);
   const active = !r.revoked && r.expires_at > Date.now();
+  const [, taskId = "", proposalId = "", revisionText = ""] = r.source.split("/");
+  const revision = Number(revisionText);
   return { id: r.id, url: active ? shareUrl(open(r.token_sealed), r.name) : "", label: r.label, name: r.name, mime: r.mime, size: r.size, createdAt: r.created_at,
-    expiresAt: r.expires_at, revoked: !!r.revoked, active, views: r.views, lastView: r.last_view, log };
+    expiresAt: r.expires_at, revoked: !!r.revoked, active, views: r.views, lastView: r.last_view, log,
+    deviceId: r.device_id, workspaceId: r.workspace_id, taskId, proposalId, revision: Number.isInteger(revision) ? revision : 0,
+    baseBranch: r.base_branch, branch: r.branch };
+}
+
+/** The owner can preview a saved image without creating a public view-log entry. */
+function servePreview(id: string, userId: number): Response {
+  const r = db.query<{ mime: string; bytes: Uint8Array; name: string }, [string, number, number]>(
+    "SELECT mime, bytes, name FROM shares WHERE id = ? AND user_id = ? AND revoked = 0 AND expires_at > ?").get(id, userId, Date.now());
+  if (!r || !MIME.has(r.mime) || !r.bytes?.length) return err(404, "not found");
+  return new Response(r.bytes as unknown as BodyInit, { headers: {
+    "Content-Type": r.mime,
+    "Content-Disposition": `inline; filename="${r.name.replace(/"/g, "")}"`,
+    "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "same-origin",
+    "Cache-Control": "no-store, private",
+    "X-Robots-Tag": "noindex, nofollow",
+  } });
 }
 
 /** /api/shares…: create (or reuse) a link, list them with their views, see one link's whole log, revoke. */
 export async function handleShares(req: Request, s: Session, path: string, ip: string, fetchAttachment: FetchAttachment): Promise<Response | null> {
   const method = req.method;
+  const preview = /^\/api\/shares\/([0-9a-f]{16})\/image$/.exec(path);
+  if (preview && (method === "GET" || method === "HEAD")) {
+    const response = servePreview(preview[1]!, s.userId);
+    if (method === "HEAD" && response.status === 200) return new Response(null, { status: response.status, headers: response.headers });
+    return response;
+  }
   if (path === "/api/shares" && method === "GET") {
     const rows = db.query<Row, [number]>("SELECT * FROM shares WHERE user_id = ? ORDER BY created_at DESC LIMIT 500").all(s.userId);
-    return json(rows.map((r) => view(r)));
+    return json(rows.map((r) => view(r, 0)));
   }
   const one = /^\/api\/shares\/([0-9a-f]{16})$/.exec(path);
   if (one && method === "GET") {
@@ -76,15 +110,28 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
 
   if (path === "/api/shares") {
     if (!hit(`share:create:${s.userId}`, 120, 3600_000)) return err(429, "too many links made; try again later");
-    const { dev, task, proposal, revision, attachment, label, days } = b ?? {};
+    const { dev, workspace, task, proposal, revision, attachment, label, name, baseBranch, branch, days } = b ?? {};
     if (typeof dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(dev) || typeof task !== "string" || !HEX16.test(task) || typeof proposal !== "string" || !HEX16.test(proposal)
       || !Number.isInteger(revision) || revision < 1 || revision > 20 || typeof attachment !== "string" || !HEX16.test(attachment)
-      || typeof label !== "string" || !DAYS.has(days)) return err(400, "invalid request");
+      || typeof label !== "string" || !DAYS.has(days)
+      || (workspace !== undefined && (typeof workspace !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(workspace)))
+      || (baseBranch !== undefined && (typeof baseBranch !== "string" || baseBranch.length > 255))
+      || (branch !== undefined && (typeof branch !== "string" || branch.length > 255))) return err(400, "invalid request");
+    const workspaceId = typeof workspace === "string" ? workspace : "";
+    const baseBranchName = clean(typeof baseBranch === "string" ? baseBranch : "", 255);
+    const approvedBranch = clean(typeof branch === "string" ? branch : "", 255);
     const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
     if (!owned) return err(404, "not found");
     const source = `${dev}/${task}/${proposal}/${revision}/${attachment}`, now = Date.now();
     const existing = db.query<Row, [number, string, number]>("SELECT * FROM shares WHERE user_id = ? AND source = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1").get(s.userId, source, now + 86_400_000);
-    if (existing) return json(view(existing, 0)); // the same image keeps its link (and its view log)
+    if (existing) {
+      if (workspaceId || baseBranchName || approvedBranch) {
+        db.query("UPDATE shares SET workspace_id = COALESCE(NULLIF(?,''), workspace_id), base_branch = COALESCE(NULLIF(?,''), base_branch), branch = COALESCE(NULLIF(?,''), branch) WHERE id = ?")
+          .run(workspaceId, baseBranchName, approvedBranch, existing.id);
+      }
+      const refreshed = db.query<Row, [string]>("SELECT * FROM shares WHERE id = ?").get(existing.id)!;
+      return json(view(refreshed, 0)); // the same image keeps its link (and its view log)
+    }
     const counts = db.query<{ n: number; bytes: number }, [number, number]>("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
     if (counts.n >= MAX_ACTIVE) return err(409, `you have ${MAX_ACTIVE} active shared links; revoke some first`);
     const r = await fetchAttachment(dev, { task, proposal, revision, attachment });
@@ -99,10 +146,11 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
       if (!/<svg\b/i.test(svg) || /<!DOCTYPE|<!ENTITY|<\s*(?:script|foreignObject)\b|\son[a-z]+\s*=|(?:xlink:)?href\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import|javascript:/i.test(svg)) return err(422, "this SVG cannot be shared");
     }
     const tok = token(24), shareId = randomBytes(8).toString("hex");
-    const name = safeName(typeof (b as any).name === "string" ? (b as any).name : "image");
-    db.query(`INSERT INTO shares (id, token_hash, token_sealed, user_id, device_id, source, label, name, mime, size, bytes, created_at, expires_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(shareId, sha256(tok), seal(tok), s.userId, dev, source, clean(label, 160), name, got.mime, bytes.length, bytes, now, now + days * 86_400_000);
-    audit(s.userId, "share_created", `public link to ${name} (${clean(label, 80)}), ${days} day${days === 1 ? "" : "s"}`, ip);
+    const safe = safeName(typeof name === "string" ? name : "image");
+    db.query(`INSERT INTO shares (id, token_hash, token_sealed, user_id, device_id, source, label, name, mime, size, bytes, workspace_id, base_branch, branch, created_at, expires_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(shareId, sha256(tok), seal(tok), s.userId, dev, source, clean(label, 160), safe, got.mime, bytes.length, bytes,
+        workspaceId, baseBranchName, approvedBranch, now, now + days * 86_400_000);
+    audit(s.userId, "share_created", `public link to ${safe} (${clean(label, 80)}), ${days} day${days === 1 ? "" : "s"}`, ip);
     return json(view(db.query<Row, [string]>("SELECT * FROM shares WHERE id = ?").get(shareId)!, 0));
   }
 

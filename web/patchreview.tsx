@@ -190,7 +190,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
   const shareLinks = async () => {
     const out = new Map<string, string>();
     for (const att of imageAtts) {
-      const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { dev: devId, task: task.id, proposal: proposal.id, revision: revision.revision, attachment: att.id, label: proposal.title.slice(0, 160), name: att.name, days });
+      const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision, attachment: att.id, label: proposal.title.slice(0, 160), name: att.name, baseBranch: task.baseBranch, branch: proposal.branch ?? "", days });
       if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not make a shared link");
       out.set(att.id, r.data.url);
     }
@@ -230,7 +230,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
                   {[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days`}</option>)}
                 </select>
               </label>
-              <a href={href(["account"], { v: "shares" })} onClick={onClose}>See views or revoke links</a>
+              <a href={href(["shares"])} onClick={onClose}>Manage shared assets and views</a>
             </div>}
           </>}
           <label class="pr-export-check"><input type="checkbox" checked={includeDiff} onChange={(e) => setIncludeDiff((e.currentTarget as HTMLInputElement).checked)} />Include the code changes</label>

@@ -71,7 +71,7 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
     `${revision.codeLines} of ${task.maxCodeLines} code lines`,
     `revision ${revision.revision}`,
   ].join(" · ");
-  const where = [`Base \`${proposal.baseCommit.slice(0, 10)}\` on ${task.baseBranch}`, proposal.branch ? `approved as \`${proposal.branch}\`` : "", proposal.promptTitle ? `prompt: ${proposal.promptTitle}` : ""].filter(Boolean).join(" · ");
+  const where = [`Base \`${proposal.baseCommit.slice(0, 10)}\` on ${task.baseBranch}`, proposal.branch ? `approved as \`${proposal.branch}\`` : ""].filter(Boolean).join(" · ");
 
   // ---- Markdown
   const md: string[] = [`# ${proposal.title}`, "", meta, "", where, ""];
