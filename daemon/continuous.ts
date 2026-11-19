@@ -1,4 +1,5 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, type Dirent } from "node:fs";
+import { lstat as lstatAsync, readdir as readdirAsync } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { ContinuousProposal, ContinuousTask, ContinuousTaskSummary, PatchReviewComment, PatchRevision, ProposalActivity, WorkPrompt, ReviewAttachment } from "../shared/continuous.ts";
@@ -35,12 +36,14 @@ const CODE_EXT = new Set([".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hx
 const dir = () => join(configDir(), "continuous-tasks");
 const workDir = () => join(configDir(), "agent-worktrees");
 const secureDir = (path: string) => { mkdirSync(path, { recursive: true, mode: 0o700 }); try { chmodSync(path, 0o700); } catch {} };
+const MAX_SIZE_SCAN_ENTRIES = 500_000;
 
 type Live = { proc: Bun.Subprocess; cancel: "pause" | "stop" | null };
 type StartPrompt = { id: string; title: string; text: string; files: string[]; images: { id: string; name: string }[] };
 const tasks = new Map<string, ContinuousTask>();
 const workers = new Set<string>();
 const live = new Map<string, Live>();
+const activeWorktrees = new Set<string>();
 const quotaTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const configUploads = new Map<string, { total: number; parts: Map<number, string>; bytes: number; at: number }>();
 const readyConfigs = new Map<string, { json: string; at: number }>();
@@ -267,11 +270,126 @@ function config(id: string): { agent: string; prompts: StartPrompt[]; model?: st
     ...(typeof value.model === "string" ? { model: value.model } : {}), ...(typeof value.effort === "string" ? { effort: value.effort } : {}) };
 }
 
+function managedWorktreePath(wsId: string, taskId: string, token: string) {
+  const base = resolve(workDir()), target = resolve(base, wsId, taskId, token);
+  if (!HEX.test(taskId) || !/^[A-Za-z0-9_-]{1,32}$/.test(wsId) || !/^[A-Za-z0-9_-]{1,100}$/.test(token) || target === base || !isInside(base, target)) throw new Error("invalid worktree path");
+  return target;
+}
+
 function safeWorktree(task: ContinuousTask, token: string) {
-  const base = resolve(workDir()), target = resolve(base, task.ws, task.id, token);
-  if (!HEX.test(task.id) || !/^[A-Za-z0-9_-]{1,32}$/.test(task.ws) || !/^[A-Za-z0-9_-]{1,100}$/.test(token) || target === base || !isInside(base, target)) throw new Error("invalid worktree path");
+  const target = managedWorktreePath(task.ws, task.id, token);
   secureDir(dirname(target));
   return target;
+}
+
+const pathKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
+
+async function directorySize(path: string) {
+  let bytes = 0, files = 0, inspected = 0, complete = true;
+  const pending = [path];
+  while (pending.length) {
+    const current = pending.pop()!;
+    let entries: Dirent[];
+    try { entries = await readdirAsync(current, { withFileTypes: true }); }
+    catch { complete = false; continue; }
+    for (let offset = 0; offset < entries.length; offset += 64) {
+      const room = MAX_SIZE_SCAN_ENTRIES - inspected;
+      if (room <= 0) { complete = false; return { bytes, files, complete }; }
+      const chunk = entries.slice(offset, offset + Math.min(64, room));
+      inspected += chunk.length;
+      const found = await Promise.all(chunk.map(async (entry) => {
+        if (entry.isSymbolicLink()) return null;
+        const child = join(current, entry.name);
+        try {
+          const info = await lstatAsync(child);
+          if (info.isSymbolicLink()) return null;
+          if (info.isDirectory()) return { path: child };
+          if (info.isFile()) return { size: info.size };
+        } catch { complete = false; }
+        return null;
+      }));
+      for (const item of found) {
+        if (!item) continue;
+        if ("path" in item && typeof item.path === "string") pending.push(item.path);
+        else if ("size" in item && typeof item.size === "number") { bytes += item.size; files++; }
+      }
+      if (chunk.length < Math.min(64, entries.length - offset)) { complete = false; return { bytes, files, complete }; }
+    }
+  }
+  return { bytes, files, complete };
+}
+
+function storageWorktreePaths(wsId: string) {
+  const base = resolve(workDir()), workspaceRoot = join(base, wsId);
+  const found: { taskId: string; token: string; path: string }[] = [];
+  try {
+    const baseInfo = lstatSync(base), workspaceInfo = lstatSync(workspaceRoot);
+    if (!baseInfo.isDirectory() || baseInfo.isSymbolicLink() || !workspaceInfo.isDirectory() || workspaceInfo.isSymbolicLink()) return found;
+    const baseReal = realpathSync(base);
+    for (const taskEntry of readdirSync(workspaceRoot, { withFileTypes: true })) {
+      if (!HEX.test(taskEntry.name) || !taskEntry.isDirectory() || taskEntry.isSymbolicLink()) continue;
+      const taskId = taskEntry.name, taskPath = join(workspaceRoot, taskId);
+      let taskInfo;
+      try { taskInfo = lstatSync(taskPath); } catch { continue; }
+      if (!taskInfo.isDirectory() || taskInfo.isSymbolicLink()) continue;
+      for (const treeEntry of readdirSync(taskPath, { withFileTypes: true })) {
+        if (!/^[A-Za-z0-9_-]{1,100}$/.test(treeEntry.name) || !treeEntry.isDirectory() || treeEntry.isSymbolicLink()) continue;
+        const path = join(taskPath, treeEntry.name);
+        try {
+          const info = lstatSync(path), realPath = realpathSync(path);
+          if (!info.isDirectory() || info.isSymbolicLink() || !isInside(baseReal, realPath)) continue;
+          found.push({ taskId, token: treeEntry.name, path });
+        } catch { /* A worktree may be removed while the list is being read. */ }
+      }
+    }
+  } catch { /* A workspace without managed worktrees has no worktree root yet. */ }
+  return found;
+}
+
+export async function storage(wsId: string) {
+  load();
+  const workspace = ws.get(wsId);
+  const size = async (path: string) => {
+    try { return await directorySize(path); }
+    catch { return { bytes: 0, files: 0, complete: false }; }
+  };
+  const workspaceUsage = await size(workspace.path);
+  const worktrees = [];
+  for (const tree of storageWorktreePaths(wsId)) {
+    const task = tasks.get(tree.taskId), proposal = task?.proposals.find((item) => `${item.iteration}-${item.id}` === tree.token || `approved-${item.id}` === tree.token);
+    const active = workers.has(tree.taskId) || !!(task && ["running", "waiting-quota"].includes(task.state)) || activeWorktrees.has(pathKey(tree.path));
+    const usage = await size(tree.path);
+    worktrees.push({
+      task: tree.taskId, token: tree.token, path: tree.path, title: proposal?.title ?? tree.token,
+      detail: task ? `${task.agent} · ${proposal?.state ?? task.state}` : `Orphaned run · ${tree.taskId}`,
+      active, ...usage,
+    });
+  }
+  return {
+    workspace: { ...workspaceUsage, path: workspace.path }, worktrees,
+    totalBytes: workspaceUsage.bytes + worktrees.reduce((total, tree) => total + tree.bytes, 0),
+    complete: workspaceUsage.complete && worktrees.every((tree) => tree.complete),
+  };
+}
+
+export async function deleteWorktree(logger: Logger, wsId: string, taskId: string, token: string) {
+  load();
+  const workspace = ws.get(wsId), task = tasks.get(taskId);
+  if (task && task.ws !== wsId) throw new Error("worktree does not belong to this workspace");
+  const path = managedWorktreePath(wsId, taskId, token), key = pathKey(path);
+  if ((task && (["running", "waiting-quota"].includes(task.state) || workers.has(taskId))) || activeWorktrees.has(key))
+    throw new Error("this worktree belongs to a run that is still active; pause or stop the run before deleting it");
+  const base = resolve(workDir());
+  for (const component of [base, join(base, wsId), join(base, wsId, taskId), path]) {
+    const info = lstatSync(component);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("worktree path is not a managed directory");
+  }
+  const realBase = realpathSync(base), realPath = realpathSync(path);
+  if (realPath === realBase || !isInside(realBase, realPath)) throw new Error("worktree path is outside Doroko's worktree folder");
+  await cleanupWorktree(workspace.path, path);
+  if (existsSync(path)) throw new Error("could not delete the worktree directory");
+  logger.info(`continuous worktree ${taskId}/${token} deleted from workspace ${wsId}`);
+  return {};
 }
 
 async function cleanupWorktree(root: string, path: string) {
@@ -545,6 +663,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
   await cleanupWorktree(root, worktree);
   const hdir = history.historyDir(join(dir(), task.id), proposal.id);
   let recorder: history.SessionRecorder | undefined, delivered = false, outcome = "ended unexpectedly";
+  activeWorktrees.add(pathKey(worktree));
   try {
     await git.runGit(root, ["worktree", "add", "--detach", worktree, proposal.baseCommit], { timeout: 90_000 });
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Isolated worktree ready", text: `Created from ${proposal.baseCommit.slice(0, 10)}.` });
@@ -734,6 +853,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       try { recorder.close(outcome); } catch {}
     }
     await cleanupWorktree(root, worktree);
+    activeWorktrees.delete(pathKey(worktree));
   }
 }
 
@@ -1061,6 +1181,7 @@ export async function approve(logger: Logger, taskId: string, proposalId: string
   const worktree = safeWorktree(task, `approved-${proposal.id}`);
   const patchPath = join(dir(), `${task.id}-${proposal.id}-approve.patch`);
   let madeBranch = false;
+  activeWorktrees.add(pathKey(worktree));
   try {
     await cleanupWorktree(root, worktree);
     await git.runGit(root, ["worktree", "add", "-b", branch, worktree, proposal.baseCommit], { timeout: 90_000 });
@@ -1083,7 +1204,7 @@ export async function approve(logger: Logger, taskId: string, proposalId: string
     await cleanupWorktree(root, worktree);
     if (madeBranch) await git.runGit(root, ["branch", "-D", branch], { allowFail: true });
     throw error;
-  } finally { rmSync(patchPath, { force: true }); }
+  } finally { rmSync(patchPath, { force: true }); activeWorktrees.delete(pathKey(worktree)); }
 }
 
 export function removeTask(logger: Logger, id: string) {

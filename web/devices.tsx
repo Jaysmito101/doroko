@@ -183,23 +183,91 @@ function WorkspaceRow({ devId, w, index, onRemove }: { devId: string; w: Ws; ind
   }, [devId, w.id, w.isGit, w.state]);
   const open = w.state ? undefined : href(["d", devId, "w", w.id, "files"]);
   return (
-    <div class="item">
-      <a class="item-link" href={open} aria-disabled={!open}>
-        <span class="item-main">
-          <span class="item-title cluster"><Icon name={w.isGit ? "branch" : "folder"} size={16} />{w.name}</span>
-          <span class="item-sub mono truncate" title={w.path}>{w.state ? (w.state === "cloning" ? "Cloning…" : w.state) : w.path}</span>
-        </span>
-        <span class="item-end">
-          {st && <Badge tone="neutral" mono>{st.branch === "(detached)" ? "detached" : st.branch}</Badge>}
-          {st && st.entries.length > 0 && <Badge tone="warn">{st.entries.length} change{st.entries.length === 1 ? "" : "s"}</Badge>}
-          {st && st.ahead > 0 && <Badge tone="accent">↑{st.ahead}</Badge>}
-          {st && st.behind > 0 && <Badge tone="accent">↓{st.behind}</Badge>}
-          {open && <Icon name="chevron-right" size={16} />}
-        </span>
-      </a>
-      {!w.state && <IconButton icon="trash" label={`Remove ${w.name}`} onClick={() => onRemove(w)} />}
+    <div>
+      <div class="item">
+        <a class="item-link" href={open} aria-disabled={!open}>
+          <span class="item-main">
+            <span class="item-title cluster"><Icon name={w.isGit ? "branch" : "folder"} size={16} />{w.name}</span>
+            <span class="item-sub mono truncate" title={w.path}>{w.state ? (w.state === "cloning" ? "Cloning…" : w.state) : w.path}</span>
+          </span>
+          <span class="item-end">
+            {st && <Badge tone="neutral" mono>{st.branch === "(detached)" ? "detached" : st.branch}</Badge>}
+            {st && st.entries.length > 0 && <Badge tone="warn">{st.entries.length} change{st.entries.length === 1 ? "" : "s"}</Badge>}
+            {st && st.ahead > 0 && <Badge tone="accent">↑{st.ahead}</Badge>}
+            {st && st.behind > 0 && <Badge tone="accent">↓{st.behind}</Badge>}
+            {open && <Icon name="chevron-right" size={16} />}
+          </span>
+        </a>
+        {!w.state && <IconButton icon="trash" label={`Remove ${w.name}`} onClick={() => onRemove(w)} />}
+      </div>
+      {!w.state && <Disclosure flat icon="folder" title="Storage & Doroko worktrees" meta={<span class="small">View</span>}>
+        <WorkspaceStoragePanel devId={devId} wsId={w.id} />
+      </Disclosure>}
     </div>
   );
+}
+
+type FolderUsage = { bytes: number; files: number; complete: boolean };
+type WorkspaceStorage = {
+  workspace: FolderUsage & { path: string };
+  worktrees: { task: string; token: string; path: string; title: string; detail: string; active: boolean; bytes: number; files: number; complete: boolean }[];
+  totalBytes: number;
+  complete: boolean;
+};
+
+function diskSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes, unit = -1;
+  do { value /= 1024; unit++; } while (value >= 1024 && unit < units.length - 1);
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
+function measuredSize(bytes: number, complete: boolean) { return `${complete ? "" : "At least "}${diskSize(bytes)}`; }
+
+function WorkspaceStoragePanel({ devId, wsId }: { devId: string; wsId: string }) {
+  const usage = useLoad<WorkspaceStorage>(() => rpc(devId, "workspace.storage", { ws: wsId }), [devId, wsId]);
+  const [deleting, setDeleting] = useState("");
+  const remove = async (tree: WorkspaceStorage["worktrees"][number]) => {
+    const name = tree.title || tree.token;
+    if (!confirm(`Permanently delete “${name}” (${diskSize(tree.bytes)})? This removes every file in that worktree, including any unfinished changes.`)) return;
+    const key = `${tree.task}/${tree.token}`;
+    setDeleting(key);
+    try {
+      await rpc(devId, "workspace.worktree.delete", { ws: wsId, task: tree.task, token: tree.token });
+      toast("Worktree deleted");
+      await usage.reload();
+    } catch (error) { toast((error as Error).message, true); }
+    finally { setDeleting(""); }
+  };
+
+  return <div class="cx-storage">
+    <p class="faint small">Sizes are estimates. Git data shared by worktrees is counted with the workspace folder.</p>
+    {usage.loading && !usage.data && <Spinner />}
+    {usage.error && (/invalid request|unknown method/i.test(usage.error)
+      ? <Notice tone="warn">Update Doroko on the device to view workspace storage and manage worktrees.</Notice>
+      : <ErrorBox msg={usage.error} retry={usage.reload} />)}
+    {usage.data && <>
+      <dl class="kv cx-storage-totals">
+        <dt>Workspace folder</dt><dd>{measuredSize(usage.data.workspace.bytes, usage.data.workspace.complete)} <span class="faint">· {usage.data.workspace.files.toLocaleString()} files</span><span class="mono faint xs cx-storage-path">{usage.data.workspace.path}</span></dd>
+        <dt>Doroko worktrees</dt><dd>{measuredSize(usage.data.worktrees.reduce((sum, tree) => sum + tree.bytes, 0), usage.data.worktrees.every((tree) => tree.complete))} <span class="faint">· {usage.data.worktrees.length}</span></dd>
+        <dt>Total measured</dt><dd><b>{measuredSize(usage.data.totalBytes, usage.data.complete)}</b></dd>
+      </dl>
+      {usage.data.worktrees.length > 0 ? <div class="cx-storage-list">
+        {usage.data.worktrees.map((tree) => {
+          const key = `${tree.task}/${tree.token}`;
+          return <div class="cx-storage-row" key={key}>
+            <div class="cx-storage-main">
+              <div class="cluster"><b>{tree.title}</b><Badge tone={tree.active ? "accent" : "neutral"}>{tree.active ? "In use" : "Inactive"}</Badge></div>
+              <span class="faint small">{measuredSize(tree.bytes, tree.complete)} · {tree.files.toLocaleString()} files · {tree.detail}</span>
+              <span class="mono faint xs cx-storage-path">{tree.path}</span>
+            </div>
+            <Button sm danger ghost disabled={tree.active || !!deleting} onClick={() => void remove(tree)}>{deleting === key ? "Deleting…" : "Delete"}</Button>
+          </div>;
+        })}
+      </div> : <p class="faint small">No Doroko worktrees for this workspace.</p>}
+    </>}
+  </div>;
 }
 
 function RenameSheet({ current, onClose, onSave }: { current: string; onClose: () => void; onSave: (n: string) => Promise<void> }) {

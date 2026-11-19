@@ -92,6 +92,15 @@
 .cx-error p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .cx-cli { max-height: 180px; overflow: auto; margin: 0; font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .cx-pad { margin: 0; }
+.cx-storage { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.cx-storage > p { margin: 0; }
+.cx-storage-totals { padding: 8px 0; }
+.cx-storage-list { display: flex; flex-direction: column; gap: 6px; }
+.cx-storage-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
+.cx-storage-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cx-storage-main .cluster b { overflow-wrap: anywhere; }
+.cx-storage-path { display: block; overflow-wrap: anywhere; }
+.cx-storage-row > .btn { flex: none; }
 .cx-patches { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; background: var(--surface); }
 .cx-patches > li + li { border-top: 1px solid var(--border); }
 .cx-patch { display: flex; align-items: center; gap: var(--sp-2); padding: 12px; min-height: var(--hit); color: inherit; border-left: 3px solid transparent; }

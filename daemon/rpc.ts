@@ -24,11 +24,11 @@ const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
-  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete",
+  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -145,6 +145,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "continuous.proposal.delete": return continuous.deleteRejectedProposal(logger, p.task as string, p.proposal as string);
     case "continuous.delete": return continuous.removeTask(logger, p.task as string);
     case "workspace.notes.list": return workspaceNotes.list(p.ws as string);
+    case "workspace.storage": return continuous.storage(p.ws as string);
+    case "workspace.worktree.delete": return continuous.deleteWorktree(logger, p.ws as string, p.task as string, p.token as string);
     case "workspace.notes.save": return workspaceNotes.save(p.ws as string, p.id as string | undefined, p.title as string, p.content as string);
     case "workspace.notes.delete": return workspaceNotes.remove(p.ws as string, p.id as string);
     case "fs.tree": return fsx.tree(root(), p.path as string);

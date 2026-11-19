@@ -37,7 +37,7 @@ const int = (v: unknown, min: number, max: number, dflt: number): number | null 
 };
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000,
+  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "workspace.storage": 180_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -336,6 +336,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { task: p.task, proposal: p.proposal, ...(typeof p.comment === "string" && p.comment.trim() ? { comment: p.comment.trim() } : {}) };
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
+    case "workspace.storage": { const w = ws(); return w ? { ws: w } : null; }
+    case "workspace.worktree.delete": {
+      const w = ws();
+      return w && typeof p.task === "string" && HEX16.test(p.task) && typeof p.token === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(p.token)
+        ? { ws: w, task: p.task, token: p.token } : null;
+    }
     case "workspace.notes.save": {
       const w = ws();
       const id = p.id === undefined ? undefined : typeof p.id === "string" && HEX16.test(p.id) ? p.id : null;
