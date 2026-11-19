@@ -35,6 +35,8 @@ export type PatchRevision = {
   explanation: string;
   attachments: ReviewAttachment[];
   reviewComments?: PatchReviewComment[];
+  /** the review feedback this revision was sent back with (general and inline), kept for later sessions */
+  feedback?: string;
 };
 export type ContinuousProposal = {
   id: string;

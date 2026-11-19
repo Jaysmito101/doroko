@@ -16,6 +16,7 @@ import { configDir } from "./paths.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
+import * as history from "./patchhistory.ts";
 import { titleFromExplanation } from "../shared/patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
@@ -396,7 +397,7 @@ function argsFor(agent: string, options: { model?: string; effort?: string; imag
 
 function appendTail(current: string, text: string) { const clean = text.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ""); return (current + clean).slice(-16_000); }
 
-async function runAgent(task: ContinuousTask, worktree: string, prompt: string, images: WorkPrompt["images"], onProgress: (event: AgentEvent) => void): Promise<{ exit: number; output: string; response: string; cancelled: boolean }> {
+async function runAgent(task: ContinuousTask, worktree: string, prompt: string, images: WorkPrompt["images"], onProgress: (event: AgentEvent) => void, recorder?: history.SessionRecorder): Promise<{ exit: number; output: string; response: string; cancelled: boolean }> {
   const connector = CONNECTORS.find((item) => item.id === task.agent), bin = connector && findBinary(connector);
   if (!bin) throw new Error("agent CLI not found");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
@@ -416,6 +417,7 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   const parseLine = (line: string) => {
     for (const event of parser?.(line) ?? []) {
       if (event.t === "text") response = (response + event.delta).slice(-8000);
+      try { recorder?.event(event); } catch {}
       onProgress(event);
     }
   };
@@ -424,6 +426,7 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
     for await (const chunk of stream) {
       const text = decoder.decode(chunk, { stream: true });
       output = appendTail(output, text);
+      try { if (parseEvents) recorder?.stdout(text); else recorder?.stderr(text); } catch {}
       if (parseEvents && parser) {
         lineBuffer += text;
         let newline = lineBuffer.indexOf("\n");
@@ -432,7 +435,7 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
       }
     }
     const final = decoder.decode();
-    if (final) { output = appendTail(output, final); if (parseEvents && parser) lineBuffer += final; }
+    if (final) { output = appendTail(output, final); try { if (parseEvents) recorder?.stdout(final); else recorder?.stderr(final); } catch {} if (parseEvents && parser) lineBuffer += final; }
     if (parseEvents && parser && lineBuffer.trim()) parseLine(lineBuffer);
   };
   try {
@@ -441,13 +444,19 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   return { exit: proc.exitCode ?? -1, output, response, cancelled: active.cancel !== null || task.state === "paused" || task.state === "stopped" };
 }
 
-function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: WorkPrompt | undefined, rework: boolean, imagePaths: string[], reviewImagePaths: string[], artifactDir: string) {
+/** Points a session at the patch's earlier work (see patchhistory.ts), so it continues instead of starting over. */
+function historyNote(historyName: string | undefined, partialRestored: boolean) {
+  if (!historyName) return "";
+  return `\nEarlier work on this patch: ${historyName}/README.md lists everything earlier agent sessions on it left behind: complete transcripts of every session (what was read, run, found and concluded), each delivered revision with its explanation and the review it got${partialRestored ? ", and the unfinished changes already restored in this worktree" : ""}. Read it first and build on it. Do not redo investigation, commands or changes that are already done; reuse their findings and do only what is still needed. That folder is context only: do not edit it or refer to it from code; it is removed after this session and never becomes part of the patch.\n`;
+}
+
+function context(task: ContinuousTask, proposal: ContinuousProposal, prompt: WorkPrompt | undefined, rework: boolean, imagePaths: string[], reviewImagePaths: string[], artifactDir: string, earlier = "") {
   const selected = prompt ? `Selected work prompt: ${prompt.title}\n${prompt.text}${prompt.files.length ? `\nReferenced workspace files or folders: ${prompt.files.join(", ")}` : ""}${imagePaths.length ? `\nPrompt images in the worktree: ${imagePaths.join(", ")}` : ""}` : "No work prompt was selected.";
   const size = `Strict code size ceiling: no more than ${task.maxCodeLines} changed lines total (additions plus deletions) across source-code files. Configuration, documentation and other non-code files do not count. If a code change would exceed the ceiling, reduce it before finishing.`;
   const shared = promptContext(task.ws);
   const delivery = `Required review document: create ${artifactDir}/explanation.md and write a concise but complete explanation of the problem, approach, behavior changes, affected files and how to review the patch. Begin it with ONE heading line (# Title): a plain description of what this patch changes, under 80 characters, phrased as the result (for example \"Retry failed uploads with exponential backoff\"); never the prompt's wording and never a task name. This document is mandatory even if no code change is worthwhile. You may add up to six useful .svg, .png, .jpg, .jpeg, .gif, .webp, .txt or .log files in ${artifactDir} when a diagram, before/after image or relevant CLI output helps explain the proposal. Embed each image in explanation.md exactly where it helps, using markdown image syntax with the exact file name and a short caption as the alt text (for example ![Before and after](before-after.svg)), and put the most important image near the top. Keep diagrams self-contained; no scripts, external links, active SVG content or secrets. These are review attachments and will not be included in the source patch.`;
-  if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Use full CLI permissions. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}${reviewImagePaths.length ? `\nReviewer screenshots in the worktree: ${reviewImagePaths.join(", ")}` : ""}\n${shared}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
-  return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
+  if (rework) return `Rework this candidate in the current isolated worktree. It already contains the current patch on base ${proposal.baseCommit}. Use full CLI permissions. Apply the user's feedback while preserving the selected work prompt below. Do not create branches, commits or push.\n\n${selected}${reviewImagePaths.length ? `\nReviewer screenshots in the worktree: ${reviewImagePaths.join(", ")}` : ""}\n${shared}${earlier}\nUser feedback:\n${proposal.comment ?? "Revise this candidate."}\n\n${size}\n${delivery}`;
+  return `You are performing continuous development iteration ${proposal.iteration} for this repository. Use full CLI permissions. Make code changes in the isolated worktree. Implement one useful, concrete improvement that fulfills the selected work prompt below. Do not change branches, commit or push.\n\n${selected}\n${shared}${earlier}\n${size}\nKeep the patch focused. If there is no worthwhile change, leave the worktree unchanged and explain why in the required review document.\n${delivery}`;
 }
 
 /**
@@ -518,10 +527,25 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
   const root = ws.get(task.ws).path;
   const worktree = safeWorktree(task, `${proposal.iteration}-${proposal.id}`);
   await cleanupWorktree(root, worktree);
+  const hdir = history.historyDir(join(dir(), task.id), proposal.id);
+  let recorder: history.SessionRecorder | undefined, delivered = false, outcome = "ended unexpectedly";
   try {
     await git.runGit(root, ["worktree", "add", "--detach", worktree, proposal.baseCommit], { timeout: 90_000 });
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Isolated worktree ready", text: `Created from ${proposal.baseCommit.slice(0, 10)}.` });
-    if (reworking && proposal.revisions.length) {
+    // Changes an earlier session left without delivering them (it failed, hit a limit or was paused) come back first, so they are not redone.
+    let partialRestored: number | undefined;
+    if (existsSync(history.partialPath(hdir))) {
+      try {
+        await git.runGit(worktree, ["apply", "--binary", "--whitespace=nowarn", "--check", history.partialPath(hdir)], { timeout: 30_000 });
+        await git.runGit(worktree, ["apply", "--binary", "--whitespace=nowarn", history.partialPath(hdir)], { timeout: 30_000 });
+        partialRestored = history.partialSession(hdir) ?? Math.max(1, ...history.readIndex(hdir).map((item) => item.n));
+        appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Unfinished work restored", text: `Applied the changes session ${partialRestored} left before it ended, so the agent continues from them.` });
+      } catch {
+        history.clearPartial(hdir);
+        appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Unfinished work not restored", text: "The changes an earlier session left no longer applied; the agent gets that session's transcript instead.", status: "error" });
+      }
+    }
+    if (reworking && proposal.revisions.length && partialRestored === undefined) {
       const patchPath = join(dir(), `${task.id}-${proposal.id}-rework.patch`);
       writeFileSync(patchPath, proposal.revisions.at(-1)!.diff, { mode: 0o600 });
       try {
@@ -560,7 +584,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       worktreeImages.push({ name: attachment.name, mime: attachment.mime, path });
       reviewerImagePaths.push(`${imageDirName}/${path.split(/[\\/]/).at(-1)}`);
     }
-    let pendingText = "", lastPersist = 0;
+    let pendingText = "", lastPersist = 0, agentError = "";
     const sessionIds = new Set<string>();
     const flushText = () => {
       const text = pendingText.trim(); pendingText = "";
@@ -583,6 +607,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
         else appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "tool", title: "CLI output", text: "", toolId: event.id, status: event.ok ? "ok" : "error", output: event.output.slice(-1200) });
         proposal.currentWork = event.ok ? "Command finished" : "Command reported an error"; lastPersist = now; proposal.updatedAt = now; stamp(task);
       } else if (event.t === "error") {
+        agentError = event.text;
         flushText(); appendActivity({ id: randomBytes(8).toString("hex"), at: now, revision: activityRevision, kind: "error", title: "Agent error", text: event.text.slice(0, 1200) });
         proposal.currentWork = event.text.slice(0, 180); lastPersist = now; proposal.updatedAt = now; stamp(task);
       } else if (event.t === "session") {
@@ -596,18 +621,32 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
         lastPersist = now; proposal.updatedAt = now; stamp(task);
       }
     };
+    // Everything earlier sessions on this patch left behind goes into the worktree, so this one builds on it instead of starting over.
+    const historyName = history.worktreeHistoryName(proposal.id), historyTarget = join(worktree, historyName);
+    let earlier = "";
+    if (history.hasHistory(hdir, proposal)) {
+      history.writeWorktreeHistory(historyTarget, hdir, proposal, { prompt: prompt?.title, partialRestored },
+        (attachment) => history.storedAttachment(join(dir(), task.id), proposal.id, attachment, reviewExtension(attachment)));
+      earlier = historyNote(historyName, partialRestored !== undefined);
+      const sessions = history.readIndex(hdir).length;
+      appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Earlier work handed to the agent",
+        text: [`${proposal.revisions.length} revision${proposal.revisions.length === 1 ? "" : "s"}`, `${sessions} session transcript${sessions === 1 ? "" : "s"}`, partialRestored !== undefined ? "unfinished changes restored" : ""].filter(Boolean).join(" · ") + "." });
+    }
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Agent session started", text: `Running ${CONNECTORS.find((item) => item.id === task.agent)?.name ?? task.agent}.` });
     proposal.updatedAt = Date.now(); stamp(task);
+    recorder = new history.SessionRecorder(hdir, reworking ? `rework of revision ${proposal.revisions.at(-1)?.revision ?? 0}` : proposal.retries ? `retry ${proposal.retries} after a temporary failure` : earlier ? "continuing earlier work" : "first attempt");
     let result: Awaited<ReturnType<typeof runAgent>>;
-    try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, reviewerImagePaths, `.doroko-review-${proposal.id}`), worktreeImages, onProgress); }
-    finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); }
+    try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, reviewerImagePaths, `.doroko-review-${proposal.id}`, earlier), worktreeImages, onProgress, recorder); }
+    finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); rmSync(historyTarget, { recursive: true, force: true }); }
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: result.cancelled ? "Agent session interrupted" : "Agent session finished", text: result.cancelled ? "The run was stopped or paused while this session was active." : `CLI exit code ${result.exit}.`, status: result.cancelled ? undefined : result.exit === 0 ? "ok" : "error" });
     const stateNow = task.state as ContinuousTask["state"]; // may have changed while the agent ran (pause / stop), which flow analysis cannot see
     if (result.cancelled || stateNow === "paused" || stateNow === "stopped") {
+      outcome = "interrupted: the run was paused or stopped";
       proposal.currentWork = undefined; proposal.updatedAt = Date.now(); stamp(task);
       return;
     }
     if (result.exit !== 0 && quotaFailure(result.output)) {
+      outcome = "stopped by a quota or rate limit; Doroko ran it again once the limit reset";
       if (reworking) proposal.state = "reworking";
       proposal.currentWork = undefined;
       appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Waiting to retry provider", text: "The CLI reported a quota or rate-limit response. Doroko will check again and retry automatically." });
@@ -618,6 +657,7 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     if (result.exit !== 0 && transientFailure(result.output) && (proposal.retries ?? 0) < RETRY_WAITS_MS.length) {
       const attempt = (proposal.retries ?? 0) + 1, wait = RETRY_WAITS_MS[attempt - 1]!;
       proposal.retries = attempt; proposal.currentWork = undefined;
+      outcome = `failed temporarily (provider or network); Doroko ran it again: ${(agentError || result.output.trim().slice(-300)).replace(/\s+/g, " ")}`;
       const when = wait >= 60_000 ? `${Math.round(wait / 60_000)} minutes` : `${Math.round(wait / 1000)} seconds`;
       appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "message", title: "Temporary failure; retrying",
         text: `The provider or the network failed in a way that usually passes. Doroko will start this iteration again in ${when} (retry ${attempt} of ${RETRY_WAITS_MS.length}).` });
@@ -635,11 +675,13 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     try { revision = await capture(worktree, proposal.baseCommit, task.maxCodeLines, artifacts.explanation, artifacts.attachments); }
     catch (error) { removeStoredAttachments(task.id, proposal.id, artifacts.attachments); throw error; }
     if (task.state !== "running") {
+      outcome = "finished, but the run was paused or stopped before its patch was delivered";
       removeStoredAttachments(task.id, proposal.id, artifacts.attachments);
       proposal.currentWork = undefined; proposal.updatedAt = Date.now(); stamp(task);
       return;
     }
     revision.revision = (proposal.revisions.at(-1)?.revision ?? 0) + 1;
+    delivered = true; outcome = `delivered revision ${revision.revision} for review`;
     revision.reviewComments = [];
     if (result.response.trim()) revision.summary = `${revision.summary} ${result.response.trim().slice(-400)}`;
     proposal.revisions.push(revision);
@@ -650,7 +692,30 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
     task.lastError = undefined;
     stamp(task);
     logger.info(`continuous proposal ${proposal.id} ready (${revision.files.length} files, ${revision.codeLines} code lines)`);
-  } finally { await cleanupWorktree(root, worktree); }
+  } catch (error) {
+    outcome = `failed: ${(error instanceof Error ? error.message : String(error)).slice(0, 500)}`;
+    throw error;
+  } finally {
+    if (recorder) {
+      if (delivered) history.clearPartial(hdir);
+      else {
+        try { if (await keepUnfinished(worktree, proposal, hdir, recorder.n)) outcome += " (its unfinished changes were kept for the next session)"; }
+        catch (error) { logger.warn(`could not keep unfinished changes of patch ${proposal.id}: ${(error as Error).message}`); }
+      }
+      try { recorder.close(outcome); } catch {}
+    }
+    await cleanupWorktree(root, worktree);
+  }
+}
+
+/** Saves what a session changed without delivering it, so the next session on the patch starts from there (patchhistory.ts). */
+async function keepUnfinished(worktree: string, proposal: ContinuousProposal, hdir: string, session: number) {
+  if (!existsSync(worktree)) return false;
+  for (const name of [`.doroko-review-${proposal.id}`, `.doroko-reference-${proposal.id}`, history.worktreeHistoryName(proposal.id)]) rmSync(join(worktree, name), { recursive: true, force: true });
+  await git.runGit(worktree, ["add", "-N", "--", "."], { allowFail: true, timeout: 30_000 });
+  const diff = await git.exec(worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--no-renames", proposal.baseCommit, ...diffPaths()], {});
+  if (diff.truncated) { history.clearPartial(hdir); return false; }
+  return history.savePartial(hdir, diff.text, session);
 }
 
 async function runTask(logger: Logger, task: ContinuousTask) {
@@ -810,6 +875,8 @@ export function rework(logger: Logger, taskId: string, proposalId: string, comme
   ].filter(Boolean).join("\n\n");
   if (!feedback) throw new Error("add a general or inline review comment before requesting rework");
   if (feedback.length > 12_000) throw new Error("review feedback is too long; shorten the comments before requesting rework");
+  const latest = proposal.revisions.at(-1);
+  if (latest) latest.feedback = feedback; // kept with the revision, so later sessions see every round of review
   proposal.comment = feedback; proposal.state = "reworking"; proposal.error = undefined; proposal.retries = undefined; proposal.updatedAt = Date.now();
   const wasWaiting = task.state === "waiting-quota";
   if (!wasWaiting) { task.state = "running"; task.lastError = undefined; }
@@ -823,6 +890,7 @@ export function reject(logger: Logger, taskId: string, proposalId: string, comme
   if (!task || !proposal) throw new Error("unknown patch");
   if (!["pending", "over-limit", "error"].includes(proposal.state)) throw new Error("this patch cannot be rejected in its current state");
   proposal.state = "rejected"; proposal.comment = comment; proposal.updatedAt = Date.now(); stamp(task);
+  history.removeHistory(history.historyDir(join(dir(), task.id), proposal.id)); // a rejected patch is never worked on again
   resumeAfterReview(logger, task);
   return summary(task);
 }
@@ -832,6 +900,7 @@ export function deleteRejectedProposal(logger: Logger, taskId: string, proposalI
   if (!task || !proposal) throw new Error("unknown patch");
   if (proposal.state !== "rejected") throw new Error("only rejected patches can be deleted from review history");
   for (const revision of proposal.revisions) removeStoredAttachments(task.id, proposal.id, revision.attachments);
+  history.removeHistory(history.historyDir(join(dir(), task.id), proposal.id));
   task.proposals = task.proposals.filter((item) => item.id !== proposalId);
   stamp(task); logger.info(`rejected continuous patch ${proposalId} deleted`);
   return summary(task);
@@ -861,6 +930,7 @@ export async function approve(logger: Logger, taskId: string, proposalId: string
     await git.runGit(worktree, ["-c", "user.name=Doroko Agent", "-c", "user.email=agent@doroko.local", "commit", "--no-verify", "-m", message], { timeout: 60_000 });
     await git.runGit(root, ["worktree", "remove", "--force", worktree], { timeout: 30_000 });
     proposal.state = "approved"; proposal.branch = branch; proposal.updatedAt = Date.now(); stamp(task);
+    history.removeHistory(history.historyDir(join(dir(), task.id), proposal.id)); // approved patches are finished; their transcripts are not needed again
     logger.info(`continuous patch ${proposal.id} approved to local branch ${branch}`);
     resumeAfterReview(logger, task);
     return summary(task);
