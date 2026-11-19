@@ -36,11 +36,14 @@ const BASE = [
   "-c", "diff.external=",
 ];
 
-export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean };
+/** indexFile: an absolute path to a private index to use instead of the repository's own (GIT_INDEX_FILE), so the user's staging area is never touched. */
+export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean; indexFile?: string };
 export const runGit = (cwd: string, args: string[], opts: Opts = {}) => exec(cwd, args, opts).then((r) => r.text);
 export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; buf: Buffer; truncated: boolean; code: number; err: string }> {
+  const e = env(!!opts.network);
+  if (opts.indexFile) e.GIT_INDEX_FILE = opts.indexFile;
   const proc = Bun.spawn(["git", ...BASE, ...args], {
-    cwd, env: env(!!opts.network), stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true,
+    cwd, env: e, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true,
   });
   const timer = setTimeout(() => proc.kill(), opts.timeout ?? 30_000);
   const read = async (s: ReadableStream<Uint8Array>) => {

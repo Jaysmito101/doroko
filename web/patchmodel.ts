@@ -63,8 +63,36 @@ export function unifiedRows(rows: SplitRow[]): UniRow[] {
   return out;
 }
 
+/** Each file's own part of a git diff (from its "diff --git" line), in the same order as splitDiff's files. Every part ends with a newline. */
+export function diffSections(diff: string): string[] {
+  const out: string[] = [];
+  let cur: string[] | null = null;
+  for (const line of diff.replace(/\n$/, "").split("\n")) {
+    if (line.startsWith("diff --git ")) { if (cur) out.push(cur.join("\n") + "\n"); cur = [line]; }
+    else if (cur) cur.push(line);
+  }
+  if (cur) out.push(cur.join("\n") + "\n");
+  return out;
+}
 
-const baseName = (u: string) => decodeURIComponent((u.split(/[?#]/)[0] ?? "").split("/").pop() ?? "").toLowerCase();
+export type FileChange = "new" | "changed" | "same";
+/** How each file of a revision compares with the revision before it, and which files that one changed but this one no longer does. */
+export function compareRevisions(current: { path: string; text: string }[], previous: { path: string; text: string }[]): { status: Map<string, FileChange>; dropped: string[] } {
+  const before = new Map(previous.map((f) => [f.path, f.text]));
+  const status = new Map<string, FileChange>();
+  for (const f of current) status.set(f.path, !before.has(f.path) ? "new" : before.get(f.path) === f.text ? "same" : "changed");
+  const now = new Set(current.map((f) => f.path));
+  return { status, dropped: previous.map((f) => f.path).filter((p) => !now.has(p)) };
+}
+
+/** A short fingerprint of a text (FNV-1a), to notice when a file's changes are different from the ones you marked as viewed. */
+export function fingerprint(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16).padStart(8, "0") + text.length.toString(16);
+}
+
+const baseName =(u: string) => decodeURIComponent((u.split(/[?#]/)[0] ?? "").split("/").pop() ?? "").toLowerCase();
 /**
  * The agent writes `![caption](file.svg)` in its explanation, naming a file it attached. Point those at the attachment so the image appears
  * exactly where the document puts it. Returns the rewritten document and which attachments it used.

@@ -269,6 +269,25 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         && typeof p.attachment === "string" && HEX16.test(p.attachment) && revision !== null && revision >= 1
         ? { task: p.task, proposal: p.proposal, revision, attachment: p.attachment } : null;
     }
+    case "continuous.patch.file": {
+      const file = relPath(p.file);
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal) || !file || file !== p.file) return null;
+      if (p.side !== undefined && p.side !== "after" && p.side !== "before") return null;
+      return { task: p.task, proposal: p.proposal, file, ...(p.side ? { side: p.side } : {}) };
+    }
+    case "continuous.edit.upload": {
+      const seq = int(p.seq, 0, 239, 0), total = int(p.total, 1, 240, 1);
+      if (typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
+      if (typeof p.data !== "string" || p.data.length > 12 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
+      return { upload: p.upload, seq, total, data: p.data };
+    }
+    case "continuous.patch.edit": {
+      const file = relPath(p.file), revision = int(p.revision, 1, 20, 0);
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal) || !file || file !== p.file || revision === null || revision < 1) return null;
+      if (p.revert === true && p.upload === undefined) return { task: p.task, proposal: p.proposal, file, revision, revert: true };
+      if (p.revert === undefined && typeof p.upload === "string" && HEX16.test(p.upload)) return { task: p.task, proposal: p.proposal, file, revision, upload: p.upload };
+      return null;
+    }
     case "continuous.review.comment": {
       const revision = int(p.revision, 1, 20, 0), line = int(p.line, 1, 1_000_000, 0), file = relPath(p.file);
       if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)

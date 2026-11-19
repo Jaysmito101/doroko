@@ -18,11 +18,12 @@ import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
 import * as history from "./patchhistory.ts";
 import { writeAtomic } from "./atomicfile.ts";
+import { ChunkStore } from "./chunks.ts";
 import { titleFromExplanation } from "../shared/patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
 const HEX = /^[0-9a-f]{16}$/;
-const PATCH_CAP = 1024 * 1024, MAX_TASKS = 30, MAX_REVISIONS = 20;
+const PATCH_CAP = 1024 * 1024, MAX_TASKS = 30, MAX_REVISIONS = 20, MAX_EDIT_BYTES = 2 * 1024 * 1024;
 const MAX_ACTIVITY = 512, MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024, MAX_ATTACHMENTS = 6, MAX_ATTACHMENT_TOTAL = 3 * 1024 * 1024, MAX_TASK_ATTACHMENT_TOTAL = 16 * 1024 * 1024, MAX_REVIEW_COMMENTS = 80, MAX_INLINE_FEEDBACK = 7_500;
 const REVIEW_MIME: Record<string, { mime: string; kind: ReviewAttachment["kind"] }> = {
   ".svg": { mime: "image/svg+xml", kind: "image" }, ".png": { mime: "image/png", kind: "image" }, ".jpg": { mime: "image/jpeg", kind: "image" },
@@ -295,22 +296,30 @@ function codeLines(numstat: string) {
   return { total, binaryCode: false };
 }
 
-async function capture(path: string, baseCommit: string, maxCodeLines: number, explanation: string, attachments: ReviewAttachment[]): Promise<PatchRevision> {
-  await git.runGit(path, ["add", "-N", "--", "."], { allowFail: true, timeout: 30_000 });
-  const nameResult = await git.exec(path, ["diff", "--name-only", "--no-renames", "-z", baseCommit, ...diffPaths()], {});
+type GitRun = (args: string[]) => ReturnType<typeof git.exec>;
+/** The reviewable patch between `baseCommit` and the worktree (or, with `cached`, a private index), with the same checks for every source. */
+async function describeDiff(run: GitRun, baseCommit: string, maxCodeLines: number, cached = false) {
+  const c = cached ? ["--cached"] : [];
+  const nameResult = await run(["diff", ...c, "--name-only", "--no-renames", "-z", baseCommit, ...diffPaths()]);
   if (nameResult.truncated) throw new Error("the candidate changed too many files to review");
   const files = [...new Set(nameResult.text.split("\0").filter(Boolean))];
   if (files.length > 500) throw new Error("the candidate changed more than 500 files");
   for (const file of files) {
     if (file.split(/[\\/]/).some((part) => part.toLowerCase() === ".git" || isSecretName(part))) throw new Error("the candidate touched a protected or secret file; its contents were discarded");
   }
-  const diffResult = await git.exec(path, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--no-renames", baseCommit, ...diffPaths()], {});
+  const diffResult = await run(["diff", ...c, "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--no-renames", baseCommit, ...diffPaths()]);
   if (diffResult.truncated || diffResult.buf.length > PATCH_CAP) throw new Error("candidate patch exceeds the 1 MiB review storage limit");
-  const numstat = await git.runGit(path, ["diff", "--numstat", "--no-renames", "-z", baseCommit, ...diffPaths()], { timeout: 30_000 });
+  const numstat = (await run(["diff", ...c, "--numstat", "--no-renames", "-z", baseCommit, ...diffPaths()])).text;
   const size = codeLines(numstat);
   if (size.binaryCode) throw new Error("binary source files are not supported in review patches");
-  return { revision: 1, createdAt: Date.now(), diff: diffResult.text, files, codeLines: size.total, withinLimit: size.total <= maxCodeLines,
-    summary: files.length ? `${files.length} changed file${files.length === 1 ? "" : "s"}; ${size.total} changed code lines.` : "No file changes were proposed.", explanation, attachments };
+  return { diff: diffResult.text, files, codeLines: size.total, withinLimit: size.total <= maxCodeLines,
+    summary: files.length ? `${files.length} changed file${files.length === 1 ? "" : "s"}; ${size.total} changed code lines.` : "No file changes were proposed." };
+}
+
+async function capture(path: string, baseCommit: string, maxCodeLines: number, explanation: string, attachments: ReviewAttachment[]): Promise<PatchRevision> {
+  await git.runGit(path, ["add", "-N", "--", "."], { allowFail: true, timeout: 30_000 });
+  const described = await describeDiff((args) => git.exec(path, args, { timeout: 60_000 }), baseCommit, maxCodeLines);
+  return { revision: 1, createdAt: Date.now(), ...described, explanation, attachments };
 }
 
 /** Copy only small, regular review artifacts into the task's private store. They are removed before diff capture. */
@@ -327,7 +336,9 @@ function collectReviewArtifacts(worktree: string, taskId: string, proposalId: st
   const explanation = readFileSync(explanationPath, "utf8").replace(/\u0000/g, "�").trim();
   if (!explanation) throw new Error("the required explanation.md is empty");
   const storedTask = tasks.get(taskId);
-  const priorAttachmentBytes = storedTask?.proposals.flatMap((proposal) => proposal.revisions.flatMap((revision) => revision.attachments)).reduce((sum, item) => sum + item.size, 0) ?? 0;
+  // a revision you edit by hand shares the previous revision's attachments: count each stored file once
+  const stored0 = new Map((storedTask?.proposals.flatMap((proposal) => proposal.revisions.flatMap((revision) => revision.attachments)) ?? []).map((item) => [item.storageName ?? item.id, item.size]));
+  const priorAttachmentBytes = [...stored0.values()].reduce((sum, size) => sum + size, 0);
   const attachments: ReviewAttachment[] = [];
   const stored: string[] = [];
   let total = 0;
@@ -880,6 +891,108 @@ function resumeAfterReview(logger: Logger, task: ContinuousTask) {
   task.state = "running"; task.lastError = undefined; stamp(task); launch(logger, task);
 }
 
+// ---------------------------------------------------------------- manual edits to a patch
+/** Edited file contents arrive in chunks (a dashboard request is at most 16 KiB). */
+const editUploads = new ChunkStore("edited file", MAX_EDIT_BYTES, 240);
+export function editUpload(id: string, seq: number, total: number, data: string) { return editUploads.add(id, seq, total, data); }
+const editing = new Set<string>();
+
+/**
+ * Runs `fn` against a private git index holding the revision applied on its base commit. Nothing touches the user's
+ * working tree, staging area or the run's worktrees; the index lives in the run's private folder and is removed after.
+ */
+async function withPatchedIndex<T>(task: ContinuousTask, proposal: ContinuousProposal, revision: PatchRevision | undefined, fn: (run: GitRun, scratch: string) => Promise<T>): Promise<T> {
+  const root = ws.get(task.ws).path;
+  const scratch = join(dir(), task.id, `edit-${proposal.id}-${randomBytes(4).toString("hex")}`);
+  secureDir(scratch);
+  try {
+    const run: GitRun = (args) => git.exec(root, args, { indexFile: join(scratch, "index"), timeout: 60_000 });
+    await run(["read-tree", proposal.baseCommit]);
+    if (revision?.diff) {
+      writeFileSync(join(scratch, "revision.patch"), revision.diff, { mode: 0o600 });
+      await run(["apply", "--cached", "--binary", "--whitespace=nowarn", join(scratch, "revision.patch")]);
+    }
+    return await fn(run, scratch);
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
+function editablePath(file: string) {
+  if (relPath(file) !== file || file.split("/").some((part) => part.toLowerCase() === ".git" || isSecretName(part))) throw new Error("this file cannot be edited here (protected or secret file names stay out of review patches)");
+}
+
+/** A file as the patch leaves it (or as it was before the patch), for reading and editing in the review page. */
+export async function patchFile(taskId: string, proposalId: string, file: string, side: "after" | "before" = "after") {
+  load(); editablePath(file);
+  const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId);
+  if (!task || !proposal) throw new Error("unknown patch");
+  const revision = proposal.revisions.at(-1);
+  return withPatchedIndex(task, proposal, side === "after" ? revision : undefined, async (run) => {
+    const entry = (await run(["ls-files", "-s", "-z", "--", file])).text.split("\0")[0] ?? "";
+    const mode = /^(\d{6}) /.exec(entry)?.[1];
+    if (!mode) return { file, exists: false, content: "", revision: revision?.revision ?? 0 };
+    if (mode === "120000" || mode === "160000") throw new Error("links and submodules cannot be edited here");
+    const blob = await run(["cat-file", "blob", `:${file}`]);
+    if (blob.truncated || blob.buf.length > MAX_EDIT_BYTES) throw new Error(`files larger than ${MAX_EDIT_BYTES / 1024 / 1024} MiB cannot be edited here`);
+    if (blob.buf.subarray(0, 8000).includes(0)) throw new Error("binary files cannot be edited here");
+    return { file, exists: true, content: blob.text, revision: revision?.revision ?? 0 };
+  });
+}
+
+/**
+ * Your own change to a patch under review: a file's new content (from an edit upload), or `revert` to drop the patch's changes to it.
+ * It becomes a new revision marked as yours, keeping the explanation, attachments and line comments, ready for review, approval or rework.
+ */
+export async function editPatch(logger: Logger, taskId: string, proposalId: string, file: string, change: { upload: string } | { revert: true }, expectRevision: number) {
+  load(); editablePath(file);
+  const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId);
+  if (!task || !proposal) throw new Error("unknown patch");
+  if (!["pending", "over-limit", "error"].includes(proposal.state)) throw new Error("this patch can be edited when it is waiting for review");
+  const latest = proposal.revisions.at(-1);
+  if (!latest) throw new Error("this patch has no revision to edit yet");
+  if (latest.revision !== expectRevision) throw new Error("a newer revision of this patch arrived; reload it and make the change again");
+  if (proposal.revisions.length >= MAX_REVISIONS) throw new Error(`this patch has reached ${MAX_REVISIONS} revisions`);
+  if (editing.has(proposal.id)) throw new Error("another edit to this patch is being saved");
+  const content = "upload" in change ? editUploads.take(change.upload) : null;
+  if (content && content.subarray(0, 8000).includes(0)) throw new Error("binary content cannot be saved here");
+  editing.add(proposal.id);
+  try {
+    const described = await withPatchedIndex(task, proposal, latest, async (run, scratch) => {
+      if (content === null) {
+        const before = (await run(["ls-tree", "-z", proposal.baseCommit, "--", file])).text.split("\0")[0] ?? "";
+        const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t/.exec(before);
+        if (m) await run(["update-index", "--cacheinfo", `${m[1]},${m[2]},${file}`]);
+        else await run(["update-index", "--force-remove", "--", file]);
+      } else {
+        const current = (await run(["ls-files", "-s", "-z", "--", file])).text.split("\0")[0] ?? "";
+        const mode = /^(\d{6}) /.exec(current)?.[1] ?? "100644";
+        if (mode !== "100644" && mode !== "100755") throw new Error("links and submodules cannot be edited here");
+        const blobPath = join(scratch, "content");
+        writeFileSync(blobPath, content, { mode: 0o600 });
+        const hash = (await run(["hash-object", "-w", "--no-filters", "--", blobPath])).text.trim();
+        if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error("could not store the edited file");
+        await run(["update-index", "--add", "--cacheinfo", `${mode},${hash},${file}`]);
+      }
+      return describeDiff(run, proposal.baseCommit, task.maxCodeLines, true);
+    });
+    if (described.diff === latest.diff) throw new Error("that leaves the patch unchanged");
+    const what = content === null ? `You dropped the changes to ${file}.` : `You edited ${file}.`;
+    const revision: PatchRevision = {
+      revision: latest.revision + 1, createdAt: Date.now(), ...described, summary: `${what} ${described.summary}`, author: "reviewer",
+      explanation: latest.explanation, attachments: latest.attachments, reviewComments: [...(latest.reviewComments ?? [])],
+    };
+    proposal.revisions.push(revision);
+    const activityRevision = Math.max(0, ...proposal.activity.map((item) => item.revision)) + 1;
+    proposal.activity.push({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Edited by you", text: `${what} Revision ${revision.revision}: ${described.files.length} files · ${described.codeLines} code lines.`, status: described.withinLimit ? "ok" : "error" });
+    if (proposal.activity.length > MAX_ACTIVITY) proposal.activity.splice(0, proposal.activity.length - MAX_ACTIVITY);
+    proposal.state = described.withinLimit ? "pending" : "over-limit";
+    proposal.error = undefined; proposal.updatedAt = Date.now();
+    history.clearPartial(history.historyDir(join(dir(), task.id), proposal.id)); // your revision is now the starting point, not a session's leftovers
+    stamp(task);
+    logger.info(`continuous patch ${proposal.id}: revision ${revision.revision} edited by the reviewer (${file})`);
+    return patch(task.id, proposal.id);
+  } finally { editing.delete(proposal.id); }
+}
+
 export function rework(logger: Logger, taskId: string, proposalId: string, comment: string) {
   load(); const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId);
   if (!task || !proposal) throw new Error("unknown patch");
@@ -924,6 +1037,20 @@ export function deleteRejectedProposal(logger: Logger, taskId: string, proposalI
   return summary(task);
 }
 
+/** Who an approved agent patch is committed as. */
+export const AGENT_AUTHOR = { name: "Doroko Agent", email: "jaysmito101@gmail.com" };
+export const DOROKO_COAUTHOR = "Co-authored-by: Doroko <agent@doroko.local>";
+/** One trailer line from a configured identity, or nothing when it is missing or could break the trailer (newlines, angle brackets). */
+export function coAuthorLine(name: string, email: string) {
+  const n = name.trim(), e = email.trim();
+  return n && e && n.length <= 200 && e.length <= 200 && !/[\r\n<>]/.test(n + e) && /^[^\s@]+@[^\s@]+$/.test(e) ? `Co-authored-by: ${n} <${e}>` : "";
+}
+/** Trailers for an approved agent patch: the workspace's active git user (from its git config), then Doroko. */
+async function coAuthors(root: string) {
+  const get = async (key: string) => { try { return (await git.runGit(root, ["config", "--get", key], { allowFail: true, timeout: 10_000 })).trim(); } catch { return ""; } };
+  return [coAuthorLine(await get("user.name"), await get("user.email")), DOROKO_COAUTHOR].filter(Boolean).join("\n");
+}
+
 export async function approve(logger: Logger, taskId: string, proposalId: string, branch: string) {
   load(); const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId), revision = proposal?.revisions.at(-1);
   if (!task || !proposal || !revision) throw new Error("unknown patch");
@@ -945,7 +1072,7 @@ export async function approve(logger: Logger, taskId: string, proposalId: string
     const staged = await git.exec(worktree, ["diff", "--cached", "--quiet"], { allowFail: true });
     if (staged.code === 0) throw new Error("patch has no changes to commit");
     const message = proposal.title.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 100) || `Agent iteration ${proposal.iteration}`;
-    await git.runGit(worktree, ["-c", "user.name=Doroko Agent", "-c", "user.email=agent@doroko.local", "commit", "--no-verify", "-m", message], { timeout: 60_000 });
+    await git.runGit(worktree, ["-c", `user.name=${AGENT_AUTHOR.name}`, "-c", `user.email=${AGENT_AUTHOR.email}`, "commit", "--no-verify", "-m", message, "-m", await coAuthors(root)], { timeout: 60_000 });
     await git.runGit(root, ["worktree", "remove", "--force", worktree], { timeout: 30_000 });
     proposal.state = "approved"; proposal.branch = branch; proposal.updatedAt = Date.now(); stamp(task);
     history.removeHistory(history.historyDir(join(dir(), task.id), proposal.id)); // approved patches are finished; their transcripts are not needed again

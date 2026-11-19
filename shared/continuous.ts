@@ -37,6 +37,8 @@ export type PatchRevision = {
   reviewComments?: PatchReviewComment[];
   /** the review feedback this revision was sent back with (general and inline), kept for later sessions */
   feedback?: string;
+  /** "reviewer" when you made this revision by editing the patch yourself; the agent's otherwise */
+  author?: "agent" | "reviewer";
 };
 export type ContinuousProposal = {
   id: string;

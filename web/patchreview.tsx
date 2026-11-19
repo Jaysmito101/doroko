@@ -1,16 +1,31 @@
-import { Fragment } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import type { ContinuousProposal, ContinuousTaskSummary, PatchReviewComment, ProposalActivity, ReviewAttachment } from "../shared/continuous.ts";
+import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision, ProposalActivity, ReviewAttachment } from "../shared/continuous.ts";
+import { buildReport, reportZip, slug, type LoadedAttachment } from "./patchexport.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { Lightbox } from "./chat/image.tsx";
 import { prepareImage, uploadImage } from "./chat/images.ts";
 import { Markdown } from "./chat/Markdown.tsx";
-import { tokenize } from "./code.tsx";
 import { Icon } from "./icons.tsx";
 import { useFlag, usePageTitle, useWrap } from "./prefs.ts";
 import { go, href } from "./router.ts";
-import { embedAttachments, splitDiff, unifiedRows, withoutTitleHeading, type SplitFile } from "./patchmodel.ts";
+import { diffSections, embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.ts";
+import { FileList, PatchChanges } from "./patchchanges.tsx";
+import { EditFileScreen } from "./patchedit.tsx";
 import { Badge, Button, Disclosure, Empty, ErrorBox, Field, Notice, Sheet, Spinner } from "./ui.tsx";
+
+/** A section of the report that folds away; whether it is open is remembered in this browser. */
+function Fold({ id, title, meta, children, defaultOpen = true, label }: { id: string; title: string; meta?: ComponentChildren; children: ComponentChildren; defaultOpen?: boolean; label?: string }) {
+  const [open, setOpen] = useFlag(`prFold:${id}`, defaultOpen);
+  return (
+    <section class={"pr-card pr-fold" + (open ? " open" : "")} aria-label={label ?? title}>
+      <button type="button" class="pr-fold-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <h2>{title}</h2><span class="pr-fold-meta">{meta}<Icon name="chevron-down" size={16} class="pr-chev" /></span>
+      </button>
+      {open && <div class="pr-fold-body">{children}</div>}
+    </section>
+  );
+}
 
 const stateTone = (state: string) => state === "running" || state === "pending" || state === "working" || state === "reworking" ? "accent" : state === "approved" ? "ok" : state === "rejected" ? "neutral" : "warn";
 const stateLabel = (state: string) => ({ pending: "Ready for review", working: "Working", reworking: "Reworking", approved: "Approved", rejected: "Rejected", "over-limit": "Over the size limit", error: "Needs attention" } as Record<string, string>)[state] ?? state;
@@ -69,93 +84,6 @@ function TextBody({ ctx, att }: { ctx: AttachCtx; att: ReviewAttachment }) {
 /** A text file the agent attached (CLI output, notes). */
 function TextAttachment({ ctx, att }: { ctx: AttachCtx; att: ReviewAttachment }) {
   return <Disclosure title={att.name} icon="file" meta={<span class="small">{(att.size / 1024).toFixed(1)} KiB</span>}><TextBody ctx={ctx} att={att} /></Disclosure>;
-}
-
-// ---------------------------------------------------------------- the diff
-function Code({ text }: { text: string }) {
-  if (text.length > 600) return <>{text}</>; // a minified line is not worth colouring
-  return <>{tokenize(text).map((t, i) => (t.t ? <span class={"tk-" + t.t} key={i}>{t.v}</span> : t.v))}</>;
-}
-
-type Anchor = { line: number; side: "before" | "after" };
-function PatchDiff({ file, comments, canComment, onAdd, layout, wrap }: {
-  file: SplitFile; comments: PatchReviewComment[]; canComment: boolean; onAdd: (file: string, line: number, side: "before" | "after", text: string) => Promise<void>; layout: "unified" | "split"; wrap: boolean;
-}) {
-  const [anchor, setAnchor] = useState<Anchor | null>(null);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const submit = async () => {
-    if (!anchor || !text.trim()) return;
-    setBusy(true);
-    try { await onAdd(file.path, anchor.line, anchor.side, text.trim()); setAnchor(null); setText(""); }
-    catch { /* the page already told the person; the draft stays */ }
-    finally { setBusy(false); }
-  };
-  const colspan = layout === "split" ? 4 : 2;
-  const gutter = (line: number | undefined, side: "before" | "after") => line ? (
-    <button type="button" class="pr-ln" disabled={!canComment} aria-label={`Comment on ${file.path} line ${line}, ${side === "before" ? "before" : "after"} the change`} title={canComment ? "Add a comment on this line" : "This patch is not taking comments"}
-      onClick={() => { setAnchor({ line, side }); setText(""); }}>{line}</button>
-  ) : null;
-  const extras = (line: number | undefined, side: "before" | "after") => line ? <>
-    {comments.filter((c) => c.line === line && c.side === side).map((c) => (
-      <tr class="pr-comment" key={c.id}><td colSpan={colspan}><div><b>{side === "before" ? "Before" : "After"} · line {c.line}</b><time>{new Date(c.createdAt).toLocaleString()}</time></div><p>{c.text}</p></td></tr>
-    ))}
-    {anchor?.line === line && anchor.side === side && (
-      <tr class="pr-editor"><td colSpan={colspan}>
-        <textarea aria-label={`Comment on ${file.path} line ${line}`} rows={3} maxLength={2000} value={text} autofocus onInput={(e) => setText((e.currentTarget as HTMLTextAreaElement).value)} placeholder={`Comment on line ${line}…`} />
-        <div class="pr-editor-actions"><Button sm ghost onClick={() => setAnchor(null)}>Cancel</Button><Button sm primary disabled={busy || !text.trim()} onClick={() => void submit()}>{busy ? "Saving…" : "Add comment"}</Button></div>
-      </td></tr>
-    )}
-  </> : null;
-
-  if (layout === "split") return (
-    <div class="pr-diff-scroll"><table class={"pr-diff split" + (wrap ? " wrap" : "")} aria-label={`${file.path}, before and after`}>
-      <colgroup><col class="n" /><col /><col class="n" /><col /></colgroup>
-      <thead><tr><th colSpan={2}>Before</th><th colSpan={2}>After</th></tr></thead>
-      <tbody>{file.rows.map((r, i) => r.kind === "hunk" ? <tr class="pr-hunk" key={i}><td colSpan={4}>{r.hunk}</td></tr> : (
-        <Fragment key={i}>
-          <tr class={"pr-row " + r.kind}>
-            <td class="g">{gutter(r.oldLine, "before")}</td><td class={"c" + (r.before !== undefined && r.kind !== "context" ? " del" : "")}>{r.before !== undefined && <Code text={r.before} />}</td>
-            <td class="g">{gutter(r.newLine, "after")}</td><td class={"c" + (r.after !== undefined && r.kind !== "context" ? " add" : "")}>{r.after !== undefined && <Code text={r.after} />}</td>
-          </tr>
-          {extras(r.oldLine, "before")}{extras(r.newLine, "after")}
-        </Fragment>
-      ))}</tbody>
-    </table></div>
-  );
-
-  return (
-    <div class="pr-diff-scroll"><table class={"pr-diff unified" + (wrap ? " wrap" : "")} aria-label={`${file.path}, changes`}>
-      <colgroup><col class="n" /><col /></colgroup>
-      <tbody>{unifiedRows(file.rows).map((r, i) => r.kind === "hunk" ? <tr class="pr-hunk" key={i}><td colSpan={2}>{r.text}</td></tr> : (
-        <Fragment key={i}>
-          <tr class={"pr-row " + r.kind}>
-            <td class="g">{gutter(r.line, r.side!)}</td>
-            <td class="c"><span class="sign" aria-hidden="true">{r.kind === "add" ? "+" : r.kind === "del" ? "−" : " "}</span><Code text={r.text} /></td>
-          </tr>
-          {extras(r.line, r.side!)}
-        </Fragment>
-      ))}</tbody>
-    </table></div>
-  );
-}
-
-function FileList({ files, active, onPick, comments }: { files: SplitFile[]; active: string; onPick: (path: string) => void; comments: PatchReviewComment[] }) {
-  return (
-    <ul class="pr-filelist">
-      {files.map((f) => {
-        const slash = f.path.lastIndexOf("/"), n = comments.filter((c) => c.file === f.path).length;
-        return (
-          <li key={f.path}>
-            <button type="button" class={"pr-file" + (f.path === active ? " on" : "")} aria-current={f.path === active ? "true" : undefined} onClick={() => onPick(f.path)} title={f.path}>
-              <span class="pr-file-name"><b>{f.path.slice(slash + 1)}</b>{slash > 0 && <span class="faint xs">{f.path.slice(0, slash)}</span>}</span>
-              <span class="pr-counts">{n > 0 && <span class="pr-ncom" title={`${n} comment${n === 1 ? "" : "s"}`}><Icon name="message" size={12} />{n}</span>}<span class="add">+{f.added}</span><span class="del">−{f.removed}</span></span>
-            </button>
-          </li>
-        );
-      })}
-    </ul>
-  );
 }
 
 // ---------------------------------------------------------------- the activity log
@@ -220,17 +148,102 @@ function ReviewForm(p: FormProps) {
   );
 }
 
+// ---------------------------------------------------------------- export and share
+function saveFile(name: string, data: BlobPart, type: string) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.rel = "noopener";
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+/**
+ * Copies content that is still being prepared (the images load from the device first). The clipboard item is created during the tap,
+ * with the content as a promise, which is what Safari needs; where that is not supported it falls back to plain text once ready.
+ */
+async function copyLater(types: string[], produce: Promise<Record<string, string>>) {
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem(Object.fromEntries(types.map((t) => [t, produce.then((v) => new Blob([v[t] ?? ""], { type: t }))])))]);
+      return;
+    } catch { /* an older browser: try plain text below */ }
+  }
+  await navigator.clipboard.writeText((await produce)["text/plain"] ?? "");
+}
+
+function ExportSheet({ devId, task, proposal, revision, link, onClose, onPrint }: {
+  devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision; link: string; onClose: () => void; onPrint: () => void;
+}) {
+  const [includeDiff, setIncludeDiff] = useFlag("exportDiff", true);
+  const [includeNotes, setIncludeNotes] = useFlag("exportNotes", true);
+  const [busy, setBusy] = useState("");
+  const images = revision.attachments.filter((a) => a.kind === "image").length;
+  const loadAll = () => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
+    const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
+    return { att, mime: d.mime, base64: d.data };
+  }));
+  const build = async (mode: "inline" | "files") => buildReport(task, proposal, revision, await loadAll(), { images: mode, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state), link });
+  const run = (id: string, done: string, work: () => Promise<unknown>) => async () => {
+    setBusy(id);
+    try { await work(); toast(done); onClose(); }
+    catch (error) { if ((error as Error).name !== "AbortError") toast((error as Error).message || "That did not work", true); }
+    finally { setBusy(""); }
+  };
+  const canShare = typeof navigator.share === "function";
+  const Item = ({ id, icon, label, hint, onClick, disabled }: { id: string; icon: Parameters<typeof Icon>[0]["name"]; label: string; hint?: string; onClick: () => void; disabled?: boolean }) => (
+    <button type="button" class="menu-item" disabled={!!busy || disabled} onClick={onClick}>
+      {busy === id ? <Spinner /> : <Icon name={icon} size={16} />}<span>{label}{hint && <small class="faint">{hint}</small>}</span>
+    </button>
+  );
+  return (
+    <Sheet title="Export this report" onClose={onClose}>
+      <div class="menu-list">
+        <div class="pr-export-opts">
+          <label class="pr-export-check"><input type="checkbox" checked={includeDiff} onChange={(e) => setIncludeDiff((e.currentTarget as HTMLInputElement).checked)} />Include the code changes</label>
+          <label class="pr-export-check"><input type="checkbox" checked={includeNotes} onChange={(e) => setIncludeNotes((e.currentTarget as HTMLInputElement).checked)} />Include notes and CLI output</label>
+        </div>
+        <div class="menu-label">Copy</div>
+        <Item id="md" icon="copy" label="Copy as Markdown" hint={images ? `With ${images} image${images === 1 ? "" : "s"} embedded` : "For a PR, an issue or notes"}
+          onClick={run("md", "Report copied as Markdown", () => copyLater(["text/plain"], build("inline").then((r) => ({ "text/plain": r.markdown }))))} />
+        <Item id="rich" icon="copy" label="Copy for docs and email" hint="Formatted, with images: paste into a doc, wiki, chat or mail"
+          onClick={run("rich", "Report copied with formatting", () => copyLater(["text/html", "text/plain"], build("inline").then((r) => ({ "text/html": r.html, "text/plain": r.markdown }))))} />
+        {revision.diff && <Item id="diff" icon="changes" label="Copy the diff" onClick={run("diff", "Diff copied", () => navigator.clipboard.writeText(revision.diff))} />}
+        <Item id="link" icon="link" label="Copy link to this patch" onClick={run("link", "Link copied", () => navigator.clipboard.writeText(link))} />
+        <div class="menu-label">Save</div>
+        <Item id="zip" icon="download" label="Download .zip" hint={`Markdown${images ? ", image files" : ""}${revision.diff ? " and the .patch" : ""}: ready for a repo or wiki`}
+          onClick={run("zip", "Report downloaded", async () => { const r = await build("files"); saveFile(`${r.fileName}.zip`, reportZip(r, includeDiff ? revision.diff : ""), "application/zip"); })} />
+        <Item id="mdfile" icon="download" label="Download Markdown (.md)" hint={images ? "One file, images embedded" : undefined}
+          onClick={run("mdfile", "Report downloaded", async () => { const r = await build("inline"); saveFile(`${r.fileName}.md`, r.markdown, "text/markdown"); })} />
+        {revision.diff && <Item id="patch" icon="download" label="Download .patch" hint="Apply it with git apply"
+          onClick={run("patch", "Patch downloaded", async () => saveFile(`${slug(proposal.title)}.patch`, revision.diff.endsWith("\n") ? revision.diff : revision.diff + "\n", "text/x-diff"))} />}
+        <Item id="print" icon="printer" label="Print or save as PDF" onClick={() => { onClose(); onPrint(); }} />
+        {canShare && <><div class="menu-label">Share</div>
+          <Item id="share" icon="share" label="Share…" hint="To another app on this device, as a Markdown file"
+            onClick={run("share", "Shared", async () => {
+              const r = await build("inline");
+              const file = new File([r.markdown], `${r.fileName}.md`, { type: "text/markdown" });
+              if (navigator.canShare?.({ files: [file] })) await navigator.share({ title: r.title, files: [file] });
+              else await navigator.share({ title: r.title, text: r.markdown });
+            })} /></>}
+      </div>
+    </Sheet>
+  );
+}
+
 // ---------------------------------------------------------------- the page
 type PatchDetail = { task: ContinuousTaskSummary; proposal: ContinuousProposal };
 type Tab = "overview" | "changes" | "activity";
+
+const ago = (t: number) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(t).toLocaleDateString(); };
 
 export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposalId }: { devId: string; wsId: string; base: string[]; route: { q: URLSearchParams }; taskId: string; proposalId: string }) {
   const valid = /^[0-9a-f]{16}$/.test(taskId) && /^[0-9a-f]{16}$/.test(proposalId);
   const detail = useLoad<PatchDetail>(() => valid ? rpc(devId, "continuous.patch", { task: taskId, proposal: proposalId }) : Promise.reject(new Error("This patch link is invalid")),
     [devId, taskId, proposalId], 5000, (event) => event.t === "changed" && event.dev === devId && event.ws === wsId && event.ev === "continuous");
   const here = [...base, "patch", taskId, proposalId];
+  const wsBase = base.slice(0, -2); // base is …/agent/continuous
   const tab = (["overview", "changes", "activity"].includes(route.q.get("v") ?? "") ? route.q.get("v") : "overview") as Tab;
   const selectedFile = route.q.get("file") ?? "";
+  const revParam = Number(route.q.get("rev") ?? "") || 0;
   const [split, setSplit] = useFlag("patchSplit", false);
   const [wrap, setWrap] = useWrap();
   const [branch, setBranch] = useState("");
@@ -238,17 +251,28 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [sheet, setSheet] = useState(false);
-  const [filesOpen, setFilesOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
   const proposal = detail.data?.proposal, task = detail.data?.task;
-  const revision = proposal?.revisions.at(-1);
+  const latest = proposal?.revisions.at(-1);
+  const revision = proposal?.revisions.find((r) => r.revision === revParam) ?? latest;
+  const viewingOld = !!revision && !!latest && revision.revision !== latest.revision;
   usePageTitle(proposal?.title, "Patch");
 
   const files = useMemo(() => (revision ? splitDiff(revision.diff, revision.files) : []), [revision?.diff, revision?.revision]);
-  const activeFile = files.find((f) => f.path === selectedFile) ?? files[0];
-  const activeIndex = activeFile ? files.indexOf(activeFile) : -1;
+  const sections = useMemo(() => (revision ? diffSections(revision.diff) : []), [revision?.diff]);
+  const previous = useMemo(() => {
+    const i = proposal && revision ? proposal.revisions.indexOf(revision) : -1;
+    const prev = i > 0 ? proposal!.revisions[i - 1]! : undefined;
+    if (!prev) return undefined;
+    const pf = splitDiff(prev.diff, prev.files), ps = diffSections(prev.diff);
+    return { revision: prev.revision, files: pf.map((f, k) => ({ path: f.path, text: ps[k] ?? "" })) };
+  }, [proposal?.revisions.length, revision?.revision]);
   const comments = revision?.reviewComments ?? [];
   const attachments = revision?.attachments ?? [];
   const reviewable = !!proposal && ["pending", "over-limit", "error"].includes(proposal.state);
+  const current = reviewable && !viewingOld; // comments and edits go to the latest revision only
   const ctx: AttachCtx | null = task && proposal && revision ? { devId, taskId: task.id, proposalId: proposal.id, revision: revision.revision } : null;
   const doc = useMemo(() => {
     if (!revision || !proposal) return null;
@@ -264,7 +288,8 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     setComment(proposal.comment ?? "");
   }, [proposalId, proposal?.title]);
 
-  const open = (v: Tab, file?: string) => go(here, { v: v === "overview" ? undefined : v, ...(file ? { file } : {}) });
+  const open = (v: Tab, file?: string) => go(here, { v: v === "overview" ? undefined : v, ...(file ? { file } : {}), ...(viewingOld && revision ? { rev: String(revision.revision) } : {}) });
+  const showRevision = (n: number) => { setRevisionsOpen(false); go(here, { v: tab === "overview" ? undefined : tab, ...(latest && n !== latest.revision ? { rev: String(n) } : {}) }); };
 
   const action = async (name: "approve" | "rework" | "reject" | "delete") => {
     if (!proposal || !task) return;
@@ -283,6 +308,12 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     if (!task || !proposal || !revision) return;
     try { await rpc(devId, "continuous.review.comment", { task: task.id, proposal: proposal.id, revision: revision.revision, file, line, side, text }); toast("Comment added"); await detail.reload(); }
     catch (error) { toast((error as Error).message, true); throw error; }
+  };
+  const dropFile = async (file: string) => {
+    if (!task || !proposal || !latest) return;
+    if (!confirm(`Drop the patch's changes to ${file}? The file goes back to how it is on the base commit, as a new revision (${latest.revision + 1}).`)) return;
+    try { await rpc(devId, "continuous.patch.edit", { task: task.id, proposal: proposal.id, file, revert: true, revision: latest.revision }); toast(`Saved as revision ${latest.revision + 1}`); await detail.reload(); }
+    catch (error) { toast((error as Error).message, true); }
   };
   const attachScreenshots = async (input: HTMLInputElement) => {
     const picked = Array.from(input.files ?? []);
@@ -316,11 +347,12 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
 
   const added = files.reduce((n, f) => n + f.added, 0), removed = files.reduce((n, f) => n + f.removed, 0);
   const formProps: FormProps = {
-    task, proposal, revisionLimit: revision?.withinLimit ?? true, hasDiff: !!revision?.diff, reviewable, busy, uploading, comment, setComment, branch, setBranch,
-    commentCount: comments.length, attachCount: attachments.filter((a) => a.source === "reviewer").length, onAction: (a) => void action(a), onAttach: (i) => void attachScreenshots(i), canAttach: task.agent !== "antigravity",
+    task, proposal, revisionLimit: latest?.withinLimit ?? true, hasDiff: !!latest?.diff, reviewable, busy, uploading, comment, setComment, branch, setBranch,
+    commentCount: latest?.reviewComments?.length ?? 0, attachCount: (latest?.attachments ?? []).filter((a) => a.source === "reviewer").length, onAction: (a) => void action(a), onAttach: (i) => void attachScreenshots(i), canAttach: task.agent !== "antigravity",
   };
   const loose = revision && doc ? attachments.filter((a) => a.kind === "image" && !doc.used.has(a.id)) : [];
   const notes = revision ? attachments.filter((a) => a.kind === "text") : [];
+  const many = proposal.revisions.length > 1;
 
   return (
     <div class="pr">
@@ -330,32 +362,38 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
         <div class="pr-meta">
           <Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge>
           {revision && <><span class="pr-chip"><span class="add">+{added}</span> <span class="del">−{removed}</span></span><span class="pr-chip">{revision.files.length} file{revision.files.length === 1 ? "" : "s"}</span><span class="pr-chip" title="Changed code lines against the limit for this run">{revision.codeLines} / {task.maxCodeLines} lines</span></>}
-          <span class="pr-chip faint">#{proposal.iteration} · base <code>{proposal.baseCommit.slice(0, 8)}</code></span>
-          <button type="button" class="btn btn-sm btn-ghost pr-refresh" onClick={() => void detail.reload()} aria-label="Refresh"><Icon name="refresh" size={14} /></button>
+          {revision && (many
+            ? <button type="button" class={"pr-chip pr-revpick" + (viewingOld ? " old" : "")} onClick={() => setRevisionsOpen(true)} aria-label={`Revision ${revision.revision} of ${proposal.revisions.length}. Show all revisions`}>Rev {revision.revision} of {proposal.revisions.length}<Icon name="chevron-down" size={12} /></button>
+            : <span class="pr-chip faint">#{proposal.iteration} · base <code>{proposal.baseCommit.slice(0, 8)}</code></span>)}
+          {revision?.author === "reviewer" && <Badge>Edited by you</Badge>}
+          <span class="pr-head-actions">
+            {revision && <button type="button" class="btn btn-sm pr-export" onClick={() => setExporting(true)} title="Copy, download, print or share this report"><Icon name="share" size={14} />Export</button>}
+            <button type="button" class="btn btn-sm btn-ghost pr-refresh" onClick={() => void detail.reload()} aria-label="Refresh"><Icon name="refresh" size={14} /></button>
+          </span>
         </div>
         {(proposal.promptTitle || task.promptPreview) && <p class="pr-from"><span class="faint">From the prompt</span> {proposal.promptTitle || task.promptPreview}</p>}
       </header>
 
       <nav class="pr-tabs" aria-label="Patch sections">
         {([["overview", "Overview"], ["changes", `Changes${files.length ? ` · ${files.length}` : ""}`], ["activity", "Activity"]] as [Tab, string][]).map(([id, label]) => (
-          <a key={id} href={href(here, { v: id === "overview" ? undefined : id, ...(id === "changes" && selectedFile ? { file: selectedFile } : {}) })} aria-current={tab === id ? "page" : undefined}>{label}{id === "changes" && comments.length > 0 && <span class="pr-dot" title={`${comments.length} comments`} />}</a>
+          <a key={id} href={href(here, { v: id === "overview" ? undefined : id, ...(viewingOld && revision ? { rev: String(revision.revision) } : {}) })} aria-current={tab === id ? "page" : undefined}>{label}{id === "changes" && comments.length > 0 && <span class="pr-dot" title={`${comments.length} comments`} />}</a>
         ))}
       </nav>
 
       <div class="pr-body">
+        {viewingOld && latest && <Notice tone="warn">You are looking at revision {revision!.revision}. Review, comments and edits apply to the latest, revision {latest.revision}. <button type="button" class="btn-link" onClick={() => showRevision(latest.revision)}>Show the latest</button></Notice>}
         {proposal.currentWork && <Notice tone="accent">{proposal.state === "reworking" ? "Reworking: " : "Working: "}{proposal.currentWork}</Notice>}
         {task.state === "waiting-quota" && <Notice tone="warn">The provider asked the CLI to retry. Doroko will check again {task.nextCheckAt ? `at ${new Date(task.nextCheckAt).toLocaleString()}` : "soon"} and carry on by itself.</Notice>}
         {proposal.error && <Notice tone="warn">{proposal.error}</Notice>}
-        {revision && !revision.withinLimit && <Notice tone="danger">This patch changes more than the {task.maxCodeLines} code lines allowed for this run. Send it back for rework to make it smaller.</Notice>}
+        {revision && !revision.withinLimit && <Notice tone="danger">This revision changes more than the {task.maxCodeLines} code lines allowed for this run. Send it back for rework, or edit it here, to make it smaller.</Notice>}
 
         <div class="pr-grid">
           <main class="pr-main">
             {!revision && <div class="pr-card"><b>The agent is preparing this patch.</b><p class="faint small">The explanation, the changes and any images show up here as soon as the first version is ready.</p></div>}
 
             {revision && tab === "overview" && <>
-              <article class="pr-card pr-doc" aria-label="What this patch does">
-                <div class="pr-card-head"><h2>What this patch does</h2>{doc?.placeholder && <Badge>No explanation saved</Badge>}</div>
-                <div class="doc">
+              <Fold id="doc" title="What this patch does" label="What this patch does" meta={doc?.placeholder ? <Badge>No explanation saved</Badge> : undefined}>
+                <div class="doc pr-doc">
                   {doc?.placeholder ? <p class="faint">This patch was saved before explanation documents existed.</p>
                     : <Markdown text={doc?.text ?? ""} img={(path, alt) => {
                       const id = /^attachment\/([0-9a-f]{16})$/.exec(path)?.[1];
@@ -363,37 +401,27 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
                       return att && ctx ? <Figure ctx={ctx} att={att} caption={alt} quiet /> : <span class="faint">[image: {alt || path}]</span>;
                     }} />}
                 </div>
-              </article>
-
-              {ctx && loose.length > 0 && <section class="pr-card" aria-label="More images">
-                <div class="pr-card-head"><h2>More images</h2><span class="faint xs">{loose.length}</span></div>
+              </Fold>
+              {files.length > 0 && <Fold id="files" title="Changed files" meta={<span class="faint xs">{files.length} · +{added} −{removed}</span>}>
+                <FileList files={files} comments={comments} onPick={(p) => open("changes", p)} />
+                <Button sm onClick={() => open("changes")}>Review all changes<Icon name="chevron-right" size={14} /></Button>
+              </Fold>}
+              {ctx && loose.length > 0 && <Fold id="images" title="More images" meta={<span class="faint xs">{loose.length}</span>}>
                 <div class="pr-figures">{loose.map((a) => <Figure key={a.id} ctx={ctx} att={a} />)}</div>
-              </section>}
-              {ctx && notes.length > 0 && <section class="pr-card" aria-label="Notes and output">
-                <div class="pr-card-head"><h2>Notes and CLI output</h2><span class="faint xs">{notes.length}</span></div>
+              </Fold>}
+              {ctx && notes.length > 0 && <Fold id="notes" title="Notes and CLI output" meta={<span class="faint xs">{notes.length}</span>}>
                 {notes.map((a) => <TextAttachment key={a.id} ctx={ctx} att={a} />)}
-              </section>}
-              {files.length > 0 && <button type="button" class="pr-jump" onClick={() => open("changes")}>Review the changes <span class="faint">{files.length} file{files.length === 1 ? "" : "s"}, +{added} −{removed}</span><Icon name="chevron-right" size={16} /></button>}
+              </Fold>}
+              {comments.length > 0 && <Fold id="comments" title="Line comments" meta={<span class="faint xs">{comments.length}</span>}>
+                <ul class="pr-comment-list">{comments.map((c) => <li key={c.id}><button type="button" class="btn-link mono small" onClick={() => open("changes", c.file)}>{c.file}:{c.line}</button><span class="faint xs"> {c.side}</span><p>{c.text}</p></li>)}</ul>
+              </Fold>}
+              {revision.feedback && <Fold id="feedback" title="Feedback this revision was sent back with" defaultOpen={false}>
+                <pre class="pr-text">{revision.feedback}</pre>
+              </Fold>}
             </>}
 
-            {revision && tab === "changes" && (files.length && activeFile ? (
-              <div class="pr-changes">
-                <aside class="pr-files-col" aria-label="Changed files"><FileList files={files} active={activeFile.path} comments={comments} onPick={(p) => open("changes", p)} /></aside>
-                <div class="pr-diffcol">
-                  <div class="pr-filebar">
-                    <button type="button" class="pr-filepick" onClick={() => setFilesOpen(true)} aria-label="Choose a file"><span class="pr-filepick-path mono">{activeFile.path}</span><span class="faint xs">{activeIndex + 1} of {files.length}</span><Icon name="chevron-down" size={16} /></button>
-                    <div class="pr-filetools">
-                      <Button sm ghost aria-label="Previous file" disabled={activeIndex <= 0} onClick={() => open("changes", files[activeIndex - 1]!.path)}><Icon name="chevron-left" size={16} /></Button>
-                      <Button sm ghost aria-label="Next file" disabled={activeIndex >= files.length - 1} onClick={() => open("changes", files[activeIndex + 1]!.path)}><Icon name="chevron-right" size={16} /></Button>
-                      <Button sm ghost aria-pressed={wrap} class={wrap ? "btn-on" : ""} onClick={() => setWrap(!wrap)}>Wrap</Button>
-                      <Button sm class="desk-only" onClick={() => setSplit(!split)}>{split ? "Unified" : "Split"}</Button>
-                    </div>
-                  </div>
-                  <PatchDiff key={activeFile.path + (split ? "s" : "u")} file={activeFile} comments={comments.filter((c) => c.file === activeFile.path)} canComment={reviewable} onAdd={addInlineComment} layout={split && typeof matchMedia === "function" && matchMedia("(min-width: 900px)").matches ? "split" : "unified"} wrap={wrap} />
-                  {activeIndex < files.length - 1 && <button type="button" class="pr-jump" onClick={() => open("changes", files[activeIndex + 1]!.path)}>Next file <span class="faint mono">{files[activeIndex + 1]!.path.split("/").pop()}</span><Icon name="chevron-right" size={16} /></button>}
-                </div>
-              </div>
-            ) : <Empty icon="file" title="No text changes">{revision.files.length ? "These files changed but have no text diff to show." : "The agent proposed no file changes."}</Empty>)}
+            {revision && tab === "changes" && <PatchChanges key={revision.revision} proposalId={proposal.id} files={files} sections={sections} previous={previous} comments={comments} canComment={current} onAdd={addInlineComment}
+              canEdit={current} onEdit={setEditing} onDrop={(f) => void dropFile(f)} wsBase={wsBase} focusFile={selectedFile || undefined} split={split} setSplit={setSplit} wrap={wrap} setWrap={setWrap} />}
 
             {tab === "activity" && <RunHistory activity={proposal.activity} />}
           </main>
@@ -406,12 +434,28 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
 
       <div class="pr-bar">
         {reviewable
-          ? <Button primary block onClick={() => setSheet(true)}>Review this patch{comments.length ? ` · ${comments.length} comment${comments.length === 1 ? "" : "s"}` : ""}</Button>
+          ? <Button primary block onClick={() => setSheet(true)}>Review this patch{formProps.commentCount ? ` · ${formProps.commentCount} comment${formProps.commentCount === 1 ? "" : "s"}` : ""}</Button>
           : <div class="pr-bar-status"><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge>{proposal.state === "rejected" ? <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete</Button> : proposal.branch ? <span class="mono small truncate">{proposal.branch}</span> : null}</div>}
       </div>
 
       {sheet && <Sheet title="Review this patch" onClose={() => setSheet(false)}><ReviewForm {...formProps} /></Sheet>}
-      {filesOpen && <Sheet title={`Changed files · ${files.length}`} onClose={() => setFilesOpen(false)}><FileList files={files} active={activeFile?.path ?? ""} comments={comments} onPick={(p) => { setFilesOpen(false); open("changes", p); }} /></Sheet>}
+      {revisionsOpen && <Sheet title="Revisions" onClose={() => setRevisionsOpen(false)}>
+        <div class="menu-list">{[...proposal.revisions].reverse().map((r) => (
+          <button type="button" key={r.revision} class={"menu-item" + (r.revision === revision?.revision ? " on" : "")} aria-current={r.revision === revision?.revision ? "true" : undefined} onClick={() => showRevision(r.revision)}>
+            <Icon name={r.author === "reviewer" ? "pencil" : "agent"} size={16} />
+            <span>Revision {r.revision}{r.revision === latest?.revision ? " · latest" : ""}<small class="faint">{r.author === "reviewer" ? "Edited by you" : "By the agent"} · {ago(r.createdAt)} · {r.files.length} file{r.files.length === 1 ? "" : "s"} · {r.codeLines} code lines</small></span>
+          </button>
+        ))}</div>
+      </Sheet>}
+      {exporting && revision && <ExportSheet devId={devId} task={task} proposal={proposal} revision={revision} link={location.href.split("#")[0] + href(here)} onClose={() => setExporting(false)}
+        onPrint={async () => {
+          // print the overview, with its images loaded first
+          open("overview");
+          await Promise.allSettled(attachments.filter((a) => a.kind === "image").map((a) => fetchAttachment(devId, task.id, proposal.id, revision.revision, a.id)));
+          setTimeout(() => window.print(), 300);
+        }} />}
+      {editing && latest && <EditFileScreen devId={devId} task={task} proposal={proposal} revision={latest.revision} file={editing} onClose={() => setEditing(null)}
+        onSaved={async () => { setEditing(null); go(here, { v: "changes", file: editing }); await detail.reload(); }} />}
     </div>
   );
 }

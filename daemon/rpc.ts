@@ -24,11 +24,11 @@ const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
-  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete",
+  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "continuous.list", "continuous.patch", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -43,7 +43,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown): P
   active++;
   // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.
   if (!READONLY.has(method)) {
-    const privateContent = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "workspace.notes.save"]);
+    const privateContent = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save"]);
     logger.info(privateContent.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
   }
   try {
@@ -129,6 +129,9 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "continuous.list": return continuous.list(p.ws as string);
     case "continuous.patch": return continuous.patch(p.task as string, p.proposal as string);
     case "continuous.attachment": return continuous.attachment(p.task as string, p.proposal as string, p.revision as number, p.attachment as string);
+    case "continuous.patch.file": return continuous.patchFile(p.task as string, p.proposal as string, p.file as string, p.side as "after" | "before" | undefined);
+    case "continuous.edit.upload": return continuous.editUpload(p.upload as string, p.seq as number, p.total as number, p.data as string);
+    case "continuous.patch.edit": return continuous.editPatch(logger, p.task as string, p.proposal as string, p.file as string, p.revert === true ? { revert: true } : { upload: p.upload as string }, p.revision as number);
     case "continuous.review.comment": return continuous.addReviewComment(logger, p.task as string, p.proposal as string, p.revision as number, p.file as string, p.line as number, p.side as "before" | "after", p.text as string);
     case "continuous.review.attach": return continuous.attachReviewImage(logger, p.task as string, p.proposal as string, p.revision as number, p.upload as string, p.name as string);
     case "continuous.upload": return continuous.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);

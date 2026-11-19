@@ -1,0 +1,91 @@
+import { expect, test } from "bun:test";
+import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision } from "../shared/continuous.ts";
+import { buildReport, crc32, fence, reportZip, safeName, zip, type LoadedAttachment } from "./patchexport.ts";
+
+const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+const b64 = (s: string) => btoa(s);
+const revision: PatchRevision = {
+  revision: 2, createdAt: 1, files: ["src/app.ts"], codeLines: 2, withinLimit: true, summary: "",
+  diff: "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n",
+  explanation: "# Reject low ports\n\nIntro with <script>alert(1)</script> and [bad](javascript:alert(1)).\n\n![Retry flow](flow.svg)\n\n```ts\nconst x = 1;\n```\n",
+  attachments: [
+    { id: "aaaaaaaaaaaaaaaa", name: "flow.svg", mime: "image/svg+xml", size: svg.length, kind: "image", source: "agent" },
+    { id: "cccccccccccccccc", name: "extra.png", mime: "image/png", size: 4, kind: "image", source: "agent" },
+    { id: "bbbbbbbbbbbbbbbb", name: "test-output.txt", mime: "text/plain", size: 9, kind: "text", source: "agent" },
+  ],
+  reviewComments: [{ id: "1", file: "src/app.ts", line: 1, side: "after", text: "why b?", createdAt: 1 }],
+  feedback: "General review feedback:\nKeep it small",
+};
+const loaded: LoadedAttachment[] = [
+  { att: revision.attachments[0]!, mime: "image/svg+xml", base64: b64(svg) },
+  { att: revision.attachments[1]!, mime: "image/png", base64: b64("\x89PNG") },
+  { att: revision.attachments[2]!, mime: "text/plain", base64: b64("12 pass\n```\n") },
+];
+const task = { maxCodeLines: 400, baseBranch: "main" } as ContinuousTaskSummary;
+const proposal = { title: "Reject low ports", baseCommit: "0123456789abcdef0123", promptTitle: "Harden startup", state: "pending" } as ContinuousProposal;
+const opts = { includeDiff: true, includeNotes: true, stateLabel: "Ready for review", link: "https://doroko.example/#/d/x/patch" } as const;
+
+test("Markdown with images embedded where the explanation puts them", () => {
+  const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "inline" });
+  expect(r.markdown.startsWith("# Reject low ports\n")).toBe(true);
+  expect(r.markdown.match(/^# /gm)?.length).toBe(1); // the explanation's own title heading is not repeated
+  expect(r.markdown).toContain(`![Retry flow](data:image/svg+xml;base64,${b64(svg)})`);
+  expect(r.markdown).toContain("## More images"); // an image the explanation does not mention still comes along
+  expect(r.markdown).toContain("data:image/png;base64,");
+  expect(r.markdown).not.toContain("doroko-image:");
+  expect(r.markdown).toContain("````text\n12 pass\n```\n````"); // a note with backticks cannot break out of its block
+  expect(r.markdown).toContain("`src/app.ts:1` (after): why b?");
+  expect(r.markdown).toContain("Keep it small");
+  expect(r.markdown).toContain("```diff\ndiff --git");
+  expect(r.markdown).toContain("[Open this patch in Doroko](https://doroko.example/#/d/x/patch)");
+  expect(r.files).toEqual([]);
+});
+
+test("for the .zip, images become files next to the Markdown", () => {
+  const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "files", includeDiff: false, includeNotes: false });
+  expect(r.markdown).toContain("![Retry flow](images/flow.svg)");
+  expect(r.files.map((f) => f.path)).toEqual(["images/flow.svg", "images/extra.png"]);
+  expect(r.markdown).not.toContain("## Changes");
+  expect(r.markdown).not.toContain("## Notes");
+});
+
+test("HTML for docs and email is escaped and only links to the web", () => {
+  const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "inline" });
+  expect(r.html).not.toContain("<script");
+  expect(r.html).toContain("&lt;script&gt;");
+  expect(r.html).not.toContain('href="javascript:');
+  expect(r.html).toContain(`<img src="data:image/svg+xml;base64,${b64(svg)}" alt="Retry flow"`);
+  expect(r.html).toContain("<pre><code>const x = 1;</code></pre>");
+});
+
+test("names and fences are safe", () => {
+  expect(safeName("../../etc/passwd", "x")).toBe("_.._etc_passwd".replace(/^[.]+/, "") || "x");
+  expect(safeName("a:b?.svg", "x")).toBe("a_b_.svg");
+  expect(safeName("...", "fallback")).toBe("fallback");
+  expect(fence("a ``` b")).toBe("````\na ``` b\n````");
+});
+
+test("the zip is a valid archive whose files read back exactly", () => {
+  expect(crc32(new TextEncoder().encode("hello"))).toBe(0x3610a686);
+  const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "files" });
+  const bytes = reportZip(r, revision.diff);
+  const view = new DataView(bytes.buffer);
+  const end = bytes.length - 22;
+  expect(view.getUint32(end, true)).toBe(0x06054b50);
+  const count = view.getUint16(end + 10, true);
+  let at = view.getUint32(end + 16, true);
+  const out: Record<string, Uint8Array> = {};
+  for (let i = 0; i < count; i++) {
+    expect(view.getUint32(at, true)).toBe(0x02014b50);
+    const size = view.getUint32(at + 20, true), nameLen = view.getUint16(at + 28, true), local = view.getUint32(at + 42, true), crc = view.getUint32(at + 16, true);
+    const name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLen));
+    const data = bytes.subarray(local + 30 + view.getUint16(local + 26, true), local + 30 + view.getUint16(local + 26, true) + size);
+    expect(crc32(data)).toBe(crc);
+    out[name] = data;
+    at += 46 + nameLen;
+  }
+  expect(Object.keys(out).sort()).toEqual(["reject-low-ports/images/extra.png", "reject-low-ports/images/flow.svg", "reject-low-ports/reject-low-ports.md", "reject-low-ports/reject-low-ports.patch"]);
+  expect(new TextDecoder().decode(out["reject-low-ports/images/flow.svg"])).toBe(svg);
+  expect(new TextDecoder().decode(out["reject-low-ports/reject-low-ports.patch"])).toBe(revision.diff);
+  expect(zip([]).length).toBe(22);
+});

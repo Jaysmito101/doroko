@@ -160,7 +160,7 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
         </div>
         {running
           ? <button type="button" class="btn btn-danger composer-send" onClick={onStop} aria-label="Stop"><Icon name="stop" size={16} /><span>Stop</span></button>
-          : <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label="Send">{sending ? "Sending…" : <><Icon name="send" size={16} /><span>Send</span></>}</button>}
+          : <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : "Send"}><Icon name="send" size={16} /><span>{sending ? "Sending…" : "Send"}</span></button>}
       </div>
     </div>
   );

@@ -172,6 +172,21 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
   };
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
   const gone = error && /unknown thread/.test(error);
+  const [menu, setMenu] = useState(false);
+  // On a phone an open conversation gets the whole screen: the app and workspace bars step aside (styles: .chat-focus), Back returns to the list.
+  useEffect(() => { document.documentElement.classList.add("chat-focus"); return () => document.documentElement.classList.remove("chat-focus"); }, []);
+  const copyAll = async () => {
+    if (!meta) return;
+    try { await navigator.clipboard.writeText(conversationMarkdown(meta.title, installed.find((a) => a.id === meta.agent)?.name ?? meta.agent, turns, toolSummary)); toast("Conversation copied"); }
+    catch { toast("Could not copy", true); }
+  };
+  const rename = async () => {
+    if (!meta) return;
+    const t = prompt("Rename this conversation", meta.title)?.trim();
+    if (!t || t === meta.title) return;
+    try { await rpc(devId, "chat.rename", { thread: threadId, title: t.slice(0, 80) }); void refresh(); onChanged(); } catch (e) { toast((e as Error).message, true); }
+  };
+  const del = () => { if (meta) onDelete(threads.find((t) => t.id === threadId) ?? meta); };
 
   return (
     <div class="chat">
@@ -179,27 +194,29 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
         <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
-          <span class="faint xs">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
+          <span class="faint xs truncate">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
         </div>
         {running && <Badge tone="accent">answering</Badge>}
-        {meta && turns.length > 0 && <IconButton icon="copy" label="Copy conversation as markdown" onClick={async () => {
-          try { await navigator.clipboard.writeText(conversationMarkdown(meta.title, installed.find((a) => a.id === meta.agent)?.name ?? meta.agent, turns, toolSummary)); toast("Conversation copied"); }
-          catch { toast("Could not copy", true); }
-        }} />}
-        {meta && <IconButton icon="pencil" label="Rename conversation" onClick={async () => {
-          const t = prompt("Rename this conversation", meta.title)?.trim();
-          if (!t || t === meta.title) return;
-          try { await rpc(devId, "chat.rename", { thread: threadId, title: t.slice(0, 80) }); void refresh(); onChanged(); } catch (e) { toast((e as Error).message, true); }
-        }} />}
-        {meta && <IconButton icon="trash" label="Delete conversation" onClick={() => onDelete(threads.find((t) => t.id === threadId) ?? meta)} />}
+        {meta && turns.length > 0 && <IconButton icon="copy" class="desk-only" label="Copy conversation as markdown" onClick={() => void copyAll()} />}
+        {meta && <IconButton icon="pencil" class="desk-only" label="Rename conversation" onClick={() => void rename()} />}
+        {meta && <IconButton icon="trash" class="desk-only" label="Delete conversation" onClick={del} />}
+        {meta && <IconButton icon="more" class="phone-only" label="Conversation options" onClick={() => setMenu(true)} />}
       </header>
+      {menu && meta && <Sheet title="Conversation" onClose={() => setMenu(false)}>
+        <div class="menu-list">
+          <button type="button" class="menu-item" onClick={() => { setMenu(false); setSetup(true); }}><Icon name="settings" size={16} /><span>Model for the next message<small class="faint">{choice.modelId ? choice.label : "Default model"}</small></span></button>
+          {turns.length > 0 && <button type="button" class="menu-item" onClick={() => { setMenu(false); void copyAll(); }}><Icon name="copy" size={16} /><span>Copy conversation as markdown</span></button>}
+          <button type="button" class="menu-item" onClick={() => { setMenu(false); void rename(); }}><Icon name="pencil" size={16} /><span>Rename</span></button>
+          <button type="button" class="menu-item danger" onClick={() => { setMenu(false); del(); }}><Icon name="trash" size={16} /><span>Delete conversation</span></button>
+        </div>
+      </Sheet>}
       {gone ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : (
         <>
           {error && !gone && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
           {!meta && !error ? <Spinner /> : <Transcript turns={turns} devId={devId} wsId={wsId} onRetry={(t) => { void send({ text: t.prompt, images: [], mentions: (t.prompt.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) }); }} />}
           <Composer id={threadId} onSend={send} onStop={stop} running={running} disabled={!meta} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
             placeholder={running ? "The agent is answering…" : "Reply…"}
-            tools={<button type="button" class="btn btn-ghost btn-sm chat-model" onClick={() => setSetup(true)} title="Change the model for the next message"><Icon name="settings" size={14} /><span class="truncate">{choice.modelId ? choice.label : "default model"}</span></button>} />
+            tools={<button type="button" class="btn btn-ghost btn-sm chat-model desk-only" onClick={() => setSetup(true)} title="Change the model for the next message"><Icon name="settings" size={14} /><span class="truncate">{choice.modelId ? choice.label : "default model"}</span></button>} />
         </>
       )}
       {setup && <Sheet title="Model for the next message" onClose={() => setSetup(false)}>

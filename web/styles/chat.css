@@ -29,7 +29,7 @@
 
 /* a conversation */
 .chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.chat-head { display: flex; align-items: center; gap: var(--sp-2); padding: 6px var(--sp-3); border-bottom: 1px solid var(--border); background: var(--surface); }
+.chat-head { display: flex; align-items: center; gap: var(--sp-2); padding: 4px var(--sp-2); border-bottom: 1px solid var(--border); background: var(--surface); }
 .chat-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .transcript-wrap { position: relative; flex: 1; min-height: 0; display: flex; }
 .transcript { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-5); }
@@ -103,6 +103,26 @@
 .composer-send { flex: none; gap: 6px; }
 .chat-model { max-width: 180px; }
 .composer-imgs { display: flex; gap: 8px; flex-wrap: wrap; }
+/* phones: one row, tools | message | send, so the conversation keeps the screen */
+@media (max-width: 899px) {
+  .composer { flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 6px 4px; padding: 6px var(--sp-2); }
+  .composer > * { flex: 0 0 100%; }
+  .composer > .composer-bar { display: contents; }
+  .composer > textarea { order: 2; flex: 1 1 0; min-width: 0; min-height: 40px; }
+  .composer-tools { order: 1; gap: 0; }
+  .composer-tools .btn-icon { width: 36px; min-width: 36px; height: 40px; }
+  .composer-send { order: 3; width: 44px; height: 40px; padding: 0; justify-content: center; }
+  .composer-send > span { display: none; }
+}
+/* phones: an open conversation takes the whole screen; Back returns to the list, where the app and workspace bars are */
+@media (max-width: 899px) {
+  .chat-focus .top, .chat-focus .tabs-sticky, .chat-focus .agent-modebar, .chat-focus .nav { display: none; }
+  .chat-focus .app { padding-bottom: 0; }
+  .chat-focus .agentpanel { height: 100dvh; min-height: 0; }
+  .chat-focus .chat-head { padding-top: calc(4px + var(--sat)); }
+  .chat-focus .composer { padding-bottom: calc(6px + var(--sab)); }
+  .chat-focus .toasts { bottom: calc(var(--sab) + 64px); }
+}
 .composer-img { position: relative; width: 64px; height: 64px; border: 1px solid var(--border-strong); border-radius: var(--r-2); overflow: hidden; }
 .composer-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .composer-img button { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-1); background: var(--overlay); color: #fff; }
