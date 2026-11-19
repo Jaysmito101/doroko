@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ContinuousProposal } from "../shared/continuous.ts";
@@ -34,12 +34,37 @@ test("a session's complete output, a readable log and how it ended are kept", ()
   expect(new history.SessionRecorder(dir, "retry 1").n).toBe(2);
 });
 
-test("unfinished changes are kept, and an empty diff clears them", () => {
+test("unfinished changes of any size are kept, and an empty diff clears them", () => {
   const dir = history.historyDir(join(tmp, "task2"), PID);
-  expect(history.savePartial(dir, "diff --git a/x b/x\n", 3)).toBe(true);
+  const big = "diff --git a/x b/x\n" + "+".repeat(1023).concat("\n").repeat(12 * 1024); // 12 MiB: well past any old limit
+  writeFileSync(history.partialDraftPath(dir), big);
+  expect(history.savePartial(dir, 3)).toBe(true);
+  expect(readFileSync(history.partialPath(dir), "utf8").length).toBe(big.length);
   expect(history.partialSession(dir)).toBe(3);
-  expect(history.savePartial(dir, "  \n", 4)).toBe(false);
+  writeFileSync(history.partialDraftPath(dir), "");
+  expect(history.savePartial(dir, 4)).toBe(false);
   expect(existsSync(history.partialPath(dir))).toBe(false);
+});
+
+test("transcripts are not capped", () => {
+  const dir = history.historyDir(join(tmp, "task5"), PID);
+  const s = new history.SessionRecorder(dir, "long session");
+  const line = JSON.stringify({ type: "user", content: "x".repeat(1024 * 1024) }) + "\n";
+  for (let i = 0; i < 300; i++) s.stdout(line); // 300 MiB, past the old 256 MiB cut-off
+  s.close("done");
+  expect(statSync(join(dir, "sessions", "001.jsonl")).size).toBe(line.length * 300);
+});
+
+test("the next session continues the newest provider session, and an option-like id is never passed on", () => {
+  const dir = history.historyDir(join(tmp, "task6"), PID);
+  const a = new history.SessionRecorder(dir, "first"); a.event({ t: "session", id: "11111111-aaaa" }); a.event({ t: "tool", id: "t", name: "Bash", input: "ls" }); a.close("failed");
+  const b = new history.SessionRecorder(dir, "retry"); b.close("failed before starting"); // reported no id
+  expect(history.lastSessionId(dir)).toBe("11111111-aaaa");
+  expect(history.readIndex(dir).map((item) => item.worked)).toEqual([true, false]);
+  const c = new history.SessionRecorder(dir, "rework"); c.event({ t: "session", id: "--dangerous" }); c.close("x");
+  expect(history.lastSessionId(dir)).toBe("11111111-aaaa");
+  expect(history.SESSION_ID.test("ses_01JABCdef")).toBe(true);
+  expect(history.SESSION_ID.test("-c")).toBe(false);
 });
 
 test("the worktree copy has every revision, its review, the transcripts and a README saying to build on them", () => {

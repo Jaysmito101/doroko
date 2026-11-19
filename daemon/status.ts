@@ -1,4 +1,5 @@
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { renameRetrying } from "./atomicfile.ts";
 import { join } from "node:path";
 import { configDir } from "./paths.ts";
 
@@ -34,7 +35,7 @@ export function writeStatus(s: DaemonStatus) {
   try {
     const tmp = file() + ".tmp";
     writeFileSync(tmp, JSON.stringify(s), { mode: 0o600 });
-    renameSync(tmp, file()); // atomic: readers never see a torn file
+    renameRetrying(tmp, file()); // atomic: readers never see a torn file
   } catch {} // status is best-effort; never crash the daemon over it
 }
 

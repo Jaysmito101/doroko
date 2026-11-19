@@ -17,6 +17,7 @@ import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
 import * as history from "./patchhistory.ts";
+import { writeAtomic } from "./atomicfile.ts";
 import { titleFromExplanation } from "../shared/patchtitle.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 
@@ -86,11 +87,8 @@ function load() {
 
 function save(task: ContinuousTask) {
   secureDir(dir());
-  const path = join(dir(), `${task.id}.json`), temp = path + ".tmp";
-  writeFileSync(temp, JSON.stringify(task), { mode: 0o600 });
-  try { chmodSync(temp, 0o600); } catch {}
-  // Rename is atomic on the same volume, so a daemon shutdown cannot leave half a task record.
-  renameSync(temp, path);
+  // Atomic, so a daemon shutdown cannot leave half a task record; retried while another program briefly holds the file (Windows).
+  writeAtomic(join(dir(), `${task.id}.json`), JSON.stringify(task));
 }
 
 const stamp = (task: ContinuousTask) => { task.updatedAt = Date.now(); save(task); notify(task.ws, "continuous"); };
@@ -383,25 +381,32 @@ function envFor(agent: string, worktree: string) {
   }) } : {});
 }
 
-function argsFor(agent: string, options: { model?: string; effort?: string; images: { path: string }[] }) {
+/**
+ * Command line for one session. `resume` continues the provider's own earlier session on this patch, so the agent keeps everything it
+ * knew (each CLI stores its sessions by id; the worktree is recreated at the same path, which is where they look).
+ * Codex sessions are saved (no --ephemeral), as when you run it yourself, so they can be resumed.
+ */
+export function argsFor(agent: string, options: { model?: string; effort?: string; images: { path: string }[]; resume?: string }) {
   const model = options.model ? (agent === "opencode" && options.effort ? `${options.model}#${options.effort}` : options.model) : "";
   const imageArgs = (flag: string) => options.images.flatMap((image) => [flag, image.path]);
-  if (agent === "claude-code") return ["-p", ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : []), "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", ...(options.images.length ? ["--input-format", "stream-json"] : []), "--append-system-prompt", "Work only in the isolated worktree. Do not change git branches, commit or push. Keep code changes within the supplied line budget."];
-  if (agent === "codex") return ["exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(options.effort ? ["-c", `model_reasoning_effort=${options.effort}`] : []), ...(model ? ["--model", model] : []), ...imageArgs("--image"), "--skip-git-repo-check", "--color", "never", "--ephemeral", "-"];
-  if (agent === "opencode") return ["run", "--agent", "build", "--auto", "--format", "json", ...imageArgs("--file"), ...(model ? ["--model", model] : [])];
+  const resume = options.resume && history.SESSION_ID.test(options.resume) ? options.resume : undefined;
+  if (agent === "codex" && resume) return ["exec", "resume", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(options.effort ? ["-c", `model_reasoning_effort=${options.effort}`] : []), ...(model ? ["--model", model] : []), ...imageArgs("--image"), "--skip-git-repo-check", resume, "-"];
+  if (agent === "claude-code") return ["-p", ...(resume ? ["--resume", resume] : []), ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : []), "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", ...(options.images.length ? ["--input-format", "stream-json"] : []), "--append-system-prompt", "Work only in the isolated worktree. Do not change git branches, commit or push. Keep code changes within the supplied line budget."];
+  if (agent === "codex") return ["exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(options.effort ? ["-c", `model_reasoning_effort=${options.effort}`] : []), ...(model ? ["--model", model] : []), ...imageArgs("--image"), "--skip-git-repo-check", "--color", "never", "-"];
+  if (agent === "opencode") return ["run", ...(resume ? ["--session", resume] : []), "--agent", "build", "--auto", "--format", "json", ...imageArgs("--file"), ...(model ? ["--model", model] : [])];
   if (agent === "antigravity") {
-    return ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS, ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : [])];
+    return ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS, ...(resume ? ["--conversation", resume] : []), ...(model ? ["--model", model] : []), ...(options.effort ? ["--effort", options.effort] : [])];
   }
   throw new Error("unknown agent");
 }
 
 function appendTail(current: string, text: string) { const clean = text.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ""); return (current + clean).slice(-16_000); }
 
-async function runAgent(task: ContinuousTask, worktree: string, prompt: string, images: WorkPrompt["images"], onProgress: (event: AgentEvent) => void, recorder?: history.SessionRecorder): Promise<{ exit: number; output: string; response: string; cancelled: boolean }> {
+async function runAgent(task: ContinuousTask, worktree: string, prompt: string, images: WorkPrompt["images"], onProgress: (event: AgentEvent) => void, recorder?: history.SessionRecorder, resume?: string): Promise<{ exit: number; output: string; response: string; cancelled: boolean }> {
   const connector = CONNECTORS.find((item) => item.id === task.agent), bin = connector && findBinary(connector);
   if (!bin) throw new Error("agent CLI not found");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
-  const args = argsFor(task.agent, { model: task.model, effort: task.effort, images });
+  const args = argsFor(task.agent, { model: task.model, effort: task.effort, images, resume });
   const proc = Bun.spawn([bin, ...args], { cwd: worktree, env: envFor(task.agent, worktree), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
   const active: Live = { proc, cancel: null };
   live.set(task.id, active);
@@ -632,12 +637,25 @@ async function runOne(logger: Logger, task: ContinuousTask, proposal: Continuous
       appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Earlier work handed to the agent",
         text: [`${proposal.revisions.length} revision${proposal.revisions.length === 1 ? "" : "s"}`, `${sessions} session transcript${sessions === 1 ? "" : "s"}`, partialRestored !== undefined ? "unfinished changes restored" : ""].filter(Boolean).join(" · ") + "." });
     }
-    appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Agent session started", text: `Running ${CONNECTORS.find((item) => item.id === task.agent)?.name ?? task.agent}.` });
+    // The agent also continues its own provider session from last time, so it keeps everything it knew, not only what the transcripts show.
+    const resumeId = history.lastSessionId(hdir), agentName = CONNECTORS.find((item) => item.id === task.agent)?.name ?? task.agent;
+    const kind = reworking ? `rework of revision ${proposal.revisions.at(-1)?.revision ?? 0}` : proposal.retries ? `retry ${proposal.retries} after a temporary failure` : earlier ? "continuing earlier work" : "first attempt";
+    appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Agent session started", text: resumeId ? `Running ${agentName}, continuing its earlier session on this patch.` : `Running ${agentName}.`, ...(resumeId ? { sessionId: resumeId } : {}) });
     proposal.updatedAt = Date.now(); stamp(task);
-    recorder = new history.SessionRecorder(hdir, reworking ? `rework of revision ${proposal.revisions.at(-1)?.revision ?? 0}` : proposal.retries ? `retry ${proposal.retries} after a temporary failure` : earlier ? "continuing earlier work" : "first attempt");
+    const sessionPrompt = context(task, proposal, prompt, reworking, imagePaths, reviewerImagePaths, `.doroko-review-${proposal.id}`, earlier);
+    recorder = new history.SessionRecorder(hdir, resumeId ? `${kind}, continuing provider session ${resumeId}` : kind);
     let result: Awaited<ReturnType<typeof runAgent>>;
-    try { result = await runAgent(task, worktree, context(task, proposal, prompt, reworking, imagePaths, reviewerImagePaths, `.doroko-review-${proposal.id}`, earlier), worktreeImages, onProgress, recorder); }
-    finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); rmSync(historyTarget, { recursive: true, force: true }); }
+    try {
+      result = await runAgent(task, worktree, sessionPrompt, worktreeImages, onProgress, recorder, resumeId);
+      // A provider session that can no longer be continued (expired, cleaned up, made by another CLI version) must not cost the patch:
+      // when the CLI failed before doing anything, start a new session right away; it still gets the full history folder.
+      if (resumeId && result.exit !== 0 && !result.cancelled && !recorder.worked && task.state === "running" && !quotaFailure(result.output) && !transientFailure(result.output)) {
+        recorder.close(`could not continue provider session ${resumeId}; Doroko started a new session with the full history instead`);
+        appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: "Started a new agent session", text: "The CLI could not continue its earlier session, so a new one was started with this patch's full history.", status: "error" });
+        recorder = new history.SessionRecorder(hdir, `${kind}, new session (the earlier one could not be continued)`);
+        result = await runAgent(task, worktree, sessionPrompt, worktreeImages, onProgress, recorder);
+      }
+    } finally { flushText(); rmSync(imageDir, { recursive: true, force: true }); rmSync(historyTarget, { recursive: true, force: true }); }
     appendActivity({ id: randomBytes(8).toString("hex"), at: Date.now(), revision: activityRevision, kind: "step", title: result.cancelled ? "Agent session interrupted" : "Agent session finished", text: result.cancelled ? "The run was stopped or paused while this session was active." : `CLI exit code ${result.exit}.`, status: result.cancelled ? undefined : result.exit === 0 ? "ok" : "error" });
     const stateNow = task.state as ContinuousTask["state"]; // may have changed while the agent ran (pause / stop), which flow analysis cannot see
     if (result.cancelled || stateNow === "paused" || stateNow === "stopped") {
@@ -713,9 +731,9 @@ async function keepUnfinished(worktree: string, proposal: ContinuousProposal, hd
   if (!existsSync(worktree)) return false;
   for (const name of [`.doroko-review-${proposal.id}`, `.doroko-reference-${proposal.id}`, history.worktreeHistoryName(proposal.id)]) rmSync(join(worktree, name), { recursive: true, force: true });
   await git.runGit(worktree, ["add", "-N", "--", "."], { allowFail: true, timeout: 30_000 });
-  const diff = await git.exec(worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--no-renames", proposal.baseCommit, ...diffPaths()], {});
-  if (diff.truncated) { history.clearPartial(hdir); return false; }
-  return history.savePartial(hdir, diff.text, session);
+  // git writes the diff to the file itself, so unfinished work of any size is kept (nothing goes through an output buffer).
+  await git.runGit(worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--no-renames", `--output=${history.partialDraftPath(hdir)}`, proposal.baseCommit, ...diffPaths()], { timeout: 300_000 });
+  return history.savePartial(hdir, session);
 }
 
 async function runTask(logger: Logger, task: ContinuousTask) {

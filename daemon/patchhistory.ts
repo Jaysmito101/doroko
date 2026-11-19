@@ -1,4 +1,5 @@
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { renameRetrying } from "./atomicfile.ts";
 import { join, resolve } from "node:path";
 import type { ContinuousProposal, ReviewAttachment } from "../shared/continuous.ts";
 import type { AgentEvent } from "./agentparse.ts";
@@ -16,12 +17,16 @@ import { isInside } from "./policy.ts";
  * removed again before the patch is captured, and never part of the patch.
  */
 
-/** A session transcript stops growing past this; the agent itself is never stopped for it. */
-export const SESSION_CAP = 256 * 1024 * 1024;
-const PARTIAL_CAP = 8 * 1024 * 1024;
 const HEX = /^[0-9a-f]{16}$/;
+/** A provider session id we pass back to its CLI: never empty, never option-like. */
+export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
 
-export type SessionInfo = { n: number; kind: string; startedAt: number; endedAt?: number; outcome?: string; sessionId?: string };
+export type SessionInfo = { n: number; kind: string; startedAt: number; endedAt?: number; outcome?: string; sessionId?: string; worked?: boolean };
+
+/** The provider session the next session on this patch should continue: the newest one the CLI reported an id for. */
+export function lastSessionId(dir: string): string | undefined {
+  return readIndex(dir).sort((a, b) => b.n - a.n).map((item) => item.sessionId).find((id): id is string => typeof id === "string" && SESSION_ID.test(id));
+}
 
 export const historyDir = (taskDir: string, proposalId: string) => {
   if (!HEX.test(proposalId)) throw new Error("invalid patch id");
@@ -46,7 +51,9 @@ const fenced = (text: string) => { const run = Math.max(2, ...[...text.matchAll(
 /** Writes one agent session to disk while it runs. */
 export class SessionRecorder {
   readonly n: number;
-  private files = new Map<string, { fd: number; bytes: number; full: boolean }>();
+  private files = new Map<string, { fd: number; failed: boolean }>();
+  /** true once the agent used a tool in this session, i.e. it did real work */
+  worked = false;
   private text = "";
   constructor(private dir: string, kind: string) {
     secure(join(dir, "sessions"));
@@ -61,13 +68,12 @@ export class SessionRecorder {
     let file = this.files.get(which);
     if (!file) {
       const name = which === "err" ? `${pad(this.n)}.err.log` : `${pad(this.n)}.${which}`;
-      file = { fd: openSync(join(this.dir, "sessions", name), "a", 0o600), bytes: 0, full: false };
+      file = { fd: openSync(join(this.dir, "sessions", name), "a", 0o600), failed: false };
       this.files.set(which, file);
     }
-    if (file.full) return;
-    const data = Buffer.from(text, "utf8");
-    if (file.bytes + data.length > SESSION_CAP) { file.full = true; writeSync(file.fd, `\n[Doroko stopped recording this file at ${SESSION_CAP / 1024 / 1024} MiB; the session itself went on]\n`); return; }
-    try { writeSync(file.fd, data); file.bytes += data.length; } catch { file.full = true; }
+    if (file.failed) return;
+    // Everything is kept, however long the session runs. Only a failing disk (full, removed) ends recording, never the agent.
+    try { writeSync(file.fd, Buffer.from(text, "utf8")); } catch { file.failed = true; }
   }
   stdout(text: string) { this.write("jsonl", text); }
   stderr(text: string) { this.write("err", text); }
@@ -76,6 +82,7 @@ export class SessionRecorder {
     if (event.t === "text") { this.text += event.delta; return; }
     if (event.t === "textstart") { this.flushText(); return; }
     this.flushText();
+    if (event.t === "tool") this.worked = true;
     if (event.t === "tool") this.write("md", `### Tool: ${event.name}\n\n${fenced(event.input)}\n`);
     else if (event.t === "toolres") this.write("md", `Result (${event.ok ? "ok" : "error"}):\n\n${fenced(event.output || "(no output)")}\n`);
     else if (event.t === "error") this.write("md", `**Error:** ${event.text}\n\n`);
@@ -91,16 +98,21 @@ export class SessionRecorder {
     for (const file of this.files.values()) { try { closeSync(file.fd); } catch {} }
     this.files.clear();
     const index = readIndex(this.dir), item = index.find((entry) => entry.n === this.n);
-    if (item) { item.endedAt = Date.now(); item.outcome = outcome; writeIndex(this.dir, index); }
+    if (item) { item.endedAt = Date.now(); item.outcome = outcome; item.worked = this.worked; writeIndex(this.dir, index); }
   }
 }
 
 export const partialPath = (dir: string) => join(dir, "partial.patch");
-/** Keeps the changes a session left behind without delivering them; an empty or oversized diff clears what was kept. */
-export function savePartial(dir: string, diff: string, session: number) {
-  if (!diff.trim() || Buffer.byteLength(diff) > PARTIAL_CAP) { clearPartial(dir); return false; }
-  secure(dir);
-  writeFileSync(partialPath(dir), diff, { mode: 0o600 });
+/** Where git writes a session's unfinished changes before savePartial takes them (any size: git writes the file itself). */
+export const partialDraftPath = (dir: string) => { secure(dir); return join(dir, "partial.draft.patch"); };
+/** Keeps the changes a session left behind without delivering them (from partialDraftPath); an empty diff clears what was kept. */
+export function savePartial(dir: string, session: number) {
+  const draft = join(dir, "partial.draft.patch");
+  let size = 0;
+  try { size = lstatSync(draft).size; } catch {}
+  if (size === 0) { rmSync(draft, { force: true }); clearPartial(dir); return false; }
+  renameRetrying(draft, partialPath(dir));
+  try { chmodSync(partialPath(dir), 0o600); } catch {}
   writeFileSync(join(dir, "partial.json"), JSON.stringify({ session }), { mode: 0o600 });
   return true;
 }
@@ -161,7 +173,8 @@ export function writeWorktreeHistory(target: string, dir: string, proposal: Cont
       for (const name of [`${pad(session.n)}.md`, `${pad(session.n)}.jsonl`, `${pad(session.n)}.err.log`]) {
         const source = join(dir, "sessions", name);
         try { if (!lstatSync(source).isFile()) continue; } catch { continue; }
-        copyFileSync(source, join(target, "sessions", name)); files.push(`sessions/${name}`);
+        // A copy, never a link: the agent may write in its worktree, and the kept history must not change. Cloned where the disk supports it, so large transcripts are cheap.
+        copyFileSync(source, join(target, "sessions", name), constants.COPYFILE_FICLONE); files.push(`sessions/${name}`);
       }
       lines.push(`- Session ${session.n}, ${session.kind}, ${new Date(session.startedAt).toISOString()}: ${session.outcome ?? "ended without a recorded outcome (the daemon restarted)"}. ${files.join(", ") || "no files kept"}`);
     }

@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "./atomicfile.ts";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { WorkspaceNote } from "../shared/continuous.ts";
@@ -24,10 +25,7 @@ function read(): Store {
 
 function write(store: Store) {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
-  const target = file(), temp = target + ".tmp";
-  writeFileSync(temp, JSON.stringify(store), { mode: 0o600 });
-  try { chmodSync(temp, 0o600); } catch {}
-  renameSync(temp, target);
+  writeAtomic(file(), JSON.stringify(store));
 }
 
 export function list(wsId: string): WorkspaceNote[] {

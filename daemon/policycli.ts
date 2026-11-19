@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
@@ -20,7 +21,7 @@ function writePolicy(p: Record<string, unknown>) {
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
   const tmp = file() + ".tmp";
   writeFileSync(tmp, JSON.stringify(p, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file()); // atomic: the daemon never reads a half-written file
+  renameRetrying(tmp, file()); // atomic: the daemon never reads a half-written file (retried while it is reading it, on Windows)
   try { chmodSync(file(), 0o600); } catch {}
 }
 const extraRoots = (p: Record<string, any>): string[] => (Array.isArray(p.allowedRoots) ? p.allowedRoots.filter((x: unknown): x is string => typeof x === "string") : []);
