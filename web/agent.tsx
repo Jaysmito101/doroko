@@ -3,7 +3,7 @@ import type { ThreadSummary } from "../shared/agentchat.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
-import { notifyAgentDone } from "./prefs.ts";
+import { notifyAgentDone, useFocusView } from "./prefs.ts";
 import { Composer, type Outgoing } from "./chat/composer.tsx";
 import { conversationMarkdown } from "./chat/export.ts";
 import { toolSummary } from "./chat/toolcard.tsx";
@@ -173,8 +173,7 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
   const gone = error && /unknown thread/.test(error);
   const [menu, setMenu] = useState(false);
-  // On a phone an open conversation gets the whole screen: the app and workspace bars step aside (styles: .chat-focus), Back returns to the list.
-  useEffect(() => { document.documentElement.classList.add("chat-focus"); return () => document.documentElement.classList.remove("chat-focus"); }, []);
+  useFocusView(); // on a phone an open conversation gets the whole screen; Back returns to the list
   const copyAll = async () => {
     if (!meta) return;
     try { await navigator.clipboard.writeText(conversationMarkdown(meta.title, installed.find((a) => a.id === meta.agent)?.name ?? meta.agent, turns, toolSummary)); toast("Conversation copied"); }

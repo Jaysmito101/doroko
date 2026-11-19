@@ -114,14 +114,15 @@
   .composer-send { order: 3; width: 44px; height: 40px; padding: 0; justify-content: center; }
   .composer-send > span { display: none; }
 }
-/* phones: an open conversation takes the whole screen; Back returns to the list, where the app and workspace bars are */
+/* phones: an open conversation or patch takes the whole screen (html.focus-view, see useFocusView); its own Back link returns to the list, where the app and workspace bars are */
 @media (max-width: 899px) {
-  .chat-focus .top, .chat-focus .tabs-sticky, .chat-focus .agent-modebar, .chat-focus .nav { display: none; }
-  .chat-focus .app { padding-bottom: 0; }
-  .chat-focus .agentpanel { height: 100dvh; min-height: 0; }
-  .chat-focus .chat-head { padding-top: calc(4px + var(--sat)); }
-  .chat-focus .composer { padding-bottom: calc(6px + var(--sab)); }
-  .chat-focus .toasts { bottom: calc(var(--sab) + 64px); }
+  .focus-view .top, .focus-view .tabs-sticky, .focus-view .agent-modebar, .focus-view .nav { display: none; }
+  .focus-view .app { padding-bottom: 0; }
+  .focus-view .agentpanel { height: 100dvh; min-height: 0; }
+  .focus-view .chat-head { padding-top: calc(4px + var(--sat)); }
+  .focus-view .pr-head { padding-top: calc(var(--sp-2) + var(--sat)); }
+  .focus-view .composer, .focus-view .pr-bar { padding-bottom: calc(6px + var(--sab)); }
+  .focus-view .toasts { bottom: calc(var(--sab) + 72px); }
 }
 .composer-img { position: relative; width: 64px; height: 64px; border: 1px solid var(--border-strong); border-radius: var(--r-2); overflow: hidden; }
 .composer-img img { width: 100%; height: 100%; object-fit: cover; display: block; }

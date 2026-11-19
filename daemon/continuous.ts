@@ -1039,7 +1039,7 @@ export function deleteRejectedProposal(logger: Logger, taskId: string, proposalI
 
 /** Who an approved agent patch is committed as. */
 export const AGENT_AUTHOR = { name: "Doroko Agent", email: "jaysmito101@gmail.com" };
-export const DOROKO_COAUTHOR = "Co-authored-by: Doroko <agent@doroko.local>";
+export const DOROKO_COAUTHOR = "Co-authored-by: Doroko <jaysmito101@gmail.com>";
 /** One trailer line from a configured identity, or nothing when it is missing or could break the trailer (newlines, angle brackets). */
 export function coAuthorLine(name: string, email: string) {
   const n = name.trim(), e = email.trim();

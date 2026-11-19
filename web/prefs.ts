@@ -49,3 +49,12 @@ export function notifyAgentDone(where: string) {
   if (!notificationsOn()) return;
   try { const n = new Notification("Agent finished", { body: where ? `A reply is ready in ${where}.` : "A reply is ready.", tag: "doroko-agent" }); n.onclick = () => { window.focus(); n.close(); }; } catch { /* some browsers only allow this from a service worker */ }
 }
+
+let focusUsers = 0;
+/** While mounted, phones give this view the whole screen: the app's bottom bar and the workspace header step aside (styles: .focus-view). The view must offer its own way back. */
+export function useFocusView() {
+  useEffect(() => {
+    focusUsers++; document.documentElement.classList.add("focus-view");
+    return () => { if (--focusUsers === 0) document.documentElement.classList.remove("focus-view"); };
+  }, []);
+}

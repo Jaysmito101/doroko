@@ -7,7 +7,7 @@ import { Lightbox } from "./chat/image.tsx";
 import { prepareImage, uploadImage } from "./chat/images.ts";
 import { Markdown } from "./chat/Markdown.tsx";
 import { Icon } from "./icons.tsx";
-import { useFlag, usePageTitle, useWrap } from "./prefs.ts";
+import { useFlag, useFocusView, usePageTitle, useWrap } from "./prefs.ts";
 import { go, href } from "./router.ts";
 import { diffSections, embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.ts";
 import { FileList, PatchChanges } from "./patchchanges.tsx";
@@ -259,6 +259,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const revision = proposal?.revisions.find((r) => r.revision === revParam) ?? latest;
   const viewingOld = !!revision && !!latest && revision.revision !== latest.revision;
   usePageTitle(proposal?.title, "Patch");
+  useFocusView(); // on a phone the patch gets the whole screen; "All patches" leads back
 
   const files = useMemo(() => (revision ? splitDiff(revision.diff, revision.files) : []), [revision?.diff, revision?.revision]);
   const sections = useMemo(() => (revision ? diffSections(revision.diff) : []), [revision?.diff]);
