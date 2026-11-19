@@ -18,6 +18,7 @@ export const config = {
   host: process.env.DOROKO_HOST ?? "127.0.0.1",
   port: Number(process.env.DOROKO_PORT ?? process.env.PORT ?? 8787),
   trustProxy: process.env.DOROKO_TRUST_PROXY === "1",
+  ipGeolocation: process.env.DOROKO_IP_GEOLOCATION !== "0",
   dataDir: resolve(process.env.DOROKO_DATA ?? "./data"),
   distDir: resolve(process.env.DOROKO_DIST ?? "./dist"),
   // Oldest daemon protocol accepted. Raise it (DOROKO_MIN_DAEMON_PROTOCOL) to force every daemon to update before it can connect.

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { db } from "./db.ts";
 import { config } from "./config.ts";
 import { sha256, token } from "./crypto.ts";
@@ -43,9 +44,22 @@ db.run("CREATE INDEX IF NOT EXISTS shares_user ON shares (user_id, created_at)")
 db.run(`CREATE TABLE IF NOT EXISTS share_views (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
-  ts INTEGER NOT NULL, ip TEXT NOT NULL, ua TEXT NOT NULL, referer TEXT NOT NULL
+  ts INTEGER NOT NULL, ip TEXT NOT NULL, ua TEXT NOT NULL, referer TEXT NOT NULL,
+  city TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', country_code TEXT NOT NULL DEFAULT '',
+  location_status TEXT NOT NULL DEFAULT 'pending'
 )`);
+const shareViewColumns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(share_views)").all().map((column) => column.name));
+for (const [name, declaration] of [["city", "TEXT NOT NULL DEFAULT ''"], ["region", "TEXT NOT NULL DEFAULT ''"], ["country", "TEXT NOT NULL DEFAULT ''"], ["country_code", "TEXT NOT NULL DEFAULT ''"], ["location_status", "TEXT NOT NULL DEFAULT 'pending'"]] as const) {
+  if (!shareViewColumns.has(name)) db.run(`ALTER TABLE share_views ADD COLUMN ${name} ${declaration}`);
+}
 db.run("CREATE INDEX IF NOT EXISTS share_views_share ON share_views (share_id, id)");
+db.run(`CREATE TABLE IF NOT EXISTS share_ip_locations (
+  ip TEXT PRIMARY KEY, city TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '',
+  country_code TEXT NOT NULL DEFAULT '', success INTEGER NOT NULL, updated_at INTEGER NOT NULL
+)`);
+db.run(`CREATE TABLE IF NOT EXISTS share_geo_daily (
+  day TEXT PRIMARY KEY, requests INTEGER NOT NULL
+)`);
 
 const MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]);
 const MAX_BYTES = 2 * 1024 * 1024, MAX_USER_BYTES = 200 * 1024 * 1024, MAX_ACTIVE = 1000, KEEP_VIEWS = 2000;
@@ -53,14 +67,126 @@ const DAYS = new Set([1, 7, 30, 90, 365]);
 const HEX16 = /^[0-9a-f]{16}$/;
 const clean = (s: string, max: number) => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, max);
 const safeName = (s: string) => clean(s, 100).replace(/[^A-Za-z0-9._ -]+/g, "_").replace(/^[.\s]+/, "") || "image";
+type Location = { city: string; region: string; country: string; countryCode: string };
+type CachedLocation = Location & { success: number; updated_at: number };
+type LoggedView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; country_code: string; location_status: string };
+const geoPending = new Set<string>();
+const geoQueue: string[] = [];
+let geoRunning = false;
+const GEO_CACHE_MS = 30 * 86_400_000, GEO_FAILURE_CACHE_MS = 12 * 3600_000, GEO_DAILY_LIMIT = 900;
+
+function publicIp(ip: string): boolean {
+  const family = isIP(ip);
+  if (family === 4) {
+    const [a, b, c] = ip.split(".").map(Number);
+    return a !== undefined && b !== undefined && c !== undefined
+      && a !== 0 && a !== 10 && a !== 127 && a < 224
+      && !(a === 169 && b === 254) && !(a === 172 && b! >= 16 && b <= 31)
+      && !(a === 192 && (b === 168 || b === 0 && (c === 0 || c === 2)))
+      && !(a === 100 && b! >= 64 && b <= 127)
+      && !(a === 198 && (b === 18 || b === 19 || b === 51))
+      && !(a === 203 && b === 0 && c === 113);
+  }
+  if (family !== 6) return false;
+  const normalized = ip.toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(normalized)?.[1];
+  if (mapped) return publicIp(mapped);
+  return normalized !== "::" && normalized !== "::1" && !/^f[cd]/.test(normalized)
+    && !/^fe[89ab]/.test(normalized) && !/^ff/.test(normalized) && !/^2001:db8:/.test(normalized);
+}
+
+function cachedLocation(ip: string): CachedLocation | null {
+  return db.query<CachedLocation, [string]>("SELECT * FROM share_ip_locations WHERE ip = ?").get(ip) ?? null;
+}
+
+function saveLocation(ip: string, location: Location | null) {
+  const now = Date.now();
+  db.query(`INSERT INTO share_ip_locations (ip, city, region, country, country_code, success, updated_at) VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(ip) DO UPDATE SET city=excluded.city, region=excluded.region, country=excluded.country, country_code=excluded.country_code, success=excluded.success, updated_at=excluded.updated_at`)
+    .run(ip, location?.city ?? "", location?.region ?? "", location?.country ?? "", location?.countryCode ?? "", location ? 1 : 0, now);
+  db.query(`UPDATE share_views SET city=?, region=?, country=?, country_code=?, location_status=? WHERE ip=? AND location_status='pending'`)
+    .run(location?.city ?? "", location?.region ?? "", location?.country ?? "", location?.countryCode ?? "", location ? "ready" : "unavailable", ip);
+}
+
+function canLookupGeoToday(): boolean {
+  const day = new Date().toISOString().slice(0, 10);
+  return db.transaction(() => {
+    const result = db.query(`INSERT INTO share_geo_daily (day, requests) VALUES (?,1)
+      ON CONFLICT(day) DO UPDATE SET requests=requests+1 WHERE requests < ?`).run(day, GEO_DAILY_LIMIT);
+    return result.changes === 1;
+  })();
+}
+
+async function lookupLocation(ip: string): Promise<Location | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const url = `https://ipwho.is/${encodeURIComponent(ip)}?fields=success,city,region,country,country_code`;
+    const response = await fetch(url, { signal: controller.signal, headers: { accept: "application/json" } });
+    if (!response.ok) return null;
+    const data = await response.json() as { success?: unknown; city?: unknown; region?: unknown; country?: unknown; country_code?: unknown };
+    if (data.success !== true) return null;
+    const value = (field: unknown) => typeof field === "string" ? clean(field, 100) : "";
+    const location = { city: value(data.city), region: value(data.region), country: value(data.country), countryCode: value(data.country_code) };
+    return location.city || location.region || location.country ? location : null;
+  } catch { return null; }
+  finally { clearTimeout(timeout); }
+}
+
+async function drainGeoQueue() {
+  if (geoRunning) return;
+  geoRunning = true;
+  try {
+    while (geoQueue.length) {
+      const ip = geoQueue.shift()!;
+      try {
+        if (!canLookupGeoToday()) { saveLocation(ip, null); continue; }
+        saveLocation(ip, await lookupLocation(ip));
+      } catch { try { saveLocation(ip, null); } catch {} }
+      finally { geoPending.delete(ip); }
+    }
+  } finally {
+    geoRunning = false;
+    if (geoQueue.length) void drainGeoQueue();
+  }
+}
+
+function queueGeoLookup(ip: string) {
+  if (!config.ipGeolocation || !publicIp(ip)) {
+    db.query("UPDATE share_views SET location_status='unavailable' WHERE ip=? AND location_status='pending'").run(ip);
+    return;
+  }
+  const cached = cachedLocation(ip);
+  if (cached) {
+    const age = Date.now() - cached.updated_at;
+    const fresh = age < (cached.success ? GEO_CACHE_MS : GEO_FAILURE_CACHE_MS);
+    if (cached.success) {
+      db.query("UPDATE share_views SET city=?, region=?, country=?, country_code=?, location_status='ready' WHERE ip=? AND location_status='pending'")
+        .run(cached.city, cached.region, cached.country, cached.countryCode, ip);
+      if (fresh) return;
+    } else if (fresh) {
+      db.query("UPDATE share_views SET location_status='unavailable' WHERE ip=? AND location_status='pending'").run(ip);
+      return;
+    }
+  }
+  if (geoPending.has(ip)) return;
+  geoPending.add(ip);
+  geoQueue.push(ip);
+  void drainGeoQueue();
+}
 export const shareUrl = (tok: string, name: string) => `${config.origin}/s/${tok}/${encodeURIComponent(safeName(name))}`;
 
 type FetchAttachment = (deviceId: string, params: { task: string; proposal: string; revision: number; attachment: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
 type Row = { id: string; token_sealed: string; label: string; name: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
 
 function view(r: Row, withLog = 5) {
-  const log = db.query<{ ts: number; ip: string; ua: string; referer: string }, [string, number]>(
-    "SELECT ts, ip, ua, referer FROM share_views WHERE share_id = ? ORDER BY id DESC LIMIT ?").all(r.id, withLog);
+  const logRows = db.query<LoggedView, [string, number]>(
+    "SELECT ts, ip, ua, referer, city, region, country, country_code, location_status FROM share_views WHERE share_id = ? ORDER BY id DESC LIMIT ?").all(r.id, withLog);
+  const log = logRows.map((item) => {
+    if (item.location_status === "pending") queueGeoLookup(item.ip);
+    return { ts: item.ts, ip: item.ip, ua: item.ua, referer: item.referer, city: item.city, region: item.region, country: item.country,
+      countryCode: item.country_code, locationStatus: item.location_status };
+  });
   const active = !r.revoked && r.expires_at > Date.now();
   const [, taskId = "", proposalId = "", revisionText = ""] = r.source.split("/");
   const revision = Number(revisionText);
@@ -181,8 +307,11 @@ export function serveShare(req: Request, path: string, ip: string): Response | n
     "SELECT id, mime, bytes, name FROM shares WHERE token_hash = ? AND revoked = 0 AND expires_at > ?").get(sha256(m[1]!), now);
   if (!r || !MIME.has(r.mime) || !r.bytes?.length) return respond("not found", 404, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
   if (req.method === "GET") {
-    db.query("INSERT INTO share_views (share_id, ts, ip, ua, referer) VALUES (?,?,?,?,?)").run(r.id, now, clean(ip, 64), clean(req.headers.get("user-agent") ?? "", 300), clean(req.headers.get("referer") ?? "", 300));
+    const visitorIp = clean(ip, 64);
+    db.query("INSERT INTO share_views (share_id, ts, ip, ua, referer, location_status) VALUES (?,?,?,?,?,?)")
+      .run(r.id, now, visitorIp, clean(req.headers.get("user-agent") ?? "", 300), clean(req.headers.get("referer") ?? "", 300), config.ipGeolocation && publicIp(visitorIp) ? "pending" : "unavailable");
     db.query("UPDATE shares SET views = views + 1, last_view = ? WHERE id = ?").run(now, r.id);
+    queueGeoLookup(visitorIp);
     if (Math.random() < 0.05) db.query("DELETE FROM share_views WHERE share_id = ? AND id <= (SELECT MAX(id) FROM share_views WHERE share_id = ?) - ?").run(r.id, r.id, KEEP_VIEWS);
   }
   return new Response(req.method === "HEAD" ? null : (r.bytes as unknown as BodyInit), {

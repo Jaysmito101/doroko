@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { ago, api, fmtSize, toast, useLoad } from "./api.ts";
 import { Lightbox } from "./chat/image.tsx";
 import { Icon } from "./icons.tsx";
@@ -6,7 +6,7 @@ import { usePageTitle } from "./prefs.ts";
 import { go, href } from "./router.ts";
 import { Badge, Button, Disclosure, Empty, ErrorBox, Header, Segmented, Spinner } from "./ui.tsx";
 
-type ShareView = { ts: number; ip: string; ua: string; referer: string };
+type ShareView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; countryCode: string; locationStatus: "pending" | "ready" | "unavailable" };
 type Share = {
   id: string; url: string; label: string; name: string; mime: string; size: number; createdAt: number; expiresAt: number;
   revoked: boolean; active: boolean; views: number; lastView: number; log: ShareView[];
@@ -91,6 +91,11 @@ function AssetDetail({ id }: { id: string }) {
   }, [id]);
   const [big, setBig] = useState(false);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!data?.log.some((view) => view.locationStatus === "pending")) return;
+    const timer = setTimeout(() => { void reload(); }, 1800);
+    return () => clearTimeout(timer);
+  }, [data?.log]);
   const copy = async () => {
     if (!data?.url) return;
     try { await navigator.clipboard.writeText(data.url); toast("Link copied"); }
@@ -156,12 +161,18 @@ function AssetDetail({ id }: { id: string }) {
           {data.log.map((view, i) => <div class="item" key={i}>
             <div class="item-main">
               <div class="item-title mono small">{view.ip || "unknown address"}</div>
-              <div class="item-sub">{shortUa(view.ua)}{view.referer ? ` · from ${host(view.referer)}` : ""}</div>
+              <div class="item-sub">
+                {view.locationStatus === "ready" && [view.city, view.region, view.country].filter(Boolean).join(", ")
+                  ? <>Approx. IP location: {[view.city, view.region, view.country].filter(Boolean).join(", ")}{view.countryCode ? ` (${view.countryCode})` : ""}</>
+                  : view.locationStatus === "pending" ? "Looking up approximate IP location…" : "IP location unavailable"}
+                {` · ${shortUa(view.ua)}${view.referer ? ` · from ${host(view.referer)}` : ""}`}
+              </div>
             </div>
             <div class="item-end" title={new Date(view.ts).toLocaleString()}>{agoText(view.ts)}</div>
           </div>)}
           {data.views > data.log.length && <p class="sa-log-more faint xs">Showing the latest {data.log.length} of {data.views} views.</p>}
         </div>}
+        <p class="sa-geo-note faint xs">Approximate locations are looked up from each visitor IP via <a href="https://ipwho.is/documentation" target="_blank" rel="noreferrer">ipwho.is</a>. This does not use device GPS; the lookup provider receives the IP address.</p>
       </Disclosure>
     </div>
     {big && data.active && <Lightbox src={imagePath(data.id)} alt={data.name} onClose={() => setBig(false)} />}
