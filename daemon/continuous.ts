@@ -356,13 +356,31 @@ export async function storage(wsId: string) {
   const workspaceUsage = await size(workspace.path);
   const worktrees = [];
   for (const tree of storageWorktreePaths(wsId)) {
-    const task = tasks.get(tree.taskId), proposal = task?.proposals.find((item) => `${item.iteration}-${item.id}` === tree.token || `approved-${item.id}` === tree.token);
-    const active = workers.has(tree.taskId) || !!(task && ["running", "waiting-quota"].includes(task.state)) || activeWorktrees.has(pathKey(tree.path));
+    const recordedTask = tasks.get(tree.taskId), task = recordedTask?.ws === wsId ? recordedTask : undefined;
+    const patchToken = /^(\d+)-([0-9a-f]{16})$/.exec(tree.token), approvalToken = /^approved-([0-9a-f]{16})$/.exec(tree.token);
+    const proposalId = patchToken?.[2] ?? approvalToken?.[1];
+    const proposal = proposalId ? task?.proposals.find((item) => item.id === proposalId) : undefined;
+    const iteration = proposal?.iteration ?? (patchToken ? Number(patchToken[1]) : undefined);
+    const approvalWorktree = !!approvalToken;
+    const taskBusy = workers.has(tree.taskId) || !!(task && ["running", "waiting-quota"].includes(task.state));
+    const pathBusy = activeWorktrees.has(pathKey(tree.path));
+    const canDelete = !taskBusy && !pathBusy;
+    const promptTitle = proposal?.promptTitle ?? task?.prompts.find((prompt) => prompt.id === proposal?.promptId)?.title;
+    const purpose = proposal
+      ? approvalWorktree ? `Temporary checkout used to apply patch #${iteration} for approval.` : `Agent working copy for patch #${iteration}.`
+      : proposalId ? approvalWorktree ? `Temporary approval checkout for patch ${proposalId}; its saved patch record is missing.` : `Possible patch #${iteration}; its saved patch record is missing.`
+      : task ? `Unmatched folder inside run ${tree.taskId}; no saved patch points to this folder.` : `Orphaned worktree; its saved run and patch records are missing.`;
+    const deleteBlockReason = taskBusy
+      ? task?.state === "waiting-quota" ? "The run is waiting to retry. Pause or stop it first." : "The run is active. Pause or stop it first."
+      : pathBusy ? "Doroko is using this worktree now. Wait for the operation to finish." : undefined;
     const usage = await size(tree.path);
     worktrees.push({
-      task: tree.taskId, token: tree.token, path: tree.path, title: proposal?.title ?? tree.token,
-      detail: task ? `${task.agent} · ${proposal?.state ?? task.state}` : `Orphaned run · ${tree.taskId}`,
-      active, ...usage,
+      task: tree.taskId, token: tree.token, path: tree.path,
+      title: proposal?.title ?? (task ? `Unmatched worktree ${tree.token}` : `Orphaned worktree ${tree.token}`),
+      purpose, ...(promptTitle ? { promptTitle } : {}),
+      ...(task ? { run: { id: task.id, agent: task.agent, state: task.state } } : {}),
+      ...(proposal ? { patch: { id: proposal.id, iteration: proposal.iteration, state: proposal.state } } : {}),
+      canDelete, ...(deleteBlockReason ? { deleteBlockReason } : {}), ...usage,
     });
   }
   return {

@@ -99,6 +99,7 @@
 .cx-storage-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
 .cx-storage-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .cx-storage-main .cluster b { overflow-wrap: anywhere; }
+.cx-storage-patchline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .cx-storage-path { display: block; overflow-wrap: anywhere; }
 .cx-storage-row > .btn { flex: none; }
 .cx-patches { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; background: var(--surface); }

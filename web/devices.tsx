@@ -210,7 +210,11 @@ function WorkspaceRow({ devId, w, index, onRemove }: { devId: string; w: Ws; ind
 type FolderUsage = { bytes: number; files: number; complete: boolean };
 type WorkspaceStorage = {
   workspace: FolderUsage & { path: string };
-  worktrees: { task: string; token: string; path: string; title: string; detail: string; active: boolean; bytes: number; files: number; complete: boolean }[];
+  worktrees: {
+    task: string; token: string; path: string; title: string; purpose: string; promptTitle?: string;
+    run?: { id: string; agent: string; state: string }; patch?: { id: string; iteration: number; state: string };
+    canDelete: boolean; deleteBlockReason?: string; bytes: number; files: number; complete: boolean;
+  }[];
   totalBytes: number;
   complete: boolean;
 };
@@ -230,7 +234,7 @@ function WorkspaceStoragePanel({ devId, wsId }: { devId: string; wsId: string })
   const [deleting, setDeleting] = useState("");
   const remove = async (tree: WorkspaceStorage["worktrees"][number]) => {
     const name = tree.title || tree.token;
-    if (!confirm(`Permanently delete “${name}” (${diskSize(tree.bytes)})? This removes every file in that worktree, including any unfinished changes.`)) return;
+    if (!confirm(`Permanently delete “${name}” (${diskSize(tree.bytes)})? The saved run and patch stay in Doroko, but unfinished files that exist only in this folder will be lost.`)) return;
     const key = `${tree.task}/${tree.token}`;
     setDeleting(key);
     try {
@@ -258,11 +262,20 @@ function WorkspaceStoragePanel({ devId, wsId }: { devId: string; wsId: string })
           const key = `${tree.task}/${tree.token}`;
           return <div class="cx-storage-row" key={key}>
             <div class="cx-storage-main">
-              <div class="cluster"><b>{tree.title}</b><Badge tone={tree.active ? "accent" : "neutral"}>{tree.active ? "In use" : "Inactive"}</Badge></div>
-              <span class="faint small">{measuredSize(tree.bytes, tree.complete)} · {tree.files.toLocaleString()} files · {tree.detail}</span>
+              <div class="cluster"><b>{tree.title}</b><Badge tone={tree.canDelete ? "ok" : "accent"}>{tree.canDelete ? "Can delete" : "In use"}</Badge></div>
+              <span class="small"><b>Purpose:</b> {tree.purpose}</span>
+              {tree.promptTitle && <span class="faint small"><b>Prompt:</b> {tree.promptTitle}</span>}
+              {tree.run && <span class="faint small">Run {tree.run.id} · {tree.run.agent} · {tree.run.state}</span>}
+              {tree.patch && <div class="cx-storage-patchline">
+                <span class="faint small">Patch #{tree.patch.iteration} · {tree.patch.state}</span>
+                <Button sm ghost onClick={() => go(["d", devId, "w", wsId, "agent", "continuous", "patch", tree.task, tree.patch!.id])}>Open patch</Button>
+              </div>}
+              {!tree.canDelete && tree.deleteBlockReason && <span class="faint small">Cannot delete: {tree.deleteBlockReason}</span>}
+              {tree.canDelete && <span class="faint small">Deleting this folder keeps the saved run and patch; unsaved files in it will be lost.</span>}
+              <span class="faint small">{measuredSize(tree.bytes, tree.complete)} · {tree.files.toLocaleString()} files</span>
               <span class="mono faint xs cx-storage-path">{tree.path}</span>
             </div>
-            <Button sm danger ghost disabled={tree.active || !!deleting} onClick={() => void remove(tree)}>{deleting === key ? "Deleting…" : "Delete"}</Button>
+            <Button sm danger ghost disabled={!tree.canDelete || !!deleting} onClick={() => void remove(tree)}>{deleting === key ? "Deleting…" : "Delete"}</Button>
           </div>;
         })}
       </div> : <p class="faint small">No Doroko worktrees for this workspace.</p>}
