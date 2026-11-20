@@ -53,6 +53,9 @@ export type ContinuousProposal = {
   currentWork?: string;
   comment?: string;
   branch?: string;
+  /** The approved branch was successfully pushed to a remote. */
+  publishedAt?: number;
+  publishedRemote?: string;
   error?: string;
   /** automatic retries used after temporary provider or network failures (reset when the patch is delivered) */
   retries?: number;

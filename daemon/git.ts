@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { platform } from "node:os";
 import { join, resolve } from "node:path";
-import { BLOB_REV } from "../shared/rpc.ts";
+import { BLOB_REV, refName } from "../shared/rpc.ts";
 import { IMAGE_MIME } from "./fs.ts";
 import { DIFF_EXCLUDES, inDeny, isSecretName, resolveIn } from "./policy.ts";
 
@@ -250,6 +250,20 @@ export async function push(root: string) {
   const plan = pushPlan({ branch, upstream, remotes, hasCommits });
   if ("error" in plan) throw new Error(plan.error);
   return { output: (await runGit(root, plan.args, { network: true, timeout: 90_000 })).slice(0, 500) };
+}
+
+/** Publish an approved branch without checking it out or changing the user's current branch. */
+export async function pushBranch(root: string, branch: string) {
+  if (refName(branch) !== branch) throw new Error("unsafe branch name; push it from the device instead");
+  await repo(root);
+  const exists = await exec(root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { allowFail: true });
+  if (exists.code !== 0) throw new Error(`local branch ${branch} no longer exists`);
+  const remotes = (await runGit(root, ["remote"], { allowFail: true })).split("\n").map((remote) => remote.trim()).filter(Boolean);
+  const plan = pushPlan({ branch, upstream: "", remotes, hasCommits: true });
+  if ("error" in plan) throw new Error(plan.error);
+  const remote = plan.args[2]!;
+  const output = await runGit(root, plan.args, { network: true, timeout: 90_000 });
+  return { remote, output: output.slice(0, 500) };
 }
 
 /**

@@ -11,8 +11,9 @@ import { useFlag, useFocusView, usePageTitle, useWrap } from "./prefs.ts";
 import { go, href } from "./router.ts";
 import { diffSections, embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.ts";
 import { FileList, PatchChanges } from "./patchchanges.tsx";
-import { EditFileScreen } from "./patchedit.tsx";
 import { Badge, Button, Disclosure, Empty, ErrorBox, Field, Notice, Sheet, Spinner } from "./ui.tsx";
+
+type EditFileScreenComponent = typeof import("./patchedit.tsx").EditFileScreen;
 
 /** A section of the report that folds away; whether it is open is remembered in this browser. */
 function Fold({ id, title, meta, children, defaultOpen = true, label }: { id: string; title: string; meta?: ComponentChildren; children: ComponentChildren; defaultOpen?: boolean; label?: string }) {
@@ -114,8 +115,8 @@ export function RunHistory({ activity }: { activity: ProposalActivity[] }) {
 // ---------------------------------------------------------------- the review form (a side column on desktop, a sheet on phones)
 type FormProps = {
   task: ContinuousTaskSummary; proposal: ContinuousProposal; revisionLimit: boolean; hasDiff: boolean; reviewable: boolean; busy: boolean; uploading: boolean;
-  comment: string; setComment: (v: string) => void; branch: string; setBranch: (v: string) => void; commentCount: number; attachCount: number;
-  onAction: (a: "approve" | "rework" | "reject" | "delete") => void; onAttach: (input: HTMLInputElement) => void; canAttach: boolean;
+  comment: string; setComment: (v: string) => void; branch: string; setBranch: (v: string) => void; pushAfterApproval: boolean; setPushAfterApproval: (v: boolean) => void; commentCount: number; attachCount: number;
+  onAction: (a: "approve" | "publish" | "rework" | "reject" | "delete") => void; onAttach: (input: HTMLInputElement) => void; canAttach: boolean;
 };
 function ReviewForm(p: FormProps) {
   const canRework = p.reviewable && (!!p.comment.trim() || p.commentCount > 0);
@@ -123,10 +124,11 @@ function ReviewForm(p: FormProps) {
     <div class="pr-form">
       {p.proposal.state === "pending" && <section class="pr-form-block">
         <h3>Approve</h3>
-        <Field label="Branch name" hint={`Created on this device from ${p.task.baseBranch}. Nothing is pushed.`}>
+        <Field label="Branch name" hint={`Created on this device from ${p.task.baseBranch}.`}>
           <input value={p.branch} maxLength={180} onInput={(e) => p.setBranch((e.currentTarget as HTMLInputElement).value)} autocapitalize="none" autocorrect="off" spellcheck={false} />
         </Field>
-        <Button block primary disabled={p.busy || p.uploading || !p.revisionLimit || !p.hasDiff || !p.branch.trim()} onClick={() => p.onAction("approve")}>Approve and create branch</Button>
+        <label class="pr-push-option"><input type="checkbox" checked={p.pushAfterApproval} onChange={(e) => p.setPushAfterApproval((e.currentTarget as HTMLInputElement).checked)} disabled={p.busy || p.uploading} /><span><b>Push to remote after approval</b><small>Publishes the new branch after it is created. Uses origin, or the only configured remote.</small></span></label>
+        <Button block primary disabled={p.busy || p.uploading || !p.revisionLimit || !p.hasDiff || !p.branch.trim()} onClick={() => p.onAction("approve")}>{p.pushAfterApproval ? "Approve and push branch" : "Approve and create branch"}</Button>
       </section>}
       {p.reviewable && <section class="pr-form-block">
         <h3>Request changes</h3>
@@ -140,7 +142,11 @@ function ReviewForm(p: FormProps) {
         <Button block disabled={p.busy || p.uploading || !canRework} onClick={() => p.onAction("rework")}>{p.busy ? "Sending…" : "Send for rework"}</Button>
         <Button block ghost danger disabled={p.busy || p.uploading} onClick={() => p.onAction("reject")}>Reject patch</Button>
       </section>}
-      {p.proposal.branch && <Notice tone="ok">Approved on the local branch <span class="mono">{p.proposal.branch}</span>.</Notice>}
+      {p.proposal.branch && <>
+        {p.proposal.publishedAt
+          ? <Notice tone="ok">Approved and pushed to <b>{p.proposal.publishedRemote || "remote"}</b>: <span class="mono">{p.proposal.branch}</span> · {new Date(p.proposal.publishedAt).toLocaleString()}</Notice>
+          : <section class="pr-form-block"><h3>Publish branch</h3><p class="faint small">The approved branch is local. Push it to its remote when you’re ready.</p><Button block disabled={p.busy} onClick={() => p.onAction("publish")}>Push branch</Button></section>}
+      </>}
       {p.proposal.state === "reworking" && <Notice>Rework is queued ahead of new patches and starts when the agent is free.</Notice>}
       {p.proposal.state === "working" && <Notice>The agent is still working on this patch.</Notice>}
       {p.proposal.state === "rejected" && <Button block danger disabled={p.busy} onClick={() => p.onAction("delete")}>Delete rejected patch</Button>}
@@ -280,6 +286,8 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const [split, setSplit] = useFlag("patchSplit", false);
   const [wrap, setWrap] = useWrap();
   const [branch, setBranch] = useState("");
+  const [pushAfterApproval, setPushAfterApproval] = useState(false);
+  const [reviewCollapsed, setReviewCollapsed] = useFlag("patchReviewCollapsed", false);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -287,12 +295,24 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const [exporting, setExporting] = useState(false);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const [EditFileScreen, setEditFileScreen] = useState<EditFileScreenComponent | null>(null);
   const proposal = detail.data?.proposal, task = detail.data?.task;
   const latest = proposal?.revisions.at(-1);
   const revision = proposal?.revisions.find((r) => r.revision === revParam) ?? latest;
   const viewingOld = !!revision && !!latest && revision.revision !== latest.revision;
   usePageTitle(proposal?.title, "Patch");
   useFocusView(); // on a phone the patch gets the whole screen; "All patches" leads back
+
+  useEffect(() => {
+    if (!editing || !latest) return;
+    let current = true;
+    void import("./patchedit.tsx").then((module) => {
+      if (current) setEditFileScreen(() => module.EditFileScreen);
+    }, (error) => {
+      if (current) { toast(`Could not load the code editor: ${(error as Error).message}`, true); setEditing(null); }
+    });
+    return () => { current = false; };
+  }, [editing, latest?.revision]);
 
   const files = useMemo(() => (revision ? splitDiff(revision.diff, revision.files) : []), [revision?.diff, revision?.revision]);
   const sections = useMemo(() => (revision ? diffSections(revision.diff) : []), [revision?.diff]);
@@ -320,16 +340,29 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     const slug = proposal.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "change";
     setBranch(`agent/${slug}`);
     setComment(proposal.comment ?? "");
+    setPushAfterApproval(false);
   }, [proposalId, proposal?.title]);
 
   const open = (v: Tab, file?: string) => go(here, { v: v === "overview" ? undefined : v, ...(file ? { file } : {}), ...(viewingOld && revision ? { rev: String(revision.revision) } : {}) });
   const showRevision = (n: number) => { setRevisionsOpen(false); go(here, { v: tab === "overview" ? undefined : tab, ...(latest && n !== latest.revision ? { rev: String(n) } : {}) }); };
 
-  const action = async (name: "approve" | "rework" | "reject" | "delete") => {
+  const action = async (name: "approve" | "publish" | "rework" | "reject" | "delete") => {
     if (!proposal || !task) return;
     setBusy(true);
     try {
-      if (name === "approve") { await rpc(devId, "continuous.approve", { task: task.id, proposal: proposal.id, branch }); toast(`Created local branch ${branch}`); }
+      if (name === "approve") {
+        await rpc(devId, "continuous.approve", { task: task.id, proposal: proposal.id, branch });
+        if (pushAfterApproval) {
+          try {
+            const result = await rpc<{ remote: string }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id });
+            toast(`Approved and pushed ${branch} to ${result.remote}`);
+          } catch (error) { toast(`Branch ${branch} was created locally, but push failed: ${(error as Error).message}`, true); }
+        } else toast(`Created local branch ${branch}`);
+      }
+      else if (name === "publish") {
+        const result = await rpc<{ remote: string; alreadyPublished: boolean }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id });
+        toast(result.alreadyPublished ? `${branch} is already published` : `Pushed ${proposal.branch} to ${result.remote}`);
+      }
       else if (name === "rework") { await rpc(devId, "continuous.rework", { task: task.id, proposal: proposal.id, comment: comment.trim() }); toast("Patch sent back for rework"); }
       else if (name === "reject") { await rpc(devId, "continuous.reject", { task: task.id, proposal: proposal.id }); toast("Patch marked as rejected"); }
       else { await rpc(devId, "continuous.proposal.delete", { task: task.id, proposal: proposal.id }); toast("Rejected patch deleted"); go(base); return; }
@@ -348,6 +381,16 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     if (!confirm(`Drop the patch's changes to ${file}? The file goes back to how it is on the base commit, as a new revision (${latest.revision + 1}).`)) return;
     try { await rpc(devId, "continuous.patch.edit", { task: task.id, proposal: proposal.id, file, revert: true, revision: latest.revision }); toast(`Saved as revision ${latest.revision + 1}`); await detail.reload(); }
     catch (error) { toast((error as Error).message, true); }
+  };
+  const dropHunks = async (hunks: { file: string; hunk: number }[]) => {
+    if (!task || !proposal || !latest || !hunks.length) return;
+    setBusy(true);
+    try {
+      await rpc(devId, "continuous.patch.edit", { task: task.id, proposal: proposal.id, revision: latest.revision, hunks });
+      toast(`Saved revision ${latest.revision + 1} with ${hunks.length} hunk${hunks.length === 1 ? "" : "s"} rejected`);
+      await detail.reload();
+    } catch (error) { toast((error as Error).message, true); throw error; }
+    finally { setBusy(false); }
   };
   const attachScreenshots = async (input: HTMLInputElement) => {
     const picked = Array.from(input.files ?? []);
@@ -381,7 +424,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
 
   const added = files.reduce((n, f) => n + f.added, 0), removed = files.reduce((n, f) => n + f.removed, 0);
   const formProps: FormProps = {
-    task, proposal, revisionLimit: latest?.withinLimit ?? true, hasDiff: !!latest?.diff, reviewable, busy, uploading, comment, setComment, branch, setBranch,
+    task, proposal, revisionLimit: latest?.withinLimit ?? true, hasDiff: !!latest?.diff, reviewable, busy, uploading, comment, setComment, branch, setBranch, pushAfterApproval, setPushAfterApproval,
     commentCount: latest?.reviewComments?.length ?? 0, attachCount: (latest?.attachments ?? []).filter((a) => a.source === "reviewer").length, onAction: (a) => void action(a), onAttach: (i) => void attachScreenshots(i), canAttach: task.agent !== "antigravity",
   };
   const loose = revision && doc ? attachments.filter((a) => a.kind === "image" && !doc.used.has(a.id)) : [];
@@ -421,8 +464,9 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
         {proposal.error && <Notice tone="warn">{proposal.error}</Notice>}
         {revision && !revision.withinLimit && <Notice tone="danger">This revision changes more than the {task.maxCodeLines} code lines allowed for this run. Send it back for rework, or edit it here, to make it smaller.</Notice>}
 
-        <div class="pr-grid">
+        <div class={"pr-grid" + (reviewCollapsed ? " pr-review-collapsed" : "")}>
           <main class="pr-main">
+            {reviewCollapsed && <div class="pr-review-reopen"><button type="button" class="btn btn-sm btn-ghost" aria-controls="pr-review-panel" aria-expanded="false" onClick={() => setReviewCollapsed(false)}><Icon name="chevron-left" size={14} />Show review</button></div>}
             {!revision && <div class="pr-card"><b>The agent is preparing this patch.</b><p class="faint small">The explanation, the changes and any images show up here as soon as the first version is ready.</p></div>}
 
             {revision && tab === "overview" && <>
@@ -454,14 +498,14 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
               </Fold>}
             </>}
 
-            {revision && tab === "changes" && <PatchChanges key={revision.revision} proposalId={proposal.id} files={files} sections={sections} previous={previous} comments={comments} canComment={current} onAdd={addInlineComment}
-              canEdit={current} onEdit={setEditing} onDrop={(f) => void dropFile(f)} wsBase={wsBase} focusFile={selectedFile || undefined} split={split} setSplit={setSplit} wrap={wrap} setWrap={setWrap} />}
+            {revision && tab === "changes" && <PatchChanges key={`${proposal.id}-${revision.revision}`} proposalId={proposal.id} files={files} sections={sections} previous={previous} comments={comments} canComment={current} onAdd={addInlineComment}
+              canEdit={current} onEdit={setEditing} onDrop={(f) => void dropFile(f)} onDropHunks={dropHunks} wsBase={wsBase} focusFile={selectedFile || undefined} split={split} setSplit={setSplit} wrap={wrap} setWrap={setWrap} />}
 
             {tab === "activity" && <RunHistory activity={proposal.activity} />}
           </main>
 
-          <aside class="pr-side" aria-label="Review">
-            <div class="pr-card"><div class="pr-card-head"><h2>Review</h2><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge></div><ReviewForm {...formProps} /></div>
+          <aside id="pr-review-panel" class="pr-side" aria-label="Review" hidden={reviewCollapsed}>
+            <div class="pr-card"><div class="pr-card-head"><h2>Review</h2><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge><button type="button" class="btn btn-sm btn-ghost pr-collapse-review" title="Collapse to give the diff more room" aria-controls="pr-review-panel" aria-expanded="true" onClick={() => setReviewCollapsed(true)}><Icon name="chevron-right" size={14} />Collapse</button></div><ReviewForm {...formProps} /></div>
           </aside>
         </div>
       </div>
@@ -469,7 +513,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
       <div class="pr-bar">
         {reviewable
           ? <Button primary block onClick={() => setSheet(true)}>Review this patch{formProps.commentCount ? ` · ${formProps.commentCount} comment${formProps.commentCount === 1 ? "" : "s"}` : ""}</Button>
-          : <div class="pr-bar-status"><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge>{proposal.state === "rejected" ? <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete</Button> : proposal.branch ? <span class="mono small truncate">{proposal.branch}</span> : null}</div>}
+          : <div class="pr-bar-status"><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge>{proposal.state === "rejected" ? <Button sm danger disabled={busy} onClick={() => void action("delete")}>Delete</Button> : proposal.branch ? <><span class="mono small truncate">{proposal.publishedAt ? `Pushed to ${proposal.publishedRemote || "remote"}` : proposal.branch}</span>{!proposal.publishedAt && <Button sm primary disabled={busy} onClick={() => void action("publish")}>Push</Button>}</> : null}</div>}
       </div>
 
       {sheet && <Sheet title="Review this patch" onClose={() => setSheet(false)}><ReviewForm {...formProps} /></Sheet>}
@@ -488,8 +532,10 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
           await Promise.allSettled(attachments.filter((a) => a.kind === "image").map((a) => fetchAttachment(devId, task.id, proposal.id, revision.revision, a.id)));
           setTimeout(() => window.print(), 300);
         }} />}
-      {editing && latest && <EditFileScreen devId={devId} task={task} proposal={proposal} revision={latest.revision} file={editing} onClose={() => setEditing(null)}
-        onSaved={async () => { setEditing(null); go(here, { v: "changes", file: editing }); await detail.reload(); }} />}
+      {editing && latest && (EditFileScreen
+        ? <EditFileScreen devId={devId} task={task} proposal={proposal} revision={latest.revision} file={editing} onClose={() => setEditing(null)}
+            onSaved={async () => { setEditing(null); go(here, { v: "changes", file: editing }); await detail.reload(); }} />
+        : <div class="pe-load" role="status"><Spinner />Loading code editor…</div>)}
     </div>
   );
 }

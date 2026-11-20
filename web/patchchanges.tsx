@@ -16,8 +16,9 @@ function Code({ text }: { text: string }) {
 }
 
 type Anchor = { line: number; side: "before" | "after" };
-export function PatchDiff({ file, comments, canComment, onAdd, layout, wrap }: {
+export function PatchDiff({ file, comments, canComment, onAdd, layout, wrap, canEdit, droppedHunks, onHunkDecision }: {
   file: SplitFile; comments: PatchReviewComment[]; canComment: boolean; onAdd: (file: string, line: number, side: "before" | "after", text: string) => Promise<void>; layout: "unified" | "split"; wrap: boolean;
+  canEdit: boolean; droppedHunks: number[]; onHunkDecision: (hunk: number, reject: boolean) => void;
 }) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [text, setText] = useState("");
@@ -45,12 +46,22 @@ export function PatchDiff({ file, comments, canComment, onAdd, layout, wrap }: {
       </td></tr>
     )}
   </> : null;
+  let hunkIndex = 0;
+  const hunkHeader = (text: string, columns: number) => {
+    const index = hunkIndex++, rejected = droppedHunks.includes(index);
+    return <tr class={"pr-hunk" + (rejected ? " pr-hunk-rejected" : "")} key={`hunk-${index}`}><td colSpan={columns}>
+      <div class="pr-hunk-head"><code>{text}</code>{canEdit && <div class="pr-hunk-actions"><span>Hunk {index + 1}</span>
+        <Button sm ghost class={!rejected ? "btn-on" : ""} aria-pressed={!rejected} onClick={() => onHunkDecision(index, false)}>Accept</Button>
+        <Button sm ghost danger class={rejected ? "btn-on" : ""} aria-pressed={rejected} onClick={() => onHunkDecision(index, true)}>Reject</Button>
+      </div>}</div>
+    </td></tr>;
+  };
 
   if (layout === "split") return (
     <div class="pr-diff-scroll"><table class={"pr-diff split" + (wrap ? " wrap" : "")} aria-label={`${file.path}, before and after`}>
       <colgroup><col class="n" /><col /><col class="n" /><col /></colgroup>
       <thead><tr><th colSpan={2}>Before</th><th colSpan={2}>After</th></tr></thead>
-      <tbody>{file.rows.map((r, i) => r.kind === "hunk" ? <tr class="pr-hunk" key={i}><td colSpan={4}>{r.hunk}</td></tr> : (
+      <tbody>{file.rows.map((r, i) => r.kind === "hunk" ? hunkHeader(r.hunk ?? "", 4) : (
         <Fragment key={i}>
           <tr class={"pr-row " + r.kind}>
             <td class="g">{gutter(r.oldLine, "before")}</td><td class={"c" + (r.before !== undefined && r.kind !== "context" ? " del" : "")}>{r.before !== undefined && <Code text={r.before} />}</td>
@@ -65,7 +76,7 @@ export function PatchDiff({ file, comments, canComment, onAdd, layout, wrap }: {
   return (
     <div class="pr-diff-scroll"><table class={"pr-diff unified" + (wrap ? " wrap" : "")} aria-label={`${file.path}, changes`}>
       <colgroup><col class="n" /><col /></colgroup>
-      <tbody>{unifiedRows(file.rows).map((r, i) => r.kind === "hunk" ? <tr class="pr-hunk" key={i}><td colSpan={2}>{r.text}</td></tr> : (
+      <tbody>{unifiedRows(file.rows).map((r, i) => r.kind === "hunk" ? hunkHeader(r.text, 2) : (
         <Fragment key={i}>
           <tr class={"pr-row " + r.kind}>
             <td class="g">{gutter(r.line, r.side!)}</td>
@@ -118,7 +129,7 @@ const BIG = 600; // rows: a file this long starts collapsed
 export type ChangesProps = {
   proposalId: string; files: SplitFile[]; sections: string[]; previous?: { revision: number; files: { path: string; text: string }[] };
   comments: PatchReviewComment[]; canComment: boolean; onAdd: (file: string, line: number, side: "before" | "after", text: string) => Promise<void>;
-  canEdit: boolean; onEdit: (path: string) => void; onDrop: (path: string) => void; wsBase: string[];
+  canEdit: boolean; onEdit: (path: string) => void; onDrop: (path: string) => void; onDropHunks: (hunks: { file: string; hunk: number }[]) => Promise<void>; wsBase: string[];
   focusFile?: string; split: boolean; setSplit: (v: boolean) => void; wrap: boolean; setWrap: (v: boolean) => void;
 };
 
@@ -133,9 +144,29 @@ export function PatchChanges(p: ChangesProps) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [listOpen, setListOpen] = useState(false);
   const [menu, setMenu] = useState<string | null>(null);
+  const [droppedHunks, setDroppedHunks] = useState<Record<string, number[]>>({});
+  const [savingHunks, setSavingHunks] = useState(false);
+  const totalHunks = files.reduce((count, file) => count + file.rows.filter((row) => row.kind === "hunk").length, 0);
   const wide = typeof matchMedia === "function" && matchMedia("(min-width: 900px)").matches;
   const isOpen = (f: SplitFile) => open[f.path] ?? (!viewed.has(f.path) && f.rows.length <= BIG);
   const shown = onlyChanged && compare ? files.filter((f) => compare.status.get(f.path) !== "same") : files;
+  const selectedHunks = files.flatMap((f) => (droppedHunks[f.path] ?? []).map((hunk) => ({ file: f.path, hunk })));
+  const decideHunk = (path: string, hunk: number, reject: boolean) => setDroppedHunks((current) => {
+    const indices = new Set(current[path] ?? []);
+    if (reject) indices.add(hunk); else indices.delete(hunk);
+    const next = { ...current };
+    if (indices.size) next[path] = [...indices].sort((a, b) => a - b); else delete next[path];
+    return next;
+  });
+  const applyHunkDecisions = async () => {
+    if (!p.canEdit || !selectedHunks.length || selectedHunks.length >= totalHunks || savingHunks) return;
+    const count = selectedHunks.length;
+    if (!confirm(`Reject ${count} selected hunk${count === 1 ? "" : "s"}? This creates a new patch revision; the changes you keep remain in it.`)) return;
+    setSavingHunks(true);
+    try { await p.onDropHunks(selectedHunks); setDroppedHunks({}); }
+    catch { /* the page reports the device error and keeps the selected hunks marked */ }
+    finally { setSavingHunks(false); }
+  };
 
   const setViewed = (path: string, on: boolean) => {
     const i = files.findIndex((f) => f.path === path);
@@ -175,6 +206,10 @@ export function PatchChanges(p: ChangesProps) {
             <Button sm ghost onClick={() => setAll(!files.every((f) => isOpen(f)))} title="Expand or collapse every file">{files.every((f) => isOpen(f)) ? "Collapse all" : "Expand all"}</Button>
           </div>
         </div>
+        {selectedHunks.length > 0 && <div class="pr-hunk-reviewbar"><span><b>{selectedHunks.length} hunk{selectedHunks.length === 1 ? "" : "s"} marked to reject</b><small>{selectedHunks.length >= totalHunks ? "Use Reject patch to remove every change." : "The other changes stay in the patch."}</small></span><div>
+          <Button sm ghost disabled={savingHunks} onClick={() => setDroppedHunks({})}>Clear</Button>
+          <Button sm danger disabled={savingHunks || selectedHunks.length >= totalHunks} onClick={() => void applyHunkDecisions()}>{savingHunks ? "Saving…" : `Apply ${selectedHunks.length === 1 ? "decision" : "decisions"}`}</Button>
+        </div></div>}
         {compare && compare.dropped.length > 0 && <p class="pr-dropped faint small">No longer changed since revision {p.previous!.revision}: {compare.dropped.map((d) => <code key={d}>{d}</code>)}</p>}
         {shown.length === 0 && <Empty icon="check" title="Nothing new">Every file is the same as in revision {p.previous?.revision}.</Empty>}
         {shown.map((f) => {
@@ -198,7 +233,7 @@ export function PatchChanges(p: ChangesProps) {
                 </label>
                 <button type="button" class="btn btn-ghost btn-icon btn-sm pr-fmore" aria-label={`More for ${f.path}`} onClick={() => setMenu(f.path)}><Icon name="more" size={16} /></button>
               </header>
-              {on ? <PatchDiff file={f} comments={fileComments} canComment={p.canComment} onAdd={p.onAdd} layout={p.split && wide ? "split" : "unified"} wrap={p.wrap} />
+              {on ? <PatchDiff file={f} comments={fileComments} canComment={p.canComment} onAdd={p.onAdd} layout={p.split && wide ? "split" : "unified"} wrap={p.wrap} canEdit={p.canEdit} droppedHunks={droppedHunks[f.path] ?? []} onHunkDecision={(hunk, reject) => decideHunk(f.path, hunk, reject)} />
                 : !seen && f.rows.length > BIG && open[f.path] === undefined ? <button type="button" class="pr-fbig" onClick={() => setOpen({ ...open, [f.path]: true })}>Large change ({f.rows.length} lines): show it</button> : null}
             </section>
           );

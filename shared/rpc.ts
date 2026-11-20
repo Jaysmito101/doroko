@@ -37,7 +37,7 @@ const int = (v: unknown, min: number, max: number, dflt: number): number | null 
 };
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "workspace.storage": 180_000,
+  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -282,8 +282,23 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { upload: p.upload, seq, total, data: p.data };
     }
     case "continuous.patch.edit": {
-      const file = relPath(p.file), revision = int(p.revision, 1, 20, 0);
-      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal) || !file || file !== p.file || revision === null || revision < 1) return null;
+      const revision = int(p.revision, 1, 20, 0);
+      if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal) || revision === null || revision < 1) return null;
+      if (p.hunks !== undefined) {
+        if (!Array.isArray(p.hunks) || p.hunks.length < 1 || p.hunks.length > 500 || p.file !== undefined || p.revert !== undefined || p.upload !== undefined) return null;
+        const hunks: { file: string; hunk: number }[] = [], seen = new Set<string>();
+        for (const row of p.hunks) {
+          if (!isObj(row)) return null;
+          const file = relPath(row.file), hunk = row.hunk;
+          if (!file || file !== row.file || typeof hunk !== "number" || !Number.isInteger(hunk) || hunk < 0 || hunk > 9999) return null;
+          const key = `${file}\0${hunk}`;
+          if (seen.has(key)) return null;
+          seen.add(key); hunks.push({ file, hunk });
+        }
+        return { task: p.task, proposal: p.proposal, revision, hunks };
+      }
+      const file = relPath(p.file);
+      if (!file || file !== p.file) return null;
       if (p.revert === true && p.upload === undefined) return { task: p.task, proposal: p.proposal, file, revision, revert: true };
       if (p.revert === undefined && typeof p.upload === "string" && HEX16.test(p.upload)) return { task: p.task, proposal: p.proposal, file, revision, upload: p.upload };
       return null;
@@ -330,6 +345,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal) && branch
         ? { task: p.task, proposal: p.proposal, branch } : null;
     }
+    case "continuous.publish":
+      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
+        ? { task: p.task, proposal: p.proposal } : null;
     case "continuous.reject": {
       if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)) return null;
       if (p.comment !== undefined && (typeof p.comment !== "string" || p.comment.length > 1000 || /[\x00-\x1f\x7f]/.test(p.comment))) return null;

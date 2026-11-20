@@ -44,6 +44,7 @@ const tasks = new Map<string, ContinuousTask>();
 const workers = new Set<string>();
 const live = new Map<string, Live>();
 const activeWorktrees = new Set<string>();
+const publishing = new Set<string>();
 const quotaTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const configUploads = new Map<string, { total: number; parts: Map<number, string>; bytes: number; at: number }>();
 const readyConfigs = new Map<string, { json: string; at: number }>();
@@ -1058,6 +1059,53 @@ function editablePath(file: string) {
   if (relPath(file) !== file || file.split("/").some((part) => part.toLowerCase() === ".git" || isSecretName(part))) throw new Error("this file cannot be edited here (protected or secret file names stay out of review patches)");
 }
 
+type RejectedHunk = { file: string; hunk: number };
+/** Remove complete unified-diff hunks by their per-file zero-based order; all decisions are checked against the saved revision. */
+function dropPatchHunks(diff: string, files: string[], rejected: RejectedHunk[]) {
+  if (!rejected.length || rejected.length > 500) throw new Error("select between 1 and 500 hunks to reject");
+  const byFile = new Map<string, Set<number>>();
+  for (const item of rejected) {
+    editablePath(item.file);
+    if (!files.includes(item.file) || !Number.isInteger(item.hunk) || item.hunk < 0 || item.hunk > 9999) throw new Error("a selected hunk is no longer in this revision; reload the patch");
+    const indices = byFile.get(item.file) ?? new Set<number>();
+    if (indices.has(item.hunk)) throw new Error("the same hunk was selected more than once");
+    indices.add(item.hunk); byFile.set(item.file, indices);
+  }
+  const sections: string[][] = [];
+  let current: string[] | null = null;
+  for (const line of diff.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n")) {
+    if (line.startsWith("diff --git ")) { if (current) sections.push(current); current = [line]; }
+    else if (current) current.push(line);
+    else if (line.trim()) throw new Error("the saved patch has an unexpected diff header");
+  }
+  if (current) sections.push(current);
+  if (sections.length !== files.length) throw new Error("the patch file list no longer matches its diff; reload the patch");
+
+  const removed = new Set<string>(), kept: string[][] = [];
+  for (let i = 0; i < sections.length; i++) {
+    const path = files[i]!, selected = byFile.get(path), lines = sections[i]!;
+    let hunk = -1, hunkCount = 0, keptHunks = 0, dropping = false;
+    const output: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("@@ ")) {
+        hunk++; hunkCount++;
+        dropping = selected?.has(hunk) ?? false;
+        if (dropping) { removed.add(`${path}\0${hunk}`); continue; }
+        keptHunks++;
+      }
+      if (!dropping) output.push(line);
+    }
+    if (selected) {
+      if (!hunkCount) throw new Error(`there are no reviewable hunks in ${path}`);
+      for (const index of selected) if (index >= hunkCount) throw new Error(`a selected hunk in ${path} is no longer in this revision; reload the patch`);
+    }
+    if (hunkCount && !keptHunks) continue; // a file with no accepted code hunks has no patch to apply
+    kept.push(output);
+  }
+  if (removed.size !== rejected.length) throw new Error("a selected hunk was not found in this revision; reload the patch");
+  return kept.length ? kept.map((section) => section.join("\n")).join("\n") + "\n" : "";
+}
+
 /** A file as the patch leaves it (or as it was before the patch), for reading and editing in the review page. */
 export async function patchFile(taskId: string, proposalId: string, file: string, side: "after" | "before" = "after") {
   load(); editablePath(file);
@@ -1080,8 +1128,15 @@ export async function patchFile(taskId: string, proposalId: string, file: string
  * Your own change to a patch under review: a file's new content (from an edit upload), or `revert` to drop the patch's changes to it.
  * It becomes a new revision marked as yours, keeping the explanation, attachments and line comments, ready for review, approval or rework.
  */
-export async function editPatch(logger: Logger, taskId: string, proposalId: string, file: string, change: { upload: string } | { revert: true }, expectRevision: number) {
-  load(); editablePath(file);
+export async function editPatch(logger: Logger, taskId: string, proposalId: string, file: string | undefined, change: { upload: string } | { revert: true } | { dropHunks: RejectedHunk[] }, expectRevision: number) {
+  load();
+  if ("dropHunks" in change) {
+    if (!change.dropHunks.length || change.dropHunks.length > 500) throw new Error("select between 1 and 500 hunks to reject");
+    for (const item of change.dropHunks) editablePath(item.file);
+  } else {
+    if (!file) throw new Error("choose a file to edit");
+    editablePath(file);
+  }
   const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId);
   if (!task || !proposal) throw new Error("unknown patch");
   if (!["pending", "over-limit", "error"].includes(proposal.state)) throw new Error("this patch can be edited when it is waiting for review");
@@ -1090,30 +1145,39 @@ export async function editPatch(logger: Logger, taskId: string, proposalId: stri
   if (latest.revision !== expectRevision) throw new Error("a newer revision of this patch arrived; reload it and make the change again");
   if (proposal.revisions.length >= MAX_REVISIONS) throw new Error(`this patch has reached ${MAX_REVISIONS} revisions`);
   if (editing.has(proposal.id)) throw new Error("another edit to this patch is being saved");
-  const content = "upload" in change ? editUploads.take(change.upload) : null;
-  if (content && content.subarray(0, 8000).includes(0)) throw new Error("binary content cannot be saved here");
   editing.add(proposal.id);
   try {
-    const described = await withPatchedIndex(task, proposal, latest, async (run, scratch) => {
-      if (content === null) {
-        const before = (await run(["ls-tree", "-z", proposal.baseCommit, "--", file])).text.split("\0")[0] ?? "";
-        const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t/.exec(before);
-        if (m) await run(["update-index", "--cacheinfo", `${m[1]},${m[2]},${file}`]);
-        else await run(["update-index", "--force-remove", "--", file]);
-      } else {
-        const current = (await run(["ls-files", "-s", "-z", "--", file])).text.split("\0")[0] ?? "";
-        const mode = /^(\d{6}) /.exec(current)?.[1] ?? "100644";
-        if (mode !== "100644" && mode !== "100755") throw new Error("links and submodules cannot be edited here");
-        const blobPath = join(scratch, "content");
-        writeFileSync(blobPath, content, { mode: 0o600 });
-        const hash = (await run(["hash-object", "-w", "--no-filters", "--", blobPath])).text.trim();
-        if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error("could not store the edited file");
-        await run(["update-index", "--add", "--cacheinfo", `${mode},${hash},${file}`]);
-      }
-      return describeDiff(run, proposal.baseCommit, task.maxCodeLines, true);
-    });
+    let described: Awaited<ReturnType<typeof describeDiff>>, what: string;
+    if ("dropHunks" in change) {
+      const filtered = dropPatchHunks(latest.diff, latest.files, change.dropHunks);
+      if (filtered === latest.diff) throw new Error("the selected hunks did not change the patch");
+      if (!filtered) throw new Error("that would remove every change; reject the entire patch instead");
+      described = await withPatchedIndex(task, proposal, { ...latest, diff: filtered }, (run) => describeDiff(run, proposal.baseCommit, task.maxCodeLines, true));
+      what = `You rejected ${change.dropHunks.length} hunk${change.dropHunks.length === 1 ? "" : "s"}.`;
+    } else {
+      const content = "upload" in change ? editUploads.take(change.upload) : null;
+      if (content && content.subarray(0, 8000).includes(0)) throw new Error("binary content cannot be saved here");
+      described = await withPatchedIndex(task, proposal, latest, async (run, scratch) => {
+        if (content === null) {
+          const before = (await run(["ls-tree", "-z", proposal.baseCommit, "--", file!])).text.split("\0")[0] ?? "";
+          const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t/.exec(before);
+          if (m) await run(["update-index", "--cacheinfo", `${m[1]},${m[2]},${file}`]);
+          else await run(["update-index", "--force-remove", "--", file!]);
+        } else {
+          const current = (await run(["ls-files", "-s", "-z", "--", file!])).text.split("\0")[0] ?? "";
+          const mode = /^(\d{6}) /.exec(current)?.[1] ?? "100644";
+          if (mode !== "100644" && mode !== "100755") throw new Error("links and submodules cannot be edited here");
+          const blobPath = join(scratch, "content");
+          writeFileSync(blobPath, content, { mode: 0o600 });
+          const hash = (await run(["hash-object", "-w", "--no-filters", "--", blobPath])).text.trim();
+          if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error("could not store the edited file");
+          await run(["update-index", "--add", "--cacheinfo", `${mode},${hash},${file}`]);
+        }
+        return describeDiff(run, proposal.baseCommit, task.maxCodeLines, true);
+      });
+      what = content === null ? `You dropped the changes to ${file}.` : `You edited ${file}.`;
+    }
     if (described.diff === latest.diff) throw new Error("that leaves the patch unchanged");
-    const what = content === null ? `You dropped the changes to ${file}.` : `You edited ${file}.`;
     const revision: PatchRevision = {
       revision: latest.revision + 1, createdAt: Date.now(), ...described, summary: `${what} ${described.summary}`, author: "reviewer",
       explanation: latest.explanation, attachments: latest.attachments, reviewComments: [...(latest.reviewComments ?? [])],
@@ -1126,7 +1190,7 @@ export async function editPatch(logger: Logger, taskId: string, proposalId: stri
     proposal.error = undefined; proposal.updatedAt = Date.now();
     history.clearPartial(history.historyDir(join(dir(), task.id), proposal.id)); // your revision is now the starting point, not a session's leftovers
     stamp(task);
-    logger.info(`continuous patch ${proposal.id}: revision ${revision.revision} edited by the reviewer (${file})`);
+    logger.info(`continuous patch ${proposal.id}: revision ${revision.revision} edited by the reviewer (${what})`);
     return patch(task.id, proposal.id);
   } finally { editing.delete(proposal.id); }
 }
@@ -1223,6 +1287,24 @@ export async function approve(logger: Logger, taskId: string, proposalId: string
     if (madeBranch) await git.runGit(root, ["branch", "-D", branch], { allowFail: true });
     throw error;
   } finally { rmSync(patchPath, { force: true }); activeWorktrees.delete(pathKey(worktree)); }
+}
+
+/** Publish only a branch created by approving this proposal; the workspace's checked-out branch is never changed. */
+export async function publish(logger: Logger, taskId: string, proposalId: string) {
+  load();
+  const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId);
+  if (!task || !proposal || proposal.state !== "approved" || !proposal.branch || refName(proposal.branch) !== proposal.branch) throw new Error("approve this patch before publishing its branch");
+  if (proposal.publishedAt) return { remote: proposal.publishedRemote ?? "", alreadyPublished: true };
+  if (publishing.has(proposal.id)) throw new Error("this branch is already being published");
+  publishing.add(proposal.id);
+  try {
+    const result = await git.pushBranch(ws.get(task.ws).path, proposal.branch);
+    proposal.publishedAt = Date.now();
+    proposal.publishedRemote = result.remote;
+    stamp(task);
+    logger.info(`continuous patch ${proposal.id} branch ${proposal.branch} pushed to ${result.remote}`);
+    return { remote: result.remote, alreadyPublished: false };
+  } finally { publishing.delete(proposal.id); }
 }
 
 export function removeTask(logger: Logger, id: string) {

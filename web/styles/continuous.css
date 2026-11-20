@@ -162,6 +162,9 @@
 .pr-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .pr-body { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); min-width: 0; flex: 1; }
 .pr-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); min-width: 0; }
+.pr-side[hidden] { display: none !important; }
+.pr-review-reopen { display: flex; justify-content: flex-end; }
+.pr-review-reopen .btn, .pr-collapse-review { gap: 5px; }
 .pr-main { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .pr-side { display: none; }
 .pr-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); min-width: 0; }
@@ -222,6 +225,15 @@
 .pr-row.add .sign { color: var(--ok); }
 .pr-row.del .sign { color: var(--danger); }
 .pr-hunk td { padding: 6px 10px; background: var(--accent-soft); color: var(--text-2); font-size: var(--fs-xs); border-block: 1px solid var(--border); }
+.pr-hunk-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+.pr-hunk-head > code { min-width: 0; overflow-wrap: anywhere; }
+.pr-hunk-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.pr-hunk-actions > span { margin-right: 4px; color: var(--text-3); white-space: nowrap; }
+.pr-hunk-rejected td { background: color-mix(in srgb, var(--danger) 12%, var(--surface-2)); border-color: color-mix(in srgb, var(--danger) 30%, var(--border)); }
+.pr-hunk-reviewbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border)); border-radius: var(--r-2); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
+.pr-hunk-reviewbar > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pr-hunk-reviewbar small { color: var(--text-3); font-size: var(--fs-xs); }
+.pr-hunk-reviewbar > div { display: flex; align-items: center; gap: 5px; flex: none; }
 .pr-diff.split { min-width: 760px; }
 .pr-diff.split td.c { width: 50%; }
 .pr-diff.split td.c + td.g { border-left: 1px solid var(--border); }
@@ -238,6 +250,11 @@
 .pr-form-block { display: flex; flex-direction: column; gap: var(--sp-3); }
 .pr-form-block + .pr-form-block { padding-top: var(--sp-4); border-top: 1px solid var(--border); }
 .pr-form-block h3 { margin: 0; font-size: var(--fs-md); }
+.pr-push-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); color: var(--text-2); cursor: pointer; }
+.pr-push-option input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+.pr-push-option span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pr-push-option b { color: var(--text); font-size: var(--fs-sm); }
+.pr-push-option small { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
 .pr-form textarea { min-height: 96px; resize: vertical; }
 .pr-attach { position: relative; overflow: hidden; align-self: flex-start; gap: 6px; }
 .pr-attach input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
@@ -255,13 +272,21 @@
 }
 @media (min-width: 1000px) {
   .pr-grid { grid-template-columns: minmax(0, 1fr) 320px; align-items: start; }
+  .pr-grid.pr-review-collapsed { grid-template-columns: minmax(0, 1fr); }
   .pr-side { display: block; position: sticky; top: 60px; }
   .pr-bar { display: none; }
   .pr-title { font-size: 1.6rem; }
 }
+@media (max-width: 999px) { .pr-review-reopen { display: none; } }
 @media (min-width: 1500px) {
   .pr-changes { flex-direction: row; align-items: flex-start; }
   .pr-files-col { display: block; flex: 0 0 240px; position: sticky; top: 60px; max-height: calc(100dvh - 220px); overflow-y: auto; }
+}
+@media (max-width: 560px) {
+  .pr-hunk-head { align-items: flex-start; flex-direction: column; }
+  .pr-hunk-actions { flex-wrap: wrap; }
+  .pr-hunk-reviewbar { align-items: flex-start; flex-direction: column; }
+  .pr-hunk-reviewbar > div { align-self: flex-end; }
 }
 
 /* syntax colours in a patch avoid red and green, which already mean removed and added here */
@@ -325,14 +350,15 @@
 .pe-screen { position: fixed; inset: 0; z-index: 55; display: flex; flex-direction: column; background: var(--bg); padding: var(--sat) 0 var(--sab); }
 .pe-head { display: flex; align-items: center; gap: 8px; padding: 6px var(--sp-2); border-bottom: 1px solid var(--border); background: var(--surface); }
 .pe-title { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
-.pe-text { flex: 1; min-height: 0; width: 100%; margin: 0; padding: 10px 12px; border: 0; border-radius: 0; resize: none; background: var(--bg); color: var(--text); font-family: var(--font-mono); font-size: 13px; line-height: 1.55; white-space: pre; overflow: auto; tab-size: 4; }
-.pe-text.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
-.pe-text:focus { outline: none; box-shadow: inset 0 0 0 1px var(--border-strong); }
-@media (pointer: coarse) { .pe-text { font-size: 16px; } } /* below 16px, phones zoom the page when the field takes focus */
+.pe-editor { flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+.pe-editor .cm-editor { height: 100%; }
+.pe-editor .cm-scroller { overscroll-behavior: contain; }
+@media (pointer: coarse) { .pe-editor .cm-editor { font-size: 16px; } } /* below 16px, phones zoom the page when the field takes focus */
 .pe-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px var(--sp-2); border-top: 1px solid var(--border); background: var(--surface); }
 .pe-foot-actions { display: flex; gap: 4px; }
 .pe-foot-actions .btn { gap: 4px; }
 .pe-wait { display: flex; justify-content: center; padding: var(--sp-6); }
+.pe-load { position: fixed; inset: 0; z-index: 55; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--bg); color: var(--text-2); }
 .pe-note { margin: 0; padding: 8px 12px; background: var(--accent-soft); color: var(--text-2); }
 @media (min-width: 900px) { .pe-screen { inset: 4vh 5vw; border: 1px solid var(--border-strong); border-radius: var(--r-3); overflow: hidden; box-shadow: 0 0 0 100vmax var(--overlay); } }
 .pr-export-seg { display: flex; margin: 2px 0 6px; }

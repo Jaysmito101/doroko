@@ -24,10 +24,10 @@ const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
-  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete",
+  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
-const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "ws.clone"]);
+const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "continuous.publish", "ws.clone"]);
 const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
@@ -131,7 +131,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "continuous.attachment": return continuous.attachment(p.task as string, p.proposal as string, p.revision as number, p.attachment as string);
     case "continuous.patch.file": return continuous.patchFile(p.task as string, p.proposal as string, p.file as string, p.side as "after" | "before" | undefined);
     case "continuous.edit.upload": return continuous.editUpload(p.upload as string, p.seq as number, p.total as number, p.data as string);
-    case "continuous.patch.edit": return continuous.editPatch(logger, p.task as string, p.proposal as string, p.file as string, p.revert === true ? { revert: true } : { upload: p.upload as string }, p.revision as number);
+    case "continuous.patch.edit": return continuous.editPatch(logger, p.task as string, p.proposal as string, typeof p.file === "string" ? p.file : undefined,
+      p.revert === true ? { revert: true } : Array.isArray(p.hunks) ? { dropHunks: p.hunks as { file: string; hunk: number }[] } : { upload: p.upload as string }, p.revision as number);
     case "continuous.review.comment": return continuous.addReviewComment(logger, p.task as string, p.proposal as string, p.revision as number, p.file as string, p.line as number, p.side as "before" | "after", p.text as string);
     case "continuous.review.attach": return continuous.attachReviewImage(logger, p.task as string, p.proposal as string, p.revision as number, p.upload as string, p.name as string);
     case "continuous.upload": return continuous.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
@@ -141,6 +142,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "continuous.stop": return continuous.stop(logger, p.task as string);
     case "continuous.rework": return continuous.rework(logger, p.task as string, p.proposal as string, p.comment as string);
     case "continuous.approve": return continuous.approve(logger, p.task as string, p.proposal as string, p.branch as string);
+    case "continuous.publish": return continuous.publish(logger, p.task as string, p.proposal as string);
     case "continuous.reject": return continuous.reject(logger, p.task as string, p.proposal as string, p.comment as string | undefined);
     case "continuous.proposal.delete": return continuous.deleteRejectedProposal(logger, p.task as string, p.proposal as string);
     case "continuous.delete": return continuous.removeTask(logger, p.task as string);
