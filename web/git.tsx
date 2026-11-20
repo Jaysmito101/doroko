@@ -6,9 +6,10 @@ import { StatusBadge } from "./files.tsx";
 import { type Branch, type Commit, type Entry, type Run, type Stash, type Status, type Tag } from "./wstypes.ts";
 import { treeRows } from "./filetree.ts";
 import { useFlag } from "./prefs.ts";
+import { GitHubTab } from "./github.tsx";
 import { Badge, Button, Card, Empty, ErrorBox, FilePath, IconButton, Item, List, Notice, Section, Segmented, Sheet, Spinner } from "./ui.tsx";
 
-const SUBS = [["changes", "Changes"], ["history", "History"], ["branches", "Branches"], ["stash", "Stashes"]] as const;
+const SUBS = [["changes", "Changes"], ["history", "History"], ["branches", "Branches"], ["stash", "Stashes"], ["pulls", "Pull requests"]] as const;
 type Sub = (typeof SUBS)[number][0];
 const OPNAME = { merge: "Merge", revert: "Revert", "cherry-pick": "Cherry-pick", rebase: "Rebase" } as const;
 
@@ -82,6 +83,7 @@ export function GitTab({ devId, wsId, base, route, status, run, busy, loading }:
       {sub === "history" && <History devId={devId} wsId={wsId} base={base} route={route} />}
       {sub === "branches" && <Branches devId={devId} wsId={wsId} run={run} busy={busy} status={status} />}
       {sub === "stash" && <Stashes devId={devId} wsId={wsId} run={run} busy={busy} />}
+      {sub === "pulls" && <GitHubTab devId={devId} wsId={wsId} base={base} route={route} status={status} />}
     </div>
   );
 }

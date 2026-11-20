@@ -8,6 +8,7 @@ import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare } from "./shares.ts";
+import { handleGithub } from "./github.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
@@ -121,6 +122,13 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
+  if (pathname === "/api/github/connections") return method === "GET" || method === "POST";
+  if (/^\/api\/github\/connections\/\d{1,10}$/.test(pathname)) return method === "DELETE";
+  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "GET" || method === "PUT" || method === "DELETE";
+  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/branches$/.test(pathname)) return method === "GET";
+  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls$/.test(pathname)) return method === "GET" || method === "POST";
+  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}$/.test(pathname)) return method === "GET";
+  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}\/(comments|reviews)$/.test(pathname)) return method === "POST";
   if (["/api/account/password", "/api/account/sessions/revoke", "/api/account/totp/setup", "/api/account/totp/enable", "/api/account/totp/disable"].includes(pathname)) return method === "POST";
   return false;
 }
@@ -279,6 +287,10 @@ async function handleApi(c: Ctx): Promise<Response> {
       const p = validateRpc("continuous.attachment", params); // the same checks as any request to the device
       return p ? callDevice(dev, "continuous.attachment", p, RPC_DEFAULT_TIMEOUT_MS) : Promise.resolve({ ok: false, error: "invalid request" });
     });
+    return r ?? err(404, "not found");
+  }
+  if (path.startsWith("/api/github/")) {
+    const r = await handleGithub(req, s, path, ip);
     return r ?? err(404, "not found");
   }
   const rpc = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/rpc$/.exec(path);

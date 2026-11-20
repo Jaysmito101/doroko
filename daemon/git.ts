@@ -153,6 +153,32 @@ export async function branches(root: string) {
   }).filter((b) => !b.name!.endsWith("/HEAD"));
 }
 
+function githubRepoFromRemote(raw: string): string | null {
+  let path = "";
+  try {
+    const url = new URL(raw);
+    if (!/^(https?:|ssh:|git:)$/.test(url.protocol) || url.hostname.toLowerCase() !== "github.com") return null;
+    path = url.pathname.replace(/^\/+/, "").replace(/\.git$/i, "");
+  } catch {
+    const match = /^(?:[^@/]+@)?github\.com:([^?#]+)$/i.exec(raw.trim());
+    if (!match) return null;
+    path = match[1]!.replace(/\.git$/i, "");
+  }
+  const parts = path.split("/");
+  return parts.length === 2 && parts.every((part) => /^[A-Za-z0-9_.-]{1,100}$/.test(part) && part !== "." && part !== "..")
+    ? `${parts[0]!.toLowerCase()}/${parts[1]!.toLowerCase()}` : null;
+}
+
+/** Lists remote names and GitHub repository identities without ever returning remote URLs (which can contain credentials). */
+export async function remotes(root: string) {
+  await repo(root);
+  const names = (await runGit(root, ["remote"], { allowFail: true })).split("\n").map((name) => name.trim()).filter(Boolean);
+  return Promise.all(names.map(async (name) => {
+    const url = (await runGit(root, ["remote", "get-url", name], { allowFail: true })).trim();
+    return { name, githubRepo: url ? githubRepoFromRemote(url) : null };
+  }));
+}
+
 function newFileDiff(path: string, text: string): string {
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -234,34 +260,46 @@ export function pushPlan(o: { branch: string; upstream: string; remotes: string[
   return { args: ["push", "--set-upstream", remote, o.branch] };
 }
 
-export async function push(root: string) {
+export async function push(root: string, selectedRemote?: string) {
   await repo(root);
   const [branch, upstream] = await Promise.all([
     runGit(root, ["symbolic-ref", "--short", "-q", "HEAD"], { allowFail: true }).then((x) => x.trim()),
     runGit(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], { allowFail: true }).then((x) => x.trim()),
   ]);
   let remotes: string[] = [], hasCommits = true;
-  if (!upstream) { // only a brand-new branch needs these
+  if (!upstream || selectedRemote) { // an explicit target can differ from the branch's configured upstream
     [remotes, hasCommits] = await Promise.all([
       runGit(root, ["remote"], { allowFail: true }).then((x) => x.split(String.fromCharCode(10)).map((r) => r.trim()).filter(Boolean)),
       runGit(root, ["rev-parse", "--verify", "-q", "HEAD"], { allowFail: true }).then((x) => x.trim().length > 0),
     ]);
   }
-  const plan = pushPlan({ branch, upstream, remotes, hasCommits });
+  if (selectedRemote) {
+    const safeRemote = (value: string) => !!value && !/^[-+]/.test(value) && !/[:\s\x00-\x1f\x7f]/.test(value) && !value.includes("..");
+    if (!safeRemote(selectedRemote) || !remotes.includes(selectedRemote)) throw new Error("selected remote is not configured in this repository");
+    if (!branch || branch === "(detached)") throw new Error("cannot push a detached HEAD; switch to a branch first");
+    if (!hasCommits) throw new Error("this branch has no commits yet; commit something first");
+  }
+  const plan = selectedRemote
+    ? { args: ["push", ...(upstream ? [] : ["--set-upstream"]), selectedRemote, branch] }
+    : pushPlan({ branch, upstream, remotes, hasCommits });
   if ("error" in plan) throw new Error(plan.error);
   return { output: (await runGit(root, plan.args, { network: true, timeout: 90_000 })).slice(0, 500) };
 }
 
 /** Publish an approved branch without checking it out or changing the user's current branch. */
-export async function pushBranch(root: string, branch: string) {
+export async function pushBranch(root: string, branch: string, selectedRemote?: string) {
   if (refName(branch) !== branch) throw new Error("unsafe branch name; push it from the device instead");
   await repo(root);
   const exists = await exec(root, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], { allowFail: true });
   if (exists.code !== 0) throw new Error(`local branch ${branch} no longer exists`);
   const remotes = (await runGit(root, ["remote"], { allowFail: true })).split("\n").map((remote) => remote.trim()).filter(Boolean);
-  const plan = pushPlan({ branch, upstream: "", remotes, hasCommits: true });
+  const safeRemote = (value: string) => !!value && !/^[-+]/.test(value) && !/[:\s\x00-\x1f\x7f]/.test(value) && !value.includes("..");
+  if (selectedRemote && (!safeRemote(selectedRemote) || !remotes.includes(selectedRemote))) throw new Error("selected remote is not configured in this repository");
+  const plan = selectedRemote
+    ? { args: ["push", "--set-upstream", selectedRemote, branch] }
+    : pushPlan({ branch, upstream: "", remotes, hasCommits: true });
   if ("error" in plan) throw new Error(plan.error);
-  const remote = plan.args[2]!;
+  const remote = plan.args.includes("--set-upstream") ? plan.args[3]! : plan.args[1]!;
   const output = await runGit(root, plan.args, { network: true, timeout: 90_000 });
   return { remote, output: output.slice(0, 500) };
 }

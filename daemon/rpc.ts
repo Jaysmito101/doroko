@@ -28,7 +28,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -69,6 +69,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.status": return git.status(root());
     case "git.log": return git.log(root(), p as any);
     case "git.branches": return git.branches(root());
+    case "git.remotes": return git.remotes(root());
     case "git.diff": return git.diff(root(), p as any);
     case "git.stash": return ops.stash(root(), p as any);
     case "git.undo": return ops.undoCommit(root());
@@ -94,7 +95,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.branch.create": return git.createBranch(root(), p.name as string, p.from as string | undefined);
     case "git.fetch": return git.fetch(root());
     case "git.pull": return ops.pull(root(), p.mode as "ff-only" | "merge");
-    case "git.push": return git.push(root());
+    case "git.push": return git.push(root(), p.remote as string | undefined);
     case "daemon.update": {
       if (!remoteUpdatesAllowed()) throw new Error("remote updates are disabled on this device (re-enable there with: doroko updates --remote on)");
       if (updateInProgress()) return { updating: true, inProgress: true };
@@ -142,7 +143,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "continuous.stop": return continuous.stop(logger, p.task as string);
     case "continuous.rework": return continuous.rework(logger, p.task as string, p.proposal as string, p.comment as string);
     case "continuous.approve": return continuous.approve(logger, p.task as string, p.proposal as string, p.branch as string);
-    case "continuous.publish": return continuous.publish(logger, p.task as string, p.proposal as string);
+    case "continuous.publish": return continuous.publish(logger, p.task as string, p.proposal as string, p.remote as string | undefined);
     case "continuous.reject": return continuous.reject(logger, p.task as string, p.proposal as string, p.comment as string | undefined);
     case "continuous.proposal.delete": return continuous.deleteRejectedProposal(logger, p.task as string, p.proposal as string);
     case "continuous.delete": return continuous.removeTask(logger, p.task as string);

@@ -115,11 +115,16 @@ export function RunHistory({ activity }: { activity: ProposalActivity[] }) {
 // ---------------------------------------------------------------- the review form (a side column on desktop, a sheet on phones)
 type FormProps = {
   task: ContinuousTaskSummary; proposal: ContinuousProposal; revisionLimit: boolean; hasDiff: boolean; reviewable: boolean; busy: boolean; uploading: boolean;
-  comment: string; setComment: (v: string) => void; branch: string; setBranch: (v: string) => void; pushAfterApproval: boolean; setPushAfterApproval: (v: boolean) => void; commentCount: number; attachCount: number;
-  onAction: (a: "approve" | "publish" | "rework" | "reject" | "delete") => void; onAttach: (input: HTMLInputElement) => void; canAttach: boolean;
+  comment: string; setComment: (v: string) => void; branch: string; setBranch: (v: string) => void; pushAfterApproval: boolean; setPushAfterApproval: (v: boolean) => void;
+  createPullRequest: boolean; setCreatePullRequest: (v: boolean) => void; githubLinked: boolean; githubRepository: string; githubBranches: string[]; githubBranchesError: string; githubBranchesLoading: boolean; prBase: string; setPrBase: (v: string) => void; prTitle: string; setPrTitle: (v: string) => void;
+  githubRemotes: { name: string; githubRepo: string | null }[]; gitRemotesError: string; gitRemotesLoading: boolean; pushRemote: string; setPushRemote: (v: string) => void;
+  commentCount: number; attachCount: number;
+  onAction: (a: "approve" | "publish" | "rework" | "reject" | "delete") => void; onAttach: (input: HTMLInputElement) => void; canAttach: boolean; onOpenGithub: () => void;
 };
 function ReviewForm(p: FormProps) {
   const canRework = p.reviewable && (!!p.comment.trim() || p.commentCount > 0);
+  const prRemotes = p.githubRemotes.filter((item) => item.githubRepo?.toLowerCase() === p.githubRepository.toLowerCase());
+  const matchingRemote = prRemotes.some((item) => item.name === p.pushRemote);
   return (
     <div class="pr-form">
       {p.proposal.state === "pending" && <section class="pr-form-block">
@@ -127,8 +132,22 @@ function ReviewForm(p: FormProps) {
         <Field label="Branch name" hint={`Created on this device from ${p.task.baseBranch}.`}>
           <input value={p.branch} maxLength={180} onInput={(e) => p.setBranch((e.currentTarget as HTMLInputElement).value)} autocapitalize="none" autocorrect="off" spellcheck={false} />
         </Field>
-        <label class="pr-push-option"><input type="checkbox" checked={p.pushAfterApproval} onChange={(e) => p.setPushAfterApproval((e.currentTarget as HTMLInputElement).checked)} disabled={p.busy || p.uploading} /><span><b>Push to remote after approval</b><small>Publishes the new branch after it is created. Uses origin, or the only configured remote.</small></span></label>
-        <Button block primary disabled={p.busy || p.uploading || !p.revisionLimit || !p.hasDiff || !p.branch.trim()} onClick={() => p.onAction("approve")}>{p.pushAfterApproval ? "Approve and push branch" : "Approve and create branch"}</Button>
+        <label class="pr-push-option"><input type="checkbox" checked={p.pushAfterApproval} onChange={(e) => p.setPushAfterApproval((e.currentTarget as HTMLInputElement).checked)} disabled={p.busy || p.uploading || p.createPullRequest} /><span><b>Push to remote after approval</b><small>{p.createPullRequest ? "Required to open the pull request." : "Publishes the new branch after it is created. Uses origin, or the only configured remote."}</small></span></label>
+        <label class="pr-push-option"><input type="checkbox" checked={p.createPullRequest} onChange={(e) => p.setCreatePullRequest((e.currentTarget as HTMLInputElement).checked)} disabled={p.busy || p.uploading || !p.githubLinked} /><span><b>Create GitHub pull request after approval</b><small>{p.githubLinked ? "Approves the patch, pushes its branch, then opens a PR." : "Link a GitHub account and repository in Git → Pull requests first."}</small></span></label>
+        {p.createPullRequest && <Field label="Pull request base branch" hint={p.githubBranchesError || "The patch branch will be compared against this GitHub branch."}>
+          <select value={p.prBase} onChange={(e) => p.setPrBase((e.currentTarget as HTMLSelectElement).value)} disabled={!p.githubBranches.length}>
+            {!p.githubBranches.length && <option value="">{p.githubBranchesError ? "Could not load branches" : "Loading branches…"}</option>}
+            {p.githubBranches.filter((name) => name !== p.branch).map((name) => <option value={name} key={name}>{name}</option>)}
+          </select>
+        </Field>}
+        {p.createPullRequest && <Field label="Push branch to" hint={p.gitRemotesError || (prRemotes.length ? `Pushes to ${p.githubRepository}.` : `No Git remote points to ${p.githubRepository}; add that remote on the device first.`)}>
+          <select value={p.pushRemote} onChange={(e) => p.setPushRemote((e.currentTarget as HTMLSelectElement).value)} disabled={p.gitRemotesLoading || !!p.gitRemotesError || !p.githubRemotes.length}>
+            {prRemotes.map((item) => <option value={item.name} key={item.name}>{item.name} · {item.githubRepo}</option>)}
+            {!prRemotes.length && <option value="">{p.gitRemotesError ? "Could not load remotes" : p.githubRemotes.length ? "No matching GitHub remote" : "No Git remotes configured"}</option>}
+          </select>
+        </Field>}
+        {p.createPullRequest && <Field label="Pull request title" id="patch-pr-title"><input id="patch-pr-title" maxLength={256} value={p.prTitle} onInput={(e) => p.setPrTitle((e.currentTarget as HTMLInputElement).value)} /></Field>}
+        <Button block primary disabled={p.busy || p.uploading || !p.revisionLimit || !p.hasDiff || !p.branch.trim() || p.createPullRequest && (!p.githubLinked || p.githubBranchesLoading || !!p.githubBranchesError || !p.prBase || !p.prTitle.trim() || p.gitRemotesLoading || !!p.gitRemotesError || !matchingRemote)} onClick={() => p.onAction("approve")}>{p.createPullRequest ? "Approve, push & create PR" : p.pushAfterApproval ? "Approve and push branch" : "Approve and create branch"}</Button>
       </section>}
       {p.reviewable && <section class="pr-form-block">
         <h3>Request changes</h3>
@@ -144,8 +163,11 @@ function ReviewForm(p: FormProps) {
       </section>}
       {p.proposal.branch && <>
         {p.proposal.publishedAt
-          ? <Notice tone="ok">Approved and pushed to <b>{p.proposal.publishedRemote || "remote"}</b>: <span class="mono">{p.proposal.branch}</span> · {new Date(p.proposal.publishedAt).toLocaleString()}</Notice>
-          : <section class="pr-form-block"><h3>Publish branch</h3><p class="faint small">The approved branch is local. Push it to its remote when you’re ready.</p><Button block disabled={p.busy} onClick={() => p.onAction("publish")}>Push branch</Button></section>}
+          ? <><Notice tone="ok">Approved and pushed to <b>{p.proposal.publishedRemote || "remote"}</b>: <span class="mono">{p.proposal.branch}</span> · {new Date(p.proposal.publishedAt).toLocaleString()}</Notice><Button block onClick={p.onOpenGithub}>Open pull requests</Button></>
+          : <section class="pr-form-block"><h3>Publish branch</h3><p class="faint small">The approved branch is local. Choose the remote that hosts it; Git will reject any non-fast-forward update.</p>
+            {p.gitRemotesLoading && <Spinner />}{!p.gitRemotesLoading && !p.githubRemotes.length && <Notice tone="warn">No Git remote is configured. Add one on the device before publishing this branch.</Notice>}
+            {p.githubRemotes.length > 0 && <Field label="Remote" hint={p.gitRemotesError || "Remote URLs are kept private; GitHub repositories are identified by owner/repo."}><select value={p.pushRemote} onChange={(e) => p.setPushRemote((e.currentTarget as HTMLSelectElement).value)}>{p.githubRemotes.map((item) => <option value={item.name} key={item.name}>{item.name}{item.githubRepo ? ` · ${item.githubRepo}` : " · non-GitHub"}</option>)}</select></Field>}
+            <Button block disabled={p.busy || p.gitRemotesLoading || !!p.gitRemotesError || !p.githubRemotes.length || !p.pushRemote} onClick={() => p.onAction("publish")}>Push branch</Button></section>}
       </>}
       {p.proposal.state === "reworking" && <Notice>Rework is queued ahead of new patches and starts when the agent is free.</Notice>}
       {p.proposal.state === "working" && <Notice>The agent is still working on this patch.</Notice>}
@@ -300,6 +322,10 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const [wrap, setWrap] = useWrap();
   const [branch, setBranch] = useState("");
   const [pushAfterApproval, setPushAfterApproval] = useState(false);
+  const [createPullRequest, setCreatePullRequest] = useState(false);
+  const [prBase, setPrBase] = useState("");
+  const [prTitle, setPrTitle] = useState("");
+  const [pushRemote, setPushRemote] = useState("");
   const [reviewCollapsed, setReviewCollapsed] = useFlag("patchReviewCollapsed", false);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -310,6 +336,20 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const [editing, setEditing] = useState<string | null>(null);
   const [EditFileScreen, setEditFileScreen] = useState<EditFileScreenComponent | null>(null);
   const proposal = detail.data?.proposal, task = detail.data?.task;
+  const githubPath = `/api/github/workspaces/${encodeURIComponent(devId)}/${encodeURIComponent(wsId)}`;
+  const githubRepo = useLoad<{ repository: { owner: string; repo: string; connectionId: number } | null }>(async () => {
+    const result = await api<{ repository: { owner: string; repo: string; connectionId: number } | null }>(githubPath);
+    if (!result.ok) throw new Error((result.data as any)?.error ?? "Could not load the GitHub repository link");
+    return result.data;
+  }, [devId, wsId]);
+  const githubLinked = !!githubRepo.data?.repository;
+  const githubBranches = useLoad<{ branches: { name: string }[] }>(async () => {
+    if (!githubLinked) return { branches: [] };
+    const result = await api<{ branches: { name: string }[] }>(`${githubPath}/branches`);
+    if (!result.ok) throw new Error((result.data as any)?.error ?? "Could not load GitHub branches");
+    return result.data;
+  }, [devId, wsId, githubLinked, githubRepo.data?.repository?.connectionId]);
+  const gitRemotes = useLoad<{ name: string; githubRepo: string | null }[]>(() => rpc(devId, "git.remotes", { ws: wsId }), [devId, wsId]);
   const latest = proposal?.revisions.at(-1);
   const revision = proposal?.revisions.find((r) => r.revision === revParam) ?? latest;
   const viewingOld = !!revision && !!latest && revision.revision !== latest.revision;
@@ -354,7 +394,27 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     setBranch(`agent/${slug}`);
     setComment(proposal.comment ?? "");
     setPushAfterApproval(false);
+    setCreatePullRequest(false);
+    setPrTitle(proposal.title);
   }, [proposalId, proposal?.title]);
+
+  useEffect(() => {
+    const names = githubBranches.data?.branches.map((item) => item.name) ?? [];
+    if (!names.length) return;
+    const available = names.filter((name) => name !== branch);
+    if (!available.includes(prBase)) setPrBase(available.includes(task?.baseBranch ?? "") ? task!.baseBranch : available.includes("main") ? "main" : available[0] ?? "");
+  }, [githubBranches.data, task?.baseBranch, branch]);
+
+  useEffect(() => {
+    const remotes = gitRemotes.data ?? [];
+    if (!remotes.length) return;
+    const repo = githubRepo.data?.repository;
+    const repoName = repo && `${repo.owner}/${repo.repo}`.toLowerCase();
+    const match = repoName ? remotes.find((item) => item.githubRepo?.toLowerCase() === repoName) : undefined;
+    const selected = remotes.find((item) => item.name === pushRemote);
+    if (match && selected?.githubRepo?.toLowerCase() !== repoName) setPushRemote(match.name);
+    else if (!selected) setPushRemote(match?.name ?? remotes.find((item) => item.name === "origin")?.name ?? remotes[0]!.name);
+  }, [gitRemotes.data, githubRepo.data?.repository?.owner, githubRepo.data?.repository?.repo, createPullRequest]);
 
   const open = (v: Tab, file?: string) => go(here, { v: v === "overview" ? undefined : v, ...(file ? { file } : {}), ...(viewingOld && revision ? { rev: String(revision.revision) } : {}) });
   const showRevision = (n: number) => { setRevisionsOpen(false); go(here, { v: tab === "overview" ? undefined : tab, ...(latest && n !== latest.revision ? { rev: String(n) } : {}) }); };
@@ -365,15 +425,23 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     try {
       if (name === "approve") {
         await rpc(devId, "continuous.approve", { task: task.id, proposal: proposal.id, branch });
-        if (pushAfterApproval) {
+        if (pushAfterApproval || createPullRequest) {
           try {
-            const result = await rpc<{ remote: string }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id });
-            toast(`Approved and pushed ${branch} to ${result.remote}`);
-          } catch (error) { toast(`Branch ${branch} was created locally, but push failed: ${(error as Error).message}`, true); }
+            const result = await rpc<{ remote: string }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id, ...(createPullRequest ? { remote: pushRemote } : {}) });
+            if (createPullRequest) {
+              try {
+                const response = await api<{ pull: { number: number } }>(`${githubPath}/pulls`, "POST", {
+                  title: prTitle.trim(), body: `Approved Doroko patch from continuous development.\n\n${latest?.summary || proposal.title}`, head: branch, base: prBase,
+                });
+                if (!response.ok) throw new Error((response.data as any)?.error ?? "GitHub could not create the pull request");
+                toast(`Approved, pushed to ${result.remote}, and created PR #${response.data.pull.number}`);
+              } catch (error) { toast(`Branch ${branch} was approved and pushed, but GitHub could not create its PR: ${(error as Error).message}`, true); }
+            } else toast(`Approved and pushed ${branch} to ${result.remote}`);
+          } catch (error) { toast(`Branch ${branch} was approved locally, but push failed: ${(error as Error).message}`, true); }
         } else toast(`Created local branch ${branch}`);
       }
       else if (name === "publish") {
-        const result = await rpc<{ remote: string; alreadyPublished: boolean }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id });
+        const result = await rpc<{ remote: string; alreadyPublished: boolean }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id, ...(pushRemote ? { remote: pushRemote } : {}) });
         toast(result.alreadyPublished ? `${branch} is already published` : `Pushed ${proposal.branch} to ${result.remote}`);
       }
       else if (name === "rework") { await rpc(devId, "continuous.rework", { task: task.id, proposal: proposal.id, comment: comment.trim() }); toast("Patch sent back for rework"); }
@@ -438,7 +506,13 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const added = files.reduce((n, f) => n + f.added, 0), removed = files.reduce((n, f) => n + f.removed, 0);
   const formProps: FormProps = {
     task, proposal, revisionLimit: latest?.withinLimit ?? true, hasDiff: !!latest?.diff, reviewable, busy, uploading, comment, setComment, branch, setBranch, pushAfterApproval, setPushAfterApproval,
+    createPullRequest, setCreatePullRequest: (value) => { setCreatePullRequest(value); if (value) setPushAfterApproval(true); }, githubLinked,
+    githubRepository: githubRepo.data?.repository ? `${githubRepo.data.repository.owner}/${githubRepo.data.repository.repo}` : "",
+    githubBranches: githubBranches.data?.branches.map((item) => item.name) ?? [], githubBranchesError: githubBranches.error, githubBranchesLoading: githubBranches.loading,
+    githubRemotes: gitRemotes.data ?? [], gitRemotesError: gitRemotes.error, gitRemotesLoading: gitRemotes.loading, pushRemote, setPushRemote,
+    prBase, setPrBase, prTitle, setPrTitle,
     commentCount: latest?.reviewComments?.length ?? 0, attachCount: (latest?.attachments ?? []).filter((a) => a.source === "reviewer").length, onAction: (a) => void action(a), onAttach: (i) => void attachScreenshots(i), canAttach: task.agent !== "antigravity",
+    onOpenGithub: () => go([...wsBase, "git"], { g: "pulls" }),
   };
   const loose = revision && doc ? attachments.filter((a) => a.kind === "image" && !doc.used.has(a.id)) : [];
   const notes = revision ? attachments.filter((a) => a.kind === "text") : [];

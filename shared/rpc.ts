@@ -74,8 +74,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "git.status":
     case "git.branches":
+    case "git.remotes":
     case "git.fetch":
-    case "git.push": { const w = ws(); return w ? { ws: w } : null; }
+      { const w = ws(); return w ? { ws: w } : null; }
+    case "git.push": {
+      const w = ws(), remote = p.remote === undefined ? undefined : refName(p.remote);
+      return w && remote !== null ? { ws: w, ...(remote ? { remote } : {}) } : null;
+    }
     case "git.pull": {
       const w = ws();
       if (!w || (p.mode !== undefined && p.mode !== "ff-only" && p.mode !== "merge")) return null;
@@ -345,9 +350,11 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal) && branch
         ? { task: p.task, proposal: p.proposal, branch } : null;
     }
-    case "continuous.publish":
-      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal)
-        ? { task: p.task, proposal: p.proposal } : null;
+    case "continuous.publish": {
+      const remote = p.remote === undefined ? undefined : refName(p.remote);
+      return typeof p.task === "string" && HEX16.test(p.task) && typeof p.proposal === "string" && HEX16.test(p.proposal) && remote !== null
+        ? { task: p.task, proposal: p.proposal, ...(remote ? { remote } : {}) } : null;
+    }
     case "continuous.reject": {
       if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)) return null;
       if (p.comment !== undefined && (typeof p.comment !== "string" || p.comment.length > 1000 || /[\x00-\x1f\x7f]/.test(p.comment))) return null;

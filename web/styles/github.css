@@ -1,0 +1,67 @@
+/* GitHub integration: workspace-scoped account links, pull request lists and review activity. */
+.gh-page { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: var(--sp-2) 0 var(--sp-5); }
+.gh-header, .gh-repo-heading, .gh-create-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); }
+.gh-header h2, .gh-repo-heading h3, .gh-create-head h3, .gh-compose-card h3, .gh-composers h3 { margin: 0 0 4px; }
+.gh-header p, .gh-repo-heading p, .gh-create-head p { margin: 0; }
+.gh-header > div, .gh-repo-heading > div, .gh-create-head > div { min-width: 0; }
+.gh-account-list { display: flex; flex-direction: column; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.gh-account-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.gh-account-row > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.gh-connect-form, .gh-repo-form, .gh-create-form { display: flex; flex-direction: column; align-items: stretch; gap: var(--sp-3); }
+.gh-repo-card, .gh-create-card, .gh-compose-card { display: flex; flex-direction: column; gap: var(--sp-3); }
+.gh-repo-heading a, .gh-detail-top a, .gh-comment-meta a { flex-shrink: 0; color: var(--accent); font-size: var(--fs-xs); }
+.gh-error { margin: 0; color: var(--danger); font-size: var(--fs-sm); }
+.gh-content { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.gh-content .section { min-width: 0; }
+.gh-pull-list { display: flex; flex-direction: column; }
+.gh-pull-list .item { align-items: flex-start; gap: 6px; }
+.gh-pull-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--sp-2); width: 100%; }
+.gh-pull-row .badge { margin-right: 2px; }
+.gh-add { color: var(--ok); font-family: var(--font-mono); }
+.gh-del { color: var(--danger); font-family: var(--font-mono); }
+.gh-branch-pair { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.gh-check { display: flex; align-items: center; gap: var(--sp-2); color: var(--text-2); font-size: var(--fs-sm); }
+.gh-backrow { display: flex; justify-content: space-between; gap: var(--sp-2); }
+.gh-pull-detail { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.gh-detail-top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.gh-pull-detail h2 { margin: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; }
+.gh-detail-branches { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; color: var(--text-3); }
+.gh-detail-branches code, .gh-inline-path { max-width: 100%; padding: 3px 6px; border-radius: var(--r-1); background: var(--surface-2); color: var(--text-2); font: var(--fs-xs)/1.5 var(--font-mono); overflow-wrap: anywhere; }
+.gh-diffstats { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
+.gh-description { padding-top: var(--sp-2); border-top: 1px solid var(--border); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.gh-files { display: flex; flex-direction: column; gap: var(--sp-2); }
+.gh-file { min-width: 0; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface); overflow: hidden; }
+.gh-file summary { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--sp-2); padding: 9px 11px; cursor: pointer; }
+.gh-file summary code { min-width: 0; flex: 1 1 12rem; overflow-wrap: anywhere; font: var(--fs-xs)/1.4 var(--font-mono); }
+.gh-file > p { margin: 0; padding: 10px 12px; border-top: 1px solid var(--border); }
+.gh-diff { max-height: 480px; overflow: auto; margin: 0; padding: 9px 0; border-top: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); font: var(--fs-xs)/1.5 var(--font-mono); tab-size: 4; }
+.gh-diff span { display: inline; }
+.gh-diff-add { color: var(--ok); background: var(--diff-add-bg); }
+.gh-diff-del { color: var(--danger); background: var(--diff-del-bg); }
+.gh-diff-hunk { color: var(--accent); }
+.gh-timeline { display: flex; flex-direction: column; gap: var(--sp-2); }
+.gh-comment { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface); }
+.gh-comment-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--sp-2); width: 100%; }
+.gh-comment-meta b { font-size: var(--fs-sm); }
+.gh-comment-body { width: 100%; color: var(--text-2); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gh-inline-path { display: inline-block; }
+.gh-composers { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.gh-composers .card { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); min-width: 0; }
+.gh-composers .field { width: 100%; }
+.gh-review-fields { width: 100%; display: flex; flex-direction: column; gap: var(--sp-2); }
+.gh-compose-card .disc { width: 100%; }
+.gh-compose-card > .notice { width: 100%; }
+
+@media (min-width: 680px) {
+  .gh-repo-form { display: grid; grid-template-columns: minmax(150px, .8fr) minmax(180px, 1.2fr) auto; align-items: end; }
+  .gh-repo-form > .btn { margin-bottom: 1px; }
+  .gh-connect-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .gh-branch-pair, .gh-composers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gh-composers > .card { align-items: flex-start; }
+}
+
+@media (max-width: 520px) {
+  .gh-header, .gh-repo-heading, .gh-create-head { flex-direction: column; }
+  .gh-repo-heading a { align-self: flex-start; }
+  .gh-account-row { align-items: flex-start; }
+}

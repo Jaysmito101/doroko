@@ -1290,7 +1290,7 @@ export async function approve(logger: Logger, taskId: string, proposalId: string
 }
 
 /** Publish only a branch created by approving this proposal; the workspace's checked-out branch is never changed. */
-export async function publish(logger: Logger, taskId: string, proposalId: string) {
+export async function publish(logger: Logger, taskId: string, proposalId: string, remote?: string) {
   load();
   const task = tasks.get(taskId), proposal = task && proposalOf(task, proposalId);
   if (!task || !proposal || proposal.state !== "approved" || !proposal.branch || refName(proposal.branch) !== proposal.branch) throw new Error("approve this patch before publishing its branch");
@@ -1298,7 +1298,7 @@ export async function publish(logger: Logger, taskId: string, proposalId: string
   if (publishing.has(proposal.id)) throw new Error("this branch is already being published");
   publishing.add(proposal.id);
   try {
-    const result = await git.pushBranch(ws.get(task.ws).path, proposal.branch);
+    const result = await git.pushBranch(ws.get(task.ws).path, proposal.branch, remote);
     proposal.publishedAt = Date.now();
     proposal.publishedRemote = result.remote;
     stamp(task);
