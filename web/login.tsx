@@ -39,7 +39,7 @@ export function Login({ onDone }: { onDone: (u: string) => void }) {
           <Button primary block type="submit" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</Button>
         </form>
       </Card>
-      <p class="faint small center">Accounts are created by the server admin.</p>
+      <p class="faint small center">New here? Open the one-time setup link from your administrator.</p>
     </main>
   );
 }

@@ -9,6 +9,7 @@ import { LogsPage } from "./logs.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
 import { SharedAssetsPage } from "./shared-assets.tsx";
+import { PasswordSetupPage } from "./setup.tsx";
 import { chordTarget, isTyping } from "./shortcuts.ts";
 import { applyTheme } from "./theme.ts";
 import { ErrorBoundary } from "./ui.tsx";
@@ -94,6 +95,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
 }
 
 function App() {
+  const route = useRoute();
   const [user, setUser] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -103,6 +105,7 @@ function App() {
     return () => removeEventListener("doroko:unauth", un);
   }, []);
   if (!ready) return null;
+  if (route.parts[0] === "setup") return <PasswordSetupPage token={route.q.get("token") ?? ""} onDone={setUser} />;
   return user ? <Shell user={user} onLogout={() => { setCsrf(""); setUser(null); location.hash = ""; }} /> : <><Login onDone={setUser} /><Toasts /></>;
 }
 

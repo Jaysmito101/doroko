@@ -4,8 +4,9 @@ import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 import { href } from "./router.ts";
+import { AdminUsers } from "./adminusers.tsx";
 
-type Account = { username: string; totp: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
+type Account = { username: string; totp: boolean; isAdmin: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
 const shortUa = (ua: string) => {
   const b = /(Edg|Chrome|Firefox|Safari)\//.exec(ua)?.[1] ?? "Browser";
@@ -17,6 +18,7 @@ const clean = (s: string) => s.replace(/\s/g, "");
 const EVENTS: Record<string, [string, Tone]> = {
   login: ["Signed in", "ok"], login_failed: ["Failed sign-in attempt", "danger"], logout: ["Signed out", "neutral"],
   password_changed: ["Password changed", "warn"], totp_enabled: ["Two-factor enabled", "ok"], totp_disabled: ["Two-factor disabled", "danger"],
+  password_setup_completed: ["Password setup completed", "ok"], user_created: ["User created", "neutral"], user_removed: ["User removed", "danger"], user_password_reset: ["Password reset link created", "warn"],
   recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
   enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_renamed: ["Device renamed", "neutral"],
   device_removed: ["Device removed", "danger"], device_uninstalled: ["Device uninstalled", "danger"], device_action: ["Device action", "neutral"],
@@ -208,6 +210,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
           <Password />
           <Totp enabled={data.totp} onChange={reload} />
           <SharedLinks />
+          {data.isAdmin && <AdminUsers />}
           <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>
             <div class="list">
               {data.sessions.map((s) => (
@@ -224,7 +227,6 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
           <Section title="Security">
             <Disclosure icon="shield" title="Security activity" meta={<span class="small">last 100 events</span>}><Activity /></Disclosure>
           </Section>
-          <p class="faint small">New users are created on the server with <code>bun run cli user add</code>.</p>
           <Button block icon="logout" onClick={logout}>Sign out</Button>
         </>}
       </div>

@@ -10,14 +10,14 @@ const MIN_PW = 12;
 
 export async function handleAccount(req: Request, s: Session, path: string, ip = ""): Promise<Response | null> {
   const method = req.method;
-  const user = db.query<{ pw_hash: string; totp_secret: string | null; totp_step: number; totp_pending: string | null }, [number]>(
-    "SELECT pw_hash, totp_secret, totp_step, totp_pending FROM users WHERE id = ?").get(s.userId)!;
+  const user = db.query<{ pw_hash: string; totp_secret: string | null; totp_step: number; totp_pending: string | null; is_admin: number }, [number]>(
+    "SELECT pw_hash, totp_secret, totp_step, totp_pending, is_admin FROM users WHERE id = ?").get(s.userId)!;
 
   if (path === "/api/account" && method === "GET") {
     const sessions = db.query<any, [number]>(
       "SELECT substr(id_hash,1,16) AS id, id_hash, created_at, last_seen, ip, ua FROM sessions WHERE user_id = ? ORDER BY last_seen DESC").all(s.userId)
       .map((r) => ({ id: r.id, createdAt: r.created_at, lastSeen: r.last_seen, ip: r.ip, ua: r.ua, current: r.id_hash === s.idHash }));
-    return json({ username: s.username, totp: !!user.totp_secret, sessions });
+    return json({ username: s.username, totp: !!user.totp_secret, isAdmin: !!user.is_admin, sessions });
   }
   if (path === "/api/account/audit" && method === "GET") return json(recentAudit(s.userId, 100));
   if (method !== "POST") return null;

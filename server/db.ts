@@ -14,6 +14,9 @@ db.run(`CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   pw_hash TEXT NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0,
+  password_setup_hash TEXT,
+  password_setup_expires INTEGER,
   failed INTEGER NOT NULL DEFAULT 0,
   locked_until INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
@@ -72,6 +75,9 @@ db.run(`CREATE TABLE IF NOT EXISTS github_repositories (
 
 // ---- lightweight migrations (idempotent) ----
 for (const sql of [
+  "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN password_setup_hash TEXT",
+  "ALTER TABLE users ADD COLUMN password_setup_expires INTEGER",
   "ALTER TABLE users ADD COLUMN totp_secret TEXT",
   "ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE users ADD COLUMN totp_pending TEXT",

@@ -11,7 +11,7 @@ bun install
 bun run build                       # dashboard + daemon for all platforms (works from any host OS)
 export DOROKO_PUBLIC_URL=https://doroko.example.com   # https required unless localhost
 export DOROKO_TRUST_PROXY=1         # when behind a TLS reverse proxy
-bun run cli user add alice          # users can ONLY be created here (interactive, hidden password, 12+ chars)
+bun run cli user add alice          # creates an account and prints a one-time password setup link; first user becomes admin
 bun run start
 ```
 
@@ -37,7 +37,8 @@ Variables the device side reads (you rarely need these):
 | `DOROKO_TASK` | Name of the Windows scheduled task (default `DorokoDaemon`); an override exists so tests never touch the real one |
 | `DOROKO_BUILD_VERSION` | Build-time version pin for a daemon binary (`bun build --define`), used by tests to make an "old" daemon |
 
-CLI: `bun run cli user add|passwd|remove|list|totp-reset <name>`.
+CLI: `bun run cli user <add|passwd|reset-password|admin|unadmin|remove|totp-reset> <name>` or `bun run cli user list`.
+`add` prints a one-time setup link. `admin` and `unadmin` grant or revoke dashboard administration; existing installations can promote an account with `bun run cli user admin alice`. `reset-password` prints a one-time link and revokes the user's sessions; `passwd` sets a password directly through a hidden interactive prompt.
 
 Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). Re-running the same command without a token updates the daemon.
 
@@ -90,7 +91,7 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
 
 ## Security model
 
-- **No self-signup.** Users exist only via the server CLI. Passwords are argon2id; lockout + per-IP rate limits; constant-time login for unknown users.
+- **Invitation-only accounts.** Administrators can add, remove, and reset users in Account; the server CLI can also manage users and roles. New accounts receive a single-use password setup link that expires after 24 hours. The first account created on a fresh install is an administrator; existing installs can grant access with `bun run cli user admin <name>`. Passwords are argon2id; lockout + per-IP rate limits; constant-time login for unknown users. Removing a user revokes their sessions and devices, and the last administrator cannot be removed or demoted.
 - **Sessions:** random 256-bit id, only its hash is stored; `HttpOnly` + `SameSite=Strict` + `__Host-`/`Secure` cookie on https; idle (30 min) and absolute (12 h) expiry; CSRF token + strict `Origin` check on every mutation.
 - **2FA (TOTP):** seeds encrypted at rest (AES-256-GCM, key in `secret.key`), one-time-use codes (replay protected). `totp-reset` is a CLI-only recovery.
 - **Headers:** strict CSP (no inline script/style), HSTS on https, no framing, no referrer.

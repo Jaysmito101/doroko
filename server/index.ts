@@ -9,6 +9,7 @@ import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare } from "./shares.ts";
 import { handleGithub } from "./github.ts";
+import { handleAdmin } from "./admin.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
@@ -182,6 +183,9 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
+  if (pathname === "/api/admin/users") return method === "GET" || method === "POST";
+  if (/^\/api\/admin\/users\/\d+\/password-reset$/.test(pathname)) return method === "POST";
+  if (/^\/api\/admin\/users\/\d+$/.test(pathname)) return method === "DELETE";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
@@ -287,6 +291,26 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ username: u, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
   }
 
+  if (path === "/api/password/setup" && method === "POST") {
+    if (!hit(`password-setup:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
+    const body = await readJson(req);
+    const secret = body?.token, password = body?.password;
+    if (typeof secret !== "string" || secret.length < 32 || secret.length > 100 || typeof password !== "string" || password.length < 12 || password.length > 256)
+      return err(400, "password must be 12-256 characters and the setup link must be valid");
+    const key = sha256(secret);
+    const user = db.query<{ id: number; username: string }, [string, number]>(
+      "SELECT id, username FROM users WHERE password_setup_hash = ? AND password_setup_expires > ?").get(key, Date.now());
+    if (!user) return err(400, "this password setup link is invalid or expired; ask an administrator for a new one");
+    const pwHash = await Bun.password.hash(password, { algorithm: "argon2id" });
+    const updated = db.transaction(() => db.query(`UPDATE users SET pw_hash = ?, password_setup_hash = NULL, password_setup_expires = NULL,
+      failed = 0, locked_until = 0 WHERE id = ? AND password_setup_hash = ? AND password_setup_expires > ?`)
+      .run(pwHash, user.id, key, Date.now()).changes === 1)();
+    if (!updated) return err(400, "this password setup link was already used or has expired");
+    const { sid, csrf } = createSession(user.id, ip, req.headers.get("user-agent") ?? "");
+    audit(user.id, "password_setup_completed", "", ip);
+    return json({ username: user.username, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
+  }
+
   if (path === "/api/enroll/redeem" && method === "POST") {
     if (!hit(`redeem:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
     const b = await readJson(req);
@@ -342,6 +366,18 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (s instanceof Response) return s;
 
   if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
+  if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
+    for (const deviceId of revalidate()) pushWatch(deviceId);
+    for (const deviceId of deviceIds) {
+      closeTerminalsForDevice(deviceId, "Device access was revoked because its account was removed.");
+      const device = conns.get(deviceId);
+      if (!device) continue;
+      conns.delete(deviceId);
+      broadcastOnline(deviceId, false);
+      failPending(deviceId);
+      device.close(4001, "account removed");
+    }
+  }) ?? err(404, "not found");
   if (path.startsWith("/api/account")) {
     const r = await handleAccount(req, s, path, ip);
     return r ?? err(404, "not found");
@@ -620,6 +656,16 @@ const server = Bun.serve<WsData>({
   },
 });
 console.log(`doroko server listening on http://${server.hostname}:${server.port} (public: ${config.origin})`);
-setInterval(() => { try { for (const d of revalidate()) pushWatch(d); } catch {} }, 20_000).unref();
+setInterval(() => {
+  try {
+    for (const d of revalidate()) pushWatch(d);
+    for (const [deviceId, device] of conns) {
+      if (db.query("SELECT 1 FROM devices WHERE id = ?").get(deviceId)) continue;
+      closeTerminalsForDevice(deviceId, "Device access was revoked.");
+      conns.delete(deviceId); failPending(deviceId);
+      try { device.close(4001, "device removed"); } catch {}
+    }
+  } catch {}
+}, 20_000).unref();
 setInterval(() => { try { const n = pruneLogs(config.logKeep, config.logDays); if (n) slog("logs_pruned", { removed: n }); } catch {} }, 3_600_000).unref();
 slog("start", { logKeep: config.logKeep, logDays: config.logDays, version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });

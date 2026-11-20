@@ -6,9 +6,9 @@ export const setCsrf = (c: string) => { csrf = c; };
 
 export type ApiResult<T> = { ok: boolean; status: number; data: T };
 
-/** Authenticated dashboard APIs use the shared socket; login, session bootstrap and logout use HTTP. */
+/** Authenticated dashboard APIs use the shared socket; login, setup, session bootstrap and logout use HTTP. */
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
-  if (path !== "/api/login" && path !== "/api/me" && path !== "/api/logout") {
+  if (path !== "/api/login" && path !== "/api/me" && path !== "/api/logout" && path !== "/api/password/setup") {
     const r = await dashboardApi<T>(path, method, body, csrf);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
     return r;
