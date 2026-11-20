@@ -1,21 +1,33 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { ago, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
 import { StatusBadge } from "./files.tsx";
-import { type Branch, type Commit, type Entry, type Run, type Stash, type Status, type Tag } from "./wstypes.ts";
+import { type Branch, type Commit, type Entry, type GitRemote, type Run, type Stash, type Status, type Submodule, type Tag } from "./wstypes.ts";
 import { treeRows } from "./filetree.ts";
 import { useFlag } from "./prefs.ts";
 import { GitHubTab } from "./github.tsx";
-import { Badge, Button, Card, Empty, ErrorBox, FilePath, IconButton, Item, List, Notice, Section, Segmented, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Empty, ErrorBox, Field, FilePath, IconButton, Item, List, Notice, Section, Segmented, Sheet, Spinner } from "./ui.tsx";
 
-const SUBS = [["changes", "Changes"], ["history", "History"], ["branches", "Branches"], ["stash", "Stashes"], ["pulls", "Pull requests"]] as const;
+const SUBS = [["changes", "Changes"], ["history", "History"], ["branches", "Branches"], ["stash", "Stashes"], ["remotes", "Remotes"], ["submodules", "Submodules"], ["pulls", "Pull requests"]] as const;
 type Sub = (typeof SUBS)[number][0];
 const OPNAME = { merge: "Merge", revert: "Revert", "cherry-pick": "Cherry-pick", rebase: "Rebase" } as const;
 
 /** Fetch / Pull / Push for the current branch, with the pull strategy behind an options sheet. */
-export function SyncBar({ status: s, run, busy }: { status: Status | null; run: Run; busy: string }) {
+export function SyncBar({ devId, wsId, status: s, run, busy }: { devId: string; wsId: string; status: Status | null; run: Run; busy: string }) {
   const [opts, setOpts] = useState(false);
+  const [pushRemote, setPushRemote] = useState("");
+  const remotes = useLoad<GitRemote[]>(
+    () => rpc<GitRemote[]>(devId, "git.remotes", { ws: wsId }), [devId, wsId], 30_000,
+    (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "git",
+  );
+  useEffect(() => {
+    const choices = remotes.data ?? [];
+    if (!choices.some((r) => r.name === pushRemote)) {
+      const upstream = s?.upstream ? choices.find((r) => s.upstream.startsWith(r.name + "/"))?.name : undefined;
+      setPushRemote(upstream ?? choices[0]?.name ?? "");
+    }
+  }, [remotes.data, s?.upstream, pushRemote]);
   if (!s) return null;
   const detached = s.branch === "(detached)";
   const noRemote = s.hasRemote === false;
@@ -32,8 +44,14 @@ export function SyncBar({ status: s, run, busy }: { status: Status | null; run: 
         <Button sm disabled={!!busy || !s.behind} onClick={() => run("Pull", "git.pull", { mode: "ff-only" })}>Pull{s.behind ? ` ${s.behind}` : ""}</Button>
         <IconButton icon="settings" label="Pull options" onClick={() => setOpts(true)} />
         {!s.upstream && !detached
-          ? <Button sm primary disabled={!!busy || noRemote} title={noRemote ? "No remote is configured (git remote add origin <url> on the device)" : "Push this new branch and set its upstream"} onClick={() => run("Publish", "git.push")}>Publish</Button>
+          ? <Button sm primary disabled={!!busy || noRemote} title={noRemote ? "No remote is configured; add one in the Remotes section" : "Push this new branch and set its upstream"} onClick={() => run("Publish", "git.push")}>Publish</Button>
           : <Button sm disabled={!!busy || !s.ahead} onClick={() => run("Push", "git.push")}>Push{s.ahead ? ` ${s.ahead}` : ""}</Button>}
+        {!!remotes.data && remotes.data.length > 1 && <>
+          <select aria-label="Choose a push remote" value={pushRemote} onChange={(e) => setPushRemote((e.currentTarget as HTMLSelectElement).value)}>
+            {remotes.data.map((remote) => <option value={remote.name} key={remote.name}>{remote.name}{remote.githubRepo ? ` · ${remote.githubRepo}` : ""}</option>)}
+          </select>
+          <Button sm disabled={!!busy || !pushRemote || detached} onClick={() => run("Push to " + pushRemote, "git.push", { remote: pushRemote })}>Push to…</Button>
+        </>}
       </div>
       {opts && <Sheet title="Pull" onClose={() => setOpts(false)}>
         <div class="stack loose">
@@ -76,14 +94,162 @@ export function GitTab({ devId, wsId, base, route, status, run, busy, loading }:
   );
   return (
     <div class="stack loose gittab">
-      <SyncBar status={status} run={run} busy={busy} />
+      <SyncBar devId={devId} wsId={wsId} status={status} run={run} busy={busy} />
       {status && <OpBanner status={status} run={run} busy={busy} base={base} />}
       {nav}
       {sub === "changes" && <Changes devId={devId} wsId={wsId} base={base} route={route} status={status} run={run} busy={busy} loading={loading} />}
       {sub === "history" && <History devId={devId} wsId={wsId} base={base} route={route} />}
       {sub === "branches" && <Branches devId={devId} wsId={wsId} run={run} busy={busy} status={status} />}
       {sub === "stash" && <Stashes devId={devId} wsId={wsId} run={run} busy={busy} />}
+      {sub === "remotes" && <Remotes devId={devId} wsId={wsId} run={run} busy={busy} />}
+      {sub === "submodules" && <Submodules devId={devId} wsId={wsId} run={run} busy={busy} />}
       {sub === "pulls" && <GitHubTab devId={devId} wsId={wsId} base={base} route={route} status={status} />}
+    </div>
+  );
+}
+
+// ---------------- remotes & submodules ----------------
+function Remotes({ devId, wsId, run, busy }: { devId: string; wsId: string; run: Run; busy: string }) {
+  const { data, error, loading, reload } = useLoad<GitRemote[]>(
+    () => rpc<GitRemote[]>(devId, "git.remotes", { ws: wsId }), [devId, wsId], 30_000,
+    (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "git",
+  );
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editUrl, setEditUrl] = useState("");
+  const after = async (method: string, params: Record<string, unknown>, label: string) => {
+    const result = await run(label, method, params);
+    if (result !== null) { await reload(); return true; }
+    return false;
+  };
+  const add = async (event: Event) => {
+    event.preventDefault();
+    if (await after("git.remote.add", { name: name.trim(), url: url.trim() }, "Add remote")) { setName(""); setUrl(""); }
+  };
+  const saveUrl = async (remote: GitRemote) => {
+    if (await after("git.remote.set-url", { name: remote.name, url: editUrl.trim() }, "Update remote URL")) { setEditing(null); setEditUrl(""); }
+  };
+  const remove = async (remote: GitRemote) => {
+    if (!confirm(`Remove remote "${remote.name}"? Its remote-tracking refs and URL configuration will be removed; local branches and commits stay.`)) return;
+    await after("git.remote.remove", { name: remote.name }, "Remove remote");
+  };
+  return (
+    <div class="stack loose">
+      <Card class="git-tool-card">
+        <div class="git-tool-title"><div><b>Add a remote</b><p class="small faint">Connect another hosted repository for fetch and push.</p></div></div>
+        <form class="git-form" onSubmit={add}>
+          <Field label="Remote name" id="git-remote-name"><input id="git-remote-name" value={name} maxLength={64} autocapitalize="none" autocorrect="off" placeholder="origin" onInput={(e) => setName((e.currentTarget as HTMLInputElement).value)} /></Field>
+          <Field label="Repository URL" id="git-remote-url" hint="HTTPS or SSH. Use your device's Git credential manager or SSH agent for authentication."><input id="git-remote-url" value={url} maxLength={2048} autocapitalize="none" autocorrect="off" spellcheck={false} placeholder="https://github.com/owner/repo.git or git@github.com:owner/repo.git" onInput={(e) => setUrl((e.currentTarget as HTMLInputElement).value)} /></Field>
+          <Button type="submit" primary disabled={!!busy || !name.trim() || !url.trim()}>Add remote</Button>
+        </form>
+        <p class="hint">Credentials embedded in URLs are rejected and remote URLs are never sent back to the dashboard.</p>
+      </Card>
+      <Section title={`Configured remotes${data ? ` · ${data.length}` : ""}`} action={<Button sm ghost disabled={loading} onClick={() => void reload()}>Refresh</Button>}>
+        {error && <ErrorBox msg={error} retry={() => void reload()} />}
+        {loading && !data && <Spinner />}
+        {data?.length === 0 && <Card><Empty icon="branch" title="No remotes configured">Add a remote above to fetch or publish branches.</Empty></Card>}
+        {data && data.length > 0 && <List>{data.map((remote) => (
+          <div class="git-config-row" key={remote.name}>
+            <div class="git-config-main">
+              <div class="cluster"><b class="mono">{remote.name}</b>{remote.githubRepo && <Badge tone="accent">{remote.githubRepo}</Badge>}</div>
+              <div class="small faint">{remote.host ?? "Repository host unavailable"}</div>
+              {editing === remote.name && <div class="git-edit-url">
+                <Field label={`New URL for ${remote.name}`} id={`remote-edit-${remote.name}`} hint="Enter the full HTTPS or SSH URL. The saved URL stays private until replaced."><input id={`remote-edit-${remote.name}`} value={editUrl} maxLength={2048} autocapitalize="none" autocorrect="off" spellcheck={false} placeholder="https://… or git@host:owner/repo.git" onInput={(e) => setEditUrl((e.currentTarget as HTMLInputElement).value)} /></Field>
+                <div class="cluster"><Button sm primary disabled={!!busy || !editUrl.trim()} onClick={() => void saveUrl(remote)}>Save URL</Button><Button sm ghost disabled={!!busy} onClick={() => { setEditing(null); setEditUrl(""); }}>Cancel</Button></div>
+              </div>}
+            </div>
+            <div class="git-config-actions">
+              <Button sm disabled={!!busy} onClick={() => void after("git.fetch", { remote: remote.name }, `Fetch ${remote.name}`)}>Fetch</Button>
+              {editing !== remote.name && <Button sm ghost disabled={!!busy} onClick={() => { setEditing(remote.name); setEditUrl(""); }}>Change URL</Button>}
+              <Button sm danger disabled={!!busy} onClick={() => void remove(remote)}>Remove</Button>
+            </div>
+          </div>
+        ))}</List>}
+      </Section>
+    </div>
+  );
+}
+
+const SUBMODULE_STATE: Record<Submodule["state"], { label: string; tone: "ok" | "warn" | "danger" | "neutral" }> = {
+  ready: { label: "At recorded commit", tone: "ok" },
+  uninitialized: { label: "Not initialized", tone: "warn" },
+  changed: { label: "Commit differs from parent", tone: "warn" },
+  conflict: { label: "Conflict", tone: "danger" },
+};
+
+function Submodules({ devId, wsId, run, busy }: { devId: string; wsId: string; run: Run; busy: string }) {
+  const { data, error, loading, reload } = useLoad<Submodule[]>(
+    () => rpc<Submodule[]>(devId, "git.submodule.list", { ws: wsId }), [devId, wsId], 30_000,
+    (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "git",
+  );
+  const [url, setUrl] = useState("");
+  const [path, setPath] = useState("");
+  const [branch, setBranch] = useState("");
+  const after = async (method: string, params: Record<string, unknown>, label: string) => {
+    const result = await run(label, method, params);
+    if (result !== null) { await reload(); return true; }
+    return false;
+  };
+  const add = async (event: Event) => {
+    event.preventDefault();
+    if (await after("git.submodule.add", { url: url.trim(), path: path.trim(), ...(branch.trim() ? { branch: branch.trim() } : {}) }, "Add submodule")) { setUrl(""); setPath(""); setBranch(""); }
+  };
+  const updateLatest = async (module?: Submodule) => {
+    const target = module ? `"${module.path}"` : "all submodules";
+    if (!confirm(`Update ${target} to the latest commit on its configured branch? The parent repository will show the changed gitlink as an unstaged change.`)) return;
+    await after("git.submodule.update", { mode: "latest", ...(module ? { path: module.path } : {}) }, "Update submodules to latest");
+  };
+  const remove = async (module: Submodule) => {
+    if (!confirm(`Remove submodule "${module.path}"? This stages its removal from the parent repository. Local or untracked files inside it must be saved or removed first.`)) return;
+    await after("git.submodule.remove", { path: module.path }, "Remove submodule");
+  };
+  const modules = data ?? [];
+  return (
+    <div class="stack loose">
+      <Card class="git-tool-card">
+        <div class="git-tool-title"><div><b>Add a submodule</b><p class="small faint">Track another Git repository at a path in this workspace.</p></div></div>
+        <form class="git-form git-submodule-form" onSubmit={add}>
+          <Field label="Repository URL" id="git-submodule-url" hint="HTTPS or SSH; authentication comes from the device."><input id="git-submodule-url" value={url} maxLength={2048} autocapitalize="none" autocorrect="off" spellcheck={false} placeholder="https://github.com/owner/repo.git" onInput={(e) => setUrl((e.currentTarget as HTMLInputElement).value)} /></Field>
+          <Field label="Workspace path" id="git-submodule-path"><input id="git-submodule-path" value={path} maxLength={1024} autocapitalize="none" autocorrect="off" spellcheck={false} placeholder="vendor/library" onInput={(e) => setPath((e.currentTarget as HTMLInputElement).value)} /></Field>
+          <Field label="Branch (optional)" id="git-submodule-branch" hint="Leave empty to follow the repository default branch."><input id="git-submodule-branch" value={branch} maxLength={200} autocapitalize="none" autocorrect="off" placeholder="main" onInput={(e) => setBranch((e.currentTarget as HTMLInputElement).value)} /></Field>
+          <Button type="submit" primary disabled={!!busy || !url.trim() || !path.trim()}>Add submodule</Button>
+        </form>
+        <p class="hint">Adding a submodule clones it and stages the .gitmodules file and pinned repository commit.</p>
+      </Card>
+
+      <Section title={`Submodules${data ? ` · ${data.length}` : ""}`} action={<Button sm ghost disabled={loading} onClick={() => void reload()}>Refresh</Button>}>
+        {error && <ErrorBox msg={error} retry={() => void reload()} />}
+        {loading && !data && <Spinner />}
+        {data?.length === 0 && <Card><Empty icon="branch" title="No submodules yet">Add one above. Existing submodules appear here with their pinned commit and checkout state.</Empty></Card>}
+        {!!modules.length && <>
+          <Notice tone="accent">Pinned updates restore the commit recorded by this repository. Latest updates follow each submodule's configured branch and leave the new commit as a change in the parent repository.</Notice>
+          <div class="cluster git-submodule-actions">
+            <Button sm disabled={!!busy || !modules.some((m) => m.state === "uninitialized")} onClick={() => void after("git.submodule.init", {}, "Initialize submodules")}>Initialize missing</Button>
+            <Button sm disabled={!!busy} onClick={() => void after("git.submodule.update", { mode: "recorded" }, "Restore recorded commits")}>Restore recorded commits</Button>
+            <Button sm disabled={!!busy} onClick={() => void updateLatest()}>Update all to latest</Button>
+            <Button sm ghost disabled={!!busy} onClick={() => void after("git.submodule.sync", {}, "Sync submodule URLs")}>Sync URLs</Button>
+          </div>
+          <List>{modules.map((module) => {
+            const state = SUBMODULE_STATE[module.state];
+            return <div class="git-config-row git-submodule-row" key={module.path}>
+              <div class="git-config-main">
+                <div class="cluster"><b class="mono">{module.path}</b><Badge tone={state.tone}>{state.label}</Badge></div>
+                <div class="cluster small faint"><span>{module.host}</span>{module.githubRepo && <span>· {module.githubRepo}</span>}{module.branch && <span>· tracks {module.branch}</span>}{module.nested > 0 && <span>· {module.nested} nested</span>}</div>
+                <div class="small faint">{module.commit ? <>{module.state === "uninitialized" ? "Pinned commit" : "Checked-out commit"} <code>{module.commit.slice(0, 12)}</code></> : "No checkout yet"}</div>
+              </div>
+              <div class="git-config-actions">
+                {module.state === "uninitialized"
+                  ? <Button sm primary disabled={!!busy} onClick={() => void after("git.submodule.init", { path: module.path }, `Initialize ${module.path}`)}>Initialize</Button>
+                  : <Button sm disabled={!!busy} onClick={() => void after("git.submodule.update", { mode: "recorded", path: module.path }, `Restore ${module.path}`)}>Restore pin</Button>}
+                <Button sm ghost disabled={!!busy} onClick={() => void updateLatest(module)}>Update latest</Button>
+                <Button sm ghost disabled={!!busy} onClick={() => void after("git.submodule.sync", { path: module.path }, `Sync ${module.path}`)}>Sync URL</Button>
+                <Button sm danger disabled={!!busy} onClick={() => void remove(module)}>Remove</Button>
+              </div>
+            </div>;
+          })}</List>
+        </>}
+      </Section>
     </div>
   );
 }

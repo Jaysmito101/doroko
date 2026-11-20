@@ -117,7 +117,7 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
   "updates.auto": { type: "bool", help: "update automatically when the server has a newer build (default off)" },
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
-  gitNetwork: { type: "bool", help: "the dashboard may trigger git fetch/pull/push/clone (default on)" },
+  gitNetwork: { type: "bool", help: "the dashboard may trigger git fetch/pull/push/clone and network-backed submodule actions (default on)" },
 };
 const parseBool = (v: string) => { const t = v.toLowerCase(); if (["true", "on", "yes", "1"].includes(t)) return true; if (["false", "off", "no", "0"].includes(t)) return false; throw new Error(`"${v}" is not on/off (true/false)`); };
 
@@ -160,7 +160,7 @@ export function describePolicy(): string {
     ...(denied.length ? ["", "Protected folders (hidden even inside allowed ones):", ...denied.map((r) => `  ${r}`)] : []),
     "",
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
-    `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone)" : "BLOCKED"}`,
+    `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,
     `Automatic updates  ${u.auto ? "on" : "off"}`,

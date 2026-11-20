@@ -6,6 +6,7 @@
 .syncbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); }
 .syncinfo { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex-wrap: wrap; }
 .syncinfo b { font-family: var(--font-mono); font-size: var(--fs-sm); }
+.syncbar select { width: auto; min-width: 130px; max-width: 260px; }
 .opbanner { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); background: var(--warn-soft); border: 1px solid var(--warn); border-radius: var(--r-3); }
 .opbanner-title { font-weight: 600; }
 .subnav { display: flex; gap: 2px; padding: 2px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-2); overflow-x: auto; scrollbar-width: none; }
@@ -16,6 +17,34 @@
 .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-check { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text-2); margin: 0; }
 input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; accent-color: var(--accent); }
+
+/* Git remotes and submodules */
+.git-tool-card { display: flex; flex-direction: column; gap: var(--sp-3); }
+.git-tool-title { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); }
+.git-tool-title p { margin: 4px 0 0; }
+.git-form { display: grid; grid-template-columns: minmax(120px, .8fr) minmax(240px, 2fr) auto; gap: var(--sp-3); align-items: end; }
+.git-submodule-form { grid-template-columns: minmax(220px, 2fr) minmax(140px, 1.2fr) minmax(140px, 1fr) auto; }
+.git-form .field { align-self: stretch; }
+.git-form input { width: 100%; min-width: 0; }
+.git-form > .btn { align-self: end; }
+.git-config-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-3); }
+.git-config-main { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+.git-config-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 6px; }
+.git-edit-url { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); margin-top: var(--sp-2); }
+.git-edit-url .field { flex: 1 1 280px; }
+.git-submodule-actions { justify-content: flex-start; }
+.git-submodule-row .git-config-actions { max-width: 420px; }
+@media (max-width: 760px) {
+  .git-form, .git-submodule-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .git-form .field:first-child, .git-form .field:nth-child(2) { grid-column: auto; }
+  .git-form > .btn { justify-self: start; }
+  .git-config-row { flex-direction: column; }
+  .git-config-actions { justify-content: flex-start; }
+  .git-submodule-row .git-config-actions { max-width: none; }
+}
+@media (max-width: 420px) {
+  .git-form, .git-submodule-form { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* file tree decorations */
 .dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }

@@ -54,7 +54,7 @@ export function updatePolicy(): { allowRemote: boolean; auto: boolean } {
 
 /**
  * Whole-device switches: `readOnly` (default off) makes the dashboard unable to change anything on this machine;
- * `gitNetwork` (default on) lets it trigger fetch/pull/push/clone.
+ * `gitNetwork` (default on) lets it trigger fetch/pull/push/clone and network-backed submodule actions.
  */
 export function ownerPolicy(): { readOnly: boolean; gitNetwork: boolean } {
   const j = policyFile();

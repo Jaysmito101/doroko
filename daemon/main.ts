@@ -359,7 +359,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device
-  doroko network [on|off]   allow/block git fetch, pull, push and clone from the dashboard
+  doroko network [on|off]   allow/block git fetch, pull, push, clone and network-backed submodules from the dashboard
   doroko policy             show everything the dashboard is allowed to do here
   doroko policy keys|get <key>|set <key> <on|off>|reset   generic, validated policy editor
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine

@@ -1,15 +1,15 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { platform } from "node:os";
-import { join, resolve } from "node:path";
-import { BLOB_REV, refName } from "../shared/rpc.ts";
+import { dirname, join, resolve } from "node:path";
+import { BLOB_REV, refName, relPath } from "../shared/rpc.ts";
 import { IMAGE_MIME } from "./fs.ts";
-import { DIFF_EXCLUDES, inDeny, isSecretName, resolveIn } from "./policy.ts";
+import { DIFF_EXCLUDES, inDeny, isInside, isSecretName, resolveIn } from "./policy.ts";
 
 const MAX_OUT = 2 * 1024 * 1024;
 
 /** Repo-local config keys that can make git execute programs or reach outside the repo. */
 const DANGEROUS =
-  /^(core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy|worktree)|credential\..*|diff\.external|diff\..+\.(command|textconv)|filter\..+\.(clean|smudge|process)|merge\..+\.driver|include\.path|includeif\..+|url\..+\.(insteadof|pushinsteadof)|http\.(proxy|.*sslcert.*)|gpg\..*program|remote\..+\.(uploadpack|receivepack|proxy|vcs)|sequence\.editor)$/i;
+  /^(core\.(fsmonitor|sshcommand|pager|editor|hookspath|askpass|gitproxy|worktree)|credential\..*|diff\.external|diff\..+\.(command|textconv)|filter\..+\.(clean|smudge|process)|merge\..+\.driver|include\.path|includeif\..+|url\..+\.(insteadof|pushinsteadof)|http\.(proxy|.*sslcert.*)|gpg\..*program|remote\..+\.(uploadpack|receivepack|proxy|vcs)|sequence\.editor|submodule\..+\.update)$/i;
 
 function env(network: boolean): Record<string, string> {
   const keep = ["PATH", "HOME", "USERPROFILE", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA",
@@ -175,7 +175,7 @@ export async function remotes(root: string) {
   const names = (await runGit(root, ["remote"], { allowFail: true })).split("\n").map((name) => name.trim()).filter(Boolean);
   return Promise.all(names.map(async (name) => {
     const url = (await runGit(root, ["remote", "get-url", name], { allowFail: true })).trim();
-    return { name, githubRepo: url ? githubRepoFromRemote(url) : null };
+    return { name, githubRepo: url ? githubRepoFromRemote(url) : null, host: url ? remoteHost(url) : "Unknown host" };
   }));
 }
 
@@ -241,7 +241,7 @@ export async function createBranch(root: string, name: string, from?: string) {
   await runGit(root, ["switch", "-c", name, ...(from ? [from] : [])]);
   return {};
 }
-export async function fetch(root: string) { await repo(root); await runGit(root, ["fetch", "--prune"], { network: true, timeout: 90_000 }); return {}; }
+export async function fetch(root: string, remote?: string) { await repo(root); await runGit(root, ["fetch", "--prune", ...(remote ? [remote] : [])], { network: true, timeout: 90_000 }); return {}; }
 /**
  * Decides how to push. A branch that already tracks an upstream just pushes; a NEW branch is published with --set-upstream
  * to the only remote (or "origin" when there are several). Pure, so it can be tested without a network.
@@ -284,6 +284,181 @@ export async function push(root: string, selectedRemote?: string) {
     : pushPlan({ branch, upstream, remotes, hasCommits });
   if ("error" in plan) throw new Error(plan.error);
   return { output: (await runGit(root, plan.args, { network: true, timeout: 90_000 })).slice(0, 500) };
+}
+
+function safeRemoteUrl(raw: string) {
+  if (!raw || raw.length > 2048 || /[\x00-\x20\x7f]/.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    if (!url.hostname || url.password || url.search || url.hash || !url.pathname || url.pathname.split("/").some((part) => part === "..")) return false;
+    if (url.protocol === "https:") return !url.username;
+    if (url.protocol === "ssh:") return !url.username || /^[A-Za-z0-9._-]{1,32}$/.test(url.username);
+    return false;
+  } catch {
+    const scp = /^(?:[A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}:([A-Za-z0-9_./~+-]{1,1700})$/.exec(raw);
+    return !!scp && !scp[1]!.split("/").some((part) => part === "..");
+  }
+}
+
+function safeRemoteError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message
+    .replace(/(?:https?|ssh|git):\/\/[^\s'"<>]+/gi, "[remote URL]")
+    .replace(/(?:[A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}:[A-Za-z0-9_./~+-]{1,1700}/g, "[remote URL]");
+}
+
+async function runRemoteGit(root: string, args: string[], opts: Opts = {}) {
+  try { return await runGit(root, args, opts); }
+  catch (error) { throw new Error(safeRemoteError(error)); }
+}
+
+export async function remoteAdd(root: string, name: string, url: string) {
+  await repo(root);
+  if (!safeRemoteUrl(url)) throw new Error("remote URL must be HTTPS or SSH, without embedded credentials");
+  await runRemoteGit(root, ["remote", "add", name, url]);
+  return {};
+}
+
+export async function remoteSetUrl(root: string, name: string, url: string) {
+  await repo(root);
+  if (!safeRemoteUrl(url)) throw new Error("remote URL must be HTTPS or SSH, without embedded credentials");
+  await runRemoteGit(root, ["remote", "set-url", name, url]);
+  return {};
+}
+
+export async function remoteRemove(root: string, name: string) { await repo(root); await runGit(root, ["remote", "remove", name]); return {}; }
+
+function safeSubmoduleTarget(root: string, path: string) {
+  if (relPath(path) !== path || path.split("/").some(isSecretName)) throw new Error("submodule path must be a safe workspace-relative path");
+  const target = resolve(root, ...path.split("/"));
+  if (inDeny(target)) throw new Error("submodule path is in a protected location");
+  let parent = dirname(target);
+  while (!existsSync(parent) && parent !== root) parent = dirname(parent);
+  const realParent = realpathSync(parent);
+  if (!isInside(root, realParent) || inDeny(realParent) || norm(realParent) !== norm(parent)) throw new Error("submodule path escapes the workspace or crosses a symlink");
+  if (existsSync(target)) throw new Error("that submodule path already exists");
+}
+
+function safeConfiguredSubmodulePath(root: string, path: string) {
+  if (relPath(path) !== path || path.split("/").some(isSecretName)) return false;
+  const target = resolve(root, ...path.split("/"));
+  if (!isInside(root, target) || inDeny(target)) return false;
+  let cursor = target;
+  while (!existsSync(cursor) && cursor !== root) cursor = dirname(cursor);
+  try {
+    const real = realpathSync(cursor);
+    return isInside(root, real) && !inDeny(real) && norm(real) === norm(cursor);
+  } catch { return false; }
+}
+
+function submoduleStatusMap(output: string) {
+  const out = new Map<string, { state: "ready" | "uninitialized" | "changed" | "conflict"; commit: string }>();
+  for (const line of output.split("\n")) {
+    const m = /^([ +\-U])([0-9a-f]{40,64}) (.+)$/.exec(line.trimEnd());
+    if (!m) continue;
+    out.set(m[3]!, { state: m[1] === "-" ? "uninitialized" : m[1] === "+" ? "changed" : m[1] === "U" ? "conflict" : "ready", commit: m[2]! });
+  }
+  return out;
+}
+
+function remoteHost(raw: string) {
+  try {
+    const url = new URL(raw);
+    if (!/^(https:|http:|ssh:|git:)$/.test(url.protocol) || !url.hostname) return "Non-network host";
+    return `${url.hostname}${url.port ? `:${url.port}` : ""}`;
+  } catch {
+    const scp = /^(?:[^@/]+@)?([^:]+):(.+)$/.exec(raw.trim());
+    return scp ? scp[1]! : "Non-network host";
+  }
+}
+
+/** Top-level .gitmodules entries with recursive checkout state; never return raw remote URLs or credentials. */
+async function submoduleConfigKeys(root: string) {
+  const file = join(root, ".gitmodules");
+  if (!existsSync(file)) return [] as string[];
+  if (!isInside(root, realpathSync(file))) throw new Error(".gitmodules points outside this workspace");
+  return (await runGit(root, ["config", "--file", ".gitmodules", "--name-only", "--get-regexp", "^submodule\\..*\\.path$"], { allowFail: true }))
+    .split(/\r?\n/).map((key) => key.trim()).filter(Boolean);
+}
+
+export async function submoduleList(root: string) {
+  await repo(root);
+  const keys = await submoduleConfigKeys(root);
+  if (!keys.length) return [];
+  const states = submoduleStatusMap(await runGit(root, ["submodule", "status", "--recursive"], { allowFail: true }));
+  const modules = [];
+  for (const key of keys) {
+    const section = key.slice(0, -5);
+    const [path, url, branch] = await Promise.all([
+      runGit(root, ["config", "--file", ".gitmodules", "--get", key], { allowFail: true }).then((v) => v.trim()),
+      runGit(root, ["config", "--file", ".gitmodules", "--get", `${section}.url`], { allowFail: true }).then((v) => v.trim()),
+      runGit(root, ["config", "--file", ".gitmodules", "--get", `${section}.branch`], { allowFail: true }).then((v) => v.trim()),
+    ]);
+    if (!path || !url || !safeConfiguredSubmodulePath(root, path)) continue;
+    const state = states.get(path) ?? { state: "uninitialized" as const, commit: "" };
+    const nested = [...states.keys()].filter((candidate) => candidate.startsWith(path + "/")).length;
+    modules.push({ path, host: remoteHost(url), githubRepo: githubRepoFromRemote(url), branch: /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch) ? branch : "", ...state, nested });
+  }
+  return modules;
+}
+
+async function assertSubmoduleSelection(root: string, path?: string) {
+  const [modules, keys] = await Promise.all([submoduleList(root), submoduleConfigKeys(root)]);
+  if (modules.length !== keys.length) throw new Error(".gitmodules contains an unsafe or incomplete submodule entry; fix it locally before using submodule actions");
+  if (path && !modules.some((module) => module.path === path)) throw new Error("no safe submodule is configured at that path");
+  if (!path && !modules.length) throw new Error("this repository has no safe submodules configured");
+}
+
+export async function submoduleInit(root: string, path?: string) {
+  await repo(root);
+  await assertSubmoduleSelection(root, path);
+  await runRemoteGit(root, ["submodule", "update", "--init", "--recursive", "--checkout", ...(path ? ["--", path] : [])], { network: true, timeout: 300_000 });
+  return {};
+}
+
+export async function submoduleUpdate(root: string, mode: "recorded" | "latest", path?: string) {
+  await repo(root);
+  await assertSubmoduleSelection(root, path);
+  await runRemoteGit(root, ["submodule", "update", "--init", "--recursive", "--checkout", ...(mode === "latest" ? ["--remote"] : []), ...(path ? ["--", path] : [])], { network: true, timeout: 300_000 });
+  return {};
+}
+
+export async function submoduleSync(root: string, path?: string) {
+  await repo(root);
+  await assertSubmoduleSelection(root, path);
+  await runRemoteGit(root, ["submodule", "sync", "--recursive", ...(path ? ["--", path] : [])]);
+  return {};
+}
+
+export async function submoduleAdd(root: string, url: string, path: string, branch?: string) {
+  await repo(root);
+  if (!safeRemoteUrl(url)) throw new Error("submodule URL must be HTTPS or SSH, without embedded credentials");
+  safeSubmoduleTarget(root, path);
+  await runRemoteGit(root, ["submodule", "add", ...(branch ? ["--branch", branch] : []), "--", url, path], { network: true, timeout: 180_000 });
+  return {};
+}
+
+export async function submoduleRemove(root: string, path: string) {
+  await repo(root);
+  const modules = await submoduleList(root);
+  if (!modules.some((module) => module.path === path)) throw new Error("no submodule is configured at that path");
+  if ((await runGit(root, ["status", "--porcelain=v1", "-z", "--", path], { allowFail: true })).trim())
+    throw new Error("that submodule has local or staged changes; save or discard them before removing it");
+  const state = submoduleStatusMap(await runGit(root, ["submodule", "status", "--", path], { allowFail: true })).get(path);
+  if (!state) throw new Error("could not verify this submodule's checkout state; refresh and try again");
+  if (state?.state !== "uninitialized") {
+    const checkout = resolve(root, ...path.split("/"));
+    if (existsSync(checkout)) {
+      if (!safeConfiguredSubmodulePath(root, path)) throw new Error("submodule path resolves outside the workspace");
+      if (!statSync(checkout).isDirectory()) throw new Error("submodule checkout is not a directory");
+      const changes = await exec(checkout, ["status", "--porcelain=v1", "--untracked-files=all"], { allowFail: true });
+      if (changes.code !== 0) throw new Error("could not verify the submodule working tree; remove it from the device after checking its contents");
+      if (changes.text.trim()) throw new Error("that submodule has local or untracked changes; save or discard them before removing it");
+    }
+    await runGit(root, ["submodule", "deinit", "--", path]);
+  }
+  await runGit(root, ["rm", "--", path]);
+  return {};
 }
 
 /** Publish an approved branch without checking it out or changing the user's current branch. */

@@ -4,6 +4,8 @@ export type Op = "merge" | "revert" | "cherry-pick" | "rebase";
 export type Status = { branch: string; oid: string; upstream: string; ahead: number; behind: number; hasRemote?: boolean; op?: Op | null; entries: Entry[] };
 export type Commit = { hash: string; author: string; at: number; subject: string; refs: string };
 export type Branch = { name: string; current: boolean; upstream: string; oid: string; remote: boolean };
+export type GitRemote = { name: string; githubRepo: string | null; host?: string };
+export type Submodule = { path: string; host: string; githubRepo: string | null; branch: string; state: "ready" | "uninitialized" | "changed" | "conflict"; commit: string; nested: number };
 export type Stash = { index: number; at: number; message: string };
 export type Tag = { name: string; hash: string; at: number; subject: string; annotated: boolean };
 /** Runs a device operation with a toast and a status refresh. Resolves to the result, or null if it failed. */

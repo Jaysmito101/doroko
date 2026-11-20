@@ -23,13 +23,15 @@ const MAX_ACTIVE = 4;
 /** Everything that changes state on the device. In read-only mode (doroko readonly on) none of these run. */
 const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
-  "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
+  "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
-const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -44,14 +46,13 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown): P
   active++;
   // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.
   if (!READONLY.has(method)) {
-    const privateContent = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save"]);
-    logger.info(privateContent.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
+    logger.info(PRIVATE_CONTENT.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
   }
   try {
     return { ok: true, result: await dispatch(logger, method, p) };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (!READONLY.has(method)) logger.warn(`rpc ${method} failed: ${msg.slice(0, 200)}`);
+    if (!READONLY.has(method)) logger.warn(PRIVATE_CONTENT.has(method) ? `rpc ${method} failed [content redacted]` : `rpc ${method} failed: ${msg.slice(0, 200)}`);
     return { ok: false, error: msg.slice(0, 400) };
   } finally { active--; }
 }
@@ -72,6 +73,15 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.log": return git.log(root(), p as any);
     case "git.branches": return git.branches(root());
     case "git.remotes": return git.remotes(root());
+    case "git.remote.add": return git.remoteAdd(root(), p.name as string, p.url as string);
+    case "git.remote.set-url": return git.remoteSetUrl(root(), p.name as string, p.url as string);
+    case "git.remote.remove": return git.remoteRemove(root(), p.name as string);
+    case "git.submodule.list": return git.submoduleList(root());
+    case "git.submodule.init": return git.submoduleInit(root(), p.path as string | undefined);
+    case "git.submodule.update": return git.submoduleUpdate(root(), p.mode as "recorded" | "latest", p.path as string | undefined);
+    case "git.submodule.sync": return git.submoduleSync(root(), p.path as string | undefined);
+    case "git.submodule.add": return git.submoduleAdd(root(), p.url as string, p.path as string, p.branch as string | undefined);
+    case "git.submodule.remove": return git.submoduleRemove(root(), p.path as string);
     case "git.diff": return git.diff(root(), p as any);
     case "git.stash": return ops.stash(root(), p as any);
     case "git.undo": return ops.undoCommit(root());
@@ -95,7 +105,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.branch.delete": return git.deleteBranch(root(), p.name as string);
     case "git.merge": return ops.merge(root(), p.name as string, p.mode as "ff-only" | "merge");
     case "git.branch.create": return git.createBranch(root(), p.name as string, p.from as string | undefined);
-    case "git.fetch": return git.fetch(root());
+    case "git.fetch": return git.fetch(root(), p.remote as string | undefined);
     case "git.pull": return ops.pull(root(), p.mode as "ff-only" | "merge");
     case "git.push": return git.push(root(), p.remote as string | undefined);
     case "daemon.update": {

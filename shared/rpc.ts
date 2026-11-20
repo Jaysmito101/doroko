@@ -36,8 +36,28 @@ const int = (v: unknown, min: number, max: number, dflt: number): number | null 
   return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : null;
 };
 
+function remoteName(v: unknown): string | null {
+  return typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v) && !v.endsWith(".") && !v.endsWith(".lock") ? v : null;
+}
+
+/** Network remotes only. Credentials must come from the device's Git credential helper or SSH agent, never a saved URL. */
+function remoteUrl(v: unknown): string | null {
+  if (typeof v !== "string" || v.length < 8 || v.length > 2048 || CTRL.test(v) || /\s/.test(v)) return null;
+  try {
+    const url = new URL(v);
+    if (!url.hostname || url.password || url.search || url.hash || !url.pathname || url.pathname.split("/").some((part) => part === "..")) return null;
+    if (url.protocol === "https:") return url.username ? null : v;
+    if (url.protocol === "ssh:") return url.username && !/^[A-Za-z0-9._-]{1,32}$/.test(url.username) ? null : v;
+    return null;
+  } catch {
+    const scp = /^(?:[A-Za-z0-9._-]{1,32}@)?[A-Za-z0-9.-]{1,253}:([A-Za-z0-9_./~+-]{1,1700})$/.exec(v);
+    return scp && !scp[1]!.split("/").some((part) => part === "..") ? v : null;
+  }
+}
+
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000,
+  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -76,8 +96,39 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "git.status":
     case "git.branches":
     case "git.remotes":
-    case "git.fetch":
+    case "git.submodule.list":
       { const w = ws(); return w ? { ws: w } : null; }
+    case "git.fetch": {
+      const w = ws(), remote = p.remote === undefined ? undefined : remoteName(p.remote);
+      return w && remote !== null ? { ws: w, ...(remote ? { remote } : {}) } : null;
+    }
+    case "git.remote.add":
+    case "git.remote.set-url": {
+      const w = ws(), name = remoteName(p.name), url = remoteUrl(p.url);
+      return w && name && url ? { ws: w, name, url } : null;
+    }
+    case "git.remote.remove": {
+      const w = ws(), name = remoteName(p.name);
+      return w && name ? { ws: w, name } : null;
+    }
+    case "git.submodule.init":
+    case "git.submodule.sync":
+    case "git.submodule.remove": {
+      const w = ws(), path = p.path === undefined ? undefined : relPath(p.path);
+      if (!w || path === null || (method === "git.submodule.remove" && !path)) return null;
+      return { ws: w, ...(path ? { path } : {}) };
+    }
+    case "git.submodule.update": {
+      const w = ws(), path = p.path === undefined ? undefined : relPath(p.path);
+      if (!w || path === null || (p.mode !== undefined && p.mode !== "recorded" && p.mode !== "latest")) return null;
+      return { ws: w, ...(path ? { path } : {}), mode: p.mode === "latest" ? "latest" : "recorded" };
+    }
+    case "git.submodule.add": {
+      const w = ws(), path = relPath(p.path), url = remoteUrl(p.url);
+      const branch = p.branch === undefined ? undefined : refName(p.branch);
+      if (!w || !path || !url || branch === null) return null;
+      return { ws: w, path, url, ...(branch ? { branch } : {}) };
+    }
     case "git.push": {
       const w = ws(), remote = p.remote === undefined ? undefined : refName(p.remote);
       return w && remote !== null ? { ws: w, ...(remote ? { remote } : {}) } : null;
