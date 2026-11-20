@@ -2,7 +2,7 @@ import { setWatched, stopAll } from "./watch.ts";
 import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
-import { HEARTBEAT_MS, parseServerMsg } from "../shared/protocol.ts";
+import { HEARTBEAT_MS, parseServerMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
@@ -15,6 +15,7 @@ import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, star
 import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import * as continuous from "./continuous.ts";
+import * as terminal from "./terminal.ts";
 
 export const VERSION = DAEMON_VERSION;
 
@@ -105,6 +106,18 @@ function run() {
     let beat: ReturnType<typeof setInterval> | undefined;
     let errMsg = "";
     let welcomed = false;
+    const backpressureClosed = new Set<string>();
+    const sendTerminal = (message: TerminalDeviceMsg) => {
+      if (sock.readyState !== 1 || backpressureClosed.has(message.session)) return;
+      if (message.event === "data" && sock.bufferedAmount > 1_000_000) {
+        backpressureClosed.add(message.session);
+        terminal.handleMessage(logger, { t: "terminal", session: message.session, action: "close" }, sendTerminal);
+        sock.send(JSON.stringify({ t: "terminal", session: message.session, event: "error", message: "Shell output exceeded the live connection buffer limit; the session was closed." }));
+        return;
+      }
+      sock.send(JSON.stringify(message));
+      if (message.event === "exit" || message.event === "error") backpressureClosed.delete(message.session);
+    };
     sock.onopen = () => {
       inflightAt = 0;
       sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
@@ -137,6 +150,7 @@ function run() {
       }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "watch") setWatched(m.ws, (id, kind) => { if (sock.readyState === 1) sock.send(JSON.stringify({ t: "event", ws: id, ev: kind })); });
+      else if (m.t === "terminal") terminal.handleMessage(logger, m, sendTerminal);
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
           if (sock.readyState === 1) sock.send(JSON.stringify({ t: "rpc_res", id: m.id, ...r }));
@@ -146,6 +160,7 @@ function run() {
     sock.onclose = (ev) => {
       clearInterval(beat);
       stopAll(); // the server re-sends the watch list when we reconnect
+      terminal.closeAll();
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly

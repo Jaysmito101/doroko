@@ -1,4 +1,5 @@
 /* Doroko UI: tokens -> base -> components -> layout -> code viewers. */
+@import "@xterm/xterm/css/xterm.css";
 @import "./styles/tokens.css";
 @import "./styles/base.css";
 @import "./styles/components.css";
@@ -10,3 +11,4 @@
 @import "./styles/continuous.css";
 @import "./styles/shares.css";
 @import "./styles/github.css";
+@import "./styles/terminal.css";

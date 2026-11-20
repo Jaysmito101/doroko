@@ -1,5 +1,5 @@
 import { useEffect } from "preact/hooks";
-import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashEvent } from "../shared/protocol.ts";
+import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 
 /** Events pages use to reload device and workspace data. */
@@ -12,6 +12,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = true;
 let requestSeq = 0;
 const listeners = new Set<(e: LiveEvent) => void>();
+const terminalListeners = new Set<(e: Extract<DashEvent, { t: "terminal" }>) => void>();
 const watches = new Map<string, number>(); // "dev/ws" -> how many components watch it
 
 type PendingRequest = {
@@ -26,7 +27,7 @@ const MAX_PENDING_REQUESTS = 128;
 
 export const liveActive = () => open;
 
-function inUse() { return listeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
+function inUse() { return listeners.size > 0 || terminalListeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
 
 function sendSubs() {
   if (!sock || !open) return;
@@ -80,6 +81,7 @@ function connect() {
       settleRequest(e.id, (p) => p.resolve({ ok: e.status >= 200 && e.status < 300, status: e.status, data: e.data }));
       return;
     }
+    if (e.t === "terminal") { terminalListeners.forEach((f) => f(e)); return; }
     if (e.t === "hello") return;
     listeners.forEach((f) => f(e));
   };
@@ -188,6 +190,21 @@ export function dashboardApi<T = any>(path: string, method: string, body: unknow
     retain();
     flushRpc();
   });
+}
+
+/** Keep the authenticated dashboard socket open while a terminal view is mounted. */
+export function subscribeTerminals(fn: (e: Extract<DashEvent, { t: "terminal" }>) => void) {
+  terminalListeners.add(fn);
+  retain();
+  return () => { terminalListeners.delete(fn); release(); };
+}
+
+/** Interactive terminal frames use the live socket directly so typing does not become one RPC per keystroke. */
+export function sendTerminal(message: DashTerminalMsg): boolean {
+  const payload = JSON.stringify(message);
+  if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES) return false;
+  if (!sock || !open) { retain(); return false; }
+  try { sock.send(payload); return true; } catch { return false; }
 }
 
 /** Calls `fn` for every live event while the component is mounted. */

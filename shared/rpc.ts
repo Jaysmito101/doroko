@@ -51,6 +51,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
   switch (method) {
     case "agents.detect":
     case "agents.usage":
+    case "terminal.shells":
     case "ws.list":
       return {};
     case "agent.models":

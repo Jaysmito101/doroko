@@ -16,6 +16,7 @@ import { uninstall } from "./service.ts";
 import { checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
+import * as terminal from "./terminal.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
@@ -28,7 +29,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -60,6 +61,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   switch (m) {
     case "agents.detect": return detectAgents();
     case "agents.usage": return getAgentUsage();
+    case "terminal.shells": return terminal.listShells();
     case "agent.models": return getAgentModels(p.agent as string);
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);

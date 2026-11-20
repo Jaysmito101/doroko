@@ -10,9 +10,14 @@ export const MAX_LOG_BATCH = 20;
 export type LogEntry = { seq: number; ts: number; level: "info" | "warn" | "error"; msg: string };
 export type DeviceLogs = { t: "logs"; entries: LogEntry[] };
 export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unknown; error?: string };
+export type TerminalDeviceMsg =
+  | { t: "terminal"; session: string; event: "ready"; shell: string }
+  | { t: "terminal"; session: string; event: "data"; data: string }
+  | { t: "terminal"; session: string; event: "exit"; code: number }
+  | { t: "terminal"; session: string; event: "error"; message: string };
 /** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
 export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent;
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
@@ -25,11 +30,28 @@ export type ServerMsg =
   | { t: "ack"; seq: number }
   // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
   | { t: "watch"; ws: string[] }
-  | { t: "rpc"; id: string; method: string; params: unknown };
+  | { t: "rpc"; id: string; method: string; params: unknown }
+  | TerminalServerMsg;
+
+export type TerminalServerMsg =
+  | { t: "terminal"; session: string; action: "open"; shell: string; cols: number; rows: number }
+  | { t: "terminal"; session: string; action: "input"; data: string }
+  | { t: "terminal"; session: string; action: "resize"; cols: number; rows: number }
+  | { t: "terminal"; session: string; action: "close" };
 export function parseServerMsg(raw: unknown): ServerMsg | null {
   if (typeof raw !== "string" || raw.length > 16 * 1024) return null;
   try {
     const m = JSON.parse(raw);
+    if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
+      if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
+        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
+        return { t: "terminal", session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows };
+      if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
+        return { t: "terminal", session: m.session, action: "input", data: m.data };
+      if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
+        return { t: "terminal", session: m.session, action: "resize", cols: m.cols, rows: m.rows };
+      if (m.action === "close") return { t: "terminal", session: m.session, action: "close" };
+    }
     if (m?.t === "rpc" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && m.method.length < 64)
       return { t: "rpc", id: m.id, method: m.method, params: m.params };
     if ((m?.t === "welcome" && Number.isSafeInteger(m.lastSeq) && m.lastSeq >= 0)) {
@@ -57,6 +79,14 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes")) return { t: "event", ws: m.ws, ev: m.ev };
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
+  if (m.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
+    if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell))
+      return { t: "terminal", session: m.session, event: "ready", shell: m.shell };
+    if (m.event === "data" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 32_000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.data))
+      return { t: "terminal", session: m.session, event: "data", data: m.data };
+    if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session: m.session, event: "exit", code: m.code };
+    if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
+  }
   if (m.t === "logs" && Array.isArray(m.entries) && m.entries.length > 0 && m.entries.length <= MAX_LOG_BATCH) {
     const entries: LogEntry[] = [];
     for (const e of m.entries) {
@@ -80,10 +110,16 @@ export type DashSub = { dev: string; ws: string };
 export type DashSubMsg = { t: "sub"; items: DashSub[] };
 export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
 export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; csrf: string; body: unknown };
-export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg;
+export type DashTerminalMsg =
+  | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number }
+  | { t: "terminal"; dev: string; session: string; action: "input"; data: string }
+  | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
+  | { t: "terminal"; dev: string; session: string; action: "close" };
+export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg;
 export type DashEvent =
   | { t: "online"; dev: string; online: boolean }
   | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
+  | TerminalDeviceMsg
   | { t: "hello" }
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
   | { t: "rpc_res"; id: string; ok: false; error: string }
@@ -98,6 +134,17 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
     || new TextEncoder().encode(raw).byteLength > MAX_DASH_REQUEST_BYTES) return null;
   try {
     const m = JSON.parse(raw);
+    if (m?.t === "terminal" && typeof m.dev === "string" && ID_RE.test(m.dev)
+      && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
+      if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
+        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
+        return { t: "terminal", dev: m.dev, session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows };
+      if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
+        return { t: "terminal", dev: m.dev, session: m.session, action: "input", data: m.data };
+      if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
+        return { t: "terminal", dev: m.dev, session: m.session, action: "resize", cols: m.cols, rows: m.rows };
+      if (m.action === "close") return { t: "terminal", dev: m.dev, session: m.session, action: "close" };
+    }
     if (m?.t === "sub" && Array.isArray(m.items) && m.items.length <= MAX_WATCH) {
       const items: DashSub[] = [];
       for (const i of m.items) {
@@ -130,6 +177,14 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     if (m?.t === "changed" && typeof m.dev === "string" && ID_RE.test(m.dev)
       && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes"))
       return { t: "changed", dev: m.dev, ws: m.ws, ev: m.ev };
+    if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
+      if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell))
+        return { t: "terminal", session: m.session, event: "ready", shell: m.shell };
+      if (m.event === "data" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 32_000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.data))
+        return { t: "terminal", session: m.session, event: "data", data: m.data };
+      if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session: m.session, event: "exit", code: m.code };
+      if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
+    }
     if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
       if (m.ok) return { t: "rpc_res", id: m.id, ok: true, result: m.result };
       return { t: "rpc_res", id: m.id, ok: false, error: typeof m.error === "string" ? m.error.slice(0, 500) : "device error" };
