@@ -20,7 +20,7 @@ const EVENTS: Record<string, [string, Tone]> = {
   recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
   enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_renamed: ["Device renamed", "neutral"],
   device_removed: ["Device removed", "danger"], device_uninstalled: ["Device uninstalled", "danger"], device_action: ["Device action", "neutral"],
-  share_created: ["Public image link made", "warn"], share_revoked: ["Public link revoked", "neutral"],
+  share_created: ["Public link made", "warn"], share_revoked: ["Public link revoked", "neutral"],
 };
 type AuditRow = { id: number; ts: number; event: string; detail: string; ip: string };
 
@@ -64,7 +64,7 @@ function SharedLinks() {
     <div id="shares">
       <Section title="Shared assets">
         {error ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : !data.length
-          ? <div class="stack"><p class="faint small">Nothing is shared. Linked images from patch exports will appear here.</p><LinkButton block href={href(["shares"])}>Open shared assets</LinkButton></div>
+          ? <div class="stack"><p class="faint small">Nothing is shared. Linked images and report trackers will appear here.</p><LinkButton block href={href(["shares"])}>Open shared assets</LinkButton></div>
           : <div class="stack"><p class="faint small">{data.length} asset{data.length === 1 ? "" : "s"} · {active.length} active public link{active.length === 1 ? "" : "s"}</p><LinkButton block href={href(["shares"])}>View shared assets</LinkButton></div>}
       </Section>
     </div>

@@ -8,7 +8,7 @@ import { Badge, Button, Disclosure, Empty, ErrorBox, Header, Segmented, Spinner 
 
 type ShareView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; countryCode: string; locationStatus: "pending" | "ready" | "unavailable" };
 type Share = {
-  id: string; url: string; label: string; name: string; mime: string; size: number; createdAt: number; expiresAt: number;
+  id: string; url: string; label: string; name: string; kind: "image" | "tracker"; mime: string; size: number; createdAt: number; expiresAt: number;
   revoked: boolean; active: boolean; views: number; lastView: number; log: ShareView[];
   deviceId: string; workspaceId: string; taskId: string; proposalId: string; revision: number; baseBranch: string; branch: string;
 };
@@ -44,14 +44,14 @@ function AssetList() {
   const active = (data ?? []).filter((share) => share.active);
   const visible = (data ?? []).filter((share) => filter === "all" || (filter === "active" ? share.active : !share.active));
   const revokeAll = async () => {
-    if (!confirm("Revoke every shared link? The images stop loading wherever they were pasted.")) return;
+    if (!confirm("Revoke every shared link? Images stop loading, and report trackers stop counting views.")) return;
     const r = await api("/api/shares/revoke", "POST", { id: "all" });
     if (r.ok) { toast("All shared links revoked"); reload(); }
     else toast(r.data?.error ?? "Could not revoke links", true);
   };
 
   return <>
-    <Header title="Shared assets" sub="Images linked from patch exports">
+    <Header title="Shared assets" sub="Images and report view trackers">
       {active.length > 0 && <Button sm danger onClick={revokeAll}>Revoke all</Button>}
     </Header>
     <div class="page page-left sa-page">
@@ -65,17 +65,18 @@ function AssetList() {
         {visible.length ? <div class="sa-grid">
           {visible.map((share) => <a class="sa-card" href={href(["shares", share.id])} key={share.id}>
             <div class="sa-thumb">
-              {share.active ? <img src={imagePath(share.id)} alt="" loading="lazy" /> : <Icon name="image" size={30} />}
-              <Badge tone={statusTone(share)}>{statusLabel(share)}</Badge>
+              {share.kind === "tracker" ? <div class="sa-tracker-thumb"><Icon name="history" size={30} /><span>Report view tracker</span></div>
+                : share.active ? <img src={imagePath(share.id)} alt="" loading="lazy" /> : <Icon name="image" size={30} />}
+              <Badge tone={share.kind === "tracker" ? "accent" : statusTone(share)}>{share.kind === "tracker" ? `Tracker · ${statusLabel(share)}` : statusLabel(share)}</Badge>
             </div>
             <div class="sa-card-body">
-              <div class="sa-card-title">{share.name}</div>
+              <div class="sa-card-title">{share.kind === "tracker" ? "Report view tracker" : share.name}</div>
               <div class="sa-card-source">{share.label}</div>
-              <div class="sa-card-meta">{share.views} view{share.views === 1 ? "" : "s"} · {share.baseBranch ? `from ${share.baseBranch}` : "branch not recorded"}</div>
+              <div class="sa-card-meta">{share.views} {share.kind === "tracker" ? "report view" : "view"}{share.views === 1 ? "" : "s"} · {share.baseBranch ? `from ${share.baseBranch}` : "branch not recorded"}</div>
             </div>
           </a>)}
         </div> : <Empty icon="image" title={data.length ? "No assets in this filter" : "No shared assets yet"}>
-          {data.length ? "Choose another status to see your other assets." : "When you export a patch with linked images, each image will appear here."}
+          {data.length ? "Choose another status to see your other assets." : "Linked images and report trackers appear here after an export."}
         </Empty>}
         {data.length >= 500 && <p class="faint small">Showing the 500 most recently created links.</p>}
       </>}
@@ -102,7 +103,7 @@ function AssetDetail({ id }: { id: string }) {
     catch { toast("Could not copy the link", true); }
   };
   const revoke = async () => {
-    if (!data || !confirm("Revoke this link? The image stops loading wherever it was pasted.")) return;
+    if (!data || !confirm(data.kind === "tracker" ? "Revoke this tracker? It will stop counting future report views." : "Revoke this link? The image stops loading wherever it was pasted.")) return;
     setBusy(true);
     const r = await api("/api/shares/revoke", "POST", { id: data.id });
     setBusy(false);
@@ -125,22 +126,24 @@ function AssetDetail({ id }: { id: string }) {
     <div class="page page-left sa-detail">
       <section class="sa-detail-grid">
         <div class="sa-preview-card">
-          {data.active
+          {data.kind === "tracker"
+            ? <div class="sa-preview sa-preview-tracker"><Icon name="history" size={38} /><b>Report view tracker</b><span class="faint small">Transparent 1 × 1 image embedded in exports</span></div>
+            : data.active
             ? <button type="button" class="sa-preview" onClick={() => setBig(true)} aria-label={`Enlarge ${data.name}`}><img src={imagePath(data.id)} alt={data.name} /></button>
             : <div class="sa-preview sa-preview-off"><Icon name="image" size={42} /><span>{statusLabel(data)} asset preview unavailable</span></div>}
           <div class="sa-actions">
             {data.active && <>
-              <Button onClick={copy} icon="copy">Copy public link</Button>
-              <a class="btn" href={data.url} target="_blank" rel="noreferrer">Open public link <Icon name="external" size={15} /></a>
+              <Button onClick={copy} icon="copy">{data.kind === "tracker" ? "Copy tracker link" : "Copy public link"}</Button>
+              {data.kind === "image" && <a class="btn" href={data.url} target="_blank" rel="noreferrer">Open public link <Icon name="external" size={15} /></a>}
               <Button danger disabled={busy} onClick={revoke}>Revoke</Button>
             </>}
           </div>
         </div>
         <div class="sa-side stack">
           <section class="sa-info">
-            <div class="cluster"><Badge tone={statusTone(data)}>{statusLabel(data)}</Badge><span class="faint small">{data.mime} · {fmtSize(data.size)}</span></div>
+            <div class="cluster"><Badge tone={data.kind === "tracker" ? "accent" : statusTone(data)}>{data.kind === "tracker" ? `Tracker · ${statusLabel(data)}` : statusLabel(data)}</Badge><span class="faint small">{data.kind === "tracker" ? "Uncached view pixel" : `${data.mime} · ${fmtSize(data.size)}`}</span></div>
             <dl class="sa-facts">
-              <div><dt>Views</dt><dd>{data.views}{data.lastView ? ` · last ${agoText(data.lastView)}` : ""}</dd></div>
+              <div><dt>{data.kind === "tracker" ? "Report views" : "Views"}</dt><dd>{data.views}{data.lastView ? ` · last ${agoText(data.lastView)}` : ""}</dd></div>
               <div><dt>Created</dt><dd title={new Date(data.createdAt).toLocaleString()}>{new Date(data.createdAt).toLocaleDateString()}</dd></div>
               <div><dt>Expires</dt><dd>{data.active ? new Date(data.expiresAt).toLocaleDateString() : statusLabel(data)}</dd></div>
             </dl>
@@ -157,7 +160,7 @@ function AssetDetail({ id }: { id: string }) {
         </div>
       </section>
       <Disclosure title="View history" meta={<span class="small">{data.views}</span>} defaultOpen>
-        {!data.log.length ? <p class="faint small">Nobody has opened this public link yet.</p> : <div class="list sa-log">
+        {!data.log.length ? <p class="faint small">{data.kind === "tracker" ? "This export tracker has not recorded a report view yet." : "Nobody has opened this public link yet."}</p> : <div class="list sa-log">
           {data.log.map((view, i) => <div class="item" key={i}>
             <div class="item-main">
               <div class="item-title mono small">{view.ip || "unknown address"}</div>

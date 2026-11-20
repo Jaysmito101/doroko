@@ -182,6 +182,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
   const [includeDiff, setIncludeDiff] = useFlag("exportDiff", true);
   const [includeNotes, setIncludeNotes] = useFlag("exportNotes", true);
   const [embed, setEmbed] = useFlag("exportEmbed", false); // images as public links unless you choose to embed them
+  const [trackViews, setTrackViews] = useFlag("exportTrackViews", true);
   const [days, setDays] = useState(() => { try { return Number(localStorage.getItem("doroko:shareDays")) || 30; } catch { return 30; } });
   const [busy, setBusy] = useState("");
   const imageAtts = revision.attachments.filter((a) => a.kind === "image");
@@ -202,10 +203,20 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
     }
     return out;
   };
+  const trackerLink = async () => {
+    const r = await api<{ url?: string; error?: string }>("/api/shares/tracker", "POST", {
+      dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision,
+      label: proposal.title.slice(0, 160), baseBranch: task.baseBranch, branch: proposal.branch ?? "", days,
+    });
+    if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not create report tracker");
+    return r.data.url;
+  };
   const build = async (mode: "auto" | "files") => {
     const links = mode === "auto" && !embed && images ? await shareLinks() : undefined;
     const images_ = mode === "files" ? "files" : links ? "links" : "inline";
-    return buildReport(task, proposal, revision, await loadAll(images_ !== "links"), { images: images_, links, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state) });
+    const loaded = await loadAll(images_ !== "links");
+    const trackerUrl = trackViews ? await trackerLink() : undefined;
+    return buildReport(task, proposal, revision, loaded, { images: images_, links, trackerUrl, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state) });
   };
   const run = (id: string, done: string, work: () => Promise<unknown>) => async () => {
     setBusy(id);
@@ -229,16 +240,18 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
               <button type="button" aria-pressed={!embed} onClick={() => setEmbed(false)}>Link images</button>
               <button type="button" aria-pressed={embed} onClick={() => setEmbed(true)}>Embed images</button>
             </div>
-            {!embed && <div class="pr-export-note small">
-              <span>Each image gets a public link on this server: anyone with it can open the image, and every view is logged with its time and IP address.</span>
-              <label class="pr-export-days">Links expire after
-                <select value={days} onChange={(e) => { const v = Number((e.currentTarget as HTMLSelectElement).value); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}>
-                  {[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days`}</option>)}
-                </select>
-              </label>
-              <a href={href(["shares"])} onClick={onClose}>Manage shared assets and views</a>
-            </div>}
           </>}
+          <label class="pr-export-check"><input type="checkbox" checked={trackViews} onChange={(e) => setTrackViews((e.currentTarget as HTMLInputElement).checked)} />Track report views</label>
+          {trackViews && <p class="pr-export-note small">Embeds a unique, uncached transparent image link. Each load records its time, IP address, browser and referrer. You can review or revoke trackers under Shared assets.</p>}
+          {images > 0 && !embed && <p class="pr-export-note small">Linked images also record each public view.</p>}
+          {(trackViews || (images > 0 && !embed)) && <div class="pr-export-note small">
+            <label class="pr-export-days">Shared links expire after
+              <select value={days} onChange={(e) => { const v = Number((e.currentTarget as HTMLSelectElement).value); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}>
+                {[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days`}</option>)}
+              </select>
+            </label>
+            <a href={href(["shares"])} onClick={onClose}>Manage shared assets and views</a>
+          </div>}
           <label class="pr-export-check"><input type="checkbox" checked={includeDiff} onChange={(e) => setIncludeDiff((e.currentTarget as HTMLInputElement).checked)} />Include the code changes</label>
           <label class="pr-export-check"><input type="checkbox" checked={includeNotes} onChange={(e) => setIncludeNotes((e.currentTarget as HTMLInputElement).checked)} />Include notes and CLI output</label>
         </div>

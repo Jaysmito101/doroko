@@ -8,6 +8,7 @@
 @media (hover: hover) { .sa-card:hover { border-color: var(--border-strong); background: var(--surface-2); } }
 .sa-thumb { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 10; overflow: hidden; border-bottom: 1px solid var(--border); color: var(--text-3); background: var(--surface-2); }
 .sa-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 18px 18px; }
+.sa-tracker-thumb { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--accent); font-size: var(--fs-sm); }
 .sa-thumb > .badge { position: absolute; top: 8px; right: 8px; }
 .sa-card-body { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px 12px; min-width: 0; }
 .sa-card-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -19,6 +20,7 @@
 .sa-preview-card { overflow: hidden; }
 .sa-preview { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16 / 10; background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 20px 20px; cursor: zoom-in; }
 .sa-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.sa-preview-tracker { flex-direction: column; gap: 9px; cursor: default; color: var(--accent); }
 .sa-preview-off { flex-direction: column; gap: var(--sp-2); color: var(--text-3); cursor: default; }
 .sa-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; padding: 10px; border-top: 1px solid var(--border); }
 .sa-actions .btn:last-child { margin-left: auto; }

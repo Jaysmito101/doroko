@@ -10,10 +10,10 @@ import { open, seal } from "./secrets.ts";
 import type { Session } from "./auth.ts";
 
 /**
- * Public links to images of a patch report, made only when you share one (an export that links images instead of embedding
- * them). The image is copied to the server, so the link keeps working while the device is off. Anyone with the link can view
- * it until it expires or you revoke it, and every view is logged (time, IP, user agent, referrer) where only you can see it
- * (Shared assets). The link's token is stored hashed for lookup and encrypted (to show it to you again), never in plain.
+ * Public links to patch report images and uncached view-tracker pixels. Images are copied to the server, so they keep working
+ * while the device is off. Anyone with a link can view it until it expires or you revoke it; each request is logged (time, IP,
+ * user agent, referrer) where only you can see it (Shared assets). Tokens are stored hashed for lookup and encrypted to show
+ * them to you again, never in plain.
  */
 db.run(`CREATE TABLE IF NOT EXISTS shares (
   id TEXT PRIMARY KEY,
@@ -24,6 +24,7 @@ db.run(`CREATE TABLE IF NOT EXISTS shares (
   source TEXT NOT NULL,
   label TEXT NOT NULL,
   name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'image',
   mime TEXT NOT NULL,
   size INTEGER NOT NULL,
   bytes BLOB NOT NULL,
@@ -37,7 +38,7 @@ db.run(`CREATE TABLE IF NOT EXISTS shares (
   last_view INTEGER NOT NULL DEFAULT 0
 )`);
 const shareColumns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(shares)").all().map((column) => column.name));
-for (const [name, declaration] of [["workspace_id", "TEXT NOT NULL DEFAULT ''"], ["base_branch", "TEXT NOT NULL DEFAULT ''"], ["branch", "TEXT NOT NULL DEFAULT ''"]] as const) {
+for (const [name, declaration] of [["kind", "TEXT NOT NULL DEFAULT 'image'"], ["workspace_id", "TEXT NOT NULL DEFAULT ''"], ["base_branch", "TEXT NOT NULL DEFAULT ''"], ["branch", "TEXT NOT NULL DEFAULT ''"]] as const) {
   if (!shareColumns.has(name)) db.run(`ALTER TABLE shares ADD COLUMN ${name} ${declaration}`);
 }
 db.run("CREATE INDEX IF NOT EXISTS shares_user ON shares (user_id, created_at)");
@@ -62,6 +63,7 @@ db.run(`CREATE TABLE IF NOT EXISTS share_geo_daily (
 )`);
 
 const MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"]);
+const TRACKER_GIF = Buffer.from("R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=", "base64");
 const MAX_BYTES = 2 * 1024 * 1024, MAX_USER_BYTES = 200 * 1024 * 1024, MAX_ACTIVE = 1000, KEEP_VIEWS = 2000;
 const DAYS = new Set([1, 7, 30, 90, 365]);
 const HEX16 = /^[0-9a-f]{16}$/;
@@ -177,7 +179,7 @@ function queueGeoLookup(ip: string) {
 export const shareUrl = (tok: string, name: string) => `${config.origin}/s/${tok}/${encodeURIComponent(safeName(name))}`;
 
 type FetchAttachment = (deviceId: string, params: { task: string; proposal: string; revision: number; attachment: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
-type Row = { id: string; token_sealed: string; label: string; name: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
+type Row = { id: string; token_sealed: string; label: string; name: string; kind: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
 
 function view(r: Row, withLog = 5) {
   const logRows = db.query<LoggedView, [string, number]>(
@@ -190,7 +192,7 @@ function view(r: Row, withLog = 5) {
   const active = !r.revoked && r.expires_at > Date.now();
   const [, taskId = "", proposalId = "", revisionText = ""] = r.source.split("/");
   const revision = Number(revisionText);
-  return { id: r.id, url: active ? shareUrl(open(r.token_sealed), r.name) : "", label: r.label, name: r.name, mime: r.mime, size: r.size, createdAt: r.created_at,
+  return { id: r.id, url: active ? shareUrl(open(r.token_sealed), r.name) : "", label: r.label, name: r.name, kind: r.kind ?? "image", mime: r.mime, size: r.size, createdAt: r.created_at,
     expiresAt: r.expires_at, revoked: !!r.revoked, active, views: r.views, lastView: r.last_view, log,
     deviceId: r.device_id, workspaceId: r.workspace_id, taskId, proposalId, revision: Number.isInteger(revision) ? revision : 0,
     baseBranch: r.base_branch, branch: r.branch };
@@ -234,6 +236,30 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
   if (method !== "POST") return null;
   const b = await readJson(req);
 
+  if (path === "/api/shares/tracker") {
+    if (!hit(`share:create:${s.userId}`, 120, 3600_000)) return err(429, "too many links made; try again later");
+    const { dev, workspace, task, proposal, revision, label, baseBranch, branch, days } = b ?? {};
+    if (typeof dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(dev) || typeof task !== "string" || !HEX16.test(task)
+      || typeof proposal !== "string" || !HEX16.test(proposal) || !Number.isInteger(revision) || revision < 1 || revision > 20
+      || typeof label !== "string" || !DAYS.has(days)
+      || (workspace !== undefined && (typeof workspace !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(workspace)))
+      || (baseBranch !== undefined && (typeof baseBranch !== "string" || baseBranch.length > 255))
+      || (branch !== undefined && (typeof branch !== "string" || branch.length > 255))) return err(400, "invalid request");
+    const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
+    if (!owned) return err(404, "not found");
+    const now = Date.now(), counts = db.query<{ n: number; bytes: number }, [number, number]>(
+      "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
+    if (counts.n >= MAX_ACTIVE) return err(409, `you have ${MAX_ACTIVE} active shared links; revoke some first`);
+    if (counts.bytes + TRACKER_GIF.length > MAX_USER_BYTES) return err(409, "shared assets use all the space allowed; revoke some first");
+    const tok = token(24), shareId = randomBytes(8).toString("hex"), safe = "report-views.gif";
+    const source = `${dev}/${task}/${proposal}/${revision}/tracker/${shareId}`;
+    db.query(`INSERT INTO shares (id, token_hash, token_sealed, user_id, device_id, source, label, name, kind, mime, size, bytes, workspace_id, base_branch, branch, created_at, expires_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(shareId, sha256(tok), seal(tok), s.userId, dev, source, clean(label, 160), safe, "tracker", "image/gif", TRACKER_GIF.length, TRACKER_GIF,
+        typeof workspace === "string" ? workspace : "", clean(typeof baseBranch === "string" ? baseBranch : "", 255), clean(typeof branch === "string" ? branch : "", 255), now, now + days * 86_400_000);
+    audit(s.userId, "share_created", `report view tracker for ${clean(label, 80)} (${days} day${days === 1 ? "" : "s"})`, ip);
+    return json(view(db.query<Row, [string]>("SELECT * FROM shares WHERE id = ?").get(shareId)!, 0));
+  }
+
   if (path === "/api/shares") {
     if (!hit(`share:create:${s.userId}`, 120, 3600_000)) return err(429, "too many links made; try again later");
     const { dev, workspace, task, proposal, revision, attachment, label, name, baseBranch, branch, days } = b ?? {};
@@ -266,7 +292,7 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
     if (!got || typeof got.mime !== "string" || !MIME.has(got.mime) || typeof got.data !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(got.data)) return err(422, "only images can be shared as links");
     const bytes = Buffer.from(got.data, "base64");
     if (bytes.length < 1 || bytes.length > MAX_BYTES) return err(422, "image is too large to share");
-    if (counts.bytes + bytes.length > MAX_USER_BYTES) return err(409, "shared images use all the space allowed; revoke some first");
+    if (counts.bytes + bytes.length > MAX_USER_BYTES) return err(409, "shared assets use all the space allowed; revoke some first");
     if (got.mime === "image/svg+xml") { // the device checks too; a shared SVG must never carry active content
       const svg = bytes.toString("utf8");
       if (!/<svg\b/i.test(svg) || /<!DOCTYPE|<!ENTITY|<\s*(?:script|foreignObject)\b|\son[a-z]+\s*=|(?:xlink:)?href\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import|javascript:/i.test(svg)) return err(422, "this SVG cannot be shared");
@@ -297,7 +323,7 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
   return null;
 }
 
-/** GET /s/<token>[/<name>]: the shared image, for anyone with the link, while it is active. Every view is logged. */
+/** GET /s/<token>[/<name>]: a shared image or tracker pixel. Every GET is logged and returned with no-cache headers. */
 export function serveShare(req: Request, path: string, ip: string): Response | null {
   const m = /^\/s\/([A-Za-z0-9_-]{20,64})(?:\/[^/]{0,200})?$/.exec(path);
   if (!m) return null;
@@ -325,7 +351,10 @@ export function serveShare(req: Request, path: string, ip: string): Response | n
       "Cross-Origin-Resource-Policy": "cross-origin",
       "Referrer-Policy": "no-referrer",
       "X-Robots-Tag": "noindex, nofollow",
-      "Cache-Control": "no-store, private", // every view comes back here, so it is counted
+      "Cache-Control": "no-store, no-cache, private, max-age=0, must-revalidate", // each tracker request must reach the server to count
+      "Pragma": "no-cache",
+      "Expires": "0",
+      "Surrogate-Control": "no-store",
       ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
     },
   });
