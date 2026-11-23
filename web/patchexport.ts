@@ -19,7 +19,57 @@ export type ReportOptions = {
   includeDiff: boolean;
   includeNotes: boolean;
   stateLabel: string;
+  /** Section ids (see reportOutline) to leave out: "summary", "images", "notes", "comments", "feedback", "diff", or an explanation section. */
+  omit?: string[];
 };
+
+/** One part of the agent's explanation, split at its top heading level. `x:intro` is the text before the first heading. */
+export type ExplanationSection = { id: string; title: string; text: string };
+
+/**
+ * Splits an explanation into sections at its highest heading level (## in practice: the title heading is already removed), ignoring
+ * anything that looks like a heading inside a code block. Joining every section's text gives back the original.
+ */
+export function explanationSections(body: string): ExplanationSection[] {
+  const lines = body.split("\n");
+  const heads: { i: number; level: number; title: string }[] = [];
+  let open: { ch: string; len: number } | null = null;
+  lines.forEach((line, i) => {
+    const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (f) {
+      const ch = f[1]![0]!, len = f[1]!.length;
+      if (!open) open = { ch, len };
+      else if (ch === open.ch && len >= open.len && !f[2]!.trim()) open = null;
+      return;
+    }
+    if (open) return;
+    const h = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (h) heads.push({ i, level: h[1]!.length, title: h[2]!.replace(/[*_`]/g, "").trim() });
+  });
+  if (!heads.length) return body.trim() ? [{ id: "x:intro", title: "Explanation", text: body }] : [];
+  const top = Math.min(...heads.map((h) => h.level));
+  const cuts = heads.filter((h) => h.level === top);
+  const out: ExplanationSection[] = [];
+  const intro = lines.slice(0, cuts[0]!.i).join("\n");
+  if (intro.trim()) out.push({ id: "x:intro", title: "Introduction", text: intro });
+  cuts.forEach((h, k) => out.push({ id: `x:${k + 1}`, title: h.title || `Section ${k + 1}`, text: lines.slice(h.i, cuts[k + 1]?.i ?? lines.length).join("\n") }));
+  return out;
+}
+
+export type OutlineItem = { id: string; title: string; explanation?: boolean };
+/** The sections a report of this revision can have, in order, for choosing which to keep. Only sections with content are listed. */
+export function reportOutline(proposal: ContinuousProposal, revision: PatchRevision): OutlineItem[] {
+  const placeholder = revision.explanation.startsWith("This saved patch predates attached explanation documents.");
+  const { text, used } = placeholder ? { text: "", used: new Set<string>() } : embedAttachments(withoutTitleHeading(revision.explanation, proposal.title), revision.attachments);
+  const items: OutlineItem[] = [{ id: "summary", title: "Summary line (state, size, branch)" }];
+  for (const s of explanationSections(text)) items.push({ id: s.id, title: s.title, explanation: true });
+  if (revision.attachments.some((a) => a.kind === "image" && !used.has(a.id))) items.push({ id: "images", title: "More images" });
+  if (revision.attachments.some((a) => a.kind === "text")) items.push({ id: "notes", title: "Notes and CLI output" });
+  if (revision.reviewComments?.length) items.push({ id: "comments", title: "Review comments" });
+  if (revision.feedback) items.push({ id: "feedback", title: "Feedback sent with the last rework" });
+  if (revision.diff) items.push({ id: "diff", title: "Code changes" });
+  return items;
+}
 export type ReportFile = { path: string; bytes: Uint8Array; mime: string };
 export type Report = { title: string; markdown: string; html: string; files: ReportFile[]; fileName: string };
 
@@ -64,10 +114,16 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const diffFiles = splitDiff(revision.diff, revision.files);
   const added = diffFiles.reduce((n, f) => n + f.added, 0), removed = diffFiles.reduce((n, f) => n + f.removed, 0);
   const placeholder = revision.explanation.startsWith("This saved patch predates attached explanation documents.");
-  const { text: body, used } = placeholder ? { text: "", used: new Set<string>() } : embedAttachments(withoutTitleHeading(revision.explanation, proposal.title), revision.attachments);
-  const loose = revision.attachments.filter((a) => a.kind === "image" && !used.has(a.id) && imageUrl.has(a.id));
-  const notes = opts.includeNotes ? revision.attachments.filter((a) => a.kind === "text" && byId.has(a.id)) : [];
-  const comments = revision.reviewComments ?? [];
+  const { text: full, used } = placeholder ? { text: "", used: new Set<string>() } : embedAttachments(withoutTitleHeading(revision.explanation, proposal.title), revision.attachments);
+  const omit = new Set(opts.omit ?? []);
+  // Sections you left out are gone, along with their images (those do not come back under "More images": `used` covers the whole text).
+  const body = omit.size ? explanationSections(full).filter((s) => !omit.has(s.id)).map((s) => s.text).join("\n").trim() : full;
+  const showSummary = !omit.has("summary");
+  const includeDiff = opts.includeDiff && !omit.has("diff");
+  const loose = omit.has("images") ? [] : revision.attachments.filter((a) => a.kind === "image" && !used.has(a.id) && imageUrl.has(a.id));
+  const notes = opts.includeNotes && !omit.has("notes") ? revision.attachments.filter((a) => a.kind === "text" && byId.has(a.id)) : [];
+  const comments = omit.has("comments") ? [] : revision.reviewComments ?? [];
+  const feedback = omit.has("feedback") ? "" : revision.feedback;
 
   const meta = [
     `**${opts.stateLabel}**`,
@@ -79,16 +135,17 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const where = [`Base \`${proposal.baseCommit.slice(0, 10)}\` on ${task.baseBranch}`, proposal.branch ? `approved as \`${proposal.branch}\`` : ""].filter(Boolean).join(" · ");
 
   // ---- Markdown
-  const md: string[] = [...(opts.heading === false ? [] : [`# ${proposal.title}`, ""]), meta, "", where, ""];
+  const md: string[] = [...(opts.heading === false ? [] : [`# ${proposal.title}`, ""]), ...(showSummary ? [meta, "", where, ""] : [])];
   const linked = body.replace(/\]\(doroko-image:attachment\/([0-9a-f]{16})/g, (whole, id: string) => imageUrl.has(id) ? `](${imageUrl.get(id)}` : whole);
   // An image with no usable address (left out, or its link could not be made) goes away entirely rather than pointing at Doroko.
   const finished = linked.replace(/!\[[^\]\n]*\]\(doroko-image:attachment\/[0-9a-f]{16}[^)\n]*\)\n?/g, "");
-  md.push(body ? finished.trim() : "_This patch was saved before explanation documents existed._", "");
+  if (body) md.push(finished.trim(), "");
+  else if (placeholder && !omit.has("x:intro")) md.push("_This patch was saved before explanation documents existed._", "");
   if (loose.length) { md.push("## More images", ""); for (const a of loose) md.push(`![${a.name.replace(/[[\]]/g, "")}](${imageUrl.get(a.id)})`, ""); }
   if (notes.length) { md.push("## Notes and CLI output", ""); for (const a of notes) md.push(`### ${a.name}`, "", fence(utf8(decode64(byId.get(a.id)!.base64)), "text"), ""); }
   if (comments.length) { md.push("## Review comments", ""); for (const c of comments) md.push(`- \`${c.file}:${c.line}\` (${c.side}): ${c.text.replace(/\n+/g, " ")}`); md.push(""); }
-  if (revision.feedback) md.push("## Feedback sent with the last rework", "", revision.feedback, "");
-  if (opts.includeDiff && revision.diff) {
+  if (feedback) md.push("## Feedback sent with the last rework", "", feedback, "");
+  if (includeDiff && revision.diff) {
     md.push("## Changes", "");
     for (const f of diffFiles) md.push(`- \`${f.path}\` +${f.added} −${f.removed}`);
     md.push("", fence(revision.diff, "diff"), "");
@@ -97,14 +154,15 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const markdown = md.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
 
   // ---- HTML (for pasting into a document, a wiki or an email: images always inline)
-  const h: string[] = [`<h1>${esc(proposal.title)}</h1>`, `<p>${inlineHtml(parseMarkdown(meta)[0])}</p>`, `<p>${inlineHtml(parseMarkdown(where)[0])}</p>`];
-  h.push(body ? markdownToHtml(body, (path, alt) => { const id = /^attachment\/([0-9a-f]{16})$/.exec(path)?.[1]; const src = id && imageHtmlSrc(id); return src ? `<img src="${esc(src)}" alt="${esc(alt)}" style="max-width:100%">` : undefined; }) : "<p><em>This patch was saved before explanation documents existed.</em></p>");
-  const looseHtml = revision.attachments.filter((a) => a.kind === "image" && !used.has(a.id) && byId.has(a.id));
+  const h: string[] = [`<h1>${esc(proposal.title)}</h1>`, ...(showSummary ? [`<p>${inlineHtml(parseMarkdown(meta)[0])}</p>`, `<p>${inlineHtml(parseMarkdown(where)[0])}</p>`] : [])];
+  if (body) h.push(markdownToHtml(body, (path, alt) => { const id = /^attachment\/([0-9a-f]{16})$/.exec(path)?.[1]; const src = id && imageHtmlSrc(id); return src ? `<img src="${esc(src)}" alt="${esc(alt)}" style="max-width:100%">` : undefined; }));
+  else if (placeholder && !omit.has("x:intro")) h.push("<p><em>This patch was saved before explanation documents existed.</em></p>");
+  const looseHtml = omit.has("images") || opts.images === "none" ? [] : revision.attachments.filter((a) => a.kind === "image" && !used.has(a.id) && byId.has(a.id));
   if (looseHtml.length) { h.push("<h2>More images</h2>"); for (const a of looseHtml) h.push(`<p><img src="${esc(imageHtmlSrc(a.id)!)}" alt="${esc(a.name)}" style="max-width:100%"></p>`); }
   if (notes.length) { h.push("<h2>Notes and CLI output</h2>"); for (const a of notes) h.push(`<h3>${esc(a.name)}</h3><pre>${esc(utf8(decode64(byId.get(a.id)!.base64)))}</pre>`); }
   if (comments.length) h.push("<h2>Review comments</h2><ul>" + comments.map((c) => `<li><code>${esc(`${c.file}:${c.line}`)}</code> (${c.side}): ${esc(c.text)}</li>`).join("") + "</ul>");
-  if (revision.feedback) h.push("<h2>Feedback sent with the last rework</h2>" + markdownToHtml(revision.feedback, () => undefined));
-  if (opts.includeDiff && revision.diff) h.push("<h2>Changes</h2><ul>" + diffFiles.map((f) => `<li><code>${esc(f.path)}</code> +${f.added} −${f.removed}</li>`).join("") + `</ul><pre>${esc(revision.diff)}</pre>`);
+  if (feedback) h.push("<h2>Feedback sent with the last rework</h2>" + markdownToHtml(feedback, () => undefined));
+  if (includeDiff && revision.diff) h.push("<h2>Changes</h2><ul>" + diffFiles.map((f) => `<li><code>${esc(f.path)}</code> +${f.added} −${f.removed}</li>`).join("") + `</ul><pre>${esc(revision.diff)}</pre>`);
   if (opts.trackerUrl) h.push(`<img src="${esc(opts.trackerUrl)}" width="1" height="1" alt="" aria-hidden="true" style="width:1px;height:1px;opacity:0;overflow:hidden">`);
   const html = h.join("\n");
 

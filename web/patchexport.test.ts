@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision } from "../shared/continuous.ts";
-import { buildReport, crc32, fence, PR_BODY_LIMIT, pullRequestBody, reportZip, safeName, zip, type LoadedAttachment } from "./patchexport.ts";
+import { buildReport, crc32, explanationSections, fence, PR_BODY_LIMIT, pullRequestBody, reportOutline, reportZip, safeName, zip, type LoadedAttachment } from "./patchexport.ts";
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
 const b64 = (s: string) => btoa(s);
@@ -138,4 +138,31 @@ test("an export with view tracking shows nothing but an invisible pixel, and nev
   expect(r.markdown).not.toMatch(/record|track|doroko/i);
   expect(r.html).toContain('width="1" height="1" alt=""');
   expect(r.html.replace(/<[^>]+>/g, "")).not.toMatch(/record|track|doroko/i);
+});
+
+const sectioned: PatchRevision = {
+  ...revision,
+  explanation: "# Reject low ports\n\nWhy this matters.\n\n## What changed\n\nPorts below 1024 are refused.\n\n```md\n## not a heading\n```\n\n### Detail\n\nStill part of What changed.\n\n## Testing\n\n![Retry flow](flow.svg)\n\nRan the suite.\n\n## Risks\n\nNone known.\n",
+};
+
+test("an explanation splits at its top heading level, never inside code, and joins back losslessly", () => {
+  const s = explanationSections("Intro.\n\n## A\n\none\n\n```\n## fake\n```\n\n### A.1\n\nmore\n\n## B\n\ntwo");
+  expect(s.map((x) => [x.id, x.title])).toEqual([["x:intro", "Introduction"], ["x:1", "A"], ["x:2", "B"]]);
+  expect(s.map((x) => x.text).join("\n")).toBe("Intro.\n\n## A\n\none\n\n```\n## fake\n```\n\n### A.1\n\nmore\n\n## B\n\ntwo");
+  expect(explanationSections("no headings at all")).toEqual([{ id: "x:intro", title: "Explanation", text: "no headings at all" }]);
+});
+
+test("the outline lists what a report can contain", () => {
+  expect(reportOutline(proposal, sectioned).map((x) => x.id)).toEqual(["summary", "x:intro", "x:1", "x:2", "x:3", "images", "notes", "comments", "feedback", "diff"]);
+  expect(reportOutline(proposal, sectioned).filter((x) => x.explanation).map((x) => x.title)).toEqual(["Introduction", "What changed", "Testing", "Risks"]);
+});
+
+test("left-out sections are gone from Markdown and HTML, with their images", () => {
+  const r = buildReport(task, proposal, sectioned, loaded, { ...opts, images: "inline", omit: ["summary", "x:2", "x:3", "comments", "diff", "notes", "feedback", "images"] });
+  expect(r.markdown).toContain("Why this matters.");
+  expect(r.markdown).toContain("## What changed");
+  expect(r.markdown).toContain("Still part of What changed."); // a sub-heading stays with its section
+  expect(r.markdown).not.toMatch(/Testing|Ran the suite|Risks|None known|Retry flow|data:image/);
+  expect(r.markdown).not.toMatch(/Ready for review|code lines|Review comments|Feedback|## Changes|Notes and CLI/);
+  expect(r.html).not.toMatch(/Ran the suite|Ready for review|data:image/);
 });

@@ -367,3 +367,19 @@
 .pr-export-note a { color: var(--accent); align-self: flex-start; }
 .pr-export-days { display: flex; align-items: center; gap: 8px; }
 .pr-export-days { color: var(--text-2); }
+
+/* Report sections (Export sheet and the pull request description share them) */
+.pr-section-title { display: flex; flex-direction: column; min-width: 0; padding: 4px 0; line-height: 1.35; overflow-wrap: anywhere; }
+.pr-section-title small { font-size: var(--fs-xs); }
+.pr-export-opts .disc-flat summary { padding-left: 0; padding-right: 0; }
+.pr-export-opts .disc-flat .disc-body { padding: 0 0 4px; }
+.pr-sections { display: flex; flex-direction: column; }
+.pr-sections-quick { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 2px -10px; }
+.pr-sections-group { padding: 8px 0 2px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.pr-section-sub { padding-left: 14px; border-left: 2px solid var(--border); }
+
+/* The pull request description options, inside the approve form */
+.pr-prbody { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface); }
+.pr-prbody-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); padding: 10px 12px 0; font-size: var(--fs-sm); }
+.pr-prbody-head small { font-size: var(--fs-xs); }
+.pr-prbody .pr-export-opts { padding: 6px 12px 4px; border-bottom: 0; margin: 0; }

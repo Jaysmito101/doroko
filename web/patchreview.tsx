@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision, ProposalActivity, ReviewAttachment } from "../shared/continuous.ts";
-import { buildReport, reportZip, slug, type LoadedAttachment } from "./patchexport.ts";
+import { buildReport, pullRequestBody, reportOutline, reportZip, slug, type LoadedAttachment, type OutlineItem } from "./patchexport.ts";
 import { api, rpc, toast, useLoad } from "./api.ts";
 import { Lightbox } from "./chat/image.tsx";
 import { prepareImage, uploadImage } from "./chat/images.ts";
@@ -118,7 +118,7 @@ type FormProps = {
   comment: string; setComment: (v: string) => void; branch: string; setBranch: (v: string) => void; pushAfterApproval: boolean; setPushAfterApproval: (v: boolean) => void;
   createPullRequest: boolean; setCreatePullRequest: (v: boolean) => void; githubLinked: boolean; githubRepository: string; githubBranches: string[]; githubBranchesError: string; githubBranchesLoading: boolean; prBase: string; setPrBase: (v: string) => void; prTitle: string; setPrTitle: (v: string) => void;
   githubRemotes: { name: string; githubRepo: string | null }[]; gitRemotesError: string; gitRemotesLoading: boolean; pushRemote: string; setPushRemote: (v: string) => void;
-  commentCount: number; attachCount: number;
+  commentCount: number; attachCount: number; prPrefs: ReportPrefs; outline: OutlineItem[]; imageCount: number;
   onAction: (a: "approve" | "publish" | "rework" | "reject" | "delete") => void; onAttach: (input: HTMLInputElement) => void; canAttach: boolean; onOpenGithub: () => void;
 };
 function ReviewForm(p: FormProps) {
@@ -144,6 +144,10 @@ function ReviewForm(p: FormProps) {
             options={prRemotes.map((item) => ({ value: item.name, label: item.name, hint: item.githubRepo ?? undefined }))} />
         </Field>}
         {p.createPullRequest && <Field label="Pull request title" id="patch-pr-title"><input id="patch-pr-title" maxLength={256} value={p.prTitle} onInput={(e) => p.setPrTitle((e.currentTarget as HTMLInputElement).value)} /></Field>}
+        {p.createPullRequest && <div class="pr-prbody">
+          <div class="pr-prbody-head"><b>Description</b><small class="faint">The report, as in Export</small></div>
+          <ReportOptionsPanel prefs={p.prPrefs} imageCount={p.imageCount} outline={p.outline} />
+        </div>}
         <Button block primary disabled={p.busy || p.uploading || !p.revisionLimit || !p.hasDiff || !p.branch.trim() || p.createPullRequest && (!p.githubLinked || p.githubBranchesLoading || !!p.githubBranchesError || !p.prBase || !p.prTitle.trim() || p.gitRemotesLoading || !!p.gitRemotesError || !matchingRemote)} onClick={() => p.onAction("approve")}>{p.createPullRequest ? "Approve, push & create PR" : p.pushAfterApproval ? "Approve and push branch" : "Approve and create branch"}</Button>
       </section>}
       {p.reviewable && <section class="pr-form-block">
@@ -195,48 +199,148 @@ async function copyLater(types: string[], produce: Promise<Record<string, string
   await navigator.clipboard.writeText((await produce)["text/plain"] ?? "");
 }
 
+// ---------------------------------------------------------------- report content: one source for Export and for pull requests
+type ImageChoice = "link" | "embed" | "none";
+/**
+ * What goes into a report, remembered in this browser. Export and pull requests keep separate settings (a PR cannot embed images, and
+ * GitHub already shows the diff), but they share the link lifetime.
+ */
+function useReportPrefs(scope: "export" | "pr") {
+  const pre = scope === "export" ? "export" : "prBody";
+  const [includeDiff, setIncludeDiff] = useFlag(`${pre}Diff`, scope === "export");
+  const [includeNotes, setIncludeNotes] = useFlag(`${pre}Notes`, true);
+  const [trackViews, setTrackViews] = useFlag(`${pre}TrackViews`, true);
+  const [embedFlag, setEmbedFlag] = useFlag("exportEmbed", false);   // export: public links unless you choose to embed
+  const [prImages, setPrImages] = useFlag("prBodyImages", true);     // pull request: public links, or left out
+  const images: ImageChoice = scope === "export" ? (embedFlag ? "embed" : "link") : (prImages ? "link" : "none");
+  const setImages = (v: ImageChoice) => { if (scope === "export") setEmbedFlag(v === "embed"); else setPrImages(v === "link"); };
+  const [days, setDaysState] = useState(() => { try { return Number(localStorage.getItem("doroko:shareDays")) || 30; } catch { return 30; } });
+  const setDays = (v: number) => { setDaysState(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } };
+  // Other left-out sections are for this report only: explanation headings differ from patch to patch.
+  const [omit, setOmit] = useState<string[]>([]);
+  const keeps = (id: string) => id === "diff" ? includeDiff : id === "notes" ? includeNotes : !omit.includes(id);
+  const keep = (id: string, on: boolean) => {
+    if (id === "diff") setIncludeDiff(on);
+    else if (id === "notes") setIncludeNotes(on);
+    else setOmit((cur) => on ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]);
+  };
+  return { scope, includeDiff, setIncludeDiff, includeNotes, setIncludeNotes, trackViews, setTrackViews, images, setImages, days, setDays, omit, setOmit, keeps, keep };
+}
+type ReportPrefs = ReturnType<typeof useReportPrefs>;
+type ReportSource = { devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision };
+
+/** Talks to the device and the share service for one report: attachment bytes, public image links and the view counter. */
+function reportParts({ devId, task, proposal, revision }: ReportSource, days: number) {
+  const imageAtts = revision.attachments.filter((a) => a.kind === "image");
+  const owner = { dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision, label: proposal.title.slice(0, 160), baseBranch: task.baseBranch, branch: proposal.branch ?? "", days };
+  return {
+    /** Text notes always; image bytes only when they go into the report itself. */
+    load: (withImages: boolean) => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
+      if (att.kind === "image" && !withImages) return { att, mime: att.mime, base64: "" };
+      const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
+      return { att, mime: d.mime, base64: d.data };
+    })),
+    /** One public link per image (the server keeps a copy and reuses the link for the same image). */
+    links: async () => {
+      const out = new Map<string, string>();
+      for (const att of imageAtts) {
+        const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { ...owner, attachment: att.id, name: att.name });
+        if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not make a shared link");
+        out.set(att.id, r.data.url);
+      }
+      return out;
+    },
+    /** The invisible view counter (a 1×1 image). */
+    tracker: async () => {
+      const r = await api<{ url?: string; error?: string }>("/api/shares/tracker", "POST", owner);
+      if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not create the view counter");
+      return r.data.url;
+    },
+  };
+}
+
+async function exportReport(src: ReportSource, prefs: ReportPrefs, mode: "auto" | "files") {
+  const parts = reportParts(src, prefs.days);
+  const hasImages = src.revision.attachments.some((a) => a.kind === "image");
+  const links = mode === "auto" && prefs.images === "link" && hasImages ? await parts.links() : undefined;
+  const images = mode === "files" ? "files" : links ? "links" : "inline";
+  const loaded = await parts.load(images !== "links");
+  const trackerUrl = prefs.trackViews ? await parts.tracker() : undefined;
+  return buildReport(src.task, src.proposal, src.revision, loaded, { images, links, trackerUrl, includeDiff: prefs.includeDiff, includeNotes: prefs.includeNotes, omit: prefs.omit, stateLabel: stateLabel(src.proposal.state) });
+}
+
+/** The pull request description: the same content as the export, shaped for GitHub (see pullRequestBody). */
+async function pullRequestReport(src: ReportSource, prefs: Pick<ReportPrefs, "images" | "trackViews" | "includeDiff" | "includeNotes" | "days" | "omit">) {
+  const parts = reportParts(src, prefs.days);
+  const hasImages = src.revision.attachments.some((a) => a.kind === "image");
+  const links = prefs.images === "link" && hasImages ? await parts.links() : undefined;
+  const loaded = await parts.load(false);
+  const trackerUrl = prefs.trackViews ? await parts.tracker() : undefined;
+  return pullRequestBody(src.task, src.proposal, src.revision, loaded, { images: links ? "links" : "none", links, trackerUrl, includeDiff: prefs.includeDiff, includeNotes: prefs.includeNotes, omit: prefs.omit, stateLabel: stateLabel(src.proposal.state) });
+}
+
+/** Which sections go in: the report's own parts, and each heading of the agent's explanation. Folded away until needed. */
+function SectionPicker({ prefs, outline }: { prefs: ReportPrefs; outline: OutlineItem[] }) {
+  const pr = prefs.scope === "pr";
+  const kept = outline.filter((item) => prefs.keeps(item.id)).length;
+  const set = (ids: string[], on: boolean) => ids.forEach((id) => prefs.keep(id, on));
+  const explanation = outline.filter((item) => item.explanation);
+  const row = (item: OutlineItem) => (
+    <label key={item.id} class={"pr-export-check" + (item.explanation ? " pr-section-sub" : "")}>
+      <input type="checkbox" checked={prefs.keeps(item.id)} onChange={(e) => prefs.keep(item.id, (e.currentTarget as HTMLInputElement).checked)} />
+      <span class="pr-section-title"><span>{item.title}</span>{item.id === "diff" && pr && <small class="faint">GitHub shows them on the PR already</small>}</span>
+    </label>
+  );
+  return (
+    <Disclosure title="Sections" icon="file" flat meta={<span class="faint xs">{kept} of {outline.length}</span>}>
+      <div class="pr-sections">
+        <div class="pr-sections-quick">
+          <Button sm ghost onClick={() => set(outline.map((x) => x.id), true)}>Keep all</Button>
+          {explanation.length > 0 && <Button sm ghost onClick={() => { set(outline.map((x) => x.id), false); set(explanation.map((x) => x.id), true); }}>Explanation only</Button>}
+        </div>
+        {outline.filter((item) => !item.explanation).slice(0, 1).map(row)}
+        {explanation.length > 0 && <div class="pr-sections-group faint xs">Explanation</div>}
+        {explanation.map(row)}
+        {outline.filter((item) => !item.explanation).slice(1).map(row)}
+      </div>
+    </Disclosure>
+  );
+}
+
+/** The options of a report, identical wherever a report is made (Export sheet, pull request description). */
+function ReportOptionsPanel({ prefs, imageCount, outline, onManage }: { prefs: ReportPrefs; imageCount: number; outline: OutlineItem[]; onManage?: () => void }) {
+  const pr = prefs.scope === "pr";
+  const linking = imageCount > 0 && prefs.images === "link";
+  return (
+    <div class="pr-export-opts">
+      {imageCount > 0 && <div class="seg pr-export-seg" role="group" aria-label="Images">
+        <button type="button" aria-pressed={prefs.images === "link"} onClick={() => prefs.setImages("link")}>Link images</button>
+        {pr ? <button type="button" aria-pressed={prefs.images === "none"} onClick={() => prefs.setImages("none")}>Leave out images</button>
+          : <button type="button" aria-pressed={prefs.images === "embed"} onClick={() => prefs.setImages("embed")}>Embed images</button>}
+      </div>}
+      <label class="pr-export-check"><input type="checkbox" checked={prefs.trackViews} onChange={(e) => prefs.setTrackViews((e.currentTarget as HTMLInputElement).checked)} />Track views</label>
+      {prefs.trackViews && <p class="pr-export-note small">Adds an invisible 1×1 image that counts views; nothing visible is added. GitHub proxies and caches images, so counts may show GitHub’s servers and undercount readers.</p>}
+      {linking && <p class="pr-export-note small">{pr ? "GitHub cannot show embedded images, so images go in as public links." : "Linked images add image fetches; sites such as GitHub may proxy or cache them."}</p>}
+      {(prefs.trackViews || linking) && <div class="pr-export-note small">
+        <span class="pr-export-days">Shared links expire after
+          <Select sm inline label="Shared link lifetime" value={String(prefs.days)} onChange={(raw) => prefs.setDays(Number(raw))}
+            options={[1, 7, 30, 90, 365].map((d) => ({ value: String(d), label: d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days` }))} />
+        </span>
+        <a href={href(["shares"])} onClick={onManage}>Manage shared assets and views</a>
+      </div>}
+      <SectionPicker prefs={prefs} outline={outline} />
+    </div>
+  );
+}
+
 function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
   devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision; onClose: () => void; onPrint: () => void;
 }) {
-  const [includeDiff, setIncludeDiff] = useFlag("exportDiff", true);
-  const [includeNotes, setIncludeNotes] = useFlag("exportNotes", true);
-  const [embed, setEmbed] = useFlag("exportEmbed", false); // images as public links unless you choose to embed them
-  const [trackViews, setTrackViews] = useFlag("exportTrackViews", true);
-  const [days, setDays] = useState(() => { try { return Number(localStorage.getItem("doroko:shareDays")) || 30; } catch { return 30; } });
+  const prefs = useReportPrefs("export");
   const [busy, setBusy] = useState("");
-  const imageAtts = revision.attachments.filter((a) => a.kind === "image");
-  const images = imageAtts.length;
-  /** Loads what the export needs from the device: text notes always, image bytes only when they go into the export itself. */
-  const loadAll = (withImages: boolean) => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
-    if (att.kind === "image" && !withImages) return { att, mime: att.mime, base64: "" };
-    const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
-    return { att, mime: d.mime, base64: d.data };
-  }));
-  /** One public link per image (the server keeps a copy and reuses the link for the same image). */
-  const shareLinks = async () => {
-    const out = new Map<string, string>();
-    for (const att of imageAtts) {
-      const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision, attachment: att.id, label: proposal.title.slice(0, 160), name: att.name, baseBranch: task.baseBranch, branch: proposal.branch ?? "", days });
-      if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not make a shared link");
-      out.set(att.id, r.data.url);
-    }
-    return out;
-  };
-  const trackerLink = async () => {
-    const r = await api<{ url?: string; directUrl?: string; error?: string }>("/api/shares/tracker", "POST", {
-      dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision,
-      label: proposal.title.slice(0, 160), baseBranch: task.baseBranch, branch: proposal.branch ?? "", days,
-    });
-    if (!r.ok || !r.data?.url || !r.data.directUrl) throw new Error(r.data?.error || "could not create report tracker");
-    return { pixelUrl: r.data.url, directUrl: r.data.directUrl };
-  };
-  const build = async (mode: "auto" | "files") => {
-    const links = mode === "auto" && !embed && images ? await shareLinks() : undefined;
-    const images_ = mode === "files" ? "files" : links ? "links" : "inline";
-    const loaded = await loadAll(images_ !== "links");
-    const tracker = trackViews ? await trackerLink() : undefined;
-    return buildReport(task, proposal, revision, loaded, { images: images_, links, trackerUrl: tracker?.pixelUrl, trackerClickUrl: tracker?.directUrl, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state) });
-  };
+  const images = revision.attachments.filter((a) => a.kind === "image").length;
+  const embed = prefs.images === "embed";
+  const build = (mode: "auto" | "files") => exportReport({ devId, task, proposal, revision }, prefs, mode);
   const run = (id: string, done: string, work: () => Promise<unknown>) => async () => {
     setBusy(id);
     try { await work(); toast(done); onClose(); }
@@ -253,26 +357,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
   return (
     <Sheet title="Export this report" onClose={onClose}>
       <div class="menu-list">
-        <div class="pr-export-opts">
-          {images > 0 && <>
-            <div class="seg pr-export-seg" role="group" aria-label="Images">
-              <button type="button" aria-pressed={!embed} onClick={() => setEmbed(false)}>Link images</button>
-              <button type="button" aria-pressed={embed} onClick={() => setEmbed(true)}>Embed images</button>
-            </div>
-          </>}
-          <label class="pr-export-check"><input type="checkbox" checked={trackViews} onChange={(e) => setTrackViews((e.currentTarget as HTMLInputElement).checked)} />Track report views</label>
-          {trackViews && <p class="pr-export-note small">Adds an image counter and a direct tracking link. GitHub can proxy and cache images, so the counter may show GitHub’s IP and undercount readers. The direct link logs requests that reach your server; link previews may count too. Review or revoke trackers under Shared assets.</p>}
-          {images > 0 && !embed && <p class="pr-export-note small">Linked images add image fetches; sites such as GitHub may proxy or cache them.</p>}
-          {(trackViews || (images > 0 && !embed)) && <div class="pr-export-note small">
-            <span class="pr-export-days">Shared links expire after
-              <Select sm inline label="Shared link lifetime" value={String(days)} onChange={(raw) => { const v = Number(raw); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}
-                options={[1, 7, 30, 90, 365].map((d) => ({ value: String(d), label: d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days` }))} />
-            </span>
-            <a href={href(["shares"])} onClick={onClose}>Manage shared assets and views</a>
-          </div>}
-          <label class="pr-export-check"><input type="checkbox" checked={includeDiff} onChange={(e) => setIncludeDiff((e.currentTarget as HTMLInputElement).checked)} />Include the code changes</label>
-          <label class="pr-export-check"><input type="checkbox" checked={includeNotes} onChange={(e) => setIncludeNotes((e.currentTarget as HTMLInputElement).checked)} />Include notes and CLI output</label>
-        </div>
+        <ReportOptionsPanel prefs={prefs} imageCount={images} outline={reportOutline(proposal, revision)} onManage={onClose} />
         <div class="menu-label">Copy</div>
         <Item id="md" icon="copy" label="Copy as Markdown" hint={imageHint || "For a PR, an issue or notes"}
           onClick={run("md", "Report copied as Markdown", () => copyLater(["text/plain"], build("auto").then((r) => ({ "text/plain": r.markdown }))))} />
@@ -281,7 +366,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
         {revision.diff && <Item id="diff" icon="changes" label="Copy the diff" onClick={run("diff", "Diff copied", () => navigator.clipboard.writeText(revision.diff))} />}
         <div class="menu-label">Save</div>
         <Item id="zip" icon="download" label="Download .zip" hint={`Markdown${images ? ", image files" : ""}${revision.diff ? " and the .patch" : ""}: ready for a repo or wiki`}
-          onClick={run("zip", "Report downloaded", async () => { const r = await build("files"); saveFile(`${r.fileName}.zip`, reportZip(r, includeDiff ? revision.diff : ""), "application/zip"); })} />
+          onClick={run("zip", "Report downloaded", async () => { const r = await build("files"); saveFile(`${r.fileName}.zip`, reportZip(r, prefs.includeDiff ? revision.diff : ""), "application/zip"); })} />
         <Item id="mdfile" icon="download" label="Download Markdown (.md)" hint={imageHint || undefined}
           onClick={run("mdfile", "Report downloaded", async () => { const r = await build("auto"); saveFile(`${r.fileName}.md`, r.markdown, "text/markdown"); })} />
         {revision.diff && <Item id="patch" icon="download" label="Download .patch" hint="Apply it with git apply"
@@ -322,6 +407,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const [prBase, setPrBase] = useState("");
   const [prTitle, setPrTitle] = useState("");
   const [pushRemote, setPushRemote] = useState("");
+  const prPrefs = useReportPrefs("pr");
   const [reviewCollapsed, setReviewCollapsed] = useFlag("patchReviewCollapsed", false);
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -393,6 +479,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     setCreatePullRequest(false);
     setPrTitle(proposal.title);
   }, [proposalId, proposal?.title]);
+  useEffect(() => { prPrefs.setOmit([]); }, [proposalId, latest?.revision]); // section choices belong to one revision's headings
 
   useEffect(() => {
     const names = githubBranches.data?.branches.map((item) => item.name) ?? [];
@@ -415,6 +502,23 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const open = (v: Tab, file?: string) => go(here, { v: v === "overview" ? undefined : v, ...(file ? { file } : {}), ...(viewingOld && revision ? { rev: String(revision.revision) } : {}) });
   const showRevision = (n: number) => { setRevisionsOpen(false); go(here, { v: tab === "overview" ? undefined : tab, ...(latest && n !== latest.revision ? { rev: String(n) } : {}) }); };
 
+  /**
+   * The PR description: the same report as Export, with the options chosen under "Description". If public image links or the view counter
+   * cannot be made, the PR still opens with the text alone; if even the notes cannot be read from the device, with the summary.
+   */
+  const describePullRequest = async (approvedBranch: string) => {
+    if (!task || !proposal || !latest) return "";
+    const src: ReportSource = { devId, task, proposal: { ...proposal, branch: approvedBranch, state: "approved" }, revision: latest };
+    try {
+      const r = await pullRequestReport(src, prPrefs);
+      if (r.dropped.length) toast(`The description was too long for GitHub, so it leaves out ${r.dropped.join(" and ")}`);
+      return r.body;
+    } catch (error) {
+      toast(`Opening the PR without ${prPrefs.trackViews ? "the view counter or " : ""}image links: ${(error as Error).message}`, true);
+      try { return (await pullRequestReport(src, { ...prPrefs, images: "none", trackViews: false })).body; }
+      catch { return latest.summary || proposal.title; }
+    }
+  };
   const action = async (name: "approve" | "publish" | "rework" | "reject" | "delete") => {
     if (!proposal || !task) return;
     setBusy(true);
@@ -426,9 +530,8 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
             const result = await rpc<{ remote: string }>(devId, "continuous.publish", { task: task.id, proposal: proposal.id, ...(createPullRequest ? { remote: pushRemote } : {}) });
             if (createPullRequest) {
               try {
-                const response = await api<{ pull: { number: number } }>(`${githubPath}/pulls`, "POST", {
-                  title: prTitle.trim(), body: `Approved Doroko patch from continuous development.\n\n${latest?.summary || proposal.title}`, head: branch, base: prBase,
-                });
+                const body = await describePullRequest(branch);
+                const response = await api<{ pull: { number: number } }>(`${githubPath}/pulls`, "POST", { title: prTitle.trim(), body, head: branch, base: prBase });
                 if (!response.ok) throw new Error((response.data as any)?.error ?? "GitHub could not create the pull request");
                 toast(`Approved, pushed to ${result.remote}, and created PR #${response.data.pull.number}`);
               } catch (error) { toast(`Branch ${branch} was approved and pushed, but GitHub could not create its PR: ${(error as Error).message}`, true); }
@@ -506,7 +609,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
     githubRepository: githubRepo.data?.repository ? `${githubRepo.data.repository.owner}/${githubRepo.data.repository.repo}` : "",
     githubBranches: githubBranches.data?.branches.map((item) => item.name) ?? [], githubBranchesError: githubBranches.error, githubBranchesLoading: githubBranches.loading,
     githubRemotes: gitRemotes.data ?? [], gitRemotesError: gitRemotes.error, gitRemotesLoading: gitRemotes.loading, pushRemote, setPushRemote,
-    prBase, setPrBase, prTitle, setPrTitle,
+    prBase, setPrBase, prTitle, setPrTitle, prPrefs, outline: latest ? reportOutline(proposal, latest) : [], imageCount: (latest?.attachments ?? []).filter((a) => a.kind === "image").length,
     commentCount: latest?.reviewComments?.length ?? 0, attachCount: (latest?.attachments ?? []).filter((a) => a.source === "reviewer").length, onAction: (a) => void action(a), onAttach: (i) => void attachScreenshots(i), canAttach: task.agent !== "antigravity",
     onOpenGithub: () => go([...wsBase, "git"], { g: "pulls" }),
   };
