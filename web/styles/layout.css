@@ -7,6 +7,7 @@
 .nav .nav-brand, .nav .nav-foot { display: none; }
 .nav-link { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: var(--nav-h); font-size: 11px; font-weight: 500; color: var(--text-3); }
 .nav-link[aria-current="page"] { color: var(--accent); }
+.nav-label-long { display: none; }
 .nav-search { background: none; border: 0; font: inherit; font-size: 11px; font-weight: 500; cursor: pointer; } .nav-kbd { display: none; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.01em; }
 .brand svg { flex-shrink: 0; }
@@ -74,6 +75,7 @@
   .nav { position: sticky; top: 0; height: 100dvh; flex-direction: column; border-top: 0; border-right: 1px solid var(--border); padding: var(--sp-4) var(--sp-3); gap: 2px; }
   .nav .nav-brand { display: inline-flex; padding: 4px 10px 18px; font-size: var(--fs-lg); }
   .nav-link { flex: none; flex-direction: row; justify-content: flex-start; gap: 10px; height: 36px; padding: 0 10px; border-radius: var(--r-2); font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
+  .nav-label-short { display: none; } .nav-label-long { display: inline; }
   .nav-link[aria-current="page"] { background: var(--surface-3); color: var(--text); }
   .nav-link:hover { background: var(--surface-2); color: var(--text); }
   .nav-search { width: 100%; font-size: var(--fs-sm); text-align: left; } .nav-kbd { display: inline-block; margin-left: auto; padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--r-1); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-3); }

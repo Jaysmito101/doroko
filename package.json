@@ -1,7 +1,7 @@
 {
   "name": "doroko",
   "private": true,
-  "version": "0.3.16",
+  "version": "0.3.17",
   "type": "module",
   "scripts": {
     "build:web": "bun scripts/build-web.ts",
@@ -37,7 +37,9 @@
     "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
     "codemirror": "^6.0.2",
-    "preact": "^11.2.0"
+    "preact": "^11.2.0",
+    "screenshot-desktop": "^1.15.8",
+    "werift": "^0.28.0"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",

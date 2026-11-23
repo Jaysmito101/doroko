@@ -17,6 +17,7 @@ import { checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress }
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 import * as terminal from "./terminal.ts";
+import * as desktop from "./desktop.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
@@ -30,7 +31,7 @@ const CHANGES_THINGS = new Set([
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
 const PRIVATE_CONTENT = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
@@ -63,6 +64,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agents.detect": return detectAgents();
     case "agents.usage": return getAgentUsage();
     case "terminal.shells": return terminal.listShells();
+    case "desktop.monitors": return desktop.listMonitors();
     case "agent.models": return getAgentModels(p.agent as string);
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);

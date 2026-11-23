@@ -98,6 +98,7 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
 - **Enrollment:** one-time, 15-minute tokens (hashed in DB, atomically consumed). Device secrets are 256-bit and stored hashed. The token is passed to the daemon via environment, never argv. The installer verifies the binary's SHA-256.
 - **Dashboard transport:** authenticated dashboard API calls, device RPCs and live change hints share one same-origin WebSocket. The server validates each request, keeps session and CSRF checks, and audits state-changing calls before forwarding device RPCs over the daemon's persistent connection. Login, session bootstrap and logout use HTTP.
 - **Daemon transport:** refuses non-https servers except loopback. Revoking a device disconnects it immediately and stops its daemon.
+- **Remote desktop:** view-only screen capture is off by default and can only be enabled locally with `doroko desktop on`. An authenticated owner starts one time-limited session; it stops on disconnect, after 15 minutes, or when local access is switched off. The dashboard server relays the short SDP setup exchange, while screen frames use a DTLS-encrypted WebRTC data channel directly between the browser and device. Only STUN address discovery is configured: no TURN relay or server-side screen stream exists. STUN and the other peer can see network candidate addresses. No keyboard, mouse, clipboard, audio or recording is supported. Linux capture requires an active supported desktop session and ImageMagick.
 - **Remote control is an allowlist, not a shell.** The server can only call the verbs in `shared/rpc.ts`. **Both** the server and the daemon validate every parameter; the daemon never trusts the server. There is no generic command execution.
 - **File access is confined by the device owner's local policy** (`daemon/policy.ts`):
   - Workspaces must be inside the user's home (extra folders only via `doroko allow` on the device), never the home itself, never credential dirs (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...).
@@ -201,6 +202,7 @@ doroko deny ~/private        # hide a folder even though it is inside an allowed
 doroko readonly on|off       # the dashboard can look but not change anything on this device
 doroko network on|off        # block/allow git fetch, pull, push, clone and network-backed submodules from the dashboard
 doroko agents on|off         # agent sessions with full CLI permissions
+doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
 doroko updates --remote on|off --auto on|off
 doroko policy                # everything above in one view
 doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset

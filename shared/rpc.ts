@@ -56,7 +56,7 @@ function remoteUrl(v: unknown): string | null {
 }
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
+  "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
   "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
@@ -72,6 +72,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "agents.detect":
     case "agents.usage":
     case "terminal.shells":
+    case "desktop.monitors":
     case "ws.list":
       return {};
     case "agent.models":

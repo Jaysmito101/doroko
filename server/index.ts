@@ -18,7 +18,7 @@ import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
 import { broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
-import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashTerminalMsg, type TerminalServerMsg } from "../shared/protocol.ts";
+import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
@@ -78,6 +78,8 @@ type WsData = DeviceData | DashData;
 const conns = new Map<string, ServerWebSocket<DeviceData>>();
 type TerminalTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData> };
 const terminalTunnels = new Map<string, TerminalTunnel>();
+type DesktopTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
+const desktopTunnels = new Map<string, DesktopTunnel>();
 
 function sendTerminalToDevice(deviceId: string, message: TerminalServerMsg) {
   const device = conns.get(deviceId);
@@ -107,6 +109,63 @@ function closeTerminalsForDevice(deviceId: string, message = "Device disconnecte
     terminalTunnels.delete(session);
     sendTerminalError(tunnel.dash, session, message);
   }
+}
+
+function sendDesktopToDevice(deviceId: string, message: DesktopServerMsg) {
+  const device = conns.get(deviceId);
+  if (!device) return false;
+  try { device.send(JSON.stringify(message)); return true; } catch { return false; }
+}
+
+function sendDesktopError(dash: ServerWebSocket<DashData>, session: string, message: string) {
+  sendDash(dash, { t: "desktop", session, event: "error", message: message.slice(0, 500) });
+}
+
+function endDesktop(session: string, message?: string) {
+  const tunnel = desktopTunnels.get(session);
+  if (!tunnel) return;
+  desktopTunnels.delete(session);
+  clearTimeout(tunnel.timer);
+  sendDesktopToDevice(tunnel.deviceId, { t: "desktop", session, action: "close" });
+  if (message) sendDesktopError(tunnel.dash, session, message);
+}
+
+function closeDesktopsForDash(dash: ServerWebSocket<DashData>) {
+  for (const [session, tunnel] of desktopTunnels) if (tunnel.dash === dash) endDesktop(session);
+}
+
+function closeDesktopsForDevice(deviceId: string, message = "Device disconnected.") {
+  for (const [session, tunnel] of desktopTunnels) {
+    if (tunnel.deviceId !== deviceId) continue;
+    desktopTunnels.delete(session);
+    clearTimeout(tunnel.timer);
+    sendDesktopError(tunnel.dash, session, message);
+  }
+}
+
+function handleDesktop(dash: ServerWebSocket<DashData>, message: DashDesktopMsg) {
+  if (message.action === "open") {
+    if (desktopTunnels.has(message.session)) return sendDesktopError(dash, message.session, "That remote desktop session ID is already in use.");
+    const device = db.query<{ id: string; protocol: number; name: string }, [string, number]>(
+      "SELECT id, protocol, name FROM devices WHERE id = ? AND owner_id = ?").get(message.dev, dash.data.userId);
+    if (!device) return sendDesktopError(dash, message.session, "That device is not available to this account.");
+    if (!conns.has(message.dev)) return sendDesktopError(dash, message.session, "That device is offline.");
+    if (device.protocol < PROTOCOL_VERSION) return sendDesktopError(dash, message.session, "Update this device daemon before opening remote desktop.");
+    if ([...desktopTunnels.values()].some((item) => item.userId === dash.data.userId || item.deviceId === message.dev || item.dash === dash))
+      return sendDesktopError(dash, message.session, "Close the active remote desktop session before opening another.");
+    const timer = setTimeout(() => endDesktop(message.session, "Remote desktop stopped after 15 minutes. Start a new session to continue."), 15 * 60_000);
+    desktopTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash, timer });
+    if (!sendDesktopToDevice(message.dev, { t: "desktop", session: message.session, action: "open", monitor: message.monitor, sdp: message.sdp })) {
+      endDesktop(message.session);
+      return sendDesktopError(dash, message.session, "The device disconnected before the direct connection could start.");
+    }
+    audit(dash.data.userId, "remote_desktop_opened", device.name, dash.data.ip);
+    return;
+  }
+  const tunnel = desktopTunnels.get(message.session);
+  if (!tunnel || tunnel.dash !== dash || tunnel.deviceId !== message.dev) return;
+  endDesktop(message.session);
+  audit(dash.data.userId, "remote_desktop_closed", tunnel.deviceId, dash.data.ip);
 }
 
 function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMsg) {
@@ -565,6 +624,7 @@ const server = Bun.serve<WsData>({
     open(ws) {
       if (ws.data.kind === "dash") return openDash(ws as ServerWebSocket<DashData>);
       closeTerminalsForDevice(ws.data.deviceId, "Device reconnected.");
+      closeDesktopsForDevice(ws.data.deviceId, "Device reconnected.");
       conns.get(ws.data.deviceId)?.close(4000, "replaced");
       conns.set(ws.data.deviceId, ws as ServerWebSocket<DeviceData>);
       broadcastOnline(ws.data.deviceId, true);
@@ -587,6 +647,11 @@ const server = Bun.serve<WsData>({
         if (m.t === "terminal") {
           if (!hit(`terminal:${dash.data.idHash}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
           handleTerminal(dash, m);
+          return;
+        }
+        if (m.t === "desktop") {
+          if (!hit(`desktop:${dash.data.idHash}`, 120, 10_000)) { dash.close(1008, "slow down"); return; }
+          handleDesktop(dash, m);
           return;
         }
         if (!hit(`dash:${dash.data.idHash}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
@@ -633,6 +698,14 @@ const server = Bun.serve<WsData>({
         if (m.event === "exit" || m.event === "error") terminalTunnels.delete(m.session);
         return;
       }
+      if (m.t === "desktop") {
+        if (!hit(`desktop-device:${ws.data.deviceId}`, 120, 10_000)) return;
+        const tunnel = desktopTunnels.get(m.session);
+        if (!tunnel || tunnel.deviceId !== ws.data.deviceId) return;
+        sendDash(tunnel.dash, m);
+        if (m.event === "error") endDesktop(m.session);
+        return;
+      }
       if (m.t === "logs") {
         // Throttle, never hang up: dropping the batch un-acked makes the device re-send it after a pause, and its log is not lost.
         if (!hit(`logs:${ws.data.deviceId}`, 120, 60_000)) return;
@@ -665,6 +738,7 @@ const server = Bun.serve<WsData>({
     },
     close(ws, code) {
       if (ws.data.kind === "dash") {
+        closeDesktopsForDash(ws as ServerWebSocket<DashData>);
         closeTerminalsForDash(ws as ServerWebSocket<DashData>);
         for (const d of closeDash(ws as ServerWebSocket<DashData>)) pushWatch(d);
         return;
@@ -672,6 +746,7 @@ const server = Bun.serve<WsData>({
       if (conns.get(ws.data.deviceId) === ws) {
         broadcastOnline(ws.data.deviceId, false);
         closeTerminalsForDevice(ws.data.deviceId);
+        closeDesktopsForDevice(ws.data.deviceId);
         slog("device_disconnected", { device: ws.data.deviceId, code });
         conns.delete(ws.data.deviceId);
         failPending(ws.data.deviceId);
@@ -687,6 +762,7 @@ setInterval(() => {
     for (const [deviceId, device] of conns) {
       if (db.query("SELECT 1 FROM devices WHERE id = ?").get(deviceId)) continue;
       closeTerminalsForDevice(deviceId, "Device access was revoked.");
+      closeDesktopsForDevice(deviceId, "Device access was revoked.");
       conns.delete(deviceId); failPending(deviceId);
       try { device.close(4001, "device removed"); } catch {}
     }

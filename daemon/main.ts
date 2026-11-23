@@ -2,7 +2,7 @@ import { setWatched, stopAll } from "./watch.ts";
 import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
-import { HEARTBEAT_MS, parseServerMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
+import { HEARTBEAT_MS, parseServerMsg, type DesktopDeviceMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
@@ -16,6 +16,7 @@ import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import * as continuous from "./continuous.ts";
 import * as terminal from "./terminal.ts";
+import * as desktop from "./desktop.ts";
 
 export const VERSION = DAEMON_VERSION;
 
@@ -118,6 +119,9 @@ function run() {
       sock.send(JSON.stringify(message));
       if (message.event === "exit" || message.event === "error") backpressureClosed.delete(message.session);
     };
+    const sendDesktop = (message: DesktopDeviceMsg) => {
+      if (sock.readyState === 1) sock.send(JSON.stringify(message));
+    };
     sock.onopen = () => {
       inflightAt = 0;
       sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
@@ -151,6 +155,7 @@ function run() {
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "watch") setWatched(m.ws, (id, kind) => { if (sock.readyState === 1) sock.send(JSON.stringify({ t: "event", ws: id, ev: kind })); });
       else if (m.t === "terminal") terminal.handleMessage(logger, m, sendTerminal);
+      else if (m.t === "desktop") void desktop.handleMessage(logger, m, sendDesktop);
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
           if (sock.readyState === 1) sock.send(JSON.stringify({ t: "rpc_res", id: m.id, ...r }));
@@ -161,6 +166,7 @@ function run() {
       clearInterval(beat);
       stopAll(); // the server re-sends the watch list when we reconnect
       terminal.closeAll();
+      desktop.closeAll();
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
@@ -297,7 +303,7 @@ async function updateCmd(args: string[]): Promise<number> {
 const onoff = (v?: string) => (v === "on" || v === "true" || v === "yes" ? true : v === "off" || v === "false" || v === "no" ? false : undefined);
 const after = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 
-/** `doroko allow|disallow|agents|updates|policy`: the device owner's local controls (nothing here is reachable from the dashboard). */
+/** `doroko allow|disallow|agents|desktop|updates|policy`: the device owner's local controls (nothing here is reachable from the dashboard). */
 function policyCmd(cmd: string, args: string[]) {
   const pathArg = args.filter((a) => !a.startsWith("--")).join(" ");
   if (cmd === "allow") {
@@ -314,6 +320,11 @@ function policyCmd(cmd: string, args: string[]) {
     if (toggle === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n") + "\n\nTurn on agent sessions and continuous development:  doroko agents on"); return; }
     setAgents({ enabled: toggle });
     console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n"));
+  } else if (cmd === "desktop") {
+    const toggle = onoff(args.find((a) => !a.startsWith("--")));
+    if (toggle === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Remote desktop/.test(l)).join("\n") + "\n\nEnable view-only screen sharing for this device:  doroko desktop on"); return; }
+    setKey("desktop.enabled", toggle ? "on" : "off");
+    console.log(describePolicy().split("\n").filter((l) => /^Remote desktop/.test(l)).join("\n"));
   } else if (cmd === "updates") {
     const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto"));
     if (remote !== undefined || auto !== undefined) setUpdates({ allowRemote: remote, auto });
@@ -340,7 +351,7 @@ function policyCmd(cmd: string, args: string[]) {
     setKey(args[1], args[2]);
     console.log(`${args[1]} = ${JSON.stringify(getKey(args[1]))}   (effective immediately)`);
   } else if (cmd === "policy" && args[0] === "reset") {
-    if (!args.includes("--yes") && !confirm("Reset ALL policy to the defaults (home only, agents off, nothing protected, updates default)?")) { console.log("cancelled"); return; }
+    if (!args.includes("--yes") && !confirm("Reset ALL policy to the defaults (home only, agents off, remote desktop off, nothing protected, updates default)?")) { console.log("cancelled"); return; }
     resetPolicy(); console.log("policy reset to defaults");
   } else console.log(describePolicy());
 }
@@ -356,6 +367,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]    agent sessions with full CLI permissions on this device
+  doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device
@@ -388,7 +400,7 @@ async function main() {
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
     case "doctor": process.exit(await runDoctor());
-    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "agents": case "updates": case "policy": return policyCmd(cmd, rest);
+    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);

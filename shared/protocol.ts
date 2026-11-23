@@ -15,9 +15,12 @@ export type TerminalDeviceMsg =
   | { t: "terminal"; session: string; event: "data"; data: string }
   | { t: "terminal"; session: string; event: "exit"; code: number }
   | { t: "terminal"; session: string; event: "error"; message: string };
+export type DesktopDeviceMsg =
+  | { t: "desktop"; session: string; event: "answer"; sdp: string }
+  | { t: "desktop"; session: string; event: "error"; message: string };
 /** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
 export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg;
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
@@ -31,7 +34,8 @@ export type ServerMsg =
   // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
   | { t: "watch"; ws: string[] }
   | { t: "rpc"; id: string; method: string; params: unknown }
-  | TerminalServerMsg;
+  | TerminalServerMsg
+  | DesktopServerMsg;
 
 export type TerminalInputChunk = { encoding: "utf8" | "binary"; data: string };
 export type TerminalServerMsg =
@@ -40,6 +44,20 @@ export type TerminalServerMsg =
   | { t: "terminal"; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; session: string; action: "close" };
+export type DesktopServerMsg =
+  | { t: "desktop"; session: string; action: "open"; monitor: string; sdp: string }
+  | { t: "desktop"; session: string; action: "close" };
+
+export const MAX_DESKTOP_SDP_BYTES = 48 * 1024;
+const validDesktopSession = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(v);
+/** Remote desktop is data-channel-only. Reject media m-lines and malformed SDP at each trust boundary. */
+export function validDesktopSdp(v: unknown): v is string {
+  return typeof v === "string" && v.length >= 16 && v.length <= MAX_DESKTOP_SDP_BYTES
+    && new TextEncoder().encode(v).byteLength <= MAX_DESKTOP_SDP_BYTES
+    && /^v=0\r?\n/.test(v) && /^m=application\s/m.test(v)
+    && !/^m=(?:audio|video)\s/m.test(v) && /^a=sctp-port:\d+/m.test(v)
+    && /^a=fingerprint:sha-256\s/m.test(v) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v);
+}
 function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
   if (!Array.isArray(chunks) || chunks.length < 1 || chunks.length > 128) return false;
   let size = 0;
@@ -53,7 +71,7 @@ function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[
   return true;
 }
 export function parseServerMsg(raw: unknown): ServerMsg | null {
-  if (typeof raw !== "string" || raw.length > 16 * 1024) return null;
+  if (typeof raw !== "string" || raw.length > 64 * 1024) return null;
   try {
     const m = JSON.parse(raw);
     if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
@@ -67,6 +85,12 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
       if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
         return { t: "terminal", session: m.session, action: "resize", cols: m.cols, rows: m.rows };
       if (m.action === "close") return { t: "terminal", session: m.session, action: "close" };
+    }
+    if (m?.t === "desktop" && validDesktopSession(m.session)) {
+      if (m.action === "open" && typeof m.monitor === "string" && m.monitor.length > 0 && m.monitor.length <= 128
+        && validDesktopSdp(m.sdp))
+        return { t: "desktop", session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp };
+      if (m.action === "close") return { t: "desktop", session: m.session, action: "close" };
     }
     if (m?.t === "rpc" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && m.method.length < 64)
       return { t: "rpc", id: m.id, method: m.method, params: m.params };
@@ -103,6 +127,10 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
     if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session: m.session, event: "exit", code: m.code };
     if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
   }
+  if (m.t === "desktop" && validDesktopSession(m.session)) {
+    if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp };
+    if (m.event === "error" && typeof m.message === "string") return { t: "desktop", session: m.session, event: "error", message: m.message.slice(0, 500) };
+  }
   if (m.t === "logs" && Array.isArray(m.entries) && m.entries.length > 0 && m.entries.length <= MAX_LOG_BATCH) {
     const entries: LogEntry[] = [];
     for (const e of m.entries) {
@@ -132,18 +160,22 @@ export type DashTerminalMsg =
   | { t: "terminal"; dev: string; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "close" };
-export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg;
+export type DashDesktopMsg =
+  | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string }
+  | { t: "desktop"; dev: string; session: string; action: "close" };
+export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashDesktopMsg;
 export type DashEvent =
   | { t: "online"; dev: string; online: boolean }
   | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
   | TerminalDeviceMsg
+  | DesktopDeviceMsg
   | { t: "hello" }
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
   | { t: "rpc_res"; id: string; ok: false; error: string }
   | { t: "api_res"; id: string; status: number; data: unknown };
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-export const MAX_DASH_REQUEST_BYTES = 16 * 1024;
+export const MAX_DASH_REQUEST_BYTES = 64 * 1024;
 export const MAX_DASH_EVENT_BYTES = 16 * 1024 * 1024;
 
 export function parseDashMsg(raw: unknown): DashMsg | null {
@@ -163,6 +195,12 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
         return { t: "terminal", dev: m.dev, session: m.session, action: "resize", cols: m.cols, rows: m.rows };
       if (m.action === "close") return { t: "terminal", dev: m.dev, session: m.session, action: "close" };
+    }
+    if (m?.t === "desktop" && typeof m.dev === "string" && ID_RE.test(m.dev) && validDesktopSession(m.session)) {
+      if (m.action === "open" && typeof m.monitor === "string" && m.monitor.length > 0 && m.monitor.length <= 128
+        && validDesktopSdp(m.sdp))
+        return { t: "desktop", dev: m.dev, session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp };
+      if (m.action === "close") return { t: "desktop", dev: m.dev, session: m.session, action: "close" };
     }
     if (m?.t === "sub" && Array.isArray(m.items) && m.items.length <= MAX_WATCH) {
       const items: DashSub[] = [];
@@ -203,6 +241,10 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
         return { t: "terminal", session: m.session, event: "data", data: m.data };
       if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session: m.session, event: "exit", code: m.code };
       if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
+    }
+    if (m?.t === "desktop" && validDesktopSession(m.session)) {
+      if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp };
+      if (m.event === "error" && typeof m.message === "string") return { t: "desktop", session: m.session, event: "error", message: m.message.slice(0, 500) };
     }
     if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
       if (m.ok) return { t: "rpc_res", id: m.id, ok: true, result: m.result };

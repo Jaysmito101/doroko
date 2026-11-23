@@ -3,10 +3,10 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, denyDirs, inDeny, isInside, ownerPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, denyDirs, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, updatePolicy } from "./policy.ts";
 
 /**
- * Local policy editing for the device owner (`doroko allow|disallow|agents|updates|policy`).
+ * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
  * The policy file controls direct dashboard operations; provider CLIs run with full permissions after sessions are enabled.
  * Policy changes are CLI-only, with no RPC that changes policy. The daemon re-reads the file on every request.
  */
@@ -114,6 +114,7 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
+  "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
   "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
   "updates.auto": { type: "bool", help: "update automatically when the server has a newer build (default off)" },
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
@@ -124,11 +125,12 @@ const parseBool = (v: string) => { const t = v.toLowerCase(); if (["true", "on",
 /** Effective value of one key (what the daemon actually enforces). */
 export function getKey(key: string): unknown {
   const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
-  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy();
+  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy(), d = remoteDesktopPolicy();
   switch (key) {
     case "allowedRoots": return listAllowed().extra;
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
+    case "desktop.enabled": return d.enabled;
     case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto;
     case "readOnly": return o.readOnly; default: return o.gitNetwork;
   }
@@ -151,7 +153,7 @@ export function resetPolicy() { rmSync(file(), { force: true }); }
 /** Human-readable summary of the effective policy. */
 export function describePolicy(): string {
   const { home, extra } = listAllowed();
-  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy();
+  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy(), d = remoteDesktopPolicy();
   const denied = strs(readPolicy().deniedPaths);
   return [
     "Allowed folders (the dashboard can only browse and add workspaces inside these):",
@@ -162,10 +164,11 @@ export function describePolicy(): string {
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
+    `Remote desktop     ${d.enabled ? "ON (dashboard can request view-only screen sharing)" : "off (local opt-in required)"}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",
     `Policy file: ${file()}`,
-    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, agents on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
+    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, agents on|off, desktop on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
   ].join("\n");
 }

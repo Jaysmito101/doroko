@@ -38,16 +38,24 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const route = useRoute();
   const [a, b, c, d] = route.parts;
   const [RemoteShellPage, setRemoteShellPage] = useState<ComponentType | null>(null);
+  const [RemoteDesktopPage, setRemoteDesktopPage] = useState<ComponentType | null>(null);
   useEffect(() => {
     if (a !== "terminal" || RemoteShellPage) return;
     let alive = true;
     void import("./terminal.tsx").then((module) => { if (alive) setRemoteShellPage(() => module.RemoteShellPage); });
     return () => { alive = false; };
   }, [a, RemoteShellPage]);
+  useEffect(() => {
+    if (a !== "desktop" || RemoteDesktopPage) return;
+    let alive = true;
+    void import("./remote-desktop.tsx").then((module) => { if (alive) setRemoteDesktopPage(() => module.RemoteDesktopPage); });
+    return () => { alive = false; };
+  }, [a, RemoteDesktopPage]);
   let page;
   if (a === "account") page = <AccountPage onLogout={onLogout} />;
   else if (a === "shares") page = <SharedAssetsPage id={b} />;
   else if (a === "terminal") page = RemoteShellPage ? <RemoteShellPage /> : <p class="loading">Loading terminal…</p>;
+  else if (a === "desktop") page = RemoteDesktopPage ? <RemoteDesktopPage /> : <p class="loading">Loading remote desktop…</p>;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "files"} route={route} />;
   else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
@@ -55,6 +63,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const onAccount = a === "account";
   const onShares = a === "shares";
   const onTerminal = a === "terminal";
+  const onDesktop = a === "desktop";
   const online = useOnline();
   const [searching, setSearching] = useState(false);
   const parts = useRef(route.parts);
@@ -80,9 +89,10 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     <div class="app">
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} />Doroko</div>
-        <a class="nav-link" href={href([])} aria-current={!onAccount && !onShares && !onTerminal ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
-        <a class="nav-link" href={href(["terminal"])} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span>Remote shell</span></a>
-        <a class="nav-link" href={href(["shares"])} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span>Shared assets</span></a>
+        <a class="nav-link" href={href([])} aria-current={!onAccount && !onShares && !onTerminal && !onDesktop ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href(["terminal"])} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
+        <a class="nav-link" href={href(["desktop"])} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
+        <a class="nav-link" href={href(["shares"])} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
         <a class="nav-link" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>

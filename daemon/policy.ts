@@ -46,6 +46,11 @@ export function agentPolicy(): { enabled: boolean } {
   return { enabled: a?.enabled === true };
 }
 
+/** Desktop capture is local-owner opt-in, and is disabled by default. */
+export function remoteDesktopPolicy(): { enabled: boolean } {
+  return { enabled: policyFile().desktop?.enabled === true };
+}
+
 /** Updates: `allowRemote` (default true) lets the dashboard/server trigger a daemon update; `auto` (default false) updates by itself. */
 export function updatePolicy(): { allowRemote: boolean; auto: boolean } {
   const u = policyFile().updates;
