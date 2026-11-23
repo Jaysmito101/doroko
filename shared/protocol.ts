@@ -153,7 +153,7 @@ export const validOs = (v: unknown): v is string => short(v, 32);
 export type DashSub = { dev: string; ws: string };
 export type DashSubMsg = { t: "sub"; items: DashSub[] };
 export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
-export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PATCH" | "DELETE"; csrf: string; body: unknown };
+export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; csrf: string; body: unknown };
 export type DashTerminalMsg =
   | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "input"; data: string }
@@ -216,7 +216,7 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       return { t: "rpc", id: m.id, dev: m.dev, method: m.method, params: m.params };
     if (m?.t === "api" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
       && typeof m.path === "string" && m.path.startsWith("/api/") && m.path.length <= MAX_DASH_REQUEST_BYTES && !/[\x00-\x1f\x7f#]/.test(m.path)
-      && (m.method === "GET" || m.method === "POST" || m.method === "PATCH" || m.method === "DELETE")
+      && (m.method === "GET" || m.method === "POST" || m.method === "PUT" || m.method === "PATCH" || m.method === "DELETE")
       && typeof m.csrf === "string" && m.csrf.length <= 128)
       return { t: "api", id: m.id, path: m.path, method: m.method, csrf: m.csrf, body: m.body };
   } catch { return null; }
