@@ -6,10 +6,10 @@ import { usePageTitle } from "./prefs.ts";
 import { go, href } from "./router.ts";
 import { Badge, Button, Disclosure, Empty, ErrorBox, Header, Segmented, Spinner } from "./ui.tsx";
 
-type ShareView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; countryCode: string; locationStatus: "pending" | "ready" | "unavailable" };
+type ShareView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; countryCode: string; channel: "image" | "pixel" | "direct"; locationStatus: "pending" | "ready" | "unavailable" };
 type Share = {
-  id: string; url: string; label: string; name: string; kind: "image" | "tracker"; mime: string; size: number; createdAt: number; expiresAt: number;
-  revoked: boolean; active: boolean; views: number; lastView: number; log: ShareView[];
+  id: string; url: string; directUrl: string; label: string; name: string; kind: "image" | "tracker"; mime: string; size: number; createdAt: number; expiresAt: number;
+  revoked: boolean; active: boolean; views: number; pixelViews: number; directViews: number; lastView: number; log: ShareView[];
   deviceId: string; workspaceId: string; taskId: string; proposalId: string; revision: number; baseBranch: string; branch: string;
 };
 type Filter = "all" | "active" | "inactive";
@@ -72,7 +72,7 @@ function AssetList() {
             <div class="sa-card-body">
               <div class="sa-card-title">{share.kind === "tracker" ? "Report view tracker" : share.name}</div>
               <div class="sa-card-source">{share.label}</div>
-              <div class="sa-card-meta">{share.views} {share.kind === "tracker" ? "report view" : "view"}{share.views === 1 ? "" : "s"} · {share.baseBranch ? `from ${share.baseBranch}` : "branch not recorded"}</div>
+              <div class="sa-card-meta">{share.kind === "tracker" ? `${share.directViews} direct opens · ${share.pixelViews} image fetches` : `${share.views} view${share.views === 1 ? "" : "s"}`} · {share.baseBranch ? `from ${share.baseBranch}` : "branch not recorded"}</div>
             </div>
           </a>)}
         </div> : <Empty icon="image" title={data.length ? "No assets in this filter" : "No shared assets yet"}>
@@ -97,9 +97,9 @@ function AssetDetail({ id }: { id: string }) {
     const timer = setTimeout(() => { void reload(); }, 1800);
     return () => clearTimeout(timer);
   }, [data?.log]);
-  const copy = async () => {
-    if (!data?.url) return;
-    try { await navigator.clipboard.writeText(data.url); toast("Link copied"); }
+  const copy = async (url: string, label: string) => {
+    if (!url) return;
+    try { await navigator.clipboard.writeText(url); toast(`${label} copied`); }
     catch { toast("Could not copy the link", true); }
   };
   const revoke = async () => {
@@ -127,13 +127,16 @@ function AssetDetail({ id }: { id: string }) {
       <section class="sa-detail-grid">
         <div class="sa-preview-card">
           {data.kind === "tracker"
-            ? <div class="sa-preview sa-preview-tracker"><Icon name="history" size={38} /><b>Report view tracker</b><span class="faint small">Transparent 1 × 1 image embedded in exports</span></div>
+            ? <div class="sa-preview sa-preview-tracker"><Icon name="history" size={38} /><b>Report view tracker</b><span class="faint small">Image fetches can come from a host proxy. Direct link opens record the reader request.</span></div>
             : data.active
             ? <button type="button" class="sa-preview" onClick={() => setBig(true)} aria-label={`Enlarge ${data.name}`}><img src={imagePath(data.id)} alt={data.name} /></button>
             : <div class="sa-preview sa-preview-off"><Icon name="image" size={42} /><span>{statusLabel(data)} asset preview unavailable</span></div>}
           <div class="sa-actions">
             {data.active && <>
-              <Button onClick={copy} icon="copy">{data.kind === "tracker" ? "Copy tracker link" : "Copy public link"}</Button>
+              {data.kind === "tracker" ? <>
+                <Button onClick={() => copy(data.directUrl, "Direct tracking link")} icon="copy">Copy direct tracking link</Button>
+                <Button ghost onClick={() => copy(data.url, "Image tracker URL")} icon="copy">Copy image tracker URL</Button>
+              </> : <Button onClick={() => copy(data.url, "Public link")} icon="copy">Copy public link</Button>}
               {data.kind === "image" && <a class="btn" href={data.url} target="_blank" rel="noreferrer">Open public link <Icon name="external" size={15} /></a>}
               <Button danger disabled={busy} onClick={revoke}>Revoke</Button>
             </>}
@@ -141,9 +144,13 @@ function AssetDetail({ id }: { id: string }) {
         </div>
         <div class="sa-side stack">
           <section class="sa-info">
-            <div class="cluster"><Badge tone={data.kind === "tracker" ? "accent" : statusTone(data)}>{data.kind === "tracker" ? `Tracker · ${statusLabel(data)}` : statusLabel(data)}</Badge><span class="faint small">{data.kind === "tracker" ? "Uncached view pixel" : `${data.mime} · ${fmtSize(data.size)}`}</span></div>
+            <div class="cluster"><Badge tone={data.kind === "tracker" ? "accent" : statusTone(data)}>{data.kind === "tracker" ? `Tracker · ${statusLabel(data)}` : statusLabel(data)}</Badge><span class="faint small">{data.kind === "tracker" ? "Image and direct link tracking" : `${data.mime} · ${fmtSize(data.size)}`}</span></div>
             <dl class="sa-facts">
-              <div><dt>{data.kind === "tracker" ? "Report views" : "Views"}</dt><dd>{data.views}{data.lastView ? ` · last ${agoText(data.lastView)}` : ""}</dd></div>
+              {data.kind === "tracker" ? <>
+                <div><dt>Direct opens</dt><dd>{data.directViews}</dd></div>
+                <div><dt>Image fetches</dt><dd>{data.pixelViews}</dd></div>
+              </> : <div><dt>Views</dt><dd>{data.views}</dd></div>}
+              {data.lastView > 0 && <div><dt>Last activity</dt><dd>{agoText(data.lastView)}</dd></div>}
               <div><dt>Created</dt><dd title={new Date(data.createdAt).toLocaleString()}>{new Date(data.createdAt).toLocaleDateString()}</dd></div>
               <div><dt>Expires</dt><dd>{data.active ? new Date(data.expiresAt).toLocaleDateString() : statusLabel(data)}</dd></div>
             </dl>
@@ -160,14 +167,15 @@ function AssetDetail({ id }: { id: string }) {
         </div>
       </section>
       <Disclosure title="View history" meta={<span class="small">{data.views}</span>} defaultOpen>
-        {!data.log.length ? <p class="faint small">{data.kind === "tracker" ? "This export tracker has not recorded a report view yet." : "Nobody has opened this public link yet."}</p> : <div class="list sa-log">
+        {!data.log.length ? <p class="faint small">{data.kind === "tracker" ? "This export tracker has not recorded activity yet." : "Nobody has opened this public link yet."}</p> : <div class="list sa-log">
           {data.log.map((view, i) => <div class="item" key={i}>
             <div class="item-main">
               <div class="item-title mono small">{view.ip || "unknown address"}</div>
               <div class="item-sub">
+                {view.channel === "direct" ? "Direct report link open" : view.channel === "pixel" ? "Image tracker fetch (may be a host proxy)" : "Image link open"}
                 {view.locationStatus === "ready" && [view.city, view.region, view.country].filter(Boolean).join(", ")
-                  ? <>Approx. IP location: {[view.city, view.region, view.country].filter(Boolean).join(", ")}{view.countryCode ? ` (${view.countryCode})` : ""}</>
-                  : view.locationStatus === "pending" ? "Looking up approximate IP location…" : "IP location unavailable"}
+                  ? ` · Approx. IP location: ${[view.city, view.region, view.country].filter(Boolean).join(", ")}${view.countryCode ? ` (${view.countryCode})` : ""}`
+                  : view.locationStatus === "pending" ? " · Looking up approximate IP location…" : " · IP location unavailable"}
                 {` · ${shortUa(view.ua)}${view.referer ? ` · from ${host(view.referer)}` : ""}`}
               </div>
             </div>
@@ -175,7 +183,7 @@ function AssetDetail({ id }: { id: string }) {
           </div>)}
           {data.views > data.log.length && <p class="sa-log-more faint xs">Showing the latest {data.log.length} of {data.views} views.</p>}
         </div>}
-        <p class="sa-geo-note faint xs">Approximate locations are looked up from each visitor IP via <a href="https://ipwho.is/documentation" target="_blank" rel="noreferrer">ipwho.is</a>. This does not use device GPS; the lookup provider receives the IP address.</p>
+        <p class="sa-geo-note faint xs">The image counter can be fetched by a host proxy and may show its IP instead of a reader’s. Direct link opens show the IP that reached this server; VPNs, privacy relays, and your reverse proxy can still affect it. Approximate locations use <a href="https://ipwho.is/documentation" target="_blank" rel="noreferrer">ipwho.is</a>, which receives the IP address.</p>
       </Disclosure>
     </div>
     {big && data.active && <Lightbox src={imagePath(data.id)} alt={data.name} onClose={() => setBig(false)} />}

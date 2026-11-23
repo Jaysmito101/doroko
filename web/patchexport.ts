@@ -12,8 +12,10 @@ export type ReportOptions = {
   images: "inline" | "files" | "links";
   /** attachment id -> public link, for images: "links" */
   links?: Map<string, string>;
-  /** Unique public, no-cache image URL used to count report views. */
+  /** Unique public image URL; hosts may proxy or cache this request. */
   trackerUrl?: string;
+  /** Unique public URL readers can open to record a direct report visit. */
+  trackerClickUrl?: string;
   includeDiff: boolean;
   includeNotes: boolean;
   stateLabel: string;
@@ -87,6 +89,7 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
     for (const f of diffFiles) md.push(`- \`${f.path}\` +${f.added} −${f.removed}`);
     md.push("", fence(revision.diff, "diff"), "");
   }
+  if (opts.trackerClickUrl) md.push(`_[Record a direct report open](${opts.trackerClickUrl})_`, "");
   if (opts.trackerUrl) md.push(`![](${opts.trackerUrl})`, "");
   const markdown = md.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
 
@@ -99,6 +102,7 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   if (comments.length) h.push("<h2>Review comments</h2><ul>" + comments.map((c) => `<li><code>${esc(`${c.file}:${c.line}`)}</code> (${c.side}): ${esc(c.text)}</li>`).join("") + "</ul>");
   if (revision.feedback) h.push("<h2>Feedback sent with the last rework</h2>" + markdownToHtml(revision.feedback, () => undefined));
   if (opts.includeDiff && revision.diff) h.push("<h2>Changes</h2><ul>" + diffFiles.map((f) => `<li><code>${esc(f.path)}</code> +${f.added} −${f.removed}</li>`).join("") + `</ul><pre>${esc(revision.diff)}</pre>`);
+  if (opts.trackerClickUrl) h.push(`<p><a href="${esc(opts.trackerClickUrl)}">Record a direct report open</a></p>`);
   if (opts.trackerUrl) h.push(`<img src="${esc(opts.trackerUrl)}" width="1" height="1" alt="" aria-hidden="true" style="width:1px;height:1px;opacity:0;overflow:hidden">`);
   const html = h.join("\n");
 

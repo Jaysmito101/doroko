@@ -39,7 +39,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   if (!bin) throw new Error("agent not installed");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
   const root = ws.get(wsId).path;
-  const env = agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {});
+  const env = agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {}, root);
   const id = randomBytes(8).toString("hex");
   const run: Run = { id, agent, ws: wsId, startedAt: Date.now(), endedAt: 0, exit: null, out: "", dropped: 0, proc: null, prompt };
   const args = [...ARGV[agent]!];

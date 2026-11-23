@@ -526,7 +526,7 @@ function envFor(agent: string, worktree: string) {
   return agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({
     ...JSON.parse(OPENCODE_FULL_ACCESS),
     instructions: [`Make code changes in ${worktree}; do not create branches, commit or push.`],
-  }) } : {});
+  }) } : {}, worktree);
 }
 
 /**

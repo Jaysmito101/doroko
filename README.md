@@ -21,8 +21,8 @@ bun run start
 | `DOROKO_PORT` / `PORT` | `8787` | |
 | `DOROKO_HOST` | `127.0.0.1` | Binds loopback; put a TLS proxy in front |
 | `DOROKO_DATA` | `./data` | SQLite DB + `secret.key` (0600). Keep **outside** the repo/deploy dir |
-| `DOROKO_TRUST_PROXY` | off | Use rightmost `X-Forwarded-For` for rate limits |
-| `DOROKO_IP_GEOLOCATION` | on | Look up approximate locations for public IPs in shared image view history using ipwho.is; set to `0` to disable. Visitor IPs are sent to that provider, and lookups are capped at 900 per UTC day |
+| `DOROKO_TRUST_PROXY` | off | Trust visitor IP headers from the reverse proxy (`CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, or rightmost `X-Forwarded-For`). Enable only when the app can only be reached through your trusted proxy; otherwise clients can spoof these headers. |
+| `DOROKO_IP_GEOLOCATION` | on | Look up approximate locations for public IPs in shared asset history using ipwho.is; set to `0` to disable. Visitor IPs are sent to that provider, and lookups are capped at 900 per UTC day. GitHub image proxy requests may show GitHub's IP; exported reports also include an explicit direct tracking link. |
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
 | `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already forces older daemons to update; this can only raise it further). Raise it to force every older daemon to update before it can connect (they update themselves when allowed) |
 | `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |

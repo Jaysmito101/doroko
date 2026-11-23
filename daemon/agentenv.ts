@@ -98,8 +98,8 @@ function freshEnv(base: Record<string, string>): Record<string, string> {
   try { return win ? windowsFresh(base) : unixFresh(base); } catch { return {}; }
 }
 
-/** The full environment for an agent CLI (see the note at the top). `extra` is added last. */
-export function agentEnv(extra: Record<string, string> = {}): Record<string, string> {
+/** Full CLI environment; on Unix set PWD to the selected workspace because the daemon service inherited PWD can be stale. */
+export function agentEnv(extra: Record<string, string> = {}, workspaceCwd?: string): Record<string, string> {
   if (!cached || Date.now() - cached.at > CACHE_MS) {
     const base: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v;
@@ -121,7 +121,7 @@ export function agentEnv(extra: Record<string, string> = {}): Record<string, str
     env.HOME ??= homedir();
     cached = { at: Date.now(), env };
   }
-  return { ...cached.env, ...extra };
+  return { ...cached.env, ...extra, ...(!win && workspaceCwd ? { PWD: workspaceCwd } : {}) };
 }
 
 /** Forget the cached environment (tests, or after the user changed their PATH and wants it picked up at once). */

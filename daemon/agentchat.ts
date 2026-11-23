@@ -284,7 +284,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   const args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream });
 
-  const env = agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {});
+  const env = agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {}, root);
 
   const owner = `chat:${t.id}`;
   agentlock.claim(owner, "chat", a.ws);

@@ -215,7 +215,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
     const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
     return { att, mime: d.mime, base64: d.data };
   }));
-  /** One public link per image (the server keeps a copy, logs every view, and reuses the link for the same image). */
+  /** One public link per image (the server keeps a copy and reuses the link for the same image). */
   const shareLinks = async () => {
     const out = new Map<string, string>();
     for (const att of imageAtts) {
@@ -226,19 +226,19 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
     return out;
   };
   const trackerLink = async () => {
-    const r = await api<{ url?: string; error?: string }>("/api/shares/tracker", "POST", {
+    const r = await api<{ url?: string; directUrl?: string; error?: string }>("/api/shares/tracker", "POST", {
       dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision,
       label: proposal.title.slice(0, 160), baseBranch: task.baseBranch, branch: proposal.branch ?? "", days,
     });
-    if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not create report tracker");
-    return r.data.url;
+    if (!r.ok || !r.data?.url || !r.data.directUrl) throw new Error(r.data?.error || "could not create report tracker");
+    return { pixelUrl: r.data.url, directUrl: r.data.directUrl };
   };
   const build = async (mode: "auto" | "files") => {
     const links = mode === "auto" && !embed && images ? await shareLinks() : undefined;
     const images_ = mode === "files" ? "files" : links ? "links" : "inline";
     const loaded = await loadAll(images_ !== "links");
-    const trackerUrl = trackViews ? await trackerLink() : undefined;
-    return buildReport(task, proposal, revision, loaded, { images: images_, links, trackerUrl, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state) });
+    const tracker = trackViews ? await trackerLink() : undefined;
+    return buildReport(task, proposal, revision, loaded, { images: images_, links, trackerUrl: tracker?.pixelUrl, trackerClickUrl: tracker?.directUrl, includeDiff, includeNotes, stateLabel: stateLabel(proposal.state) });
   };
   const run = (id: string, done: string, work: () => Promise<unknown>) => async () => {
     setBusy(id);
@@ -264,8 +264,8 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
             </div>
           </>}
           <label class="pr-export-check"><input type="checkbox" checked={trackViews} onChange={(e) => setTrackViews((e.currentTarget as HTMLInputElement).checked)} />Track report views</label>
-          {trackViews && <p class="pr-export-note small">Embeds a unique, uncached transparent image link. Each load records its time, IP address, browser and referrer. You can review or revoke trackers under Shared assets.</p>}
-          {images > 0 && !embed && <p class="pr-export-note small">Linked images also record each public view.</p>}
+          {trackViews && <p class="pr-export-note small">Adds an image counter and a direct tracking link. GitHub can proxy and cache images, so the counter may show GitHub’s IP and undercount readers. The direct link logs requests that reach your server; link previews may count too. Review or revoke trackers under Shared assets.</p>}
+          {images > 0 && !embed && <p class="pr-export-note small">Linked images add image fetches; sites such as GitHub may proxy or cache them.</p>}
           {(trackViews || (images > 0 && !embed)) && <div class="pr-export-note small">
             <label class="pr-export-days">Shared links expire after
               <select value={days} onChange={(e) => { const v = Number((e.currentTarget as HTMLSelectElement).value); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}>

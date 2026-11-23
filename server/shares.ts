@@ -10,7 +10,7 @@ import { open, seal } from "./secrets.ts";
 import type { Session } from "./auth.ts";
 
 /**
- * Public links to patch report images and uncached view-tracker pixels. Images are copied to the server, so they keep working
+ * Public links to patch report images and report view trackers. Images are copied to the server, so they keep working
  * while the device is off. Anyone with a link can view it until it expires or you revoke it; each request is logged (time, IP,
  * user agent, referrer) where only you can see it (Shared assets). Tokens are stored hashed for lookup and encrypted to show
  * them to you again, never in plain.
@@ -35,24 +35,29 @@ db.run(`CREATE TABLE IF NOT EXISTS shares (
   expires_at INTEGER NOT NULL,
   revoked INTEGER NOT NULL DEFAULT 0,
   views INTEGER NOT NULL DEFAULT 0,
+  pixel_views INTEGER NOT NULL DEFAULT 0,
+  direct_views INTEGER NOT NULL DEFAULT 0,
   last_view INTEGER NOT NULL DEFAULT 0
 )`);
 const shareColumns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(shares)").all().map((column) => column.name));
-for (const [name, declaration] of [["kind", "TEXT NOT NULL DEFAULT 'image'"], ["workspace_id", "TEXT NOT NULL DEFAULT ''"], ["base_branch", "TEXT NOT NULL DEFAULT ''"], ["branch", "TEXT NOT NULL DEFAULT ''"]] as const) {
+const hadPixelViews = shareColumns.has("pixel_views");
+for (const [name, declaration] of [["kind", "TEXT NOT NULL DEFAULT 'image'"], ["workspace_id", "TEXT NOT NULL DEFAULT ''"], ["base_branch", "TEXT NOT NULL DEFAULT ''"], ["branch", "TEXT NOT NULL DEFAULT ''"], ["pixel_views", "INTEGER NOT NULL DEFAULT 0"], ["direct_views", "INTEGER NOT NULL DEFAULT 0"]] as const) {
   if (!shareColumns.has(name)) db.run(`ALTER TABLE shares ADD COLUMN ${name} ${declaration}`);
 }
+if (!hadPixelViews) db.run("UPDATE shares SET pixel_views = views WHERE kind = 'tracker'");
 db.run("CREATE INDEX IF NOT EXISTS shares_user ON shares (user_id, created_at)");
 db.run(`CREATE TABLE IF NOT EXISTS share_views (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
   ts INTEGER NOT NULL, ip TEXT NOT NULL, ua TEXT NOT NULL, referer TEXT NOT NULL,
   city TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '', country_code TEXT NOT NULL DEFAULT '',
-  location_status TEXT NOT NULL DEFAULT 'pending'
+  location_status TEXT NOT NULL DEFAULT 'pending', channel TEXT NOT NULL DEFAULT 'image'
 )`);
 const shareViewColumns = new Set(db.query<{ name: string }, []>("PRAGMA table_info(share_views)").all().map((column) => column.name));
-for (const [name, declaration] of [["city", "TEXT NOT NULL DEFAULT ''"], ["region", "TEXT NOT NULL DEFAULT ''"], ["country", "TEXT NOT NULL DEFAULT ''"], ["country_code", "TEXT NOT NULL DEFAULT ''"], ["location_status", "TEXT NOT NULL DEFAULT 'pending'"]] as const) {
+for (const [name, declaration] of [["city", "TEXT NOT NULL DEFAULT ''"], ["region", "TEXT NOT NULL DEFAULT ''"], ["country", "TEXT NOT NULL DEFAULT ''"], ["country_code", "TEXT NOT NULL DEFAULT ''"], ["location_status", "TEXT NOT NULL DEFAULT 'pending'"], ["channel", "TEXT NOT NULL DEFAULT 'image'"]] as const) {
   if (!shareViewColumns.has(name)) db.run(`ALTER TABLE share_views ADD COLUMN ${name} ${declaration}`);
 }
+db.run("UPDATE share_views SET channel = 'pixel' WHERE channel = 'image' AND share_id IN (SELECT id FROM shares WHERE kind = 'tracker')");
 db.run("CREATE INDEX IF NOT EXISTS share_views_share ON share_views (share_id, id)");
 db.run(`CREATE TABLE IF NOT EXISTS share_ip_locations (
   ip TEXT PRIMARY KEY, city TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', country TEXT NOT NULL DEFAULT '',
@@ -71,7 +76,7 @@ const clean = (s: string, max: number) => s.replace(/[\x00-\x1f\x7f]+/g, " ").tr
 const safeName = (s: string) => clean(s, 100).replace(/[^A-Za-z0-9._ -]+/g, "_").replace(/^[.\s]+/, "") || "image";
 type Location = { city: string; region: string; country: string; countryCode: string };
 type CachedLocation = Location & { success: number; updated_at: number };
-type LoggedView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; country_code: string; location_status: string };
+type LoggedView = { ts: number; ip: string; ua: string; referer: string; city: string; region: string; country: string; country_code: string; location_status: string; channel: string };
 const geoPending = new Set<string>();
 const geoQueue: string[] = [];
 let geoRunning = false;
@@ -177,23 +182,26 @@ function queueGeoLookup(ip: string) {
   void drainGeoQueue();
 }
 export const shareUrl = (tok: string, name: string) => `${config.origin}/s/${tok}/${encodeURIComponent(safeName(name))}`;
+const trackedOpenUrl = (tok: string) => `${config.origin}/r/${tok}`;
 
 type FetchAttachment = (deviceId: string, params: { task: string; proposal: string; revision: number; attachment: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
-type Row = { id: string; token_sealed: string; label: string; name: string; kind: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
+type Row = { id: string; token_sealed: string; label: string; name: string; kind: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; pixel_views: number; direct_views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
 
 function view(r: Row, withLog = 5) {
   const logRows = db.query<LoggedView, [string, number]>(
-    "SELECT ts, ip, ua, referer, city, region, country, country_code, location_status FROM share_views WHERE share_id = ? ORDER BY id DESC LIMIT ?").all(r.id, withLog);
+    "SELECT ts, ip, ua, referer, city, region, country, country_code, location_status, channel FROM share_views WHERE share_id = ? ORDER BY id DESC LIMIT ?").all(r.id, withLog);
   const log = logRows.map((item) => {
     if (item.location_status === "pending") queueGeoLookup(item.ip);
-    return { ts: item.ts, ip: item.ip, ua: item.ua, referer: item.referer, city: item.city, region: item.region, country: item.country,
+    return { ts: item.ts, ip: item.ip, ua: item.ua, referer: item.referer, city: item.city, region: item.region, country: item.country, channel: item.channel,
       countryCode: item.country_code, locationStatus: item.location_status };
   });
   const active = !r.revoked && r.expires_at > Date.now();
   const [, taskId = "", proposalId = "", revisionText = ""] = r.source.split("/");
   const revision = Number(revisionText);
-  return { id: r.id, url: active ? shareUrl(open(r.token_sealed), r.name) : "", label: r.label, name: r.name, kind: r.kind ?? "image", mime: r.mime, size: r.size, createdAt: r.created_at,
-    expiresAt: r.expires_at, revoked: !!r.revoked, active, views: r.views, lastView: r.last_view, log,
+  const kind = r.kind ?? "image";
+  return { id: r.id, url: active ? shareUrl(open(r.token_sealed), r.name) : "", directUrl: active && kind === "tracker" ? trackedOpenUrl(open(r.token_sealed)) : "",
+    label: r.label, name: r.name, kind, mime: r.mime, size: r.size, createdAt: r.created_at,
+    expiresAt: r.expires_at, revoked: !!r.revoked, active, views: r.views, pixelViews: r.pixel_views ?? 0, directViews: r.direct_views ?? 0, lastView: r.last_view, log,
     deviceId: r.device_id, workspaceId: r.workspace_id, taskId, proposalId, revision: Number.isInteger(revision) ? revision : 0,
     baseBranch: r.base_branch, branch: r.branch };
 }
@@ -323,21 +331,36 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
   return null;
 }
 
-/** GET /s/<token>[/<name>]: a shared image or tracker pixel. Every GET is logged and returned with no-cache headers. */
+function logShareRequest(req: Request, shareId: string, ip: string, channel: "image" | "pixel" | "direct", now: number) {
+  const visitorIp = clean(ip, 64);
+  db.query("INSERT INTO share_views (share_id, ts, ip, ua, referer, location_status, channel) VALUES (?,?,?,?,?,?,?)")
+    .run(shareId, now, visitorIp, clean(req.headers.get("user-agent") ?? "", 300), clean(req.headers.get("referer") ?? "", 300), config.ipGeolocation && publicIp(visitorIp) ? "pending" : "unavailable", channel);
+  const metric = channel === "pixel" ? ", pixel_views = pixel_views + 1" : channel === "direct" ? ", direct_views = direct_views + 1" : "";
+  db.query(`UPDATE shares SET views = views + 1${metric}, last_view = ? WHERE id = ?`).run(now, shareId);
+  queueGeoLookup(visitorIp);
+}
+
+const noCacheHeaders = {
+  "Cache-Control": "no-store, no-cache, private, max-age=0, must-revalidate",
+  "CDN-Cache-Control": "no-store",
+  "Cloudflare-CDN-Cache-Control": "no-store",
+  "Surrogate-Control": "no-store",
+  "Pragma": "no-cache",
+  "Expires": "0",
+  "X-Robots-Tag": "noindex, nofollow",
+};
+
+/** GET /s/<token>[/<name>]: a shared image or tracking pixel. Image loads may be proxied or cached by the host site. */
 export function serveShare(req: Request, path: string, ip: string): Response | null {
   const m = /^\/s\/([A-Za-z0-9_-]{20,64})(?:\/[^/]{0,200})?$/.exec(path);
   if (!m) return null;
   if (!hit(`share:view:${ip}`, 240, 60_000)) return respond("slow down", 429, { "Cache-Control": "no-store" });
   const now = Date.now();
-  const r = db.query<{ id: string; mime: string; bytes: Uint8Array; name: string }, [string, number]>(
-    "SELECT id, mime, bytes, name FROM shares WHERE token_hash = ? AND revoked = 0 AND expires_at > ?").get(sha256(m[1]!), now);
+  const r = db.query<{ id: string; kind: string; mime: string; bytes: Uint8Array; name: string }, [string, number]>(
+    "SELECT id, kind, mime, bytes, name FROM shares WHERE token_hash = ? AND revoked = 0 AND expires_at > ?").get(sha256(m[1]!), now);
   if (!r || !MIME.has(r.mime) || !r.bytes?.length) return respond("not found", 404, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
   if (req.method === "GET") {
-    const visitorIp = clean(ip, 64);
-    db.query("INSERT INTO share_views (share_id, ts, ip, ua, referer, location_status) VALUES (?,?,?,?,?,?)")
-      .run(r.id, now, visitorIp, clean(req.headers.get("user-agent") ?? "", 300), clean(req.headers.get("referer") ?? "", 300), config.ipGeolocation && publicIp(visitorIp) ? "pending" : "unavailable");
-    db.query("UPDATE shares SET views = views + 1, last_view = ? WHERE id = ?").run(now, r.id);
-    queueGeoLookup(visitorIp);
+    logShareRequest(req, r.id, ip, r.kind === "tracker" ? "pixel" : "image", now);
     if (Math.random() < 0.05) db.query("DELETE FROM share_views WHERE share_id = ? AND id <= (SELECT MAX(id) FROM share_views WHERE share_id = ?) - ?").run(r.id, r.id, KEEP_VIEWS);
   }
   return new Response(req.method === "HEAD" ? null : (r.bytes as unknown as BodyInit), {
@@ -350,14 +373,34 @@ export function serveShare(req: Request, path: string, ip: string): Response | n
       "X-Content-Type-Options": "nosniff",
       "Cross-Origin-Resource-Policy": "cross-origin",
       "Referrer-Policy": "no-referrer",
-      "X-Robots-Tag": "noindex, nofollow",
-      "Cache-Control": "no-store, no-cache, private, max-age=0, must-revalidate", // each tracker request must reach the server to count
-      "Pragma": "no-cache",
-      "Expires": "0",
-      "Surrogate-Control": "no-store",
+      ...noCacheHeaders,
       ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
     },
   });
+}
+
+/** GET /r/<token>: a reader explicitly opens a report tracker, bypassing image proxy caching. */
+export function serveTrackedOpen(req: Request, path: string, ip: string): Response | null {
+  const m = /^\/r\/([A-Za-z0-9_-]{20,64})$/.exec(path);
+  if (!m) return null;
+  if (!hit(`share:view:${ip}`, 240, 60_000)) return respond("slow down", 429, { ...noCacheHeaders });
+  const now = Date.now();
+  const r = db.query<{ id: string }, [string, number]>(
+    "SELECT id FROM shares WHERE token_hash = ? AND kind = 'tracker' AND revoked = 0 AND expires_at > ?").get(sha256(m[1]!), now);
+  if (!r) return respond("not found", 404, { ...noCacheHeaders });
+  if (req.method === "GET") {
+    logShareRequest(req, r.id, ip, "direct", now);
+    if (Math.random() < 0.05) db.query("DELETE FROM share_views WHERE share_id = ? AND id <= (SELECT MAX(id) FROM share_views WHERE share_id = ?) - ?").run(r.id, r.id, KEEP_VIEWS);
+  }
+  const body = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Report view recorded</title><style>body{margin:0;background:#0b0d10;color:#e8edf5;font:16px system-ui,sans-serif;display:grid;min-height:100vh;place-items:center}.card{max-width:34rem;margin:1rem;padding:2rem;border:1px solid #303640;border-radius:12px;background:#11151a}h1{font-size:1.25rem}p{color:#aeb8c6;line-height:1.55}button{border:0;border-radius:7px;background:#8295ff;color:#101522;font:inherit;font-weight:600;padding:.65rem 1rem;cursor:pointer}</style></head><body><main class="card"><h1>Report view recorded</h1><p>This direct visit was recorded. Use the button to return to the report.</p><button id="back" type="button">Return to report</button></main><script>document.getElementById('back').addEventListener('click',()=>history.back())</script></body></html>`;
+  return new Response(req.method === "HEAD" ? null : body, { status: 200, headers: {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    ...noCacheHeaders,
+    ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
+  } });
 }
 
 /** Expired and revoked links give their storage back; their view logs go after 90 days. */

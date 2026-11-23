@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { isIP } from "node:net";
 import type { ServerWebSocket } from "bun";
 import { config } from "./config.ts";
 import { db } from "./db.ts";
@@ -7,7 +8,7 @@ import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
-import { handleShares, serveShare } from "./shares.ts";
+import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { handleGithub } from "./github.ts";
 import { handleAdmin } from "./admin.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
@@ -44,8 +45,30 @@ else console.warn("warning: dist/web missing - run `bun run build:web`");
 // ---------- helpers ----------
 function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   if (config.trustProxy) {
-    const xff = req.headers.get("x-forwarded-for");
-    if (xff) return xff.split(",").pop()!.trim().slice(0, 64); // rightmost = appended by our own proxy
+    const parse = (value: string | null): string | null => {
+      if (!value) return null;
+      const raw = value.trim();
+      if (isIP(raw)) return raw;
+      const bracketed = /^\[([^\]]+)\](?::\d{1,5})?$/.exec(raw)?.[1];
+      if (bracketed && isIP(bracketed)) return bracketed;
+      const ipv4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/.exec(raw)?.[1];
+      return ipv4WithPort && isIP(ipv4WithPort) ? ipv4WithPort : null;
+    };
+    // Cloudflare keeps the visitor address in CF-Connecting-IP. Its optional
+    // overwrite mode keeps the original IPv6 address in CF-Connecting-IPv6.
+    for (const header of ["cf-connecting-ipv6", "true-client-ip", "cf-connecting-ip", "x-real-ip"]) {
+      const ip = parse(req.headers.get(header));
+      if (ip) return ip;
+    }
+    // Reverse proxies append their peer to X-Forwarded-For; take the last valid address.
+    const forwarded = req.headers.get("x-forwarded-for");
+    if (forwarded) {
+      const entries = forwarded.split(",");
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const ip = parse(entries[i] ?? null);
+        if (ip) return ip;
+      }
+    }
   }
   return srv.requestIP(req)?.address ?? "unknown";
 }
@@ -509,6 +532,7 @@ const server = Bun.serve<WsData>({
       if (req.method !== "GET" && req.method !== "HEAD") return respond("method not allowed", 405);
 
       if (path.startsWith("/s/")) return serveShare(req, path, ip) ?? respond("not found", 404); // public links to images you shared
+      if (path.startsWith("/r/")) return serveTrackedOpen(req, path, ip) ?? respond("not found", 404); // direct report opens bypass image proxies
 
       if (path === "/install.ps1" || path === "/install.sh") {
         if (!hit(`install:${ip}`, 30, 60_000)) return respond("slow down", 429);
