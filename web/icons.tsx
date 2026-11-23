@@ -28,8 +28,6 @@ const P: Record<string, string> = {
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
   download: "M12 4v10M8 10l4 4 4-4M5 20h14",
   copy: "M9 9h10v11H9zM5 15V4h10",
-  paste: "M9 4h6v3H9zM8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M12 11v7m-3-3 3 3 3-3",
-  minus: "M5 12h14",
   maximize: "M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5",
   minimize: "M8 3v5H3M21 8h-5V3M16 21v-5h5M3 16h5v5",
   "arrow-down": "M12 5v14M6 13l6 6 6-6",

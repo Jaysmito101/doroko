@@ -125,6 +125,14 @@ export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (mes
     if (ownerPolicy().readOnly) { close(msg.session); return; }
     try { active.terminal.write(msg.data); } catch { close(msg.session); }
   }
+  if (msg.action === "input-batch") {
+    if (ownerPolicy().readOnly) { close(msg.session); return; }
+    try {
+      for (const chunk of msg.chunks) {
+        active.terminal.write(chunk.encoding === "binary" ? Buffer.from(chunk.data, "base64") : chunk.data);
+      }
+    } catch { close(msg.session); }
+  }
 }
 
 export function closeAll() {

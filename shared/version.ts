@@ -9,10 +9,10 @@
 import pkg from "../package.json" with { type: "json" };
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
-export const PROTOCOL_VERSION = 12; // 12: Git remote management and submodule lifecycle; 11: interactive remote shell; 10: GitHub-aware remote publishing for approved patches; 9: editing continuous patches by hand; 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
+export const PROTOCOL_VERSION = 13; // 13: lossless binary terminal input for xterm mouse protocols; 12: Git remote management and submodule lifecycle; 11: interactive remote shell; 10: GitHub-aware remote publishing for approved patches; 9: editing continuous patches by hand; 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
 export const MIN_PEER_PROTOCOL = PROTOCOL_VERSION;
 /** The release that introduced each protocol level. Add a line (and bump package.json) whenever PROTOCOL_VERSION changes. */
-export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3", 9: "0.3.8", 10: "0.3.11", 11: "0.3.12", 12: "0.3.13" };
+export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3", 9: "0.3.8", 10: "0.3.11", 11: "0.3.12", 12: "0.3.13", 13: "0.3.15" };
 
 /** Compare dotted numeric versions ("0.10.2" > "0.9.9"); ignores any "-prerelease" suffix. */
 export function cmpVersion(a: string, b: string): -1 | 0 | 1 {

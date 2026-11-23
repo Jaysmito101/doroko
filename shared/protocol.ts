@@ -33,11 +33,25 @@ export type ServerMsg =
   | { t: "rpc"; id: string; method: string; params: unknown }
   | TerminalServerMsg;
 
+export type TerminalInputChunk = { encoding: "utf8" | "binary"; data: string };
 export type TerminalServerMsg =
   | { t: "terminal"; session: string; action: "open"; shell: string; cols: number; rows: number }
   | { t: "terminal"; session: string; action: "input"; data: string }
+  | { t: "terminal"; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; session: string; action: "close" };
+function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
+  if (!Array.isArray(chunks) || chunks.length < 1 || chunks.length > 128) return false;
+  let size = 0;
+  for (const chunk of chunks) {
+    if (!chunk || (chunk.encoding !== "utf8" && chunk.encoding !== "binary")
+      || typeof chunk.data !== "string" || chunk.data.length < 1 || chunk.data.length > 4096) return false;
+    if (chunk.encoding === "binary" && (chunk.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(chunk.data))) return false;
+    size += new TextEncoder().encode(JSON.stringify(chunk)).byteLength + 2;
+    if (size > 14_000) return false;
+  }
+  return true;
+}
 export function parseServerMsg(raw: unknown): ServerMsg | null {
   if (typeof raw !== "string" || raw.length > 16 * 1024) return null;
   try {
@@ -48,6 +62,8 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
         return { t: "terminal", session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", session: m.session, action: "input", data: m.data };
+      if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
+        return { t: "terminal", session: m.session, action: "input-batch", chunks: m.chunks };
       if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
         return { t: "terminal", session: m.session, action: "resize", cols: m.cols, rows: m.rows };
       if (m.action === "close") return { t: "terminal", session: m.session, action: "close" };
@@ -113,6 +129,7 @@ export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "
 export type DashTerminalMsg =
   | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "input"; data: string }
+  | { t: "terminal"; dev: string; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "close" };
 export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg;
@@ -141,6 +158,8 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
         return { t: "terminal", dev: m.dev, session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", dev: m.dev, session: m.session, action: "input", data: m.data };
+      if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
+        return { t: "terminal", dev: m.dev, session: m.session, action: "input-batch", chunks: m.chunks };
       if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
         return { t: "terminal", dev: m.dev, session: m.session, action: "resize", cols: m.cols, rows: m.rows };
       if (m.action === "close") return { t: "terminal", dev: m.dev, session: m.session, action: "close" };

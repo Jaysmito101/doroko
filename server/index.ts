@@ -115,6 +115,7 @@ function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMs
   }
   if (!conns.has(tunnel.deviceId)) return endTerminal(message.session, "Device disconnected.");
   if (message.action === "input") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "input", data: message.data });
+  else if (message.action === "input-batch") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "input-batch", chunks: message.chunks });
   else if (message.action === "resize") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "resize", cols: message.cols, rows: message.rows });
 }
 
@@ -560,7 +561,7 @@ const server = Bun.serve<WsData>({
         const m = parseDashMsg(raw);
         if (!m) { dash.close(1008, "protocol error"); return; }
         if (m.t === "terminal") {
-          if (!hit(`terminal:${dash.data.idHash}`, 600, 10_000)) { dash.close(1008, "slow down"); return; }
+          if (!hit(`terminal:${dash.data.idHash}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
           handleTerminal(dash, m);
           return;
         }
