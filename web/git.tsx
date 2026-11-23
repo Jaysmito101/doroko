@@ -103,7 +103,7 @@ export function GitTab({ devId, wsId, base, route, status, run, busy, loading }:
       {sub === "stash" && <Stashes devId={devId} wsId={wsId} run={run} busy={busy} />}
       {sub === "remotes" && <Remotes devId={devId} wsId={wsId} run={run} busy={busy} />}
       {sub === "submodules" && <Submodules devId={devId} wsId={wsId} run={run} busy={busy} />}
-      {sub === "pulls" && <GitHubTab devId={devId} wsId={wsId} base={base} route={route} status={status} />}
+      {sub === "pulls" && <GitHubTab devId={devId} wsId={wsId} base={base} route={route} status={status} run={run} busy={busy} />}
     </div>
   );
 }

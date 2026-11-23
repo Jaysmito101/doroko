@@ -56,10 +56,15 @@ export function validDesktopSdp(v: unknown): v is string {
     || new TextEncoder().encode(v).byteLength > MAX_DESKTOP_SDP_BYTES
     || !/^v=0\r?\n/.test(v) || !/^a=fingerprint:sha-256\s/m.test(v)
     || !/^a=ice-ufrag:/m.test(v) || !/^a=ice-pwd:/m.test(v) || !/^a=setup:/m.test(v)
-    || !/^a=rtpmap:\d+ H264\/90000(?:\s|$)/im.test(v)
     || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)) return false;
   const media = [...v.matchAll(/^m=([^\s]+)/gm)].map((match) => match[1]?.toLowerCase());
-  return media.length === 1 && media[0] === "video";
+  if (media.length !== 1 || media[0] !== "video") return false;
+  const formats = /^m=video[ \t]+[1-9]\d*[ \t]+UDP\/TLS\/RTP\/SAVPF[ \t]+([0-9 \t]+)\r?$/im.exec(v)?.[1];
+  if (!formats) return false;
+  const payloads = new Set(formats.trim().split(/[ \t]+/));
+  return [...v.matchAll(/^a=rtpmap:(\d+)[ \t]+H264\/90000[ \t]*\r?$/gim)].some(([, payload]) =>
+    !!payload && payloads.has(payload)
+      && new RegExp(`^a=fmtp:${payload}[ \\t]+[^\\r\\n]*packetization-mode=1(?:[; \\t]|$)`, "im").test(v));
 }
 function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
   if (!Array.isArray(chunks) || chunks.length < 1 || chunks.length > 128) return false;

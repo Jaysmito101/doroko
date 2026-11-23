@@ -88,15 +88,19 @@ function fail(run: DesktopRun, message: string) {
 }
 
 function captureInputArgs(target: CaptureTarget): string[] {
+  if (process.platform === "darwin") {
+    if (!Number.isSafeInteger(target.index) || target.index < 0) throw new Error("The selected display index is invalid. Refresh the monitor list and try again.");
+    // screenshot-desktop's macOS display discovery provides IDs and names but no dimensions.
+    // AVFoundation chooses the native display resolution, so don't reject those displays as 0×0.
+    return ["-f", "avfoundation", "-framerate", String(FPS), "-capture_cursor", "1", "-i", `Capture screen ${target.index}:none`];
+  }
+
   const { width, height } = target;
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || height < 200 || width > MAX_DIMENSION || height > MAX_DIMENSION)
     throw new Error("The selected display has invalid or unsupported dimensions. Refresh the monitor list and try again.");
 
   if (process.platform === "win32") {
     return ["-f", "gdigrab", "-framerate", String(FPS), "-draw_mouse", "1", "-offset_x", String(target.left), "-offset_y", String(target.top), "-video_size", `${width}x${height}`, "-i", "desktop"];
-  }
-  if (process.platform === "darwin") {
-    return ["-f", "avfoundation", "-framerate", String(FPS), "-capture_cursor", "1", "-i", `${target.index}:none`];
   }
   if (process.platform === "linux") {
     const display = process.env.DISPLAY;
@@ -110,25 +114,30 @@ function ffmpegArgs(target: CaptureTarget, port: number): string[] {
   return [
     "-hide_banner", "-loglevel", "error", "-nostdin",
     ...captureInputArgs(target),
-    "-an", "-vf", "scale=w='min(1920,iw)':h=-2",
+    "-an", "-vf", "scale=w='trunc(min(1280,iw)/2)*2':h='trunc(min(1280,ih)/2)*2':force_original_aspect_ratio=decrease:force_divisible_by=2",
     "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
     "-profile:v", "baseline", "-level:v", "3.1", "-pix_fmt", "yuv420p",
     "-x264-params", "repeat-headers=1",
     "-g", String(FPS), "-keyint_min", String(FPS), "-sc_threshold", "0",
-    "-b:v", "2500k", "-maxrate", "3000k", "-bufsize", "1000k", "-threads", "2",
+    "-b:v", "1600k", "-maxrate", "2000k", "-bufsize", "700k", "-threads", "2",
     "-payload_type", "96", "-flush_packets", "1", "-f", "rtp", `rtp://127.0.0.1:${port}?pkt_size=1200`,
   ];
 }
 
 async function startCapture(target: CaptureTarget, track: MediaStreamTrack, onFailure: (message: string) => void): Promise<VideoCapture> {
   const socket = createSocket("udp4");
-  await new Promise<void>((resolve, reject) => {
-    const failed = (error: Error) => { socket.removeListener("listening", ready); reject(error); };
-    const ready = () => { socket.removeListener("error", failed); resolve(); };
-    socket.once("error", failed);
-    socket.once("listening", ready);
-    socket.bind(0, "127.0.0.1");
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const failed = (error: Error) => { socket.removeListener("listening", ready); reject(error); };
+      const ready = () => { socket.removeListener("error", failed); resolve(); };
+      socket.once("error", failed);
+      socket.once("listening", ready);
+      socket.bind(0, "127.0.0.1");
+    });
+  } catch (error) {
+    try { socket.close(); } catch {}
+    throw error;
+  }
 
   const port = socket.address().port;
   let child;
@@ -138,7 +147,7 @@ async function startCapture(target: CaptureTarget, track: MediaStreamTrack, onFa
       windowsHide: true,
     });
   } catch (error) {
-    socket.close();
+    try { socket.close(); } catch {}
     throw error;
   }
 
@@ -168,7 +177,9 @@ async function startCapture(target: CaptureTarget, track: MediaStreamTrack, onFa
   };
 
   child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-4000); });
-  child.once("error", (error) => captureError(`Could not start FFmpeg (${process.env.DOROKO_FFMPEG_PATH || "ffmpeg"})`));
+  child.once("error", (error) => captureError((error as NodeJS.ErrnoException).code === "ENOENT"
+    ? `FFmpeg was not found (${process.env.DOROKO_FFMPEG_PATH || "ffmpeg"}). Install FFmpeg on the device, add it to the daemon PATH, or set DOROKO_FFMPEG_PATH`
+    : `Could not start FFmpeg (${process.env.DOROKO_FFMPEG_PATH || "ffmpeg"}): ${error.message}`));
   child.once("exit", (code, signal) => {
     if (!stopped) captureError(`FFmpeg stopped unexpectedly (exit ${code ?? signal ?? "unknown"})`);
   });

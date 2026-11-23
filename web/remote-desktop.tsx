@@ -139,7 +139,10 @@ export function RemoteDesktopPage() {
       return;
     }
     let h264: RTCRtpCodec[];
-    try { h264 = RTCRtpReceiver.getCapabilities("video")?.codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264") ?? []; }
+    try {
+      h264 = RTCRtpReceiver.getCapabilities("video")?.codecs.filter((codec) =>
+        codec.mimeType.toLowerCase() === "video/h264" && /(?:^|;)\s*packetization-mode=1(?:;|$)/i.test(codec.sdpFmtpLine ?? "")) ?? [];
+    }
     catch (cause) {
       void pc.close();
       finishSession(false, "error", cause instanceof Error ? cause.message : "Could not inspect this browser's H.264 support.");

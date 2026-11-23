@@ -78,6 +78,10 @@ function validBranch(value: unknown): value is string {
   return typeof value === "string" && BRANCH_PART.test(value) && !value.startsWith("/") && !value.endsWith("/") && !value.includes("..") && !value.includes("//");
 }
 
+function labels(p: Record<string, any>) {
+  return Array.isArray(p.labels) ? p.labels.slice(0, 10).map((l: any) => ({ name: String(l?.name ?? "").slice(0, 60), color: /^[0-9a-f]{6}$/i.test(l?.color) ? String(l.color) : "" })).filter((l: { name: string }) => l.name) : [];
+}
+
 function pullSummary(p: Record<string, any>) {
   return {
     number: Number(p.number), title: String(p.title ?? "Untitled pull request"), body: String(p.body ?? ""), state: String(p.state ?? "open"),
@@ -86,7 +90,34 @@ function pullSummary(p: Record<string, any>) {
     head: { ref: String(p.head?.ref ?? ""), sha: String(p.head?.sha ?? ""), repo: p.head?.repo?.full_name ? String(p.head.repo.full_name) : null },
     base: { ref: String(p.base?.ref ?? "") }, mergeable: typeof p.mergeable === "boolean" ? p.mergeable : null,
     mergeableState: String(p.mergeable_state ?? "unknown"), changedFiles: Number(p.changed_files ?? 0), additions: Number(p.additions ?? 0), deletions: Number(p.deletions ?? 0),
+    commits: Number(p.commits ?? 0), comments: Number(p.comments ?? 0) + Number(p.review_comments ?? 0), labels: labels(p),
   };
+}
+
+/** A search hit is an issue object: no branch refs or diff stats, so those stay empty and the UI leaves them out. */
+function searchSummary(p: Record<string, any>) {
+  return {
+    ...pullSummary({ ...p, head: undefined, base: undefined, merged_at: p.pull_request?.merged_at ?? null }),
+    comments: Number(p.comments ?? 0),
+  };
+}
+
+// Qualifiers a user may add to a search. Anything that could widen the search beyond the linked repository (repo:, org:,
+// user:, is:issue …) is dropped; the server always pins `repo:` and `is:pr` itself.
+const SEARCH_KEYS = new Set(["author", "assignee", "label", "head", "base", "review", "involves", "mentions", "commenter", "reviewed-by", "review-requested", "draft", "in", "no", "status"]);
+const SEARCH_IS = new Set(["draft", "merged", "unmerged", "open", "closed"]);
+export function searchTerms(raw: string): string {
+  const text = raw.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 200);
+  const tokens = text.match(/-?[A-Za-z-]+:"[^"]*"|"[^"]*"|\S+/g) ?? [];
+  const kept: string[] = [];
+  for (const token of tokens) {
+    const q = /^-?([A-Za-z-]+):(.*)$/.exec(token);
+    if (!q) { kept.push(token.replace(/:/g, " ")); continue; }
+    const key = q[1]!.toLowerCase(), value = q[2]!;
+    if (!/^(?:[A-Za-z0-9_.\/@*-]+|"[^"]*")$/.test(value)) continue;
+    if (key === "is" ? SEARCH_IS.has(value.toLowerCase()) : SEARCH_KEYS.has(key)) kept.push(token);
+  }
+  return kept.join(" ").slice(0, 200).trim();
 }
 
 function commentEvent(kind: "conversation" | "review" | "inline", value: Record<string, any>) {
@@ -141,7 +172,9 @@ export async function handleGithub(req: Request, session: Session, path: string,
   const pulls = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})\/pulls$/.exec(path);
   const pullDetail = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})\/pulls\/(\d{1,10})$/.exec(path);
   const pullComment = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})\/pulls\/(\d{1,10})\/(comments|reviews)$/.exec(path);
-  const route = workspace ?? branchList ?? pulls ?? pullDetail ?? pullComment;
+  const compare = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})\/compare$/.exec(path);
+  const template = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})\/pull-template$/.exec(path);
+  const route = workspace ?? branchList ?? pulls ?? pullDetail ?? pullComment ?? compare ?? template;
   if (!route) return null;
   const deviceId = route[1]!, workspaceId = route[2]!;
   if (!(await ensureDevice(session.userId, deviceId))) return err(404, "device not found");
@@ -184,14 +217,74 @@ export async function handleGithub(req: Request, session: Session, path: string,
 
   try {
     if (branchList && method === "GET") {
-      const branches = await request<Record<string, any>[]>(token, repoPath(repository, "/branches?per_page=100"));
-      return json({ branches: branches.map((b) => ({ name: String(b.name ?? ""), protected: !!b.protected, sha: String(b.commit?.sha ?? "") })) });
+      const [branches, repo] = await Promise.all([
+        request<Record<string, any>[]>(token, repoPath(repository, "/branches?per_page=100")),
+        request<Record<string, any>>(token, repoPath(repository, "")).catch(() => ({} as Record<string, any>)),
+      ]);
+      return json({
+        branches: branches.map((b) => ({ name: String(b.name ?? ""), protected: !!b.protected, sha: String(b.commit?.sha ?? "") })),
+        defaultBranch: typeof repo.default_branch === "string" ? repo.default_branch : null,
+      });
     }
     if (pulls && method === "GET") {
-      const state = new URL(req.url).searchParams.get("state") ?? "open";
-      if (!(["open", "closed", "all"] as const).includes(state as "open" | "closed" | "all")) return err(400, "Invalid pull request state.");
-      const items = await request<Record<string, any>[]>(token, repoPath(repository, `/pulls?state=${state}&per_page=100&sort=updated&direction=desc`));
-      return json({ pulls: items.map(pullSummary) });
+      const params = new URL(req.url).searchParams;
+      const state = params.get("state") ?? "open";
+      if (!(["open", "closed", "merged", "all"] as const).includes(state as "open")) return err(400, "Invalid pull request state.");
+      const raw = (params.get("q") ?? "").trim();
+      // "#123" / "123" jumps straight to that pull request: search does not match on numbers.
+      const byNumber = /^#?(\d{1,10})$/.exec(raw);
+      if (byNumber) {
+        try { return json({ pulls: [pullSummary(await request<Record<string, any>>(token, repoPath(repository, `/pulls/${Number(byNumber[1])}`)))], total: 1, search: true }); }
+        catch (error) { if ((error as GitHubError).status === 404) return json({ pulls: [], total: 0, search: true }); throw error; }
+      }
+      const terms = searchTerms(raw);
+      if (!terms && state !== "merged") {
+        const items = await request<Record<string, any>[]>(token, repoPath(repository, `/pulls?state=${state}&per_page=100&sort=updated&direction=desc`));
+        return json({ pulls: items.map(pullSummary), total: items.length, search: false });
+      }
+      const qualifiers = [`repo:${repository.owner}/${repository.repo}`, "is:pr", ...(state === "open" ? ["is:open"] : state === "closed" ? ["is:closed", "is:unmerged"] : state === "merged" ? ["is:merged"] : []), terms].filter(Boolean).join(" ");
+      const found = await request<Record<string, any>>(token, `/search/issues?q=${encodeURIComponent(qualifiers)}&sort=updated&order=desc&per_page=50`);
+      const items = Array.isArray(found.items) ? found.items : [];
+      return json({ pulls: items.map(searchSummary), total: Number(found.total_count ?? items.length), search: true });
+    }
+    if (compare && method === "GET") {
+      const params = new URL(req.url).searchParams;
+      const base = params.get("base"), head = params.get("head");
+      if (!validBranch(base) || !validBranch(head) || base === head) return err(400, "Choose two different branches.");
+      // validBranch limits refs to URL-safe characters and forbids "..", so "base...head" is unambiguous.
+      const [diff, existing] = await Promise.all([
+        request<Record<string, any>>(token, repoPath(repository, `/compare/${base}...${head}`)).catch((error: GitHubError) => { if (error.status === 404) return null; throw error; }),
+        request<Record<string, any>[]>(token, repoPath(repository, `/pulls?state=open&per_page=5&head=${encodeURIComponent(`${repository.owner}:${head}`)}`)),
+      ]);
+      const open = existing.find((p) => p.base?.ref === base) ?? existing[0];
+      if (!diff) return json({ found: false, existing: open ? { number: Number(open.number), title: String(open.title ?? ""), base: String(open.base?.ref ?? "") } : null });
+      const files = Array.isArray(diff.files) ? diff.files : [];
+      const commits = Array.isArray(diff.commits) ? diff.commits : [];
+      return json({
+        found: true, status: String(diff.status ?? ""), aheadBy: Number(diff.ahead_by ?? 0), behindBy: Number(diff.behind_by ?? 0), totalCommits: Number(diff.total_commits ?? commits.length),
+        commits: commits.slice(-50).map((c: any) => {
+          const message = String(c.commit?.message ?? "");
+          const [subject = "", ...rest] = message.split("\n");
+          return { sha: String(c.sha ?? ""), subject: subject.slice(0, 300), body: rest.join("\n").trim().slice(0, 2000), author: String(c.author?.login ?? c.commit?.author?.name ?? "unknown"), date: String(c.commit?.author?.date ?? "") };
+        }),
+        files: files.length, filesCapped: files.length >= 300,
+        additions: files.reduce((n: number, f: any) => n + Number(f.additions ?? 0), 0), deletions: files.reduce((n: number, f: any) => n + Number(f.deletions ?? 0), 0),
+        existing: open ? { number: Number(open.number), title: String(open.title ?? ""), base: String(open.base?.ref ?? "") } : null,
+      });
+    }
+    if (template && method === "GET") {
+      // GitHub looks for the default template in .github/, the root and docs/ (any case). Three listings in parallel, then one read.
+      const dirs = [".github", "", "docs"];
+      const listings = await Promise.all(dirs.map((dir) => request<Record<string, any>[]>(token, repoPath(repository, dir ? `/contents/${dir}` : "/contents")).catch(() => [])));
+      let file: string | null = null;
+      for (const listing of listings) {
+        const hit = Array.isArray(listing) ? listing.find((f) => f?.type === "file" && /^pull_request_template\.md$/i.test(String(f.name ?? ""))) : undefined;
+        if (hit && typeof hit.path === "string" && /^[A-Za-z0-9_.\/-]{1,200}$/.test(hit.path) && !hit.path.includes("..")) { file = hit.path; break; }
+      }
+      if (!file) return json({ template: null });
+      const content = await request<Record<string, any>>(token, repoPath(repository, `/contents/${file}`));
+      if (content.encoding !== "base64" || typeof content.content !== "string" || Number(content.size ?? 0) > 60_000) return json({ template: null });
+      return json({ template: Buffer.from(content.content, "base64").toString("utf8").slice(0, 20_000) });
     }
     if (pullDetail && method === "GET") {
       const number = Number(pullDetail[3]);
@@ -209,7 +302,7 @@ export async function handleGithub(req: Request, session: Session, path: string,
       ].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
       return json({ pull: pullSummary(pull), comments, files: files.slice(0, 50).map((file) => {
         const patch = typeof file.patch === "string" ? file.patch : null;
-        return { path: String(file.filename ?? ""), status: String(file.status ?? "modified"), additions: Number(file.additions ?? 0), deletions: Number(file.deletions ?? 0), patch: patch?.slice(0, 24_000) ?? null, truncated: patch !== null && patch.length > 24_000 };
+        return { path: String(file.filename ?? ""), previousPath: file.previous_filename ? String(file.previous_filename) : null, status: String(file.status ?? "modified"), additions: Number(file.additions ?? 0), deletions: Number(file.deletions ?? 0), patch: patch?.slice(0, 24_000) ?? null, truncated: patch !== null && patch.length > 24_000 };
       }), filesTruncated: files.length > 50 });
     }
     if (pulls && method === "POST") {
@@ -224,7 +317,8 @@ export async function handleGithub(req: Request, session: Session, path: string,
     if (pullComment && method === "POST") {
       const number = Number(pullComment[3]), operation = pullComment[4], body = await readJson(req);
       const text = typeof body?.body === "string" ? body.body.trim() : "";
-      if (!text || text.length > 65_000) return err(400, "Write a comment first.");
+      if (text.length > 65_000) return err(400, "That comment is too long.");
+      if (!text && !(operation === "reviews" && body?.event === "APPROVE")) return err(400, "Write a comment first.");
       if (operation === "comments") {
         const created = await request<Record<string, any>>(token, repoPath(repository, `/issues/${number}/comments`), "POST", { body: text });
         audit(session.userId, "github_pr_comment", `${repository.owner}/${repository.repo}#${number}`, ip);
@@ -232,7 +326,7 @@ export async function handleGithub(req: Request, session: Session, path: string,
       }
       const event = body?.event;
       if (!["COMMENT", "APPROVE", "REQUEST_CHANGES"].includes(event)) return err(400, "Choose comment, approve, or request changes.");
-      const review = await request<Record<string, any>>(token, repoPath(repository, `/pulls/${number}/reviews`), "POST", { body: text, event });
+      const review = await request<Record<string, any>>(token, repoPath(repository, `/pulls/${number}/reviews`), "POST", { ...(text ? { body: text } : {}), event });
       audit(session.userId, "github_pr_review", `${repository.owner}/${repository.repo}#${number} ${event}`, ip);
       return json({ comment: commentEvent("review", review) }, 201);
     }
