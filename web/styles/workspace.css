@@ -1,6 +1,11 @@
 /* Workspace screens: Files (tree + viewers), Git (sync bar, operation banner, sub-navigation, conflict resolver). */
 .ws.single { grid-template-columns: minmax(0, 1fr) !important; }
 .ws.single .pane-view { display: none !important; }
+/* Pull requests need the whole width (conversation + work panel); the empty viewer pane would only squeeze them. */
+.ws.wide { grid-template-columns: minmax(0, 1fr) !important; }
+.ws.wide .pane-view { display: none !important; }
+.ws.wide .pane-list { border-right: 0 !important; }
+.ws.wide .pane-list > * { max-width: 1180px; margin-inline: auto; }
 
 /* git sync bar and operation banner */
 .syncbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); }

@@ -283,7 +283,7 @@ function PullRequests({ devId, wsId, base, route, status, run, busy, repository,
   const listHref = (extra: Record<string, string | undefined> = {}) => href([...base, "git"], { g: "pulls", state: state === "open" ? undefined : state, ...extra });
   const shared: Shared = { devId, wsId, base, status, run, busy, repository, path, branches, gitRemotes, remotesLoading, state, listHref };
 
-  if (pr === "new") return <CreatePull {...shared} initialHead={route.q.get("head") ?? ""} />;
+  if (pr === "new") return <CreatePull key={route.q.get("head") ?? ""} {...shared} initialHead={route.q.get("head") ?? ""} />;
   if (/^\d{1,10}$/.test(pr)) return <PullDetailView {...shared} number={Number(pr)} tab={route.q.get("tab") === "files" ? "files" : "conversation"} />;
   return <PullListView {...shared} login={login} query={query} setQuery={setQuery} onSettings={onSettings} />;
 }
@@ -371,7 +371,7 @@ function PullListView({ devId, wsId, base, status, repository, path, branches, s
 
     <div class="gh-search">
       <Icon name="search" size={16} />
-      <input ref={search} type="search" aria-label="Search pull requests" placeholder="Search title, #number, author:name, label:bug…" value={query}
+      <input ref={search} type="search" aria-label="Search pull requests" placeholder="Search pull requests or #number" value={query}
         autocapitalize="none" autocorrect="off" spellcheck={false} onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)}
         onKeyDown={(e) => { if (e.key === "Escape" && query) { e.preventDefault(); setQuery(""); } }} />
       {pending && <span class="gh-search-busy faint xs" role="status">Searching…</span>}
