@@ -50,13 +50,16 @@ export type DesktopServerMsg =
 
 export const MAX_DESKTOP_SDP_BYTES = 48 * 1024;
 const validDesktopSession = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(v);
-/** Remote desktop is data-channel-only. Reject media m-lines and malformed SDP at each trust boundary. */
+/** Remote desktop is a single encrypted H.264 video track; reject audio, data channels, and malformed SDP. */
 export function validDesktopSdp(v: unknown): v is string {
-  return typeof v === "string" && v.length >= 16 && v.length <= MAX_DESKTOP_SDP_BYTES
-    && new TextEncoder().encode(v).byteLength <= MAX_DESKTOP_SDP_BYTES
-    && /^v=0\r?\n/.test(v) && /^m=application\s/m.test(v)
-    && !/^m=(?:audio|video)\s/m.test(v) && /^a=sctp-port:\d+/m.test(v)
-    && /^a=fingerprint:sha-256\s/m.test(v) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v);
+  if (typeof v !== "string" || v.length < 16 || v.length > MAX_DESKTOP_SDP_BYTES
+    || new TextEncoder().encode(v).byteLength > MAX_DESKTOP_SDP_BYTES
+    || !/^v=0\r?\n/.test(v) || !/^a=fingerprint:sha-256\s/m.test(v)
+    || !/^a=ice-ufrag:/m.test(v) || !/^a=ice-pwd:/m.test(v) || !/^a=setup:/m.test(v)
+    || !/^a=rtpmap:\d+ H264\/90000(?:\s|$)/im.test(v)
+    || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)) return false;
+  const media = [...v.matchAll(/^m=([^\s]+)/gm)].map((match) => match[1]?.toLowerCase());
+  return media.length === 1 && media[0] === "video";
 }
 function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
   if (!Array.isArray(chunks) || chunks.length < 1 || chunks.length > 128) return false;

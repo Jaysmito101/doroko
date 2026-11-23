@@ -1,33 +1,31 @@
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createSocket } from "node:dgram";
 import screenshot from "screenshot-desktop";
-import { RTCPeerConnection, type RTCDataChannel } from "werift";
+import { MediaStreamTrack, RTCPeerConnection } from "werift";
 import type { Logger } from "./log.ts";
 import { remoteDesktopPolicy } from "./policy.ts";
 import { validDesktopSdp, type DesktopDeviceMsg, type DesktopServerMsg } from "../shared/protocol.ts";
 
 const STUN = "stun:stun.cloudflare.com:3478";
-const CHANNEL = "doroko-screen-v1";
-const FRAME_CHUNK = 900; // Keep well below the SCTP MTU, including the frame header.
-const MAX_FRAME = 2 * 1024 * 1024;
-const MAX_CHANNEL_BUFFER = 512 * 1024;
+const FPS = 30;
 const SESSION_LIMIT_MS = 15 * 60_000;
-const FRAME_INTERVAL_MS = 900;
+const CAPTURE_START_MS = 10_000;
+const MAX_DIMENSION = 7680;
 
 type Monitor = { id: string; name: string; primary: boolean; width?: number; height?: number };
-type CaptureTarget = { id: string; sourceId?: string | number };
+type CaptureTarget = { index: number; width: number; height: number; left: number; top: number; offsetX: number; offsetY: number };
+type VideoCapture = { stop: () => void };
 type DesktopRun = {
   session: string;
   target: CaptureTarget;
   logger: Logger;
   send: (message: DesktopDeviceMsg) => void;
   pc: RTCPeerConnection;
-  channel?: RTCDataChannel;
+  track: MediaStreamTrack;
   timeout: ReturnType<typeof setTimeout>;
   policyTimer: ReturnType<typeof setInterval>;
-  streaming: boolean;
+  capture?: VideoCapture;
   stopped: boolean;
-  sequence: number;
-  lastHash: string;
 };
 
 let current: DesktopRun | null = null;
@@ -36,18 +34,27 @@ const cancelled = new Set<string>();
 
 async function discover() {
   const displays = await screenshot.listDisplays();
-  if (!displays.length) return [{ id: "default", name: "Default display", primary: true, target: { id: "default" } as CaptureTarget }];
   return displays.slice(0, 32).map((display, index) => {
-    const id = String(display.id).slice(0, 128);
-    const name = String(display.name || `Display ${index + 1}`).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 100);
-    const details = display as typeof display & { primary?: boolean; width?: number; height?: number };
+    const details = display as typeof display & {
+      primary?: boolean; width?: number; height?: number; left?: number; top?: number; offsetX?: number; offsetY?: number;
+    };
+    const id = String(display.id).replace(/[\x00-\x1f\x7f]/g, "").slice(0, 128);
+    const number = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
     return {
       id,
-      name,
+      name: String(display.name || `Display ${index + 1}`).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 100),
       primary: details.primary === true,
-      width: Number.isFinite(details.width) ? details.width : undefined,
-      height: Number.isFinite(details.height) ? details.height : undefined,
-      target: { id, sourceId: display.id } as CaptureTarget,
+      width: number(details.width) || undefined,
+      height: number(details.height) || undefined,
+      target: {
+        index: Number.isSafeInteger(Number(display.id)) ? Number(display.id) : index,
+        width: number(details.width),
+        height: number(details.height),
+        left: number(details.left),
+        top: number(details.top),
+        offsetX: number(details.offsetX ?? details.left),
+        offsetY: number(details.offsetY ?? details.top),
+      } satisfies CaptureTarget,
     };
   });
 }
@@ -68,7 +75,8 @@ function stop(run: DesktopRun) {
   clearTimeout(run.timeout);
   clearInterval(run.policyTimer);
   if (current === run) current = null;
-  try { run.channel?.close(); } catch {}
+  run.capture?.stop();
+  run.track.stop();
   void run.pc.close().catch(() => {});
 }
 
@@ -79,124 +87,167 @@ function fail(run: DesktopRun, message: string) {
   stop(run);
 }
 
-function frameBytes(sequence: number, image: Uint8Array): Uint8Array[] {
-  const count = Math.ceil(image.byteLength / FRAME_CHUNK);
-  const packets: Uint8Array[] = [];
-  for (let index = 0; index < count; index++) {
-    const start = index * FRAME_CHUNK;
-    const payload = image.subarray(start, Math.min(image.byteLength, start + FRAME_CHUNK));
-    const packet = new Uint8Array(16 + payload.byteLength);
-    packet.set([0x44, 0x52, 0x4b, 0x31], 0); // DRK1
-    const header = new DataView(packet.buffer);
-    header.setUint32(4, sequence, false);
-    header.setUint16(8, index, false);
-    header.setUint16(10, count, false);
-    header.setUint32(12, image.byteLength, false);
-    packet.set(payload, 16);
-    packets.push(packet);
+function captureInputArgs(target: CaptureTarget): string[] {
+  const { width, height } = target;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || height < 200 || width > MAX_DIMENSION || height > MAX_DIMENSION)
+    throw new Error("The selected display has invalid or unsupported dimensions. Refresh the monitor list and try again.");
+
+  if (process.platform === "win32") {
+    return ["-f", "gdigrab", "-framerate", String(FPS), "-draw_mouse", "1", "-offset_x", String(target.left), "-offset_y", String(target.top), "-video_size", `${width}x${height}`, "-i", "desktop"];
   }
-  return packets;
+  if (process.platform === "darwin") {
+    return ["-f", "avfoundation", "-framerate", String(FPS), "-capture_cursor", "1", "-i", `${target.index}:none`];
+  }
+  if (process.platform === "linux") {
+    const display = process.env.DISPLAY;
+    if (!display) throw new Error("Live desktop capture needs an active X11 display. Start the daemon in the logged-in graphical session.");
+    return ["-f", "x11grab", "-framerate", String(FPS), "-draw_mouse", "1", "-video_size", width + "x" + height, "-i", display + "+" + target.offsetX + "," + target.offsetY];
+  }
+  throw new Error(`Live desktop capture is not supported on ${process.platform}.`);
 }
 
-async function stream(run: DesktopRun) {
-  if (run.streaming) return;
-  run.streaming = true;
-  while (!run.stopped && current === run && run.channel?.readyState === "open") {
-    if (!remoteDesktopPolicy().enabled) {
-      fail(run, "Remote desktop was disabled locally.");
-      return;
-    }
-    const started = Date.now();
-    try {
-      const image = await screenshot({
-        filename: "",
-        format: "jpg",
-        ...(run.target.sourceId === undefined ? {} : { screen: run.target.sourceId }),
-      });
-      if (run.stopped || current !== run || run.channel?.readyState !== "open") return;
-      if (!(image instanceof Uint8Array) || image.byteLength < 4) throw new Error("The operating system returned an invalid screenshot.");
-      if (image.byteLength > MAX_FRAME) throw new Error("This monitor produced a screenshot larger than the 2 MB safety limit.");
-      if (run.channel.bufferedAmount <= MAX_CHANNEL_BUFFER) {
-        const hash = createHash("sha256").update(image).digest("hex");
-        if (hash !== run.lastHash) {
-          run.lastHash = hash;
-          run.sequence = (run.sequence + 1) >>> 0;
-          for (const packet of frameBytes(run.sequence, image)) {
-            if (run.stopped || run.channel.readyState !== "open") return;
-            run.channel.send(Buffer.from(packet));
-          }
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      fail(run, `Screen capture stopped: ${message}`);
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, Math.max(100, FRAME_INTERVAL_MS - (Date.now() - started))));
+function ffmpegArgs(target: CaptureTarget, port: number): string[] {
+  return [
+    "-hide_banner", "-loglevel", "error", "-nostdin",
+    ...captureInputArgs(target),
+    "-an", "-vf", "scale=w='min(1920,iw)':h=-2",
+    "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+    "-profile:v", "baseline", "-level:v", "3.1", "-pix_fmt", "yuv420p",
+    "-x264-params", "repeat-headers=1",
+    "-g", String(FPS), "-keyint_min", String(FPS), "-sc_threshold", "0",
+    "-b:v", "2500k", "-maxrate", "3000k", "-bufsize", "1000k", "-threads", "2",
+    "-payload_type", "96", "-flush_packets", "1", "-f", "rtp", `rtp://127.0.0.1:${port}?pkt_size=1200`,
+  ];
+}
+
+async function startCapture(target: CaptureTarget, track: MediaStreamTrack, onFailure: (message: string) => void): Promise<VideoCapture> {
+  const socket = createSocket("udp4");
+  await new Promise<void>((resolve, reject) => {
+    const failed = (error: Error) => { socket.removeListener("listening", ready); reject(error); };
+    const ready = () => { socket.removeListener("error", failed); resolve(); };
+    socket.once("error", failed);
+    socket.once("listening", ready);
+    socket.bind(0, "127.0.0.1");
+  });
+
+  const port = socket.address().port;
+  let child;
+  try {
+    child = spawn(process.env.DOROKO_FFMPEG_PATH || "ffmpeg", ffmpegArgs(target, port), {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+  } catch (error) {
+    socket.close();
+    throw error;
   }
+
+  let stopped = false;
+  let firstPacket = false;
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  let stderr = "";
+  let resolveReady!: () => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+
+  const cleanup = () => {
+    if (stopped) return;
+    stopped = true;
+    if (startupTimer) clearTimeout(startupTimer);
+    socket.removeAllListeners();
+    try { socket.close(); } catch {}
+    if (child.exitCode === null) { try { child.kill(); } catch {} }
+  };
+  const captureError = (message: string) => {
+    if (stopped) return;
+    const detail = stderr.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(-1200);
+    const error = new Error(detail ? `${message}: ${detail}` : message);
+    if (!firstPacket) rejectReady(error);
+    else onFailure(error.message);
+    cleanup();
+  };
+
+  child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-4000); });
+  child.once("error", (error) => captureError(`Could not start FFmpeg (${process.env.DOROKO_FFMPEG_PATH || "ffmpeg"})`));
+  child.once("exit", (code, signal) => {
+    if (!stopped) captureError(`FFmpeg stopped unexpectedly (exit ${code ?? signal ?? "unknown"})`);
+  });
+  socket.on("error", (error) => captureError(`The local video transport failed: ${error.message}`));
+  socket.on("message", (packet) => {
+    if (stopped) return;
+    try { track.writeRtp(packet); }
+    catch (error) { captureError(`Could not send the encoded video track: ${error instanceof Error ? error.message : String(error)}`); return; }
+    if (!firstPacket) {
+      firstPacket = true;
+      if (startupTimer) clearTimeout(startupTimer);
+      resolveReady();
+    }
+  });
+  startupTimer = setTimeout(() => captureError("FFmpeg started but produced no live video within 10 seconds"), CAPTURE_START_MS);
+
+  try {
+    await ready;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  return { stop: cleanup };
 }
 
 async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logger: Logger, send: DesktopRun["send"]) {
   if (!remoteDesktopPolicy().enabled) return sendError(send, message.session, "Remote desktop is disabled on this device. Enable it locally with `doroko desktop on`.");
   if (current || opening.size) return sendError(send, message.session, "This device already has an active remote desktop session.");
-  if (!validDesktopSdp(message.sdp) || /^m=(?:audio|video)\s/m.test(message.sdp))
-    return sendError(send, message.session, "The browser offer is invalid or requests media beyond a view-only data channel.");
+  if (!validDesktopSdp(message.sdp)) return sendError(send, message.session, "The browser offer is invalid or does not request a secure H.264 video track.");
   opening.add(message.session);
   try {
     const displays = await discover();
     if (cancelled.has(message.session)) return;
     const display = displays.find((item) => item.id === message.monitor);
     if (!display) return sendError(send, message.session, "That monitor is no longer available. Refresh the monitor list and try again.");
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }], sctp: { mtu: 1100 } });
-    let run: DesktopRun;
-    run = {
+
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }] });
+    const track = new MediaStreamTrack({ kind: "video" });
+    const run: DesktopRun = {
       session: message.session,
       target: display.target,
       logger,
       send,
       pc,
+      track,
       timeout: setTimeout(() => fail(run, "Remote desktop stopped after 15 minutes. Start a new session to continue."), SESSION_LIMIT_MS),
       policyTimer: setInterval(() => {
         if (!remoteDesktopPolicy().enabled) fail(run, "Remote desktop was disabled locally.");
       }, 1000),
-      streaming: false,
       stopped: false,
-      sequence: 0,
-      lastHash: "",
     };
     current = run;
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed") fail(run, "A direct connection could not be established. Check that both networks allow WebRTC traffic.");
+      if (pc.connectionState === "failed") fail(run, "A direct WebRTC video connection could not be established. Check that both networks allow peer-to-peer traffic.");
       else if (pc.connectionState === "closed" && !run.stopped) stop(run);
-    };
-    pc.ondatachannel = ({ channel }) => {
-      if (channel.label !== CHANNEL || run.channel) {
-        channel.close();
-        if (!run.channel) fail(run, "The browser requested an unexpected WebRTC channel.");
-        return;
-      }
-      run.channel = channel;
-      channel.onopen = () => {
-        logger.info(`remote desktop connected (${display.name})`);
-        void stream(run);
-      };
-      channel.onmessage = () => fail(run, "This view-only session does not accept input from the browser.");
-      channel.onclose = () => { if (!run.stopped) stop(run); };
     };
 
     await pc.setRemoteDescription({ type: "offer", sdp: message.sdp });
+    if (cancelled.has(message.session)) return;
+    pc.addTrack(track);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     const sdp = pc.localDescription?.sdp;
-    if (!validDesktopSdp(sdp)) throw new Error("The WebRTC answer was incomplete.");
+    if (!validDesktopSdp(sdp)) throw new Error("The WebRTC video answer was incomplete or did not negotiate H.264.");
     if (!remoteDesktopPolicy().enabled) throw new Error("Remote desktop was disabled locally.");
     if (current !== run || run.stopped) return;
-    send({ t: "desktop", session: run.session, event: "answer", sdp });
+
+    const capture = await startCapture(display.target, track, (reason) => fail(run, `Live screen capture stopped: ${reason}`));
+    if (current !== run || run.stopped) capture.stop();
+    else run.capture = capture;
+    if (current === run && !run.stopped) {
+      logger.info(`remote desktop video connected (${display.name}, ${FPS} fps target, H.264)`);
+      send({ t: "desktop", session: run.session, event: "answer", sdp });
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    if (current?.session === message.session) fail(current, `Could not establish the direct desktop connection: ${reason}`);
-    else if (!cancelled.has(message.session)) sendError(send, message.session, `Could not establish the direct desktop connection: ${reason}`);
+    if (current?.session === message.session) fail(current, `Could not start live desktop video: ${reason}`);
+    else if (!cancelled.has(message.session)) sendError(send, message.session, `Could not establish the direct video connection: ${reason}`);
   } finally {
     opening.delete(message.session);
     cancelled.delete(message.session);
@@ -211,7 +262,7 @@ export function handleMessage(logger: Logger, message: DesktopServerMsg, send: D
   }
   void open(message, logger, send).catch((error) => {
     const reason = error instanceof Error ? error.message : String(error);
-    sendError(send, message.session, `Could not establish the direct desktop connection: ${reason}`);
+    sendError(send, message.session, `Could not establish the direct video connection: ${reason}`);
     opening.delete(message.session);
     cancelled.delete(message.session);
   });

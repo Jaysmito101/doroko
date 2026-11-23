@@ -19,7 +19,7 @@
 .remote-desktop-state.preparing, .remote-desktop-state.connecting { color: var(--warn); }
 .remote-desktop-state.error { color: var(--danger); }
 .remote-desktop-preview { display: flex; min-height: 260px; height: min(62svh, 720px); align-items: center; justify-content: center; overflow: hidden; background: #050607; }
-.remote-desktop-preview img { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.remote-desktop-preview video { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
 .remote-desktop-placeholder { display: flex; max-width: 340px; flex-direction: column; align-items: center; gap: 9px; padding: 28px 20px; color: var(--text-3); text-align: center; }
 .remote-desktop-placeholder strong { color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
 .remote-desktop-placeholder span:not(.remote-desktop-loader) { font-size: var(--fs-xs); line-height: 1.5; }
