@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, rpc, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { href } from "./router.ts";
-import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice } from "./ui.tsx";
+import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
 import type { Device } from "./devices.tsx";
 import { liveActive, sendDesktop, subscribeDesktop } from "./live.ts";
 import type { DashEvent } from "../shared/protocol.ts";
@@ -215,20 +215,13 @@ export function RemoteDesktopPage() {
         <Card class="remote-desktop-controls">
           <div class="remote-desktop-control-grid">
             <Field label="Device" id="desktop-device">
-              <select id="desktop-device" value={deviceId} disabled={devices.loading || !!active.current}
-                onChange={(event) => setDeviceId((event.currentTarget as HTMLSelectElement).value)}>
-                {availableDevices.map((device) => <option value={device.id} key={device.id}>{device.name} · {device.online ? "Online" : "Offline"}</option>)}
-              </select>
+              <Select id="desktop-device" value={deviceId} disabled={devices.loading || !!active.current} onChange={setDeviceId} empty="Loading devices…"
+                options={availableDevices.map((device) => ({ value: device.id, label: device.name, hint: device.online ? "Online" : "Offline" }))} />
             </Field>
             <Field label="Monitor" id="desktop-monitor" hint={selectedDevice && !desktopSupported ? "Update the device daemon to detect displays." : monitors.loading ? "Detecting displays on the selected device…" : "Choose which display to view."}>
-              <select id="desktop-monitor" value={monitorId} disabled={!selectedDevice?.online || !desktopSupported || monitors.loading || !monitors.data?.length || !!active.current}
-                onChange={(event) => setMonitorId((event.currentTarget as HTMLSelectElement).value)}>
-                {monitors.loading && <option value="">Detecting monitors…</option>}
-                {!monitors.loading && !monitors.data?.length && <option value="">No displays available</option>}
-                {monitors.data?.map((monitor) => <option value={monitor.id} key={monitor.id}>
-                  {monitor.name}{monitor.primary ? " · Primary" : ""}{monitor.width && monitor.height ? ` · ${monitor.width} × ${monitor.height}` : ""}
-                </option>)}
-              </select>
+              <Select id="desktop-monitor" value={monitorId} disabled={!selectedDevice?.online || !desktopSupported || monitors.loading || !!active.current} onChange={setMonitorId}
+                empty={monitors.loading ? "Detecting monitors…" : "No displays available"}
+                options={(monitors.data ?? []).map((monitor) => ({ value: monitor.id, label: monitor.name + (monitor.primary ? " · Primary" : ""), hint: monitor.width && monitor.height ? `${monitor.width} × ${monitor.height}` : undefined }))} />
             </Field>
             <div class="remote-desktop-actions">
               {active.current ? <Button danger icon="stop" onClick={() => finishSession(true)}>Stop viewing</Button>

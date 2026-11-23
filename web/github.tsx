@@ -7,7 +7,7 @@ import { DiffView } from "./diff.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
 import type { Run, Status } from "./wstypes.ts";
-import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, IconButton, Notice, SearchSelect, Segmented, Sheet, Spinner, type Tone } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, IconButton, Notice, Segmented, Select, type SelectOption, Sheet, Spinner, type Tone } from "./ui.tsx";
 
 type Connection = { id: number; login: string; updatedAt: number };
 type Repository = { owner: string; repo: string; connectionId: number } | null;
@@ -244,10 +244,8 @@ function GitHubSetup({ link, wsId }: { link: ReturnType<typeof useGitHubLink>; w
       </div>
       <div class="gh-repo-form">
         <Field label="Account" id={`github-account-${wsId}`}>
-          <select id={`github-account-${wsId}`} value={link.connectionId} disabled={!connections.length} onChange={(e) => link.setConnectionId((e.currentTarget as HTMLSelectElement).value)}>
-            {!connections.length && <option value="">Connect an account first</option>}
-            {connections.map((item) => <option key={item.id} value={item.id}>@{item.login}</option>)}
-          </select>
+          <Select id={`github-account-${wsId}`} value={link.connectionId} onChange={link.setConnectionId} empty="Connect an account first"
+            options={connections.map((item) => ({ value: String(item.id), label: `@${item.login}` }))} />
         </Field>
         <Field label="Repository" id={`github-repo-${wsId}`} hint={originRepo && !repository ? `Detected from origin: ${originRepo}` : undefined}>
           <input id={`github-repo-${wsId}`} value={link.repoText} autocapitalize="none" autocorrect="off" spellcheck={false} onInput={(e) => link.setRepoText((e.currentTarget as HTMLInputElement).value)} placeholder="owner/repository" />
@@ -476,11 +474,13 @@ function CreatePull({ devId, wsId, base, status, run, busy, repository, path, br
   useEffect(() => { if (!ready && head && !titleTouched) setTitle(titleFromBranch(head)); }, [head, ready]);
 
   const headOptions = useMemo(() => {
-    const opts = remote.filter((b) => b.name !== baseRef).map((b) => ({ id: b.name, label: b.name === local ? `${b.name} · current` : b.name }));
-    if (local && !remote.some((b) => b.name === local) && local !== baseRef) opts.unshift({ id: local, label: `${local} · local, not on GitHub` });
+    const opts: SelectOption[] = remote.filter((b) => b.name !== baseRef).map((b) => ({ value: b.name, label: b.name, hint: b.name === local ? "current" : undefined }));
+    if (local && !remote.some((b) => b.name === local) && local !== baseRef) opts.unshift({ value: local, label: local, hint: "local only" });
     return opts;
   }, [remote, local, baseRef]);
-  const baseOptions = useMemo(() => remote.filter((b) => b.name !== head).map((b) => ({ id: b.name, label: `${b.name}${b.name === defaultBranch ? " · default" : ""}${b.protected ? " · protected" : ""}` })), [remote, head, defaultBranch]);
+  const baseOptions = useMemo(() => remote.filter((b) => b.name !== head).map((b): SelectOption => ({
+    value: b.name, label: b.name, hint: [b.name === defaultBranch && "default", b.protected && "protected"].filter(Boolean).join(" · ") || undefined,
+  })), [remote, head, defaultBranch]);
 
   const push = async () => {
     if (!pushRemote || busy) return;
@@ -511,9 +511,9 @@ function CreatePull({ devId, wsId, base, status, run, busy, repository, path, br
     {branches.loading && !branches.data ? <Spinner /> : <>
       <Card class="gh-refs">
         <div class="gh-refs-pair">
-          <Field label="Merge into" id="gh-pr-base"><SearchSelect id="gh-pr-base" value={baseRef} options={baseOptions} onChange={setBaseRef} placeholder="Find a branch…" /></Field>
+          <Field label="Merge into" id="gh-pr-base"><Select id="gh-pr-base" value={baseRef} options={baseOptions} onChange={setBaseRef} search searchPlaceholder="Find a branch…" placeholder="Choose a branch" empty="No branches on GitHub" /></Field>
           <span class="gh-refs-arrow" aria-hidden="true"><Icon name="chevron-left" size={18} /></span>
-          <Field label="From" id="gh-pr-head"><SearchSelect id="gh-pr-head" value={head} options={headOptions} onChange={(v) => { setHead(v); prefilled.current = ""; }} placeholder="Find a branch…" /></Field>
+          <Field label="From" id="gh-pr-head"><Select id="gh-pr-head" value={head} options={headOptions} onChange={(v) => { setHead(v); prefilled.current = ""; }} search searchPlaceholder="Find a branch…" placeholder="Choose a branch" empty="No branches to compare" /></Field>
         </div>
 
         {unpushed && <Notice tone="warn" action={pushRemote ? <Button sm primary disabled={!!busy} onClick={() => void push()}>{busy ? busy + "…" : onGitHub ? "Push" : "Publish"}</Button> : undefined}>
@@ -795,7 +795,7 @@ function WorkPanel({ devId, wsId, base, status, run, busy, repository, pull, com
         {!clean && <a class="btn btn-sm" href={href([...base, "git"], { g: "changes" })}>Review</a>}
       </Step>}
     </ol>
-    {ahead && remotes.length > 1 && <Field label="Push to" id="gh-push-remote"><select id="gh-push-remote" value={remote} onChange={(e) => setRemote((e.currentTarget as HTMLSelectElement).value)}>{remotes.map((r) => <option value={r.name} key={r.name}>{r.name} · {r.githubRepo}</option>)}</select></Field>}
+    {ahead && remotes.length > 1 && <Field label="Push to" id="gh-push-remote"><Select id="gh-push-remote" value={remote} onChange={setRemote} options={remotes.map((r) => ({ value: r.name, label: r.name, hint: r.githubRepo ?? undefined }))} /></Field>}
     {ahead && !remotes.length && !remotesLoading && <p class="faint xs">No Git remote points to {pull.head.repo ?? `${repository.owner}/${repository.repo}`}; add one under Remotes to push.</p>}
 
     {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}

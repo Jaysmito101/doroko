@@ -6,7 +6,7 @@ import { go, href } from "./router.ts";
 import { usePageTitle } from "./prefs.ts";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
-import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Select, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = {
   id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
@@ -31,11 +31,7 @@ function AddDevice({ onClose }: { onClose: () => void }) {
     <Sheet title="Add device" onClose={onClose}>
       {!cmd ? <>
         <Field label="Target platform" id="plat">
-          <select id="plat" value={plat} onChange={(e) => setPlat((e.target as HTMLSelectElement).value)}>
-            <option value="windows">Windows (PowerShell)</option>
-            <option value="linux">Linux (shell)</option>
-            <option value="macos">macOS (shell)</option>
-          </select>
+          <Select id="plat" value={plat} onChange={setPlat} options={[{ value: "windows", label: "Windows", hint: "PowerShell" }, { value: "linux", label: "Linux", hint: "shell" }, { value: "macos", label: "macOS", hint: "shell" }]} />
         </Field>
         <Button primary block disabled={busy} onClick={gen}>Generate install command</Button>
       </> : <>

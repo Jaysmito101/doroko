@@ -11,7 +11,7 @@ import { useFlag, useFocusView, usePageTitle, useWrap } from "./prefs.ts";
 import { go, href } from "./router.ts";
 import { diffSections, embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.ts";
 import { FileList, PatchChanges } from "./patchchanges.tsx";
-import { Badge, Button, Disclosure, Empty, ErrorBox, Field, Notice, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Disclosure, Empty, ErrorBox, Field, Notice, Select, Sheet, Spinner } from "./ui.tsx";
 
 type EditFileScreenComponent = typeof import("./patchedit.tsx").EditFileScreen;
 
@@ -134,17 +134,14 @@ function ReviewForm(p: FormProps) {
         </Field>
         <label class="pr-push-option"><input type="checkbox" checked={p.pushAfterApproval} onChange={(e) => p.setPushAfterApproval((e.currentTarget as HTMLInputElement).checked)} disabled={p.busy || p.uploading || p.createPullRequest} /><span><b>Push to remote after approval</b><small>{p.createPullRequest ? "Required to open the pull request." : "Publishes the new branch after it is created. Uses origin, or the only configured remote."}</small></span></label>
         <label class="pr-push-option"><input type="checkbox" checked={p.createPullRequest} onChange={(e) => p.setCreatePullRequest((e.currentTarget as HTMLInputElement).checked)} disabled={p.busy || p.uploading || !p.githubLinked} /><span><b>Create GitHub pull request after approval</b><small>{p.githubLinked ? "Approves the patch, pushes its branch, then opens a PR." : "Link a GitHub account and repository in Git → Pull requests first."}</small></span></label>
-        {p.createPullRequest && <Field label="Pull request base branch" hint={p.githubBranchesError || "The patch branch will be compared against this GitHub branch."}>
-          <select value={p.prBase} onChange={(e) => p.setPrBase((e.currentTarget as HTMLSelectElement).value)} disabled={!p.githubBranches.length}>
-            {!p.githubBranches.length && <option value="">{p.githubBranchesError ? "Could not load branches" : "Loading branches…"}</option>}
-            {p.githubBranches.filter((name) => name !== p.branch).map((name) => <option value={name} key={name}>{name}</option>)}
-          </select>
+        {p.createPullRequest && <Field label="Pull request base branch" id="pr-base-branch" hint={p.githubBranchesError || "The patch branch will be compared against this GitHub branch."}>
+          <Select id="pr-base-branch" value={p.prBase} onChange={p.setPrBase} empty={p.githubBranchesError ? "Could not load branches" : "Loading branches…"} searchPlaceholder="Find a branch…"
+            options={p.githubBranches.filter((name) => name !== p.branch).map((name) => ({ value: name, label: name }))} />
         </Field>}
-        {p.createPullRequest && <Field label="Push branch to" hint={p.gitRemotesError || (prRemotes.length ? `Pushes to ${p.githubRepository}.` : `No Git remote points to ${p.githubRepository}; add that remote on the device first.`)}>
-          <select value={p.pushRemote} onChange={(e) => p.setPushRemote((e.currentTarget as HTMLSelectElement).value)} disabled={p.gitRemotesLoading || !!p.gitRemotesError || !p.githubRemotes.length}>
-            {prRemotes.map((item) => <option value={item.name} key={item.name}>{item.name} · {item.githubRepo}</option>)}
-            {!prRemotes.length && <option value="">{p.gitRemotesError ? "Could not load remotes" : p.githubRemotes.length ? "No matching GitHub remote" : "No Git remotes configured"}</option>}
-          </select>
+        {p.createPullRequest && <Field label="Push branch to" id="pr-push-remote" hint={p.gitRemotesError || (prRemotes.length ? `Pushes to ${p.githubRepository}.` : `No Git remote points to ${p.githubRepository}; add that remote on the device first.`)}>
+          <Select id="pr-push-remote" value={p.pushRemote} onChange={p.setPushRemote} disabled={p.gitRemotesLoading || !!p.gitRemotesError}
+            empty={p.gitRemotesLoading ? "Loading remotes…" : p.gitRemotesError ? "Could not load remotes" : p.githubRemotes.length ? "No matching GitHub remote" : "No Git remotes configured"}
+            options={prRemotes.map((item) => ({ value: item.name, label: item.name, hint: item.githubRepo ?? undefined }))} />
         </Field>}
         {p.createPullRequest && <Field label="Pull request title" id="patch-pr-title"><input id="patch-pr-title" maxLength={256} value={p.prTitle} onInput={(e) => p.setPrTitle((e.currentTarget as HTMLInputElement).value)} /></Field>}
         <Button block primary disabled={p.busy || p.uploading || !p.revisionLimit || !p.hasDiff || !p.branch.trim() || p.createPullRequest && (!p.githubLinked || p.githubBranchesLoading || !!p.githubBranchesError || !p.prBase || !p.prTitle.trim() || p.gitRemotesLoading || !!p.gitRemotesError || !matchingRemote)} onClick={() => p.onAction("approve")}>{p.createPullRequest ? "Approve, push & create PR" : p.pushAfterApproval ? "Approve and push branch" : "Approve and create branch"}</Button>
@@ -166,7 +163,7 @@ function ReviewForm(p: FormProps) {
           ? <><Notice tone="ok">Approved and pushed to <b>{p.proposal.publishedRemote || "remote"}</b>: <span class="mono">{p.proposal.branch}</span> · {new Date(p.proposal.publishedAt).toLocaleString()}</Notice><Button block onClick={p.onOpenGithub}>Open pull requests</Button></>
           : <section class="pr-form-block"><h3>Publish branch</h3><p class="faint small">The approved branch is local. Choose the remote that hosts it; Git will reject any non-fast-forward update.</p>
             {p.gitRemotesLoading && <Spinner />}{!p.gitRemotesLoading && !p.githubRemotes.length && <Notice tone="warn">No Git remote is configured. Add one on the device before publishing this branch.</Notice>}
-            {p.githubRemotes.length > 0 && <Field label="Remote" hint={p.gitRemotesError || "Remote URLs are kept private; GitHub repositories are identified by owner/repo."}><select value={p.pushRemote} onChange={(e) => p.setPushRemote((e.currentTarget as HTMLSelectElement).value)}>{p.githubRemotes.map((item) => <option value={item.name} key={item.name}>{item.name}{item.githubRepo ? ` · ${item.githubRepo}` : " · non-GitHub"}</option>)}</select></Field>}
+            {p.githubRemotes.length > 0 && <Field label="Remote" id="pr-publish-remote" hint={p.gitRemotesError || "Remote URLs are kept private; GitHub repositories are identified by owner/repo."}><Select id="pr-publish-remote" value={p.pushRemote} onChange={p.setPushRemote} options={p.githubRemotes.map((item) => ({ value: item.name, label: item.name, hint: item.githubRepo ?? "non-GitHub" }))} /></Field>}
             <Button block disabled={p.busy || p.gitRemotesLoading || !!p.gitRemotesError || !p.githubRemotes.length || !p.pushRemote} onClick={() => p.onAction("publish")}>Push branch</Button></section>}
       </>}
       {p.proposal.state === "reworking" && <Notice>Rework is queued ahead of new patches and starts when the agent is free.</Notice>}
@@ -267,11 +264,10 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
           {trackViews && <p class="pr-export-note small">Adds an image counter and a direct tracking link. GitHub can proxy and cache images, so the counter may show GitHub’s IP and undercount readers. The direct link logs requests that reach your server; link previews may count too. Review or revoke trackers under Shared assets.</p>}
           {images > 0 && !embed && <p class="pr-export-note small">Linked images add image fetches; sites such as GitHub may proxy or cache them.</p>}
           {(trackViews || (images > 0 && !embed)) && <div class="pr-export-note small">
-            <label class="pr-export-days">Shared links expire after
-              <select value={days} onChange={(e) => { const v = Number((e.currentTarget as HTMLSelectElement).value); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}>
-                {[1, 7, 30, 90, 365].map((d) => <option key={d} value={d}>{d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days`}</option>)}
-              </select>
-            </label>
+            <span class="pr-export-days">Shared links expire after
+              <Select sm inline label="Shared link lifetime" value={String(days)} onChange={(raw) => { const v = Number(raw); setDays(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } }}
+                options={[1, 7, 30, 90, 365].map((d) => ({ value: String(d), label: d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days` }))} />
+            </span>
             <a href={href(["shares"])} onClick={onClose}>Manage shared assets and views</a>
           </div>}
           <label class="pr-export-check"><input type="checkbox" checked={includeDiff} onChange={(e) => setIncludeDiff((e.currentTarget as HTMLInputElement).checked)} />Include the code changes</label>

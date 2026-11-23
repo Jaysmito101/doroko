@@ -7,7 +7,7 @@ import { type Branch, type Commit, type Entry, type GitRemote, type Run, type St
 import { treeRows } from "./filetree.ts";
 import { useFlag } from "./prefs.ts";
 import { GitHubTab } from "./github.tsx";
-import { Badge, Button, Card, Empty, ErrorBox, Field, FilePath, IconButton, Item, List, Notice, Section, Segmented, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Empty, ErrorBox, Field, FilePath, IconButton, Item, List, Notice, Section, Segmented, Select, Sheet, Spinner } from "./ui.tsx";
 
 const SUBS = [["changes", "Changes"], ["history", "History"], ["branches", "Branches"], ["stash", "Stashes"], ["remotes", "Remotes"], ["submodules", "Submodules"], ["pulls", "Pull requests"]] as const;
 type Sub = (typeof SUBS)[number][0];
@@ -47,9 +47,8 @@ export function SyncBar({ devId, wsId, status: s, run, busy }: { devId: string; 
           ? <Button sm primary disabled={!!busy || noRemote} title={noRemote ? "No remote is configured; add one in the Remotes section" : "Push this new branch and set its upstream"} onClick={() => run("Publish", "git.push")}>Publish</Button>
           : <Button sm disabled={!!busy || !s.ahead} onClick={() => run("Push", "git.push")}>Push{s.ahead ? ` ${s.ahead}` : ""}</Button>}
         {!!remotes.data && remotes.data.length > 1 && <>
-          <select aria-label="Choose a push remote" value={pushRemote} onChange={(e) => setPushRemote((e.currentTarget as HTMLSelectElement).value)}>
-            {remotes.data.map((remote) => <option value={remote.name} key={remote.name}>{remote.name}{remote.githubRepo ? ` · ${remote.githubRepo}` : ""}</option>)}
-          </select>
+          <Select sm inline label="Choose a push remote" value={pushRemote} onChange={setPushRemote} placeholder="Remote…"
+            options={remotes.data.map((remote) => ({ value: remote.name, label: remote.name, hint: remote.githubRepo ?? undefined }))} />
           <Button sm disabled={!!busy || !pushRemote || detached} onClick={() => run("Push to " + pushRemote, "git.push", { remote: pushRemote })}>Push to…</Button>
         </>}
       </div>

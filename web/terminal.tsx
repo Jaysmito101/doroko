@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { rpc, api, toast, useLoad } from "./api.ts";
 import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
 import { Icon } from "./icons.tsx";
-import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice } from "./ui.tsx";
+import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
 import type { Device } from "./devices.tsx";
 import type { TerminalInputChunk } from "../shared/protocol.ts";
 
@@ -48,16 +48,13 @@ export function RemoteShellPage() {
         {!availableDevices.length && !devices.loading ? <Empty icon="terminal" title="No devices available">Add and enroll a device to open a remote shell.</Empty> : <>
           <div class="terminal-control-grid">
             <Field label="Device" id="terminal-device">
-              <select id="terminal-device" value={deviceId} onChange={(event) => setDeviceId((event.currentTarget as HTMLSelectElement).value)} disabled={!availableDevices.length}>
-                {availableDevices.map((device) => <option value={device.id} key={device.id}>{device.name} · {device.online ? "Online" : "Offline"}</option>)}
-              </select>
+              <Select id="terminal-device" value={deviceId} onChange={setDeviceId} empty="No devices"
+                options={availableDevices.map((device) => ({ value: device.id, label: device.name, hint: device.online ? "Online" : "Offline" }))} />
             </Field>
             <Field label="Shell" id="terminal-shell" hint={shells.error || (selectedDevice?.online ? "Detected on the selected device." : "Select an online device to detect its shells.")}>
-              <select id="terminal-shell" value={shellId} onChange={(event) => setShellId((event.currentTarget as HTMLSelectElement).value)} disabled={!selectedDevice?.online || shells.loading || !shells.data?.length}>
-                {shells.loading && <option value="">Detecting shells…</option>}
-                {!shells.loading && !shells.data?.length && <option value="">{shells.error ? "Shell detection failed" : "No shell detected"}</option>}
-                {shells.data?.map((shell) => <option value={shell.id} key={shell.id}>{shell.label}</option>)}
-              </select>
+              <Select id="terminal-shell" value={shellId} onChange={setShellId} disabled={!selectedDevice?.online || shells.loading}
+                empty={shells.loading ? "Detecting shells…" : shells.error ? "Shell detection failed" : "No shell detected"}
+                options={(shells.data ?? []).map((shell) => ({ value: shell.id, label: shell.label }))} />
             </Field>
           </div>
           {selectedDevice && !selectedDevice.online && <Notice tone="warn">{selectedDevice.name} is offline. Start the Doroko daemon on that device to connect.</Notice>}

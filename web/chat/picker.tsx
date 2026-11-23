@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import type { AgentModelCatalog } from "../../shared/agentusage.ts";
 import { rpc } from "../api.ts";
-import { Button, Field, Notice, SearchSelect } from "../ui.tsx";
+import { Button, Field, Notice, Select } from "../ui.tsx";
 
 export type AgentInfo = { id: string; name: string; installed: boolean; sessions?: boolean; images?: boolean; enabled?: boolean; note?: string };
 
@@ -52,22 +52,17 @@ export function AgentPicker({ choice, installed, lockAgent }: { choice: AgentCho
   return (
     <div class="stack">
       {!lockAgent && <Field label="Agent" id="ag">
-        <select id="ag" value={c.sel} onChange={(e) => c.setAgent((e.target as HTMLSelectElement).value)}>
-          {installed.map((a) => <option value={a.id} key={a.id}>{a.name}</option>)}
-        </select>
+        <Select id="ag" value={c.sel} onChange={c.setAgent} options={installed.map((a) => ({ value: a.id, label: a.name }))} />
       </Field>}
       <Field label="Model" id="agent-model" hint="Load the models this CLI account can use. Leave it on the default to use the CLI's normal model.">
         <div class="row">
-          <SearchSelect id="agent-model" value={c.modelId} disabled={!c.catalog || !c.catalog.models.length} placeholder="Search models"
-            options={[{ id: "", label: "CLI default" }, ...(c.catalog?.models.map((m) => ({ id: m.id, label: m.label })) ?? [])]} onChange={c.setModel} />
+          <Select id="agent-model" value={c.modelId} disabled={!c.catalog || !c.catalog.models.length} search searchPlaceholder="Search models" placeholder="CLI default"
+            options={[{ value: "", label: "CLI default" }, ...(c.catalog?.models.map((m) => ({ value: m.id, label: m.label, hint: m.id !== m.label ? m.id : undefined })) ?? [])]} onChange={c.setModel} />
           <Button sm disabled={c.loading} onClick={c.load}>{c.loading ? "Loading…" : c.catalog ? "Refresh" : "Load models"}</Button>
         </div>
       </Field>
       {c.model && c.model.efforts.length > 0 && <Field label={c.catalog?.effortLabel ?? "Effort"} id="agent-effort">
-        <select id="agent-effort" value={c.effort} onChange={(e) => c.setEffort((e.target as HTMLSelectElement).value)}>
-          <option value="">CLI default</option>
-          {c.model.efforts.map((e) => <option value={e.id} key={e.id}>{e.label}</option>)}
-        </select>
+        <Select id="agent-effort" value={c.effort} onChange={c.setEffort} options={[{ value: "", label: "CLI default" }, ...c.model.efforts.map((e) => ({ value: e.id, label: e.label }))]} />
       </Field>}
       {c.catalog?.note && <p class="faint small">{c.catalog.note}</p>}
       {c.error && <Notice tone="warn">{c.error}</Notice>}

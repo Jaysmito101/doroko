@@ -1,8 +1,9 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
 import { Component, Fragment, type ComponentChildren, type JSX } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
+import { matchOptions, matchRanges } from "./selectmatch.ts";
 
 export type Tone = "neutral" | "ok" | "warn" | "danger" | "accent";
 const cx = (...p: (string | false | undefined | null)[]) => p.filter(Boolean).join(" ");
@@ -206,61 +207,166 @@ export class ErrorBoundary extends Component<{ children?: ComponentChildren; res
   }
 }
 
+const SELECT_LIMIT = 300; // rendered rows; past this, typing narrows the list (hundreds of branches stay instant)
+export type SelectOption = { value: string; label: string; hint?: string; disabled?: boolean };
+
+function Marked({ text, q }: { text: string; q: string }) {
+  const ranges = q ? matchRanges(text, q) : [];
+  if (!ranges.length) return <>{text}</>;
+  const out: ComponentChildren[] = [];
+  let at = 0;
+  ranges.forEach(([a, b], i) => { if (a > at) out.push(text.slice(at, a)); out.push(<mark key={i}>{text.slice(a, b)}</mark>); at = b; });
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
+}
+
 /**
- * A select you can search: type to filter, arrow keys + Enter to choose, Escape to close. Pure UI (no data of its own), so it works
- * the same for a handful of options or hundreds of models.
+ * The app's one dropdown, used instead of native <select> everywhere so it looks and behaves the same on every OS and can be searched.
+ * Long lists (more than 8 options, or `search`) get a filter box: every typed word must match label, value or hint, best matches first.
+ * Keyboard: arrows / Page / Home / End move, Enter picks, Escape closes, typing on the closed button starts a search (or jumps, for
+ * short lists). The menu is position: fixed, so a scrolling sheet or card never clips it, and it opens upward when there is no room.
+ * Pure UI: options and value come from the caller. `empty` is the text shown while there is nothing to choose (loading, none found).
  */
-export function SearchSelect({ id, value, options, onChange, disabled, placeholder = "Search…" }: {
-  id: string; value: string; options: { id: string; label: string }[]; onChange: (id: string) => void; disabled?: boolean; placeholder?: string;
+export function Select({ id, value, options, onChange, disabled, placeholder = "Choose…", empty, label, search, searchPlaceholder, sm, inline, class: cls }: {
+  id?: string; value: string; options: SelectOption[]; onChange: (value: string) => void; disabled?: boolean; placeholder?: string; empty?: string;
+  label?: string; search?: boolean; searchPlaceholder?: string; sm?: boolean; inline?: boolean; class?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
-  const root = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLUListElement>(null);
-  const needle = q.trim().toLowerCase();
-  const shown = needle ? options.filter((o) => o.label.toLowerCase().includes(needle) || o.id.toLowerCase().includes(needle)) : options;
-  const current = options.find((o) => o.id === value);
+  const [pos, setPos] = useState<{ left: number; width: number; maxHeight: number; top?: number; bottom?: number } | null>(null);
+  const root = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null), pop = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null);
+  const uid = useId();
+  const base = (id ?? "sel") + "-" + uid.replace(/[^A-Za-z0-9_-]/g, "");
+  const searchable = search ?? options.length > 8;
+  const shown = useMemo(() => matchOptions(options, q), [options, q]);
+  const rows = shown.length > SELECT_LIMIT ? shown.slice(0, SELECT_LIMIT) : shown;
+  const current = options.find((o) => o.value === value);
+  const none = !options.length;
 
-  const close = (refocus = true) => { setOpen(false); setQ(""); if (refocus) root.current?.querySelector<HTMLButtonElement>("button.ss-btn")?.focus(); };
-  const choose = (o: { id: string }) => { onChange(o.id); close(); };
-  useEffect(() => { if (open) { setAt(Math.max(0, options.findIndex((o) => o.id === value))); input.current?.focus(); } }, [open]);
-  useEffect(() => { setAt(0); }, [q]);
-  useEffect(() => { list.current?.children[at]?.scrollIntoView({ block: "nearest" }); }, [at, open]);
+  const place = () => {
+    const b = btn.current;
+    if (!b) return;
+    const r = b.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const top0 = vv?.offsetTop ?? 0, bottom0 = vv ? vv.offsetTop + vv.height : innerHeight; // the visible area, minus an on-screen keyboard
+    if (r.bottom < top0 || r.top > bottom0) { setOpen(false); setQ(""); return; }      // the button scrolled away
+    const below = bottom0 - r.bottom - 8, above = r.top - top0 - 8;
+    const up = below < 240 && above > below;
+    const width = Math.min(Math.max(r.width, 220), innerWidth - 16);
+    const left = Math.max(8, Math.min(r.left, innerWidth - width - 8));
+    const maxHeight = Math.max(140, Math.min(420, up ? above : below));
+    setPos(up ? { left, width, bottom: innerHeight - r.top + 4, maxHeight } : { left, width, top: r.bottom + 4, maxHeight });
+  };
+  const firstEnabled = (from: number, step: 1 | -1, items: SelectOption[] = rows) => {
+    for (let i = from; i >= 0 && i < items.length; i += step) if (!items[i]!.disabled) return i;
+    return -1;
+  };
+  const openMenu = (typed = "") => {
+    if (disabled || none) return;
+    setQ(typed);
+    const items = typed ? matchOptions(options, typed) : options;
+    const sel = typed ? -1 : items.findIndex((o) => o.value === value);
+    setAt(sel >= 0 ? sel : Math.max(0, firstEnabled(0, 1, items)));
+    place();
+    setOpen(true);
+  };
+  const close = (refocus = true) => { setOpen(false); setQ(""); if (refocus) btn.current?.focus({ preventScroll: true }); };
+  const choose = (o: SelectOption | undefined) => {
+    if (!o || o.disabled) return;
+    if (o.value !== value) onChange(o.value);
+    close();
+  };
+
   useEffect(() => {
     if (!open) return;
+    const wide = matchMedia("(pointer: fine)").matches;
+    // Phones: only raise the keyboard for long lists, where typing is the point; short ones are quicker to tap.
+    if (searchable && (wide || options.length > 20 || q)) input.current?.focus({ preventScroll: true }); else list.current?.focus({ preventScroll: true });
     const away = (e: Event) => { if (!root.current?.contains(e.target as Node)) close(false); };
+    const moved = (e: Event) => { if (!pop.current?.contains(e.target as Node)) place(); };
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    addEventListener("scroll", moved, true);
+    addEventListener("resize", place);
+    window.visualViewport?.addEventListener("resize", place);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      removeEventListener("scroll", moved, true);
+      removeEventListener("resize", place);
+      window.visualViewport?.removeEventListener("resize", place);
+    };
   }, [open]);
+  useEffect(() => { if (open && q) setAt(Math.max(0, firstEnabled(0, 1))); }, [q]);
+  useEffect(() => { if (open) list.current?.children[at]?.scrollIntoView({ block: "nearest" }); }, [at, open]);
 
-  const key = (e: KeyboardEvent) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); setAt((i) => Math.min(shown.length - 1, i + 1)); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); setAt((i) => Math.max(0, i - 1)); }
-    else if (e.key === "Enter") { e.preventDefault(); if (shown[at]) choose(shown[at]!); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
-    else if (e.key === "Tab") close(false);
+  const move = (step: number) => {
+    if (!rows.length) return;
+    const target = Math.max(0, Math.min(rows.length - 1, at + step));
+    const next = firstEnabled(target, step > 0 ? 1 : -1);
+    setAt(next >= 0 ? next : at);
   };
+  const jump = (ch: string, from: number) => { // type-ahead without a search box: the next option starting with that letter
+    const c = ch.toLowerCase();
+    for (let k = 1; k <= rows.length; k++) { const i = (from + k) % rows.length; if (!rows[i]!.disabled && rows[i]!.label.toLowerCase().startsWith(c)) return setAt(i); }
+  };
+  const menuKey = (e: KeyboardEvent) => {
+    const inList = e.target === list.current;
+    if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+    else if (e.key === "PageDown") { e.preventDefault(); move(8); }
+    else if (e.key === "PageUp") { e.preventDefault(); move(-8); }
+    else if (e.key === "Home" && inList) { e.preventDefault(); setAt(Math.max(0, firstEnabled(0, 1))); }
+    else if (e.key === "End" && inList) { e.preventDefault(); setAt(Math.max(0, firstEnabled(rows.length - 1, -1))); }
+    else if (e.key === "Enter") { e.preventDefault(); choose(rows[at]); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }  // stop here: an enclosing Sheet must stay open
+    else if (e.key === "Tab") { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (inList && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (searchable) { setQ(q + e.key); input.current?.focus(); } else jump(e.key, at);
+    }
+  };
+  const buttonKey = (e: KeyboardEvent) => {
+    if (open) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); openMenu(); }
+    else if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey && !disabled && !none) {
+      e.preventDefault();
+      if (searchable) openMenu(e.key);
+      else { openMenu(); const sel = options.findIndex((o) => o.value === value); setTimeout(() => jump(e.key, sel)); }
+    }
+  };
+
+  const optId = (i: number) => `${base}-o${i}`;
   return (
-    <div class="ss" ref={root}>
-      <button type="button" id={id} class="ss-btn" disabled={disabled} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span class="truncate">{current?.label ?? value}</span><Icon name="chevron-down" size={16} />
+    <div class={cx("sel", sm && "sel-sm", inline && "sel-inline", open && "sel-open", cls)} ref={root}>
+      <button type="button" id={id} ref={btn} class="sel-btn" disabled={disabled || none} aria-haspopup="listbox" aria-expanded={open}
+        aria-controls={open ? `${base}-list` : undefined} aria-label={label} onClick={() => (open ? close() : openMenu())} onKeyDown={buttonKey}>
+        <span class={cx("sel-value truncate", !current && "sel-placeholder")}>{current?.label ?? (none ? empty ?? placeholder : placeholder)}</span>
+        {current?.hint && <span class="sel-hint truncate">{current.hint}</span>}
+        <Icon name="chevron-down" size={16} class="sel-chev" />
       </button>
-      {open && (
-        <div class="ss-pop">
-          <input ref={input} type="text" class="ss-input" role="combobox" aria-expanded="true" aria-controls={id + "-list"} aria-autocomplete="list"
-            aria-activedescendant={shown[at] ? `${id}-o${at}` : undefined} aria-label="Search options" placeholder={placeholder} value={q}
-            autocapitalize="none" autocorrect="off" spellcheck={false} onInput={(e) => setQ((e.target as HTMLInputElement).value)} onKeyDown={key} />
-          <ul class="ss-list" id={id + "-list"} role="listbox" ref={list}>
-            {shown.map((o, i) => (
-              <li key={o.id} id={`${id}-o${i}`} role="option" aria-selected={o.id === value} class={"ss-opt" + (i === at ? " active" : "")}
-                onPointerMove={() => i !== at && setAt(i)} onClick={() => choose(o)}>
-                <span class="truncate">{o.label}</span>{o.id === value && <Icon name="check" size={14} />}
+      {open && pos && (
+        <div class="sel-pop" ref={pop} style={pos} onKeyDown={menuKey}>
+          {searchable && <div class="sel-search">
+            <Icon name="search" size={15} />
+            <input ref={input} type="text" role="combobox" aria-expanded="true" aria-controls={`${base}-list`} aria-autocomplete="list"
+              aria-activedescendant={rows[at] ? optId(at) : undefined} aria-label={`Search ${label ?? "options"}`} placeholder={searchPlaceholder ?? "Search…"}
+              value={q} autocapitalize="none" autocorrect="off" spellcheck={false} onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)} />
+          </div>}
+          <ul class="sel-list" id={`${base}-list`} ref={list} role="listbox" tabIndex={-1} aria-label={label}
+            aria-activedescendant={!searchable && rows[at] ? optId(at) : undefined}>
+            {rows.map((o, i) => (
+              <li key={o.value} id={optId(i)} role="option" aria-selected={o.value === value} aria-disabled={o.disabled || undefined}
+                class={cx("sel-opt", i === at && "active", o.disabled && "disabled")} onPointerMove={() => i !== at && !o.disabled && setAt(i)} onClick={() => choose(o)}>
+                <span class="sel-opt-label"><Marked text={o.label} q={q} /></span>
+                {o.hint && <span class="sel-opt-hint">{o.hint}</span>}
+                <Icon name="check" size={14} class="sel-check" />
               </li>
             ))}
-            {shown.length === 0 && <li class="ss-empty faint small">No match for “{q.trim()}”.</li>}
+            {!shown.length && <li class="sel-note" role="presentation">No match for “{q.trim()}”.</li>}
+            {shown.length > rows.length && <li class="sel-note" role="presentation">{shown.length - rows.length} more. Keep typing to narrow the list.</li>}
           </ul>
+          {searchable && options.length > 12 && <div class="sel-foot" aria-live="polite">{q.trim() ? `${shown.length} of ${options.length}` : `${options.length} options`}</div>}
         </div>
       )}
     </div>

@@ -8,7 +8,7 @@ import { uploadImage } from "./chat/images.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Icon } from "./icons.tsx";
 import { href } from "./router.ts";
-import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, Notice, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Field, Notice, Select, Sheet, Spinner } from "./ui.tsx";
 
 type Branch = { name: string; current: boolean; remote: boolean };
 type PromptDraft = { id: string; title: string; text: string; files: string[]; images: { id: string; name: string }[] };
@@ -188,9 +188,8 @@ function SetupForm({ devId, wsId, installed, blocked, onStarted }: { devId: stri
           <Disclosure title="Change the limits" icon="settings" flat>
             <div class="cx-limits">
               <Field label="Base branch" id="continuous-base">
-                <select id="continuous-base" value={baseBranch} onChange={(event) => setBaseBranch((event.currentTarget as HTMLSelectElement).value)} disabled={branches.loading || !branches.data?.length}>
-                  {(branches.data ?? []).filter((branch) => !branch.remote).map((branch) => <option key={branch.name} value={branch.name}>{branch.name}{branch.current ? " (current)" : ""}</option>)}
-                </select>
+                <Select id="continuous-base" value={baseBranch} onChange={setBaseBranch} disabled={branches.loading} empty={branches.loading ? "Loading branches…" : "No local branches"} searchPlaceholder="Find a branch…"
+                  options={(branches.data ?? []).filter((branch) => !branch.remote).map((branch) => ({ value: branch.name, label: branch.name, hint: branch.current ? "current" : undefined }))} />
               </Field>
               <Field label="Most code lines per patch" id="continuous-size" hint="Added plus removed source lines. Config and docs are not counted.">
                 <input id="continuous-size" type="number" inputMode="numeric" min={1} max={100000} step={1} value={maxCodeLines} onInput={(event) => setMaxCodeLines(Math.max(1, Math.min(100000, Number((event.currentTarget as HTMLInputElement).value) || 1)))} />
