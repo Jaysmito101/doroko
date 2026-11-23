@@ -8,14 +8,14 @@ import { embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.t
 /** An attachment with its bytes, as the device sends them (base64). */
 export type LoadedAttachment = { att: ReviewAttachment; mime: string; base64: string };
 export type ReportOptions = {
-  /** "links": images point at public share links (see `links`); "inline": data: URIs inside the Markdown (one self-contained file); "files": images/<name> (for the .zip) */
-  images: "inline" | "files" | "links";
+  /** "links": images point at public share links (see `links`); "inline": data: URIs inside the Markdown (one self-contained file); "files": images/<name> (for the .zip); "none": images left out */
+  images: "inline" | "files" | "links" | "none";
+  /** Start with the title as a heading (default). A pull request already shows its title, so its body leaves it out. */
+  heading?: boolean;
   /** attachment id -> public link, for images: "links" */
   links?: Map<string, string>;
-  /** Unique public image URL; hosts may proxy or cache this request. */
+  /** Unique public 1×1 image URL that counts views; invisible to readers. Hosts may proxy or cache this request. */
   trackerUrl?: string;
-  /** Unique public URL readers can open to record a direct report visit. */
-  trackerClickUrl?: string;
   includeDiff: boolean;
   includeNotes: boolean;
   stateLabel: string;
@@ -48,6 +48,7 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const taken = new Set<string>();
   const imageUrl = new Map<string, string>();
   for (const l of loaded.filter((x) => x.att.kind === "image")) {
+    if (opts.images === "none") continue;
     if (opts.images === "links") { const u = opts.links?.get(l.att.id); if (u) imageUrl.set(l.att.id, u); continue; }
     if (opts.images === "inline") { imageUrl.set(l.att.id, `data:${l.mime};base64,${l.base64}`); continue; }
     let name = safeName(l.att.name, `image-${l.att.id.slice(0, 6)}`);
@@ -78,8 +79,11 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const where = [`Base \`${proposal.baseCommit.slice(0, 10)}\` on ${task.baseBranch}`, proposal.branch ? `approved as \`${proposal.branch}\`` : ""].filter(Boolean).join(" · ");
 
   // ---- Markdown
-  const md: string[] = [`# ${proposal.title}`, "", meta, "", where, ""];
-  md.push(body ? body.replace(/\]\(doroko-image:attachment\/([0-9a-f]{16})/g, (whole, id: string) => imageUrl.has(id) ? `](${imageUrl.get(id)}` : whole).trim() : "_This patch was saved before explanation documents existed._", "");
+  const md: string[] = [...(opts.heading === false ? [] : [`# ${proposal.title}`, ""]), meta, "", where, ""];
+  const linked = body.replace(/\]\(doroko-image:attachment\/([0-9a-f]{16})/g, (whole, id: string) => imageUrl.has(id) ? `](${imageUrl.get(id)}` : whole);
+  // An image with no usable address (left out, or its link could not be made) goes away entirely rather than pointing at Doroko.
+  const finished = linked.replace(/!\[[^\]\n]*\]\(doroko-image:attachment\/[0-9a-f]{16}[^)\n]*\)\n?/g, "");
+  md.push(body ? finished.trim() : "_This patch was saved before explanation documents existed._", "");
   if (loose.length) { md.push("## More images", ""); for (const a of loose) md.push(`![${a.name.replace(/[[\]]/g, "")}](${imageUrl.get(a.id)})`, ""); }
   if (notes.length) { md.push("## Notes and CLI output", ""); for (const a of notes) md.push(`### ${a.name}`, "", fence(utf8(decode64(byId.get(a.id)!.base64)), "text"), ""); }
   if (comments.length) { md.push("## Review comments", ""); for (const c of comments) md.push(`- \`${c.file}:${c.line}\` (${c.side}): ${c.text.replace(/\n+/g, " ")}`); md.push(""); }
@@ -89,7 +93,6 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
     for (const f of diffFiles) md.push(`- \`${f.path}\` +${f.added} −${f.removed}`);
     md.push("", fence(revision.diff, "diff"), "");
   }
-  if (opts.trackerClickUrl) md.push(`_[Record a direct report open](${opts.trackerClickUrl})_`, "");
   if (opts.trackerUrl) md.push(`![](${opts.trackerUrl})`, "");
   const markdown = md.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
 
@@ -102,11 +105,31 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   if (comments.length) h.push("<h2>Review comments</h2><ul>" + comments.map((c) => `<li><code>${esc(`${c.file}:${c.line}`)}</code> (${c.side}): ${esc(c.text)}</li>`).join("") + "</ul>");
   if (revision.feedback) h.push("<h2>Feedback sent with the last rework</h2>" + markdownToHtml(revision.feedback, () => undefined));
   if (opts.includeDiff && revision.diff) h.push("<h2>Changes</h2><ul>" + diffFiles.map((f) => `<li><code>${esc(f.path)}</code> +${f.added} −${f.removed}</li>`).join("") + `</ul><pre>${esc(revision.diff)}</pre>`);
-  if (opts.trackerClickUrl) h.push(`<p><a href="${esc(opts.trackerClickUrl)}">Record a direct report open</a></p>`);
   if (opts.trackerUrl) h.push(`<img src="${esc(opts.trackerUrl)}" width="1" height="1" alt="" aria-hidden="true" style="width:1px;height:1px;opacity:0;overflow:hidden">`);
   const html = h.join("\n");
 
   return { title: proposal.title, markdown, html, files, fileName: slug(proposal.title) };
+}
+
+/** GitHub refuses a pull request body over 65,536 characters; stay a little under it. */
+export const PR_BODY_LIMIT = 65_000;
+
+/**
+ * The export's Markdown, shaped for a pull request body: no title heading (the PR has its own), never embedded images (GitHub does not
+ * show data: URIs), and kept under GitHub's size limit by dropping the bulkiest optional parts first: the diff (the PR shows it anyway),
+ * then the notes, and only then shortening the text. The tracker, if any, always stays at the end.
+ */
+export function pullRequestBody(task: ContinuousTaskSummary, proposal: ContinuousProposal, revision: PatchRevision, loaded: LoadedAttachment[], opts: ReportOptions): { body: string; dropped: string[] } {
+  const base: ReportOptions = { ...opts, heading: false, images: opts.images === "links" ? "links" : "none" };
+  const dropped: string[] = [];
+  let r = buildReport(task, proposal, revision, loaded, base);
+  if (r.markdown.length > PR_BODY_LIMIT && base.includeDiff) { base.includeDiff = false; dropped.push("the diff"); r = buildReport(task, proposal, revision, loaded, base); }
+  if (r.markdown.length > PR_BODY_LIMIT && base.includeNotes) { base.includeNotes = false; dropped.push("notes and CLI output"); r = buildReport(task, proposal, revision, loaded, base); }
+  if (r.markdown.length <= PR_BODY_LIMIT) return { body: r.markdown, dropped };
+  const tracker = opts.trackerUrl ? `![](${opts.trackerUrl})` : "";
+  const keep = PR_BODY_LIMIT - tracker.length - 80;
+  dropped.push("the end of the explanation");
+  return { body: `${r.markdown.slice(0, keep).trimEnd()}\n\n_… shortened to fit GitHub's limit._\n\n${tracker}`.trimEnd() + "\n", dropped };
 }
 
 // ---------------------------------------------------------------- Markdown -> HTML, from the same safe tree the page renders
