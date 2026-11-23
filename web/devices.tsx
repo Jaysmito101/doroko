@@ -6,6 +6,7 @@ import { go, href } from "./router.ts";
 import { usePageTitle } from "./prefs.ts";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
+import { WorkspaceStoragePanel } from "./storage.tsx";
 import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Select, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = {
@@ -196,87 +197,11 @@ function WorkspaceRow({ devId, w, index, onRemove }: { devId: string; w: Ws; ind
         </a>
         {!w.state && <IconButton icon="trash" label={`Remove ${w.name}`} onClick={() => onRemove(w)} />}
       </div>
-      {!w.state && <Disclosure flat icon="folder" title="Storage & Doroko worktrees" meta={<span class="small">View</span>}>
+      {!w.state && <Disclosure flat icon="drive" title="Storage" meta={<span class="small">Free up space</span>}>
         <WorkspaceStoragePanel devId={devId} wsId={w.id} />
       </Disclosure>}
     </div>
   );
-}
-
-type FolderUsage = { bytes: number; files: number; complete: boolean };
-type WorkspaceStorage = {
-  workspace: FolderUsage & { path: string };
-  worktrees: {
-    task: string; token: string; path: string; title: string; purpose: string; promptTitle?: string;
-    run?: { id: string; agent: string; state: string }; patch?: { id: string; iteration: number; state: string };
-    canDelete: boolean; deleteBlockReason?: string; bytes: number; files: number; complete: boolean;
-  }[];
-  totalBytes: number;
-  complete: boolean;
-};
-
-function diskSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes, unit = -1;
-  do { value /= 1024; unit++; } while (value >= 1024 && unit < units.length - 1);
-  return `${value.toFixed(1)} ${units[unit]}`;
-}
-
-function measuredSize(bytes: number, complete: boolean) { return `${complete ? "" : "At least "}${diskSize(bytes)}`; }
-
-function WorkspaceStoragePanel({ devId, wsId }: { devId: string; wsId: string }) {
-  const usage = useLoad<WorkspaceStorage>(() => rpc(devId, "workspace.storage", { ws: wsId }), [devId, wsId]);
-  const [deleting, setDeleting] = useState("");
-  const remove = async (tree: WorkspaceStorage["worktrees"][number]) => {
-    const name = tree.title || tree.token;
-    if (!confirm(`Permanently delete “${name}” (${diskSize(tree.bytes)})? The saved run and patch stay in Doroko, but unfinished files that exist only in this folder will be lost.`)) return;
-    const key = `${tree.task}/${tree.token}`;
-    setDeleting(key);
-    try {
-      await rpc(devId, "workspace.worktree.delete", { ws: wsId, task: tree.task, token: tree.token });
-      toast("Worktree deleted");
-      await usage.reload();
-    } catch (error) { toast((error as Error).message, true); }
-    finally { setDeleting(""); }
-  };
-
-  return <div class="cx-storage">
-    <p class="faint small">Sizes are estimates. Git data shared by worktrees is counted with the workspace folder.</p>
-    {usage.loading && !usage.data && <Spinner />}
-    {usage.error && (/invalid request|unknown method/i.test(usage.error)
-      ? <Notice tone="warn">Update Doroko on the device to view workspace storage and manage worktrees.</Notice>
-      : <ErrorBox msg={usage.error} retry={usage.reload} />)}
-    {usage.data && <>
-      <dl class="kv cx-storage-totals">
-        <dt>Workspace folder</dt><dd>{measuredSize(usage.data.workspace.bytes, usage.data.workspace.complete)} <span class="faint">· {usage.data.workspace.files.toLocaleString()} files</span><span class="mono faint xs cx-storage-path">{usage.data.workspace.path}</span></dd>
-        <dt>Doroko worktrees</dt><dd>{measuredSize(usage.data.worktrees.reduce((sum, tree) => sum + tree.bytes, 0), usage.data.worktrees.every((tree) => tree.complete))} <span class="faint">· {usage.data.worktrees.length}</span></dd>
-        <dt>Total measured</dt><dd><b>{measuredSize(usage.data.totalBytes, usage.data.complete)}</b></dd>
-      </dl>
-      {usage.data.worktrees.length > 0 ? <div class="cx-storage-list">
-        {usage.data.worktrees.map((tree) => {
-          const key = `${tree.task}/${tree.token}`;
-          return <div class="cx-storage-row" key={key}>
-            <div class="cx-storage-main">
-              <div class="cluster"><b>{tree.title}</b><Badge tone={tree.canDelete ? "ok" : "accent"}>{tree.canDelete ? "Can delete" : "In use"}</Badge></div>
-              <span class="small"><b>Purpose:</b> {tree.purpose}</span>
-              {tree.promptTitle && <span class="faint small"><b>Prompt:</b> {tree.promptTitle}</span>}
-              {tree.run && <span class="faint small">Run {tree.run.id} · {tree.run.agent} · {tree.run.state}</span>}
-              {tree.patch && <div class="cx-storage-patchline">
-                <span class="faint small">Patch #{tree.patch.iteration} · {tree.patch.state}</span>
-                <Button sm ghost onClick={() => go(["d", devId, "w", wsId, "agent", "continuous", "patch", tree.task, tree.patch!.id])}>Open patch</Button>
-              </div>}
-              {!tree.canDelete && tree.deleteBlockReason && <span class="faint small">Cannot delete: {tree.deleteBlockReason}</span>}
-              {tree.canDelete && <span class="faint small">Deleting this folder keeps the saved run and patch; unsaved files in it will be lost.</span>}
-              <span class="faint small">{measuredSize(tree.bytes, tree.complete)} · {tree.files.toLocaleString()} files</span>
-              <span class="mono faint xs cx-storage-path">{tree.path}</span>
-            </div>
-            <Button sm danger ghost disabled={!tree.canDelete || !!deleting} onClick={() => void remove(tree)}>{deleting === key ? "Deleting…" : "Delete"}</Button>
-          </div>;
-        })}
-      </div> : <p class="faint small">No Doroko worktrees for this workspace.</p>}
-    </>}
-  </div>;
 }
 
 function RenameSheet({ current, onClose, onSave }: { current: string; onClose: () => void; onSave: (n: string) => Promise<void> }) {

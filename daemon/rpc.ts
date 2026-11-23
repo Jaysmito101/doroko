@@ -27,7 +27,7 @@ const CHANGES_THINGS = new Set([
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
   "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
-  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete",
+  "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
@@ -164,6 +164,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "workspace.notes.list": return workspaceNotes.list(p.ws as string);
     case "workspace.storage": return continuous.storage(p.ws as string);
     case "workspace.worktree.delete": return continuous.deleteWorktree(logger, p.ws as string, p.task as string, p.token as string);
+    case "workspace.git.maintain": return continuous.maintainGit(logger, p.ws as string, p.action as "prune" | "gc");
     case "workspace.notes.save": return workspaceNotes.save(p.ws as string, p.id as string | undefined, p.title as string, p.content as string);
     case "workspace.notes.delete": return workspaceNotes.remove(p.ws as string, p.id as string);
     case "fs.tree": return fsx.tree(root(), p.path as string);

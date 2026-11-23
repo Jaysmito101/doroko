@@ -169,3 +169,12 @@ describe("commit-addressed and image-addressed git calls stay distinct", () => {
     expect(validateRpc("git.blob", { ws, commit: h })).toBeNull();
   });
 });
+
+describe("workspace.git.maintain", () => {
+  test("only prune and gc, on a valid workspace", () => {
+    expect(validateRpc("workspace.git.maintain", { ws: "w1", action: "prune" })).toEqual({ ws: "w1", action: "prune" });
+    expect(validateRpc("workspace.git.maintain", { ws: "w1", action: "gc", extra: "--aggressive" })).toEqual({ ws: "w1", action: "gc" });
+    for (const action of ["gc --prune=now", "reflog", "", undefined, "prune;rm"]) expect(validateRpc("workspace.git.maintain", { ws: "w1", action })).toBeNull();
+    expect(validateRpc("workspace.git.maintain", { ws: "../x", action: "gc" })).toBeNull();
+  });
+});

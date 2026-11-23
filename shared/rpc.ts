@@ -57,7 +57,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -415,6 +415,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
     case "workspace.storage": { const w = ws(); return w ? { ws: w } : null; }
+    case "workspace.git.maintain": { const w = ws(); return w && (p.action === "prune" || p.action === "gc") ? { ws: w, action: p.action } : null; }
     case "workspace.worktree.delete": {
       const w = ws();
       return w && typeof p.task === "string" && HEX16.test(p.task) && typeof p.token === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(p.token)

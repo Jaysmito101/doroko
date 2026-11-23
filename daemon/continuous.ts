@@ -411,6 +411,29 @@ export async function deleteWorktree(logger: Logger, wsId: string, taskId: strin
   return {};
 }
 
+/**
+ * Git housekeeping for a workspace repository. "prune" forgets worktrees whose folders are already gone (git worktree prune); "gc" packs
+ * Git's own data with Git's default safety window (recently unreachable objects are kept, so nothing recoverable is lost). Never while a
+ * run in this workspace is working, since its worktrees share this repository's object store. Returns the size of Git's data before/after.
+ */
+export async function maintainGit(logger: Logger, wsId: string, action: "prune" | "gc") {
+  load();
+  const root = ws.get(wsId).path;
+  const busy = [...tasks.values()].some((task) => task.ws === wsId && (workers.has(task.id) || ["running", "waiting-quota"].includes(task.state)));
+  if (busy) throw new Error("a continuous run in this workspace is active; pause or stop it first");
+  const common = (await git.runGit(root, ["rev-parse", "--git-common-dir"], { timeout: 15_000 })).trim();
+  if (!common) throw new Error("this workspace is not a Git repository");
+  const gitDir = resolve(root, common);
+  const measure = async () => { try { return (await directorySize(gitDir)).bytes; } catch { return 0; } };
+  const before = await measure();
+  let pruned = 0;
+  if (action === "prune") pruned = (await git.runGit(root, ["worktree", "prune", "--verbose"], { timeout: 60_000 })).split("\n").filter((line) => line.trim()).length;
+  else await git.runGit(root, ["gc", "--quiet"], { timeout: 600_000 });
+  const after = await measure();
+  logger.info(`git ${action} in workspace ${wsId}: ${before} -> ${after} bytes${action === "prune" ? `, ${pruned} stale worktree records` : ""}`);
+  return { before, after, ...(action === "prune" ? { pruned } : {}) };
+}
+
 async function cleanupWorktree(root: string, path: string) {
   try { await git.runGit(root, ["worktree", "remove", "--force", path], { allowFail: true, timeout: 30_000 }); } catch {}
   try { rmSync(path, { recursive: true, force: true }); } catch {}
