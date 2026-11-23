@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import { sendMessage } from "./chat/thread.tsx";
 import { AgentPicker, type AgentInfo, useAgentChoice } from "./chat/picker.tsx";
@@ -10,6 +10,7 @@ type Connection = { id: number; login: string; updatedAt: number };
 type Repository = { owner: string; repo: string; connectionId: number } | null;
 type Branch = { name: string; protected: boolean; sha: string };
 type GitRemote = { name: string; githubRepo: string | null };
+type GitRemotesState = { data: GitRemote[] | null; error: string; loading: boolean; reload: () => Promise<void> };
 type Pull = {
   number: number; title: string; body: string; state: string; draft: boolean; htmlUrl: string; createdAt: string; updatedAt: string; mergedAt: string | null;
   author: string; head: { ref: string; sha: string; repo: string | null }; base: { ref: string }; mergeable: boolean | null; mergeableState: string;
@@ -27,27 +28,41 @@ async function gh<T>(path: string, method = "GET", body?: unknown): Promise<T> {
 const rootPath = (dev: string, ws: string) => `/api/github/workspaces/${encodeURIComponent(dev)}/${encodeURIComponent(ws)}`;
 const date = (value: string) => value ? new Date(value).toLocaleString() : "";
 const ghUrl = (owner: string, repo: string, suffix = "") => `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}${suffix}`;
+const autoLinkDismissKey = (dev: string, ws: string) => `doroko.github-autolink-dismissed:${dev}/${ws}`;
+
+function autoLinkDismissed(dev: string, ws: string): boolean {
+  try { return localStorage.getItem(autoLinkDismissKey(dev, ws)) === "1"; } catch { return false; }
+}
 
 export function GitHubTab({ devId, wsId, base, route, status }: { devId: string; wsId: string; base: string[]; route: Route; status: Status | null }) {
   const path = rootPath(devId, wsId);
   const accounts = useLoad<{ connections: Connection[] }>(() => gh(`/api/github/connections`), []);
   const linked = useLoad<{ repository: Repository }>(() => gh(`${path}`), [devId, wsId]);
+  const gitRemotes = useLoad<GitRemote[]>(() => rpc(devId, "git.remotes", { ws: wsId }), [devId, wsId]);
   const connections = accounts.data?.connections ?? [];
   const repository = linked.data?.repository ?? null;
+  const originRepo = gitRemotes.data?.find((remote) => remote.name === "origin")?.githubRepo ?? null;
+  const originOwner = originRepo?.split("/")[0]?.toLowerCase();
+  const originAccount = originOwner ? connections.find((item) => item.login.toLowerCase() === originOwner) : undefined;
+  const preferredAccount = originAccount ?? (connections.length === 1 ? connections[0] : undefined);
+  const automaticAccount = connections.length === 1 ? connections[0] : undefined;
   const [token, setToken] = useState("");
   const [savingToken, setSavingToken] = useState(false);
   const [repoText, setRepoText] = useState("");
+  const [repoTouched, setRepoTouched] = useState(false);
   const [connectionId, setConnectionId] = useState("");
   const [savingRepo, setSavingRepo] = useState(false);
   const [repoError, setRepoError] = useState("");
+  const autoLinkAttempt = useRef("");
 
   useEffect(() => {
     if (!linked.data) return;
     const saved = linked.data.repository;
-    setRepoText(saved ? `${saved.owner}/${saved.repo}` : "");
+    if (!repoTouched) setRepoText(saved ? `${saved.owner}/${saved.repo}` : originRepo ?? "");
     if (saved) setConnectionId(String(saved.connectionId));
+    else if (preferredAccount) setConnectionId(String(preferredAccount.id));
     else if (!connections.some((item) => item.id === Number(connectionId))) setConnectionId(connections[0] ? String(connections[0].id) : "");
-  }, [linked.data?.repository?.owner, linked.data?.repository?.repo, linked.data?.repository?.connectionId, connections.map((x) => x.id).join(",")]);
+  }, [linked.data?.repository?.owner, linked.data?.repository?.repo, linked.data?.repository?.connectionId, originRepo, preferredAccount?.id, connections.map((x) => x.id).join(","), repoTouched]);
 
   const addAccount = async () => {
     if (!token.trim() || savingToken) return;
@@ -71,22 +86,58 @@ export function GitHubTab({ devId, wsId, base, route, status }: { devId: string;
     } catch (error) { toast((error as Error).message, true); }
   };
 
+  const linkRepository = async (owner: string, repo: string, accountId: number, fromOrigin = false) => {
+    setSavingRepo(true); setRepoError("");
+    try {
+      await gh(`${path}`, "PUT", { owner, repo, connectionId: accountId });
+      if (!fromOrigin) { try { localStorage.removeItem(autoLinkDismissKey(devId, wsId)); } catch {} }
+      await linked.reload(); toast(fromOrigin ? `Linked origin ${owner}/${repo}` : `Linked ${owner}/${repo}`);
+    } catch (error) {
+      const message = (error as Error).message;
+      // The write is an idempotent upsert. If the socket drops after the server saved it,
+      // confirm the saved value before showing a false failure to the user.
+      if (/dashboard connection lost|dashboard request timed out|too many requests, retrying shortly/i.test(message)) {
+        try {
+          const check = await gh<{ repository: Repository }>(path);
+          const saved = check.repository;
+          if (saved && saved.owner.toLowerCase() === owner.toLowerCase() && saved.repo.toLowerCase() === repo.toLowerCase() && saved.connectionId === accountId) {
+            if (!fromOrigin) { try { localStorage.removeItem(autoLinkDismissKey(devId, wsId)); } catch {} }
+            await linked.reload();
+            toast(fromOrigin ? `Linked origin ${saved.owner}/${saved.repo}` : `Linked ${saved.owner}/${saved.repo}`);
+            return;
+          }
+        } catch { /* keep the original transport error */ }
+      }
+      setRepoError(message);
+    }
+    finally { setSavingRepo(false); }
+  };
+
   const saveRepository = async () => {
     const [owner = "", repo = ""] = repoText.trim().split("/");
     if (!owner || !repo || repoText.trim().split("/").length !== 2 || !connectionId) { setRepoError("Choose an account and enter owner/repo."); return; }
-    setSavingRepo(true); setRepoError("");
-    try {
-      await gh(`${path}`, "PUT", { owner, repo, connectionId: Number(connectionId) });
-      await linked.reload(); toast(`Linked ${owner}/${repo}`);
-    } catch (error) { setRepoError((error as Error).message); }
-    finally { setSavingRepo(false); }
+    await linkRepository(owner, repo, Number(connectionId));
   };
+
+  useEffect(() => {
+    if (!linked.data || linked.data.repository || !originRepo || !automaticAccount || savingRepo || repoTouched || autoLinkDismissed(devId, wsId)) return;
+    const [owner = "", repo = ""] = originRepo.split("/");
+    if (!owner || !repo) return;
+    const key = `${devId}/${wsId}:${automaticAccount.id}:${originRepo}`;
+    if (autoLinkAttempt.current === key) return;
+    autoLinkAttempt.current = key;
+    setRepoText(originRepo);
+    setConnectionId(String(automaticAccount.id));
+    void linkRepository(owner, repo, automaticAccount.id, true);
+  }, [devId, wsId, linked.data?.repository, originRepo, automaticAccount?.id, savingRepo, repoTouched]);
 
   const unlinkRepository = async () => {
     if (!repository || !confirm(`Unlink ${repository.owner}/${repository.repo} from this workspace?`)) return;
     try {
       await gh(`${path}`, "DELETE");
       setRepoText("");
+      setRepoTouched(true);
+      try { localStorage.setItem(autoLinkDismissKey(devId, wsId), "1"); } catch {}
       await linked.reload();
       toast("GitHub repository unlinked");
     } catch (error) { toast((error as Error).message, true); }
@@ -125,27 +176,27 @@ export function GitHubTab({ devId, wsId, base, route, status }: { devId: string;
             {connections.map((item) => <option key={item.id} value={item.id}>@{item.login}</option>)}
           </select>
         </Field>
-        <Field label="Repository" id={`github-repo-${wsId}`} hint="Use owner/repository, for example octo-org/api.">
-          <input id={`github-repo-${wsId}`} value={repoText} onInput={(e) => setRepoText((e.currentTarget as HTMLInputElement).value)} placeholder="owner/repository" />
+        <Field label="Repository" id={`github-repo-${wsId}`} hint={originRepo && !repository ? `Detected from origin: ${originRepo}` : "Use owner/repository, for example octo-org/api."}>
+          <input id={`github-repo-${wsId}`} value={repoText} onInput={(e) => { setRepoTouched(true); setRepoText((e.currentTarget as HTMLInputElement).value); }} placeholder="owner/repository" />
         </Field>
-        <Button primary disabled={!connections.length || savingRepo} onClick={() => void saveRepository()}>{savingRepo ? "Checking…" : repository ? "Save repository" : "Link repository"}</Button>
+        <Button primary disabled={!connections.length || savingRepo} onClick={() => void saveRepository()}>{savingRepo ? "Linking…" : repository ? "Save repository" : originRepo && repoText.trim().toLowerCase() === originRepo ? "Link origin" : "Link repository"}</Button>
       </div>
       {repoError && <p class="gh-error" role="alert">{repoError}</p>}
+      {originRepo && !repository && connections.length > 1 && <p class="faint xs">Choose which connected account should access this workspace, then link the detected origin.</p>}
       {repository && !connections.some((item) => item.id === repository.connectionId) && <Notice tone="warn">The GitHub account linked here was removed. Choose another account and save the repository link.</Notice>}
     </Card>
 
-    {repository && connections.some((item) => item.id === repository.connectionId) && <PullRequests devId={devId} wsId={wsId} base={base} route={route} status={status} repository={repository} />}
+    {repository && connections.some((item) => item.id === repository.connectionId) && <PullRequests devId={devId} wsId={wsId} base={base} route={route} status={status} repository={repository} gitRemotes={gitRemotes} />}
   </div>;
 }
 
-function PullRequests({ devId, wsId, base, route, status, repository }: { devId: string; wsId: string; base: string[]; route: Route; status: Status | null; repository: Exclude<Repository, null> }) {
+function PullRequests({ devId, wsId, base, route, status, repository, gitRemotes }: { devId: string; wsId: string; base: string[]; route: Route; status: Status | null; repository: Exclude<Repository, null>; gitRemotes: GitRemotesState }) {
   const path = rootPath(devId, wsId);
   const state = route.q.get("state") ?? "open";
   const selected = Number(route.q.get("pr") ?? 0);
   const list = useLoad<{ pulls: Pull[] }>(() => gh(`${path}/pulls?state=${state}`), [path, repository.owner, repository.repo, repository.connectionId, state], 60_000);
   const branches = useLoad<{ branches: Branch[] }>(() => gh(`${path}/branches`), [path, repository.owner, repository.repo, repository.connectionId]);
   const detail = useLoad<PullDetail>(() => selected ? gh(`${path}/pulls/${selected}`) : Promise.resolve({ pull: null, comments: [], files: [], filesTruncated: false }), [path, selected, repository.owner, repository.repo, repository.connectionId], selected ? 45_000 : 0);
-  const gitRemotes = useLoad<GitRemote[]>(() => rpc(devId, "git.remotes", { ws: wsId }), [devId, wsId]);
   const agents = useLoad<AgentInfo[]>(() => rpc(devId, "agents.detect"), [devId]);
   const installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);
   const choice = useAgentChoice(devId, installed);
