@@ -24,3 +24,10 @@ test("search strips control characters and caps length", () => {
   expect(searchTerms("x".repeat(500)).length).toBeLessThanOrEqual(200);
   expect(searchTerms("author:a)b")).toBe("");
 });
+
+test("lastPage reads the rel=last page from a Link header", async () => {
+  const { lastPage } = await import("./github.ts");
+  expect(lastPage(null)).toBe(1);
+  expect(lastPage('<https://api.github.com/repositories/1/branches?per_page=100&page=2>; rel="next", <https://api.github.com/repositories/1/branches?per_page=100&page=7>; rel="last"')).toBe(7);
+  expect(lastPage('<https://api.github.com/x?page=1>; rel="prev", <https://api.github.com/x?page=1>; rel="first"')).toBe(1);
+});

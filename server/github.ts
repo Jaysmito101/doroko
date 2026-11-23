@@ -28,6 +28,28 @@ function connections(uid: number) {
 }
 
 async function request<T>(token: string, path: string, method = "GET", body?: unknown): Promise<T> {
+  return (await requestWithLink<T>(token, path, method, body)).data;
+}
+
+/** Last page number from GitHub's Link header (`<…&page=7>; rel="last"`), or 1 when there is only one page. */
+export function lastPage(link: string | null): number {
+  const m = link ? /[?&]page=(\d+)[^>]*>;\s*rel="last"/.exec(link) : null;
+  return m ? Number(m[1]) : 1;
+}
+
+const MAX_LIST_PAGES = 30; // 3,000 items at 100 per page: plenty for branch pickers, bounded for rate limits
+
+/** Every page of a GitHub list endpoint: reads the first page, then fetches the rest in parallel. `path` must not carry `page=`. */
+async function requestAll<T>(token: string, path: string): Promise<{ items: T[]; capped: boolean }> {
+  const sep = path.includes("?") ? "&" : "?";
+  const first = await requestWithLink<T[]>(token, `${path}${sep}per_page=100&page=1`);
+  const last = lastPage(first.link);
+  const pages = Math.min(last, MAX_LIST_PAGES);
+  const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => request<T[]>(token, `${path}${sep}per_page=100&page=${i + 2}`)));
+  return { items: [first.data, ...rest].flat(), capped: last > MAX_LIST_PAGES };
+}
+
+async function requestWithLink<T>(token: string, path: string, method = "GET", body?: unknown): Promise<{ data: T; link: string | null }> {
   const response = await fetch(`${API}${path}`, {
     method,
     cache: "no-store",
@@ -46,7 +68,7 @@ async function request<T>(token: string, path: string, method = "GET", body?: un
     const message = typeof data.message === "string" ? data.message : "GitHub request failed";
     throw ghError(response.status, message.slice(0, 400));
   }
-  return data as T;
+  return { data: data as T, link: response.headers.get("link") };
 }
 
 function failure(error: unknown): Response {
@@ -217,14 +239,15 @@ export async function handleGithub(req: Request, session: Session, path: string,
 
   try {
     if (branchList && method === "GET") {
-      const [branches, repo] = await Promise.all([
-        request<Record<string, any>[]>(token, repoPath(repository, "/branches?per_page=100")),
+      const [list, repo] = await Promise.all([
+        requestAll<Record<string, any>>(token, repoPath(repository, "/branches")),
         request<Record<string, any>>(token, repoPath(repository, "")).catch(() => ({} as Record<string, any>)),
       ]);
-      return json({
-        branches: branches.map((b) => ({ name: String(b.name ?? ""), protected: !!b.protected, sha: String(b.commit?.sha ?? "") })),
-        defaultBranch: typeof repo.default_branch === "string" ? repo.default_branch : null,
-      });
+      const defaultBranch = typeof repo.default_branch === "string" ? repo.default_branch : null;
+      const branches = list.items.map((b) => ({ name: String(b.name ?? ""), protected: !!b.protected, sha: String(b.commit?.sha ?? "") }));
+      // GitHub sorts by name; lead with the default branch, the usual merge target.
+      branches.sort((a, b) => Number(b.name === defaultBranch) - Number(a.name === defaultBranch));
+      return json({ branches, defaultBranch, capped: list.capped });
     }
     if (pulls && method === "GET") {
       const params = new URL(req.url).searchParams;
