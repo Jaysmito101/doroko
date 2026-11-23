@@ -234,7 +234,7 @@ export function Select({ id, value, options, onChange, disabled, placeholder = "
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [at, setAt] = useState(0);
-  const [pos, setPos] = useState<{ left: number; width: number; maxHeight: number; top?: number; bottom?: number } | null>(null);
+  const [pos, setPos] = useState<Record<string, string> | null>(null);
   const root = useRef<HTMLDivElement>(null), btn = useRef<HTMLButtonElement>(null), pop = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null);
   const uid = useId();
@@ -257,7 +257,8 @@ export function Select({ id, value, options, onChange, disabled, placeholder = "
     const width = Math.min(Math.max(r.width, 220), innerWidth - 16);
     const left = Math.max(8, Math.min(r.left, innerWidth - width - 8));
     const maxHeight = Math.max(140, Math.min(420, up ? above : below));
-    setPos(up ? { left, width, bottom: innerHeight - r.top + 4, maxHeight } : { left, width, top: r.bottom + 4, maxHeight });
+    const px = (n: number) => `${Math.round(n)}px`; // Preact 11 does not add "px" to numbers
+    setPos({ left: px(left), width: px(width), maxHeight: px(maxHeight), ...(up ? { bottom: px(innerHeight - r.top + 4) } : { top: px(r.bottom + 4) }) });
   };
   const firstEnabled = (from: number, step: 1 | -1, items: SelectOption[] = rows) => {
     for (let i = from; i >= 0 && i < items.length; i += step) if (!items[i]!.disabled) return i;
