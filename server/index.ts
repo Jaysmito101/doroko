@@ -280,6 +280,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls$/.test(pathname)) return method === "GET" || method === "POST";
   if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}$/.test(pathname)) return method === "GET";
   if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}\/(comments|reviews)$/.test(pathname)) return method === "POST";
+  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/(compare|pull-template)$/.test(pathname)) return method === "GET";
   if (["/api/account/password", "/api/account/sessions/revoke", "/api/account/totp/setup", "/api/account/totp/enable", "/api/account/totp/disable"].includes(pathname)) return method === "POST";
   return false;
 }
