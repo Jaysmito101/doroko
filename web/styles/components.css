@@ -131,6 +131,11 @@
 .sheet-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-body { padding: var(--sp-4); overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); }
 /* a list of actions in a sheet: full-width rows, an icon, a label and an optional second line */
+/* actions behind a button (menu.tsx): a popover on wide screens, a sheet on phones */
+.menu { display: inline-flex; flex: none; }
+.menu-pop { position: fixed; z-index: 70; min-width: 200px; max-width: 300px; padding: 4px; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); box-shadow: var(--shadow); }
+.menu-pop .menu-item { width: 100%; min-height: 34px; padding: 4px 10px; gap: 10px; border-radius: var(--r-3); font-size: var(--fs-sm); }
+.menu-pop .menu-item:focus-visible { outline: none; background: var(--surface-2); }
 .menu-list { display: flex; flex-direction: column; margin: calc(var(--sp-2) * -1) calc(var(--sp-4) * -1); }
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: var(--hit); padding: 8px var(--sp-4); background: none; border: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .menu-item > span { display: flex; flex-direction: column; min-width: 0; }

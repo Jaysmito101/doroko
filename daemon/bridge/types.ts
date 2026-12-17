@@ -1,0 +1,118 @@
+import type { NoticeLevel } from "../../shared/bridge.ts";
+import type { Logger } from "../log.ts";
+
+/**
+ * The shapes everything in the bridge is built from.
+ *
+ * A Capability is one area of the bridge (ask, notify, calendar, the person's tools, ...), defined in one file under capabilities/.
+ * It declares its actions (each an HTTP route and a callable address), their inputs, and its documentation. Everything an agent sees is
+ * derived from these declarations: HTTP routes, MCP tools, the skills at /skill, the catalog, the prompt preamble, and the skill links
+ * on answers and errors. Adding a capability is writing one module and listing it in capabilities/index.ts.
+ *
+ * The tree an agent browses:  section → capability → action, plus runtime children (the person's tools and skills) → group → child.
+ * Addresses: "<capability>.<action>" for actions (calendar.create), "<capability>/<child>" for children (tools/deploy).
+ */
+
+export type BridgeMode = "chat" | "run" | "continuous";
+export type AskBlock = { id: string; question: string; options: string[]; allowText: boolean };
+
+/** How a session shows things in its conversation (chat mode only; other modes leave these out). */
+export type BridgeHooks = {
+  ask?(a: AskBlock): void;
+  settle?(id: string, state: "answered" | "expired" | "cancelled", answer?: string): void;
+  notice?(n: { level: NoticeLevel; title: string; body: string }): void;
+  progress?(p: { label: string; value?: number; max?: number; done: boolean }): void;
+  scheduled?(s: { id: string; title: string; at: number; every?: number }): void;
+};
+
+/** One agent process's connection. Created by open(), ended by close() when the process exits. */
+export type Session = {
+  id: string; hash: string; logger?: Logger; mode: BridgeMode; ws: string; cwd: string; agent: string; thread?: string; model?: string; effort?: string;
+  hooks: BridgeHooks; env: Record<string, string>; createdAt: number;
+  /** Rate limit window. */
+  window: number; calls: number;
+  /** Per-reply budgets used so far (see spend). */
+  used: Map<string, number>;
+  mcpFile?: string;
+};
+
+export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+export const bad = (msg: string) => new ApiError(400, msg);
+
+/** Use one unit of a per-reply budget, or refuse with 429. */
+export function spend(s: Session, key: string, max: number, what: string) {
+  const n = s.used.get(key) ?? 0;
+  if (n >= max) throw new ApiError(429, `at most ${max} ${what} per reply`);
+  s.used.set(key, n + 1);
+}
+
+/**
+ * One input. Validation, the MCP input schema and the docs are all generated from this, so the documented limits are the enforced ones.
+ * string: one line. text: may span lines. id: a 16-hex id (usually a path parameter). Names are camelCase; snake_case is accepted too.
+ */
+export type Field = {
+  name: string;
+  type: "string" | "text" | "number" | "integer" | "boolean" | "string[]" | "enum" | "id" | "object";
+  desc: string;
+  required?: boolean;
+  /** Characters (strings, and each item of string[]). */
+  max?: number;
+  /** Numbers. */
+  min?: number; maxValue?: number;
+  maxItems?: number;
+  values?: string[];
+  /** Where it comes from over HTTP (default: the JSON body for POST, the query string otherwise). */
+  in?: "path" | "query" | "body";
+};
+
+export type Action = {
+  /** Addressed as "<capability>.<name>". */
+  name: string;
+  method: "GET" | "POST" | "DELETE";
+  /** Below the capability's base path: "" or "/{id}". */
+  path: string;
+  summary: string;
+  input?: Field[];
+  /** What it answers (for the docs). */
+  answer?: string;
+  /** Offered as its own MCP tool, under this name. Keep these few: everything else is reachable with doroko_call. */
+  mcp?: string;
+  /** Answers markdown instead of JSON. */
+  markdown?: boolean;
+  run(s: Session, input: Record<string, any>): unknown | Promise<unknown>;
+};
+
+/** Something under a capability that exists at runtime (one of the person's tools or skills): documented and callable like an action. */
+export type Child = {
+  name: string; group: string; summary: string; pinned: boolean;
+  /** For docs and the MCP schema; the child validates its own input. */
+  input: Field[];
+  doc(): string;
+  run(s: Session, input: unknown): Promise<unknown> | unknown;
+};
+
+export type Capability = {
+  id: string;
+  /** HTTP base path, e.g. "/calendar". */
+  base: string;
+  /** Index heading it is listed under. */
+  section: "Reach the person" | "Plan ahead" | "The person's setup" | "Where you are";
+  title: string;
+  summary: string;
+  /** Only in these modes (default: all). Elsewhere its actions answer 409 and its skill says why. */
+  modes?: BridgeMode[];
+  use: string[];
+  avoid: string[];
+  /** Rules the code enforces, in words (limits come from BRIDGE_LIMITS, the same constants the checks use). */
+  rules: string[];
+  related: string[];
+  example?: { action: string; input: Record<string, unknown> };
+  actions: Action[];
+  /** Runtime entries (the person's tools, skills), listed by group and reached at <base>/{name}. */
+  children?: {
+    noun: string; method: "GET" | "POST"; markdown?: boolean;
+    list(s: Session): Child[];
+  };
+  /** The reply ended: release anything held for this session. */
+  onClose?(s: Session): void;
+};

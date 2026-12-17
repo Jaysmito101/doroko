@@ -1,0 +1,99 @@
+import { randomBytes } from "node:crypto";
+import { BRIDGE_LIMITS as L } from "../../../shared/bridge.ts";
+import { sendNotice } from "../../uplink.ts";
+import { ApiError, spend, type AskBlock, type Capability, type Session } from "../types.ts";
+import { wsName } from "./util.ts";
+
+type Ask = AskBlock & { session: Session; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; waiters: Set<() => void>; timer: ReturnType<typeof setTimeout> };
+const asks = new Map<string, Ask>();
+const MAX_WAIT_S = 100, DEFAULT_WAIT_S = 90, MAX_OPEN = 2;
+
+function settle(a: Ask, state: "answered" | "expired" | "cancelled", answer?: string) {
+  if (a.state !== "waiting") return;
+  a.state = state; if (answer !== undefined) a.answer = answer;
+  clearTimeout(a.timer);
+  try { a.session.hooks.settle?.(a.id, state, answer); } catch {}
+  for (const w of a.waiters) w();
+  a.waiters.clear();
+}
+
+/** The person answered in the dashboard (rpc chat.answer). */
+export function answer(thread: string, id: string, text: string) {
+  const a = asks.get(id);
+  if (!a || a.session.thread !== thread) throw new Error("that question is no longer waiting");
+  if (a.state !== "waiting") throw new Error(`that question was already ${a.state}`);
+  if (!a.allowText && a.options.length && !a.options.includes(text)) throw new Error("pick one of the offered answers");
+  settle(a, "answered", text);
+  a.session.logger?.info(`bridge: question ${id} answered`);
+  return { ok: true };
+}
+
+/** A reply in this conversation is waiting for the person. */
+export const waiting = (thread: string) => [...asks.values()].some((a) => a.state === "waiting" && a.session.thread === thread);
+
+async function waitFor(a: Ask, seconds: number) {
+  if (a.state === "waiting" && seconds > 0) {
+    await new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(t); a.waiters.delete(done); resolve(); };
+      const t = setTimeout(done, seconds * 1000);
+      a.waiters.add(done);
+    });
+  }
+  return { id: a.id, status: a.state, ...(a.state === "answered" ? { answer: a.answer } : {}), ...(a.state === "waiting" ? { hint: `Not answered yet: call ask.wait (GET /ask/${a.id}) to keep waiting.` } : {}) };
+}
+
+const waitField = { name: "wait", type: "integer", min: 0, maxValue: MAX_WAIT_S, in: "query", desc: `Seconds to wait for the answer in this call (default ${DEFAULT_WAIT_S}).` } as const;
+
+export const ask: Capability = {
+  id: "ask", base: "/ask", section: "Reach the person", title: "Ask the person",
+  summary: "Show a question card (buttons and/or a text box) and wait for the answer.",
+  modes: ["chat"],
+  use: ["A decision you cannot sensibly make yourself (deploy now? which of two designs? delete these files?).", "Information only the person has (a name, where a credential lives, a preference)."],
+  avoid: ["Confirming routine steps or asking permission for normal work.", "Questions the code or docs answer.", "Status updates: use notify."],
+  rules: [`At most ${L.asksPerTurn} questions per reply, and at most ${MAX_OPEN} waiting at once.`, "With options and no allowText, only one of the options is accepted.", "Only in chat: elsewhere nobody is watching live, so it answers 409."],
+  related: ["notify", "calendar"],
+  example: { action: "ask.create", input: { question: "Deploy to production now?", options: ["Deploy", "Wait"], timeoutMinutes: 60 } },
+  actions: [
+    {
+      name: "create", method: "POST", path: "", mcp: "doroko_ask",
+      summary: "Ask a question and wait up to ~100 s for the answer.",
+      input: [
+        { name: "question", type: "text", required: true, max: L.question, desc: "Short and self-contained." },
+        { name: "options", type: "string[]", maxItems: L.options, max: L.option, desc: "Buttons; put the recommended one first." },
+        { name: "allowText", type: "boolean", desc: "Also offer a text box (always on when there are no options)." },
+        { name: "timeoutMinutes", type: "integer", min: 1, maxValue: 24 * 60, desc: "Give up after this long (default 60)." },
+        waitField,
+      ],
+      answer: `{"id", "status": "answered" | "waiting" | "expired" | "cancelled", "answer"?}. On "waiting" call ask.wait until it changes; on "expired" continue with a safe default and say which; "cancelled" means the reply was stopped.`,
+      async run(s, i) {
+        if (!s.hooks.ask) throw new ApiError(409, "Asking is not available here: nobody is following this run live. Decide sensibly and explain your choice.");
+        if ([...asks.values()].filter((a) => a.session === s && a.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
+        spend(s, "asks", L.asksPerTurn, "questions");
+        const options: string[] = i.options ?? [];
+        const allowText = i.allowText === true || options.length === 0;
+        const minutes = i.timeoutMinutes ?? 60;
+        const id = randomBytes(8).toString("hex");
+        const a: Ask = { id, question: i.question, options, allowText, session: s, state: "waiting", waiters: new Set(), timer: setTimeout(() => settle(a, "expired"), minutes * 60_000) };
+        asks.set(id, a);
+        s.hooks.ask({ id, question: i.question, options, allowText });
+        sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: i.question + (options.length ? `\n[${options.join(" / ")}]` : "") });
+        s.logger?.info(`bridge: question ${id} asked in conversation ${s.thread}`);
+        return waitFor(a, i.wait ?? DEFAULT_WAIT_S);
+      },
+    },
+    {
+      name: "wait", method: "GET", path: "/{id}", mcp: "doroko_ask_wait",
+      summary: "Keep waiting (up to ~100 s per call) for an earlier question's answer.",
+      input: [{ name: "id", type: "id", required: true, in: "path", desc: "The id ask.create returned." }, waitField],
+      answer: "Same as ask.create.",
+      run(s, i) {
+        const a = asks.get(i.id);
+        if (!a || a.session !== s) throw new ApiError(404, "unknown question");
+        return waitFor(a, i.wait ?? DEFAULT_WAIT_S);
+      },
+    },
+  ],
+  onClose(s) {
+    for (const [id, a] of asks) if (a.session === s) { settle(a, "cancelled"); clearTimeout(a.timer); asks.delete(id); }
+  },
+};

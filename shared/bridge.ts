@@ -5,6 +5,8 @@
 export const TOOL_NAME = /^[a-z][a-z0-9_-]{0,39}$/;
 export const PARAM_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
 export const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
+/** A tool's group: agents browse tools group by group, so many tools do not crowd their context. */
+export const GROUP_NAME = /^[a-z][a-z0-9_-]{0,23}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
 const WS_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const CTRL = /[\x00-\x1f\x7f]/;
@@ -12,7 +14,6 @@ const CTRL_ML = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/; // newlines and tabs allowed
 
 export const BRIDGE_LIMITS = {
   tools: 50,
-  schedules: 30,
   description: 300,
   skill: 20_000,
   args: 32,
@@ -28,13 +29,9 @@ export const BRIDGE_LIMITS = {
   answer: 4000,
   noticeTitle: 120,
   noticeBody: 1000,
-  prompt: 8000,
   asksPerTurn: 6,
   noticesPerTurn: 30,
   schedulesPerTurn: 5,
-  minEveryMin: 5,
-  maxEveryMin: 7 * 24 * 60,
-  maxDelayMin: 30 * 24 * 60,
 } as const;
 
 export type ToolKind = "script" | "http" | "skill";
@@ -49,6 +46,10 @@ export type ToolParam = { name: string; type: "string" | "number" | "boolean"; d
  */
 export type CustomTool = {
   id: string; name: string; description: string; kind: ToolKind; enabled: boolean; ws?: string;
+  /** Where it is listed for agents (default "general"). */
+  group?: string;
+  /** Offered to agents directly (an MCP tool of its own, named in their instructions) instead of only through the group listing. */
+  pinned?: boolean;
   params: ToolParam[];
   command?: string[]; timeoutSec?: number;
   url?: string; method?: "GET" | "POST"; headers?: Record<string, string>;
@@ -57,20 +58,6 @@ export type CustomTool = {
 };
 /** What the dashboard sees: header values never leave the device. */
 export type CustomToolView = Omit<CustomTool, "headers"> & { headerNames?: string[] };
-
-export type Schedule = {
-  id: string; ws: string; agent: string; title: string; prompt: string;
-  /** Continue this conversation (a new one is started if it was deleted). */
-  thread?: string;
-  model?: string; effort?: string;
-  /** Next time it runs (ms). */
-  at: number;
-  /** Repeat every N minutes; absent = once. */
-  every?: number;
-  enabled: boolean;
-  createdBy: "agent" | "user";
-  createdAt: number; runs: number; lastRun?: number; lastResult?: string;
-};
 
 /** What a device tells its owner's dashboards (also kept in the server's inbox). */
 export type NoticeKind = "ask" | "notify" | "schedule";
@@ -112,7 +99,8 @@ export function validateToolInput(p: Record<string, unknown>): (Omit<CustomTool,
   const description = line(p.description ?? "", BRIDGE_LIMITS.description, true);
   const kind: ToolKind | null = p.kind === "script" || p.kind === "http" || p.kind === "skill" ? p.kind : null;
   const ws = p.ws === undefined || p.ws === "" ? undefined : typeof p.ws === "string" && WS_ID.test(p.ws) ? p.ws : null;
-  if (id === null || !name || description === null || !kind || ws === null || (p.enabled !== undefined && typeof p.enabled !== "boolean")) return null;
+  const group = p.group === undefined || p.group === "" ? undefined : typeof p.group === "string" && GROUP_NAME.test(p.group) ? p.group : null;
+  if (id === null || !name || description === null || !kind || ws === null || group === null || (p.enabled !== undefined && typeof p.enabled !== "boolean") || (p.pinned !== undefined && typeof p.pinned !== "boolean")) return null;
   const params: ToolParam[] = [];
   if (p.params !== undefined) {
     if (!Array.isArray(p.params) || p.params.length > BRIDGE_LIMITS.params) return null;
@@ -125,7 +113,7 @@ export function validateToolInput(p: Record<string, unknown>): (Omit<CustomTool,
       seen.add(x.name); params.push({ name: x.name, type: x.type, description: d, required: x.required === true });
     }
   }
-  const base = { ...(id ? { id } : {}), name, description, kind, enabled: p.enabled !== false, ...(ws ? { ws } : {}), params };
+  const base = { ...(id ? { id } : {}), name, description, kind, enabled: p.enabled !== false, ...(ws ? { ws } : {}), ...(group ? { group } : {}), ...(p.pinned === true ? { pinned: true } : {}), params };
   if (kind === "script") {
     if (!Array.isArray(p.command) || p.command.length < 1 || p.command.length > BRIDGE_LIMITS.args) return null;
     if (!p.command.every((a) => typeof a === "string" && a.length <= BRIDGE_LIMITS.arg && !CTRL.test(a)) || !(p.command[0] as string).trim()) return null;
@@ -154,27 +142,6 @@ export function validateToolInput(p: Record<string, unknown>): (Omit<CustomTool,
   }
   const content = text(p.content, BRIDGE_LIMITS.skill);
   return content ? { ...base, params: [], content } : null;
-}
-
-const AGENTS = ["claude-code", "codex", "opencode", "antigravity"];
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/;
-const EFFORT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
-
-/** Validates schedule.save params (from the dashboard). */
-export function validateScheduleInput(p: Record<string, unknown>): Omit<Schedule, "id" | "createdBy" | "createdAt" | "runs" | "lastRun" | "lastResult"> & { id?: string } | null {
-  const id = p.id === undefined ? undefined : typeof p.id === "string" && HEX16.test(p.id) ? p.id : null;
-  const ws = typeof p.ws === "string" && WS_ID.test(p.ws) ? p.ws : null;
-  const agent = typeof p.agent === "string" && AGENTS.includes(p.agent) ? p.agent : null;
-  const prompt = text(p.prompt, BRIDGE_LIMITS.prompt);
-  const title = line(p.title ?? "", 80, true);
-  const thread = p.thread === undefined ? undefined : typeof p.thread === "string" && HEX16.test(p.thread) ? p.thread : null;
-  const model = p.model === undefined ? undefined : typeof p.model === "string" && MODEL.test(p.model) ? p.model : null;
-  const effort = p.effort === undefined ? undefined : typeof p.effort === "string" && EFFORT.test(p.effort) ? p.effort : null;
-  const at = typeof p.at === "number" && Number.isSafeInteger(p.at) && p.at > 0 ? p.at : null;
-  const every = p.every === undefined ? undefined : typeof p.every === "number" && Number.isInteger(p.every) && p.every >= BRIDGE_LIMITS.minEveryMin && p.every <= BRIDGE_LIMITS.maxEveryMin ? p.every : null;
-  if (id === null || !ws || !agent || !prompt || title === null || thread === null || model === null || effort === null || !at || every === null) return null;
-  if (p.enabled !== undefined && typeof p.enabled !== "boolean") return null;
-  return { ...(id ? { id } : {}), ws, agent, prompt, title: title || prompt.split("\n")[0]!.slice(0, 60), ...(thread ? { thread } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), at, ...(every ? { every } : {}), enabled: p.enabled !== false };
 }
 
 const clean = (s: string, max: number) => s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ").trim().slice(0, max);

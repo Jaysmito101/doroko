@@ -379,12 +379,43 @@ try {
   ok(lastTurnC(brDone).blocks.find((b: any) => b.k === "ask")?.state === "answered" && !lastTurnC(brDone).blocks.some((b: any) => b.k === "progress"), "the answered question is kept; the progress bar goes when the reply ends");
   ok(!existsSync(join(polDirC, "bridge")) || readdirSync(join(polDirC, "bridge")).length === 0, "the per-reply MCP config file is removed afterwards");
   ok((await call("/api/inbox/read", "POST", {})).status === 200 && (await call("/api/inbox")).data.unread === 0, "the inbox can be marked read");
-  const at = Date.now() + 3600_000;
-  const ssv = await rpc("schedule.save", { ws, agent: "claude-code", prompt: "check later", at, every: 60 });
-  ok(ssv.status === 200 && ssv.data.result.createdBy === "user" && ssv.data.result.every === 60, "a schedule can be created");
-  ok((await rpc("schedule.save", { ws, agent: "claude-code", prompt: "x", at, every: 1 })).status === 400 && (await rpc("schedule.save", { ws: "nope", agent: "claude-code", prompt: "x", at })).status === 422, "bad intervals and unknown workspaces are refused");
-  ok(((await rpc("schedule.list", { ws })).data.result as any[]).some((s) => s.id === ssv.data.result.id), "schedules are listed");
-  ok((await rpc("schedule.delete", { id: ssv.data.result.id })).status === 200 && ((await rpc("schedule.list")).data.result as any[]).length === 0, "and can be deleted");
+
+  // ---- the account calendar: due tasks go through the agent's queue to the device, with shared context; agents plan too ----
+  const calOf = async () => (await call("/api/calendar")).data as { events: any[]; jobs: any[] };
+  const waitJob = async (pred: (j: any) => boolean, ms = 25_000) => { const t0 = Date.now(); let j: any; while (Date.now() - t0 < ms) { j = (await calOf()).jobs.find(pred); if (j) return j; await Bun.sleep(250); } return null; };
+  const planned = (await calOf()).events.find((e) => e.createdBy === "agent");
+  ok(planned?.title === "Look again" && planned.target.dev === devId && planned.target.thread === brT && planned.every === 60 && /calendar=ok/.test(brTxt), "an agent plans its own follow-up on the account calendar, for this device and conversation", brTxt.slice(0, 300));
+  ok((await call(`/api/calendar/${planned?.id}`, "DELETE")).status === 200, "and the person can delete it");
+  await rpc("chat.rename", { thread: brT, title: "Color talk" }); // the fake agent acts on words in its prompt, and the title is in the briefing
+  const task = { title: "Nightly", prompt: "calendar task", at: Date.now() - 1000, target: { dev: devId, ws, agent: "claude-code" }, context: { dev: devId, thread: brT } };
+  ok((await call("/api/calendar", "POST", { ...task, every: 1 })).status === 400 && (await call("/api/calendar", "POST", { ...task, target: { ...task.target, dev: "nope" } })).status === 404, "bad intervals and devices that are not yours are refused");
+  const evc = await call("/api/calendar", "POST", task);
+  ok(evc.status === 200 && evc.data.context?.title === "Color talk" && !JSON.stringify(await calOf()).includes("Pick a color"), "a task takes a conversation as context; its transcript is never listed", JSON.stringify(evc.data));
+  const jobD = await waitJob((j) => j.eventId === evc.data.id && j.state === "done");
+  const jobTurn = jobD ? lastTurnC(await pollC(jobD.thread)) : null;
+  const jobTxt = JSON.stringify(jobTurn?.blocks ?? "");
+  ok(jobTurn?.via === "queue" && jobTurn.prompt === "calendar task" && jobTurn.state === "done", "the due task is delivered to the agent, runs, and the device reports the end");
+  ok(/shared the conversation .{1,3}Color talk/.test(jobTxt) && /context:has-question/.test(jobTxt), "the agent is pointed at the shared transcript and can read it", jobTxt.slice(0, 400));
+  const slowC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "SLOW hold the agent" });
+  const ev2 = await call("/api/calendar", "POST", { ...task, title: "Waits", prompt: "after the slow one", at: Date.now() - 1000, context: undefined });
+  const held = await waitJob((j) => j.eventId === ev2.data.id && j.state === "waiting");
+  ok(held?.lastError === "agent busy" && held.attempts === 0, "a task waits in the queue while the agent is busy");
+  const lanes = (await call("/api/queue")).data as any[];
+  ok(lanes.length === 1 && lanes[0].busy?.mode === "chat" && lanes[0].agent === "claude-code", "the queue view says what the agent is busy with");
+  await rpc("chat.stop", { thread: slowC.data.result.id });
+  await Bun.sleep(800);
+  ok((await call(`/api/queue/${held?.id}/top`, "POST", {})).status === 200 && !!(await waitJob((j) => j.id === held?.id && j.state === "done")), "and runs once it is free");
+
+  // ---- handover: the conversation moves to another agent with its history ----
+  const hoC = await call("/api/handover", "POST", { from: { dev: devId, thread: brT }, to: { dev: devId, ws, agent: "claude-code" }, note: "finish it please" });
+  ok(hoC.status === 200 && hoC.data.thread !== brT && hoC.data.sourceMarked === true, "a conversation can be handed over", JSON.stringify(hoC.data));
+  const hoT = await waitC(hoC.data.thread, (r) => r.turns.length === 2 && lastTurnC(r).state !== "running", 25_000);
+  ok(hoT.turns[0].imported === true && hoT.turns[0].prompt === "BRIDGE please" && hoT.turns[0].blocks.some((b: any) => b.k === "ask" && b.answer === "blue") && hoT.thread.from?.agent === "Claude Code", "its history arrives with it");
+  const hoTxt = JSON.stringify(lastTurnC(hoT).blocks);
+  ok(lastTurnC(hoT).via === "handover" && lastTurnC(hoT).prompt === "finish it please" && /resumed:no/.test(hoTxt) && /You are taking over this conversation from Claude Code/.test(hoTxt) && /context:has-question/.test(hoTxt), "the new agent is briefed and reads the full transcript", hoTxt.slice(0, 500));
+  const oldSend = await rpc("chat.send", { ws, agent: "claude-code", prompt: "still there?", thread: brT });
+  ok(oldSend.status === 422 && /handed over/.test(oldSend.data.error) && ((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === brT)?.handedOver?.thread === hoC.data.thread, "the old conversation is kept, read-only, and points to the new one");
+  ok((await call("/api/handover", "POST", { from: { dev: devId, thread: brT }, to: { dev: devId, ws, agent: "claude-code" } })).status === 409, "it cannot be handed over twice");
   cli("readonly", "on");
   ok((await rpc("tools.save", { kind: "skill", name: "ro", content: "x" })).status === 422 && (await rpc("tools.list")).status === 200, "read-only mode blocks changing tools but still lists them");
   cli("readonly", "off");

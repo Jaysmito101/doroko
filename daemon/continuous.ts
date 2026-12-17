@@ -17,7 +17,7 @@ import { configDir } from "./paths.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
-import * as bridge from "./bridge.ts";
+import * as bridge from "./bridge/index.ts";
 import * as history from "./patchhistory.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { ChunkStore } from "./chunks.ts";

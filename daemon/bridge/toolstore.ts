@@ -1,10 +1,10 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { BRIDGE_LIMITS, TOOL_NAME, toolUrl, validateToolInput, type CustomTool, type CustomToolView } from "../shared/bridge.ts";
-import { agentEnv } from "./agentenv.ts";
-import { writeAtomic } from "./atomicfile.ts";
-import { configDir } from "./paths.ts";
+import { BRIDGE_LIMITS, TOOL_NAME, toolUrl, validateToolInput, type CustomTool, type CustomToolView } from "../../shared/bridge.ts";
+import { agentEnv } from "../agentenv.ts";
+import { writeAtomic } from "../atomicfile.ts";
+import { configDir } from "../paths.ts";
 
 /**
  * Tools and skills the person defined for agents on this device (see shared/bridge.ts). Kept in the daemon's private config folder (0600),

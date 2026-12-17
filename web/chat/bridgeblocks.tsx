@@ -2,6 +2,8 @@ import { useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
+import { everyText } from "../calendar/model.ts";
+import { href } from "../router.ts";
 import { Badge } from "../ui.tsx";
 
 type Ask = Extract<Block, { k: "ask" }>;
@@ -13,7 +15,6 @@ const when = (at: number) => {
   const d = new Date(at), today = new Date().toDateString() === d.toDateString();
   return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
-export const everyText = (min: number) => (min % 1440 === 0 ? `every ${min / 1440 === 1 ? "day" : `${min / 1440} days`}` : min % 60 === 0 ? `every ${min / 60 === 1 ? "hour" : `${min / 60} hours`}` : `every ${min} min`);
 
 /** A question the agent is waiting on: buttons for its options, a text box when it accepts free text. Answered once. */
 export function AskCard({ b, devId, threadId }: { b: Ask; devId: string; threadId: string }) {
@@ -70,10 +71,10 @@ export function ProgressBar({ b }: { b: Progress }) {
   );
 }
 
-export function ScheduledCard({ b, toolsHref }: { b: Scheduled; toolsHref: string }) {
+export function ScheduledCard({ b }: { b: Scheduled }) {
   return (
-    <a class="bsched" href={toolsHref}>
-      <Icon name="history" size={14} />
+    <a class="bsched" href={href(["calendar"])}>
+      <Icon name="calendar" size={14} />
       <span class="truncate">Scheduled <b>{b.title}</b> · {when(b.at)}{b.every ? ` · ${everyText(b.every)}` : ""}</span>
     </a>
   );

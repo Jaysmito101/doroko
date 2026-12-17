@@ -1,0 +1,160 @@
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { ThreadSummary } from "../../shared/agentchat.ts";
+import { rpc, toast } from "../api.ts";
+import { Icon, type IconName } from "../icons.tsx";
+import { Menu, type MenuItem } from "../menu.tsx";
+import { notifyAgentDone, useFocusView } from "../prefs.ts";
+import { go } from "../router.ts";
+import { Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
+import { Composer, type Outgoing, type Prefill } from "./composer.tsx";
+import { conversationMarkdown } from "./export.ts";
+import { fileSuggester } from "./file-suggester.ts";
+import { FollowUpSheet, HandedOverNotice, HandoverSheet } from "./handover.tsx";
+import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./picker.tsx";
+import { Transcript, sendMessage, useThread } from "./thread.tsx";
+import { AgentMark } from "./threadlist.tsx";
+import { toolSummary } from "../../shared/transcript.ts";
+
+/** Put a marker in the browser tab's title until the person comes back to the page. */
+function markTitle() {
+  if (!/^● /.test(document.title)) document.title = "● " + document.title;
+  const clear = () => { if (!document.hidden) { document.title = document.title.replace(/^● /, ""); document.removeEventListener("visibilitychange", clear); } };
+  document.addEventListener("visibilitychange", clear);
+}
+
+/** Choosing the model for the next message: a chip in the message box on wide screens, an entry behind "+" on phones, one sheet for both. */
+function useModelPicker(choice: AgentChoice, installed: AgentInfo[], current?: string) {
+  const [open, setOpen] = useState(false);
+  const label = choice.modelId ? choice.label : current ?? "Default model";
+  const item: MenuItem = { icon: "settings", label: "Model", hint: label, onClick: () => setOpen(true) };
+  return {
+    item,
+    chip: <button type="button" class="model-chip" onClick={() => setOpen(true)} title="Choose the model for the next message"><span class="truncate">{label}</span><Icon name="chevron-down" size={12} /></button>,
+    sheet: open && <Sheet title="Model for the next message" onClose={() => setOpen(false)}>
+      <AgentPicker choice={choice} installed={installed} lockAgent />
+      <Button block primary onClick={() => setOpen(false)}>Done</Button>
+    </Sheet>,
+  };
+}
+
+/** One open conversation. On a phone it has the whole screen; Back returns to the list. */
+export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideToggle, onChanged, onDelete, onRename }: {
+  devId: string; wsId: string; root?: string; base: string[]; threadId: string; installed: AgentInfo[]; sideToggle: ComponentChildren;
+  onChanged: () => void; onDelete: (t: ThreadSummary) => void; onRename: (t: ThreadSummary) => Promise<void>;
+}) {
+  const { turns, meta, error, refresh } = useThread(devId, wsId, threadId);
+  const choice = useAgentChoice(devId, installed, meta?.agent);
+  const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
+  const running = !!meta?.running, moved = meta?.handedOver;
+  const [sheet, setSheet] = useState<"" | "followup" | "handover">("");
+  const [prefill, setPrefill] = useState<Prefill>();
+  const model = useModelPicker(choice, installed, meta?.model);
+  const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
+  useFocusView();
+
+  const was = useRef(running);
+  useEffect(() => { if (meta) onChanged(); }, [!!meta?.waiting]); // the list says who is waiting for you
+  useEffect(() => {
+    if (was.current === running) return;
+    const finished = was.current && !running;
+    was.current = running; onChanged(); // keep the list in step
+    if (finished && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
+  }, [running]);
+
+  const post = async (o: Outgoing, steer = false) => {
+    if (!meta) return false;
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(steer ? { steer } : {}) });
+    if (!t) return false;
+    void refresh(); onChanged();
+    return true;
+  };
+  const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
+  const retry = (text: string) => void post({ text, images: [], mentions: (text.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) });
+  const copyAll = async () => {
+    try { await navigator.clipboard.writeText(conversationMarkdown(meta!.title, name, turns, toolSummary)); toast("Conversation copied"); } catch { toast("Could not copy", true); }
+  };
+
+  return (
+    <div class="chat">
+      <header class="chat-head">
+        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
+        {sideToggle}
+        {meta && <AgentMark agent={meta.agent} name={name} />}
+        <div class="chat-title">
+          <b class="truncate">{meta?.title ?? "…"}</b>
+          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}</>}</span>
+        </div>
+        {meta && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
+        {meta && !moved && turns.length > 0 && <IconButton icon="share" class="desk-only" label="Hand over to another agent" onClick={() => setSheet("handover")} />}
+        {meta && <Menu label="Conversation options" title="Conversation" items={[
+          !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
+          !moved && turns.length > 0 && { icon: "share", label: "Hand over to another agent", onClick: () => setSheet("handover") },
+          turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
+          { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
+          { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
+        ]} />}
+      </header>
+      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
+        {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
+        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })} />}
+        {moved ? <HandedOverNotice to={moved} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onSteer={(o) => post(o, true)} running={running} disabled={!meta}
+          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or redirect the agent…" : running ? "Redirect the agent…" : `Message ${name || "the agent"}…`}
+          tools={model.chip} more={[model.item]} />}
+      </>}
+      {model.sheet}
+      {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
+      {meta && sheet === "handover" && <HandoverSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
+    </div>
+  );
+}
+
+/** Shown when the device owner has not enabled agent sessions: it can only be switched on from the device itself. */
+function DisabledNotice() {
+  return (
+    <Notice tone="warn">
+      Agent sessions are switched off on this device. Run <span class="mono">doroko agents on</span> in a terminal on the device to enable them
+      (and <span class="mono">doroko agents off</span> to turn them off again). This can only be changed from the device itself.
+    </Notice>
+  );
+}
+
+const STARTERS: [IconName, string, string][] = [
+  ["folder", "Explain this project", "Explain what this project does, how it is organised and where to start reading."],
+  ["changes", "Review my changes", "Review my uncommitted changes. Point out bugs, risky parts and anything left unfinished."],
+  ["search", "Find a bug", "Look for a real bug in this project. Show me where it is and how it happens before you change anything."],
+  ["check", "Get tests passing", "Run the tests, find out why any fail, and fix the causes."],
+];
+
+/** A new conversation: who to ask, a few ways to begin, and the message box. */
+export function NewChat({ devId, wsId, wsName, base, installed, choice, head, onSent }: {
+  devId: string; wsId: string; wsName?: string; base: string[]; installed: AgentInfo[]; choice: AgentChoice; head: ComponentChildren; onSent: () => void;
+}) {
+  const [prefill, setPrefill] = useState<Prefill>();
+  const model = useModelPicker(choice, installed);
+  const off = installed.every((a) => a.enabled === false);
+  const send = async (o: Outgoing) => {
+    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
+    if (!t) return false;
+    onSent(); go(base, { t: t.id });
+    return true;
+  };
+  return (
+    <div class="chat newchat">
+      {head}
+      <div class="newchat-body">
+        <h2>What should we work on{wsName ? <> in <span class="newchat-ws">{wsName}</span></> : ""}?</h2>
+        {off ? <DisabledNotice /> : <>
+          {installed.length > 1 && <div class="agent-tiles" role="group" aria-label="Agent">{installed.map((a) => (
+            <button type="button" key={a.id} class="agent-tile" aria-pressed={choice.sel === a.id} onClick={() => choice.setAgent(a.id)}><AgentMark agent={a.id} name={a.name} /><span class="truncate">{a.name}</span></button>
+          ))}</div>}
+          <div class="starters">{STARTERS.map(([icon, label, text]) => <button type="button" class="starter" key={label} onClick={() => setPrefill({ text, n: Date.now() })}><Icon name={icon} size={16} />{label}</button>)}</div>
+        </>}
+      </div>
+      <Composer id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={installed.find((a) => a.id === choice.sel)?.images !== false}
+        placeholder={`Ask ${installed.find((a) => a.id === choice.sel)?.name ?? "an agent"}…`} tools={model.chip} more={[model.item]}
+        foot="The agent can edit files and run commands here with full access." />
+      {model.sheet}
+    </div>
+  );
+}

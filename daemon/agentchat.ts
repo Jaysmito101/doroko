@@ -2,7 +2,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
-import * as bridge from "./bridge.ts";
+import * as bridge from "./bridge/index.ts";
+import { CAL_LIMITS } from "../shared/calendar.ts";
+import { transcriptMarkdown } from "../shared/transcript.ts";
+import { sendJob } from "./uplink.ts";
+import { hostname } from "node:os";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
 import { agentEnv } from "./agentenv.ts";
@@ -36,7 +40,7 @@ const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function load() {
   if (loaded) return; loaded = true;
-  queueMicrotask(() => pruneUploads()); // after the threads below are known
+  queueMicrotask(() => { pruneUploads(); pruneShared(); }); // after the threads below are known
   try {
     for (const f of readdirSync(dir())) {
       if (!/^[0-9a-f]{16}\.json$/.test(f)) continue;
@@ -61,7 +65,13 @@ function saveSoon(t: Thread) {
   if (timers.has(t.id)) return;
   timers.set(t.id, setTimeout(() => { timers.delete(t.id); if (threads.has(t.id)) save(t); }, 800));
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}) });
+/** The latest reply's closing words (or the message still being answered) as one plain line. */
+function previewOf(t: Thread): string {
+  const turn = t.turnList[t.turnList.length - 1];
+  const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
+  return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
+}
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}) });
 
 /** Whether a conversation still exists (a schedule continues it, or starts a new one when it was deleted). */
 export function exists(id: string) { load(); return threads.has(id); }
@@ -98,6 +108,7 @@ export function del(logger: Logger, id: string) {
   threads.delete(id);
   rmSync(join(dir(), id + ".json"), { force: true });
   removeFiles(t);
+  if (t.handover) rmSync(t.handover.file, { force: true });
   logger.info(`agent thread ${id} deleted`);
   return {};
 }
@@ -196,7 +207,13 @@ export function image(id: string): { mime: string; size: number; data: string } 
 }
 
 // ---------------- running a turn ----------------
-type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "schedule" | "steer" };
+type SendArgs = {
+  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer";
+  /** Delivered from the server's agent queue: report this job when the reply ends. */
+  job?: string; origin?: "queue" | "handover";
+  /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
+  context?: string; contextTitle?: string;
+};
 
 /** What the agent is told (never shown to the person) when a new message interrupted its reply. */
 export const STEER_NOTE = "[The user interrupted your previous reply to redirect you. Whatever you already did in this conversation (including file changes) is still in place: check its state if it matters, then continue with this new instruction instead of finishing the old plan.]\n\n";
@@ -273,8 +290,18 @@ function trim(t: Turn) {
   }
 }
 
+const reportJob = (job: string, turn: Turn, thread: string) => sendJob({ job, state: turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread });
+
 export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: string } {
   load();
+  if (a.job) { // delivered again because the server never got our first answer: it is already running, or done
+    for (const x of threads.values()) {
+      const turn = x.turnList.find((y) => y.job === a.job);
+      if (!turn) continue;
+      if (turn.state !== "running") setTimeout(() => reportJob(a.job!, turn, x.id), 500);
+      return { ...summary(x), turn: turn.id };
+    }
+  }
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
   if (agentlock.active()) throw new Error(`agent is busy in ${agentlock.active()!.mode} mode; pause or stop it before sending another request`);
   if ([...live.values()].filter((l) => l.proc).length >= MAX_RUNNING) throw new Error("too many agent runs in progress");
@@ -288,6 +315,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (a.thread && !t) throw new Error("unknown thread");
   if (t && (t.ws !== a.ws || t.agent !== a.agent)) throw new Error("this thread belongs to a different workspace or agent");
   if (t && t.turnList.some((x) => x.state === "running")) throw new Error("this thread is still answering");
+  if (t?.handedOver) throw new Error(`this conversation was handed over to ${t.handedOver.agent} on ${t.handedOver.device}; continue it there`);
 
   // files the person tagged: each must be readable under the normal workspace rules (no secrets, no protected places)
   const mentions: string[] = [];
@@ -300,6 +328,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (images.length && !IMAGE_AGENTS.has(a.agent)) throw new Error(`${c.name} cannot take images here`);
 
   const now = Date.now();
+  const via = a.via ?? a.origin;
   const created = !t;
   if (!t) {
     t = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
@@ -309,13 +338,23 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
-    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(a.via ? { via: a.via } : {}),
+    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}),
     attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
   };
   const history = RESUMES.has(a.agent) ? "" : replay(t);
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
   const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
-  const body = (a.via === "steer" ? STEER_NOTE : "") + a.prompt + tagged + promptContext(a.ws);
+  // Shared context and handovers: the agent is pointed at a private transcript file rather than given it inline (it can be long).
+  let brief = "";
+  if (a.context) {
+    const f = writePrivate(sharedDir(), `context-${turn.id}.md`, a.context);
+    brief += `[The person shared the conversation "${a.contextTitle || "untitled"}" with you as context for this task. Its transcript is in ${f}: read it before you start.]\n\n`;
+  }
+  if (t.handover && !t.handover.briefed) {
+    const h = t.handover;
+    brief += `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
+  }
+  const body = (via === "steer" ? STEER_NOTE : "") + brief + a.prompt + tagged + promptContext(a.ws);
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
   const thread0 = t;
   let bump = () => {};
@@ -352,6 +391,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
+  if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
   logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
@@ -401,7 +441,139 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     live.delete(thread.id); thread.running = false; agentlock.release(owner); touch();
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
+    if (a.job) reportJob(a.job, turn, thread.id);
   }).catch((e) => logger.error(`agent turn ${turn.id} cleanup failed: ${e instanceof Error ? e.message : e}`));
   touch();
   return { ...summary(thread), turn: turn.id };
+}
+
+// ---------------- sharing and moving conversations (the account calendar and handovers: shared/calendar.ts) ----------------
+const sharedDir = () => join(configDir(), "shared-context");
+const handoverDir = () => join(configDir(), "handovers");
+const PRIVATE_KEEP_MS = 30 * 86400_000;
+
+/** Write a private (0600) file in a private folder and return its path. Old ones are pruned when the daemon starts. */
+function writePrivate(folder: string, name: string, content: string): string {
+  secureDir(folder);
+  const f = join(folder, name);
+  writeFileSync(f, content, { mode: 0o600 }); try { chmodSync(f, 0o600); } catch {}
+  return f;
+}
+/** Remove shared-context and handover files older than 30 days (a handover file is kept while its conversation exists). */
+export function pruneShared(now = Date.now()) {
+  load();
+  const keep = new Set([...threads.values()].map((t) => t.handover?.file).filter(Boolean));
+  for (const folder of [sharedDir(), handoverDir()]) {
+    try {
+      for (const f of readdirSync(folder)) {
+        const p = join(folder, f);
+        try { if (!keep.has(p) && now - statSync(p).mtimeMs > PRIVATE_KEEP_MS) rmSync(p, { force: true }); } catch {}
+      }
+    } catch { /* no folder yet */ }
+  }
+}
+
+const wsLabel = (id: string) => { try { return ws.get(id).name; } catch { return id; } };
+const agentName = (id: string) => CONNECTORS.find((c) => c.id === id)?.name ?? id;
+
+/** A conversation as Markdown, to share with another agent as context (newest turns kept when it is long). */
+export function transcript(id: string, max: number) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const text = transcriptMarkdown({ title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) }, t.turnList.filter((x) => x.state !== "running"), max);
+  return { title: t.title, agent: t.agent, ws: t.ws, turns: t.turnList.length, text };
+}
+
+/** Everything needed to continue a conversation elsewhere: its turns (tool output shortened, images left behind) and the full transcript. */
+export function exportThread(id: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (t.running) throw new Error("this conversation is still answering; stop it first");
+  const slim = (x: Turn): Turn => ({ ...x, attachments: [], blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
+  let turns = t.turnList.map(slim);
+  const meta = { title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) };
+  const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
+  let bundle = pack();
+  while (Buffer.byteLength(bundle) > CAL_LIMITS.handover * 0.7 && turns.length > 1) { turns = turns.slice(Math.ceil(turns.length / 10)); bundle = pack(); }
+  return { title: t.title, agent: t.agent, ws: t.ws, device: hostname(), workspace: wsLabel(t.ws), turns: turns.length, bundle: Buffer.from(bundle).toString("base64") };
+}
+
+type ImportPending = { total: number; parts: Map<number, string>; chars: number; at: number };
+const imports = new Map<string, ImportPending>();
+/** Receive one piece of a handover bundle (the server sends a conversation's history in pieces). */
+export function importChunk(id: string, seq: number, total: number, data: string) {
+  const now = Date.now();
+  for (const [k, p] of imports) if (now - p.at > 5 * 60_000) imports.delete(k);
+  let p = imports.get(id);
+  if (!p) { if (imports.size >= 4) throw new Error("too many handovers in progress"); p = { total, parts: new Map(), chars: 0, at: now }; imports.set(id, p); }
+  if (total !== p.total || seq >= total) { imports.delete(id); throw new Error("bad handover piece"); }
+  if (!p.parts.has(seq)) { p.parts.set(seq, data); p.chars += data.length; }
+  if (p.chars > Math.ceil(CAL_LIMITS.handover * 4 / 3) + 16) { imports.delete(id); throw new Error("the conversation is too large to hand over"); }
+  p.at = now;
+  return { received: p.parts.size, total: p.total };
+}
+
+const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+/** Rebuild a turn from untrusted JSON: only known fields, bounded, never "running". */
+function cleanTurn(x: any): Turn | null {
+  if (!x || typeof x !== "object" || typeof x.prompt !== "string" || !Array.isArray(x.blocks)) return null;
+  const blocks: Block[] = [];
+  for (const b of x.blocks.slice(0, 400)) {
+    if (!b || typeof b !== "object") continue;
+    if (b.k === "text") blocks.push({ k: "text", text: str(b.text, 200_000) });
+    else if (b.k === "tool") blocks.push({ k: "tool", id: str(b.id, 80), name: str(b.name, 80), input: str(b.input, LIMITS.toolInput), status: b.status === "error" ? "error" : "ok", output: str(b.output, LIMITS.toolOutput) });
+    else if (b.k === "error") blocks.push({ k: "error", text: str(b.text, 2000) });
+    else if (b.k === "notice") blocks.push({ k: "notice", level: ["success", "warn", "error"].includes(b.level) ? b.level : "info", title: str(b.title, 120), body: str(b.body, 1000) });
+    else if (b.k === "ask") blocks.push({ k: "ask", id: str(b.id, 16), question: str(b.question, 2000), options: Array.isArray(b.options) ? b.options.slice(0, 8).map((o: unknown) => str(o, 80)) : [], allowText: b.allowText === true, state: b.state === "answered" ? "answered" : b.state === "expired" ? "expired" : "cancelled", ...(typeof b.answer === "string" ? { answer: str(b.answer, 4000) } : {}), at: num(b.at) });
+    else if (b.k === "scheduled") blocks.push({ k: "scheduled", id: str(b.id, 16), title: str(b.title, 120), at: num(b.at), ...(typeof b.every === "number" ? { every: b.every } : {}) });
+  }
+  const state = x.state === "error" || x.state === "stopped" ? x.state : "done";
+  return {
+    id: randomBytes(6).toString("hex"), prompt: str(x.prompt, 20_000), attachments: [], startedAt: num(x.startedAt), endedAt: num(x.endedAt) || num(x.startedAt), state, blocks, rev: 0, imported: true,
+    ...(x.via === "steer" || x.via === "queue" || x.via === "handover" || x.via === "schedule" ? { via: x.via } : {}),
+  };
+}
+
+/** Take over a conversation from another agent: its history becomes a new conversation here, and the full transcript a private file the new agent reads first. */
+export function importThread(logger: Logger, a: { ws: string; upload: string; agent: string; model?: string; effort?: string; from: { agent: string; device: string; workspace: string; title: string } }): ThreadSummary {
+  load();
+  ws.get(a.ws); // the workspace must exist here (and pass the policy)
+  const p = imports.get(a.upload);
+  if (!p || p.parts.size < p.total) throw new Error("the conversation's history has not fully arrived");
+  imports.delete(a.upload);
+  let b64 = ""; for (let i = 0; i < p.total; i++) b64 += p.parts.get(i)!;
+  let bundle: any;
+  try { bundle = JSON.parse(Buffer.from(b64, "base64").toString("utf8")); } catch { throw new Error("the conversation's history is unreadable"); }
+  if (!bundle || bundle.v !== 1 || !Array.isArray(bundle.turns)) throw new Error("the conversation's history is unreadable");
+  const turns = (bundle.turns as unknown[]).slice(-500).map(cleanTurn).filter((x): x is Turn => !!x);
+  const now = Date.now();
+  const id = randomBytes(8).toString("hex");
+  const file = writePrivate(handoverDir(), `${id}.md`, str(bundle.transcript, CAL_LIMITS.handover));
+  const t: Thread = {
+    id, agent: a.agent, ws: a.ws, title: a.from.title.slice(0, 60) || "Handed-over conversation", createdAt: now, updatedAt: now, turns: turns.length, running: false, rev: turns.length,
+    turnList: turns.map((x, i) => ({ ...x, rev: i + 1 })), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
+    handover: { from: a.from, file, briefed: false },
+  };
+  threads.set(id, t);
+  save(t);
+  notify(a.ws, "chat");
+  logger.info(`agent thread ${id} taken over from ${a.from.agent} on ${a.from.device} (${turns.length} turns)`);
+  return summary(t);
+}
+
+/** The conversation moved to another agent: stop it here and mark it as handed over (or remove it). */
+export function handedOver(logger: Logger, id: string, to: { dev: string; device: string; ws: string; thread: string; agent: string }, remove: boolean) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const l = live.get(id);
+  if (l?.proc) { l.stopped = true; try { l.proc.kill(); } catch {} }
+  if (remove) return del(logger, id);
+  t.handedOver = { ...to, at: Date.now() }; t.rev++;
+  save(t); notify(t.ws, "chat");
+  logger.info(`agent thread ${id} handed over to ${to.agent} on ${to.device}`);
+  return summary(t);
 }

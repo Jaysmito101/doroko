@@ -2,7 +2,8 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
-import { BRIDGE_LIMITS, validateScheduleInput, validateToolInput } from "./bridge.ts";
+import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
+import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
 
 export type RpcParams = Record<string, unknown>;
 
@@ -59,7 +60,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "schedule.run": 30_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.export": 60_000, "chat.import": 60_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -298,7 +299,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         for (const m of p.mentions) { const r = relPath(typeof m === "string" ? m.replace(/^@/, "") : m); if (!r) return null; mentions.push(r); }
       }
       if (p.steer !== undefined && (typeof p.steer !== "boolean" || (p.steer && !p.thread))) return null; // steering needs the conversation it redirects
-      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
+      // from the server's agent queue: the job to report back, where it came from, and an optional shared transcript (written to a file for the agent)
+      if (p.job !== undefined && (typeof p.job !== "string" || !HEX16.test(p.job))) return null;
+      if (p.origin !== undefined && p.origin !== "queue" && p.origin !== "handover") return null;
+      if (p.context !== undefined && (typeof p.context !== "string" || !p.context.trim() || p.context.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.context))) return null;
+      if (p.contextTitle !== undefined && (typeof p.contextTitle !== "string" || p.contextTitle.length > 120 || CTRL.test(p.contextTitle))) return null;
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}),
+        ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
     }
     case "chat.upload": {
       const seq = int(p.seq, 0, 199, 0), total = int(p.total, 1, 200, 1);
@@ -317,6 +324,36 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return title && title.length <= 80 && !/[\x00-\x1f\x7f]/.test(title) ? { thread: p.thread, title } : null;
     }
     case "chat.image": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
+    // ---- sharing and moving conversations (shared/calendar.ts): a transcript for context, the full history for a handover ----
+    case "chat.transcript": {
+      const max = int(p.max, 1000, CAL_LIMITS.context, CAL_LIMITS.context);
+      return typeof p.thread === "string" && HEX16.test(p.thread) && max !== null ? { thread: p.thread, max } : null;
+    }
+    case "chat.export": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
+    case "chat.import.chunk": {
+      const seq = int(p.seq, 0, 99, 0), total = int(p.total, 1, 100, 1);
+      if (typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
+      if (typeof p.data !== "string" || p.data.length < 1 || p.data.length > CAL_LIMITS.chunk || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
+      return { upload: p.upload, seq, total, data: p.data };
+    }
+    case "chat.import": {
+      const w = ws();
+      if (!w || typeof p.upload !== "string" || !HEX16.test(p.upload) || !(AGENT_IDS as readonly string[]).includes(p.agent as string)) return null;
+      if (p.model !== undefined && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model))) return null;
+      if (p.effort !== undefined && (typeof p.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.effort))) return null;
+      const from = isObj(p.from) ? p.from : null;
+      const short = (v: unknown, n: number) => typeof v === "string" && v.length <= n && !CTRL.test(v);
+      if (!from || !short(from.agent, 40) || !short(from.device, 64) || !short(from.workspace, 128) || !short(from.title, 80)) return null;
+      return { ws: w, upload: p.upload, agent: p.agent, ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}),
+        from: { agent: from.agent, device: from.device, workspace: from.workspace, title: from.title } };
+    }
+    case "chat.handedover": {
+      const to = isObj(p.to) ? p.to : null;
+      const short = (v: unknown, n: number) => typeof v === "string" && v.length > 0 && v.length <= n && !CTRL.test(v);
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || !to || !short(to.dev, 64) || !ID.test(to.dev as string) || !short(to.device, 64) || !short(to.ws, 64) || !ID.test(to.ws as string)
+        || typeof to.thread !== "string" || !HEX16.test(to.thread) || !(AGENT_IDS as readonly string[]).includes(to.agent as string) || (p.remove !== undefined && typeof p.remove !== "boolean")) return null;
+      return { thread: p.thread, to: { dev: to.dev, device: to.device, ws: to.ws, thread: to.thread, agent: to.agent }, remove: p.remove === true };
+    }
     case "chat.stop":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
     case "continuous.list": { const w = ws(); return w ? { ws: w } : null; }
@@ -420,8 +457,6 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "tools.list": return {};
     case "tools.save": { const t = validateToolInput(p); return t ? (t as RpcParams) : null; }
     case "tools.delete":
-    case "schedule.delete":
-    case "schedule.run":
       return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
     case "tools.run": {
       const w = ws();
@@ -430,8 +465,6 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!isObj(input) || JSON.stringify(input).length > 16_000) return null;
       return { ws: w, id: p.id, input };
     }
-    case "schedule.list": { if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
-    case "schedule.save": { const s = validateScheduleInput(p); return s ? (s as RpcParams) : null; }
     case "chat.answer": {
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.ask !== "string" || !HEX16.test(p.ask) || typeof p.answer !== "string") return null;
       const answer = p.answer.trim();

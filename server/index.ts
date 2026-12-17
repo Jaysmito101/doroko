@@ -12,13 +12,14 @@ import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { handleGithub } from "./github.ts";
 import { handleAdmin } from "./admin.ts";
 import { addNotice, handleInbox } from "./inbox.ts";
+import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
-import { broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
+import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
@@ -274,6 +275,12 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
   if (pathname === "/api/inbox/read") return method === "POST";
+  if (pathname === "/api/calendar") return method === "GET" || method === "POST";
+  if (/^\/api\/calendar\/[0-9a-f]{16}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
+  if (/^\/api\/calendar\/[0-9a-f]{16}\/run$/.test(pathname)) return method === "POST";
+  if (pathname === "/api/queue") return method === "GET";
+  if (/^\/api\/queue\/[0-9a-f]{16}\/(cancel|retry|top)$/.test(pathname)) return method === "POST";
+  if (pathname === "/api/handover") return method === "POST";
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
@@ -477,6 +484,10 @@ async function handleApi(c: Ctx): Promise<Response> {
     });
     return r ?? err(404, "not found");
   }
+  if (path === "/api/calendar" || path.startsWith("/api/calendar/") || path === "/api/queue" || path.startsWith("/api/queue/") || path === "/api/handover") {
+    const r = await handleCalendar(req, s, path, ip);
+    return r ?? err(404, "not found");
+  }
   if (path === "/api/inbox" || path.startsWith("/api/inbox/")) {
     const r = await handleInbox(req, s, path);
     return r ?? err(404, "not found");
@@ -556,6 +567,17 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   return err(404, "not found");
 }
+
+// The account calendar and agent queues (server/calendar.ts) reach devices through the same validated RPC as the dashboard.
+initCalendar({
+  call: (dev, method, params, timeoutMs) => {
+    const p = validateRpc(method, params);
+    return p ? callDevice(dev, method, p, timeoutMs ?? RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) : Promise.resolve({ ok: false, error: "invalid request" });
+  },
+  online: (dev) => conns.has(dev),
+  changed: (userId) => broadcastCal(userId),
+  notice: (dev, n) => { const r = addNotice(dev, { t: "notice", ...n }); if (r) broadcastNotice(r.userId, r.item); },
+});
 
 const server = Bun.serve<WsData>({
   hostname: config.host,
@@ -730,6 +752,15 @@ const server = Bun.serve<WsData>({
         ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
         return;
       }
+      if (m.t === "req") { // an agent using the account calendar through its device: allowlisted, and only ever about that device's own work
+        const id = ws.data.deviceId;
+        if (!hit(`devreq:${id}`, 120, 60_000)) { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: "slow down" })); return; }
+        void deviceRequest(id, m.method, m.params).then(
+          (result) => { try { ws.send(JSON.stringify({ t: "res", id: m.id, ok: true, result })); } catch {} },
+          (e) => { try { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) })); } catch {} });
+        return;
+      }
+      if (m.t === "job") { if (hit(`devjob:${ws.data.deviceId}`, 120, 60_000)) jobReport(ws.data.deviceId, m); return; }
       if (m.t === "notice") { // an agent asked a question or sent a notification: into the owner's inbox, and to their open dashboards
         if (!hit(`notice:${ws.data.deviceId}`, 60, 60_000)) return;
         const r = addNotice(ws.data.deviceId, m);
@@ -748,6 +779,7 @@ const server = Bun.serve<WsData>({
           return ws.close(4002, "daemon too old");
         }
         pushWatch(ws.data.deviceId); // now that we know its protocol
+        deviceOnline(ws.data.deviceId); // its agent queue may have work waiting
       }
       else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
     },

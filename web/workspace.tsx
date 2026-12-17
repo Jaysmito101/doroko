@@ -84,7 +84,7 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
           <ErrorBoundary reset={tab}>
             {current === "files" && <FilesTab devId={devId} wsId={wsId} base={base} route={route} status={isGit ? s : null} />}
             {current === "git" && <GitTab devId={devId} wsId={wsId} base={base} route={route} status={s} run={run} busy={busy} loading={st.loading} />}
-            {current === "agent" && <AgentPanel devId={devId} wsId={wsId} base={base} route={route} />}
+            {current === "agent" && <AgentPanel devId={devId} wsId={wsId} root={me?.path} wsName={me?.name} base={base} route={route} />}
           </ErrorBoundary>
         </section>
         {current !== "agent" && (

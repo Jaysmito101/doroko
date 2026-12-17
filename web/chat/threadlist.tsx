@@ -1,26 +1,49 @@
+import { useState } from "preact/hooks";
 import type { ThreadSummary } from "../../shared/agentchat.ts";
-import { ago } from "../api.ts";
 import { Icon } from "../icons.tsx";
-import { Badge, Empty, IconButton } from "../ui.tsx";
+import { Menu } from "../menu.tsx";
+import { Empty } from "../ui.tsx";
+import { groupThreads, shortWhen } from "./threads.ts";
 
-/** Recent conversations: newest first, a pulse on the ones still answering, and a delete on each. */
-export function ThreadList({ threads, agentName, current, hrefFor, onDelete, busyId }: {
-  threads: ThreadSummary[]; agentName: (id: string) => string; current: string; hrefFor: (id: string) => string; onDelete: (t: ThreadSummary) => void; busyId?: string;
+/** Two letters on a tint: which agent this is, at a glance, without borrowing anyone's logo. */
+const MARK: Record<string, string> = { "claude-code": "CC", codex: "CX", opencode: "OC", antigravity: "AG" };
+export const AgentMark = ({ agent, name }: { agent: string; name: string }) =>
+  <span class={`mark mark-${MARK[agent] ? agent : "other"}`} title={name} aria-hidden="true">{MARK[agent] ?? name.slice(0, 2).toUpperCase()}</span>;
+
+/** The conversations: what runs or needs you first, then by day. A search box appears once there are enough to lose one in. */
+export function ThreadList({ threads, agentName, current, hrefFor, onRename, onDelete, busyId }: {
+  threads: ThreadSummary[]; agentName: (id: string) => string; current: string; hrefFor: (id: string) => string;
+  onRename: (t: ThreadSummary) => void; onDelete: (t: ThreadSummary) => void; busyId?: string;
 }) {
-  if (!threads.length) return <Empty icon="message" title="No conversations yet">Start one below. It stays here so you can come back to it.</Empty>;
+  const [q, setQ] = useState("");
+  if (!threads.length) return <Empty icon="message" title="No conversations yet">Start one and it stays here, so you can come back to it.</Empty>;
+  const groups = groupThreads(threads, q);
   return (
-    <ul class="threads" aria-label="Recent conversations">
-      {threads.map((t) => (
-        <li key={t.id} class={"thread" + (t.id === current ? " sel" : "")}>
-          <a class="thread-link" href={hrefFor(t.id)} aria-current={t.id === current ? "true" : undefined}>
-            <span class="thread-title truncate">{t.running && <span class="pulse" aria-label="answering" />}{t.title}</span>
-            <span class="thread-meta"><Badge>{agentName(t.agent)}</Badge><span class="faint xs">{t.turns} {t.turns === 1 ? "message" : "messages"} · {t.waiting ? <b class="warn-text">needs your answer</b> : t.running ? "answering" : ago(t.updatedAt)}</span></span>
-          </a>
-          <IconButton icon="trash" label={`Delete “${t.title}”`} disabled={busyId === t.id} onClick={() => onDelete(t)} />
-        </li>
+    <>
+      {threads.length > 5 && <div class="thread-search"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search conversations" aria-label="Search conversations" onInput={(e) => setQ(e.currentTarget.value)} /></div>}
+      {!groups.length && <p class="pad faint small center">Nothing matches “{q}”.</p>}
+      {groups.map(([title, list]) => (
+        <section key={title}>
+          <h3 class="thread-day">{title}</h3>
+          <ul class="threads">
+            {list.map((t) => (
+              <li key={t.id} class={"thread" + (t.id === current ? " sel" : "") + (busyId === t.id ? " going" : "")}>
+                <a class="thread-link" href={hrefFor(t.id)} aria-current={t.id === current ? "true" : undefined}>
+                  <span class="thread-mark"><AgentMark agent={t.agent} name={agentName(t.agent)} />{t.running && <i class={"live" + (t.waiting ? " ask" : "")} />}</span>
+                  <span class="thread-main">
+                    <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
+                    <span class="thread-sub truncate">{t.waiting ? <b class="warn-text">Needs your answer</b> : t.running ? <b class="live-text">Working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || agentName(t.agent)}</span>
+                  </span>
+                </a>
+                <Menu class="thread-menu" label={`Options for ${t.title}`} title={t.title} items={[
+                  { icon: "pencil", label: "Rename", onClick: () => onRename(t) },
+                  { icon: "trash", label: "Delete", danger: true, onClick: () => onDelete(t) },
+                ]} />
+              </li>
+            ))}
+          </ul>
+        </section>
       ))}
-    </ul>
+    </>
   );
 }
-
-export const NewChatIcon = () => <Icon name="plus" size={16} />;

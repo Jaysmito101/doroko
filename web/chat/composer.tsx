@@ -2,11 +2,14 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
+import { Menu, type MenuItem } from "../menu.tsx";
 import { MAX_IMAGES, type Picked, prepareImage } from "./images.ts";
 import { back, forward, fresh, remember } from "./history.ts";
 import { SuggestList, type Suggestion, suggestKey } from "./suggest.tsx";
 
 export type Outgoing = { text: string; images: Picked[]; mentions: string[] };
+/** Words to put in the box from outside (a starter, "edit and send again"). A new `n` applies it, even with the same text. */
+export type Prefill = { text: string; n: number };
 
 const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 const HIST = "doroko-sent";
@@ -30,15 +33,20 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
 }
 
 /**
- * A rich prompt box: grows with its text, takes pasted/dropped/chosen images, completes @file tags from a search you provide,
- * sends with Enter (desktop) or the button (always), and turns into a Stop button while the agent is answering.
+ * A rich prompt box: grows with its text, takes pasted/dropped/chosen images, completes @file tags from a search you provide, and sends with
+ * Enter (desktop) or the button (always). While a reply runs the button stops it; type something and it sends that as a redirection, with Stop
+ * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ id, onSend, onStop, onSteer, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, notice }: {
+export function Composer({ id, onSend, onStop, onSteer, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill }: {
   id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
   /** While running: send the message as a steer (interrupt and redirect) instead of waiting. Without it, a running reply can only be stopped. */
   onSteer?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
   placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
+  /** More entries behind "+" on phones, where `tools` does not fit. */
+  more?: MenuItem[];
+  /** A quiet line under the box (wide screens). */
+  foot?: ComponentChildren; floating?: boolean; prefill?: Prefill;
 }) {
   const [text, setText] = useState(() => readDraft(id));
   const [images, setImages] = useState<Picked[]>([]);
@@ -56,6 +64,8 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
   useEffect(() => { setText(readDraft(id)); setImages([]); chosen.current = new Set(); }, [id]);
   useEffect(() => { writeDraft(id, text); }, [text, id]);
   useEffect(() => { const t = box.current; if (!t) return; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px"; }, [text]);
+
+  useEffect(() => { if (prefill) { setText(prefill.text); recall.current = fresh(); placeCaret(prefill.text, prefill.text.length); } }, [prefill?.n]);
 
   const m = mentionAt(text, caret);
   const [listShown, setListShown] = useState(false);
@@ -91,6 +101,11 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
     t.focus();
     if (t.value === expected) { t.setSelectionRange(pos, pos); setCaret(pos); }
   });
+  const tag = () => {
+    const t = box.current; if (!t) return;
+    const p = t.selectionStart ?? text.length, pre = text.slice(0, p), gap = pre && !/\s$/.test(pre) ? " " : "", next = pre + gap + "@" + text.slice(p);
+    setText(next); placeCaret(next, p + gap.length + 1);
+  };
   const pick = (s: Suggestion | undefined) => {
     if (!s || !m) return;
     const after = text.slice(caret);
@@ -122,54 +137,60 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.ctrlKey || e.metaKey || !coarse())) { e.preventDefault(); void send(); }
   };
 
+  const steerNow = running && steering && text.trim().length > 0;
   return (
-    <div class={"composer" + (dragging ? " drag" : "")}
+    <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "")}
       onDragOver={(e) => { if (allowImages && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => { setDragging(false); if (allowImages && e.dataTransfer?.files.length) { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); } }}>
       {notice}
       {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty="No matching files" />}
-      {images.length > 0 && (
-        <div class="composer-imgs">
-          {images.map((im, i) => (
-            <div class="composer-img" key={im.url}>
-              <img src={im.url} alt={im.name} />
-              <button type="button" aria-label={`Remove ${im.name}`} onClick={() => { setImages(images.filter((_, k) => k !== i)); }}><Icon name="x" size={12} /></button>
-            </div>
-          ))}
+      <div class="composer-box">
+        {images.length > 0 && (
+          <div class="composer-imgs">
+            {images.map((im, i) => (
+              <div class="composer-img" key={im.url}>
+                <img src={im.url} alt={im.name} />
+                <button type="button" aria-label={`Remove ${im.name}`} onClick={() => { setImages(images.filter((_, k) => k !== i)); }}><Icon name="x" size={12} /></button>
+              </div>
+            ))}
+          </div>
+        )}
+        <textarea ref={box} id={id} rows={1} value={text} maxLength={maxLength} disabled={disabled} aria-label="Message" placeholder={placeholder}
+          aria-haspopup={suggestFiles ? "listbox" : undefined} aria-expanded={suggestFiles ? open : undefined} aria-controls={open ? id + "-sug" : undefined} aria-autocomplete={suggestFiles ? "list" : undefined}
+          aria-activedescendant={open && items[active] ? `${id}-sug-${active}` : undefined}
+          enterkeyhint={coarse() ? "enter" : "send"} autocapitalize="sentences"
+          onInput={(e) => { const t = e.target as HTMLTextAreaElement; recall.current = fresh(); setText(t.value); setCaret(t.selectionStart ?? t.value.length); }}
+          onKeyDown={onKey}
+          onKeyUp={(e) => { const t = e.target as HTMLTextAreaElement; if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) setCaret(t.selectionStart ?? 0); }}
+          onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+          onPaste={(e) => {
+            const fs = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
+            if (allowImages && fs.length) { e.preventDefault(); void addFiles(fs); }
+          }} />
+        <div class="composer-bar">
+          <div class="composer-tools">
+            {allowImages && <>
+              <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Attach an image" title="Attach an image (or paste / drop one)" disabled={disabled || images.length >= MAX_IMAGES} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
+              <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
+            </>}
+            {suggestFiles && <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Tag a file" title="Tag a file with @" disabled={disabled} onClick={tag}><span class="at">@</span></button>}
+            {floating && <Menu class="composer-plus" icon="plus" label="Add to message" title="Add to message" items={[
+              allowImages && images.length < MAX_IMAGES && { icon: "image", label: "Attach an image", hint: "Photos, screenshots", onClick: () => file.current?.click() },
+              !!suggestFiles && { icon: "file", label: "Tag a file or folder", hint: "Or type @ in the message", onClick: tag }, ...more,
+            ]} />}
+            {tools}
+          </div>
+          {text.length > maxLength * 0.9 && <span class="faint xs">{maxLength - text.length} left</span>}
+          <div class="composer-actions">
+            {running && (steerNow
+              ? <button type="button" class="btn btn-ghost btn-icon composer-stop" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>
+              : <button type="button" class="btn btn-icon composer-send stopping" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>)}
+            {(!running || steerNow) && <button type="button" class="btn btn-primary btn-icon composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : running ? "Steer" : "Send"} title={running ? "Interrupt the agent and redirect it with this message" : coarse() ? "Send" : "Send (Enter)"}><Icon name="send" size={16} /></button>}
+          </div>
         </div>
-      )}
-      <textarea ref={box} id={id} rows={1} value={text} maxLength={maxLength} disabled={disabled} aria-label="Message" placeholder={placeholder}
-        aria-haspopup={suggestFiles ? "listbox" : undefined} aria-expanded={suggestFiles ? open : undefined} aria-controls={open ? id + "-sug" : undefined} aria-autocomplete={suggestFiles ? "list" : undefined}
-        aria-activedescendant={open && items[active] ? `${id}-sug-${active}` : undefined}
-        enterkeyhint="send" autocapitalize="sentences"
-        onInput={(e) => { const t = e.target as HTMLTextAreaElement; recall.current = fresh(); setText(t.value); setCaret(t.selectionStart ?? t.value.length); }}
-        onKeyDown={onKey}
-        onKeyUp={(e) => { const t = e.target as HTMLTextAreaElement; if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) setCaret(t.selectionStart ?? 0); }}
-        onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-        onPaste={(e) => {
-          const fs = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
-          if (allowImages && fs.length) { e.preventDefault(); void addFiles(fs); }
-        }} />
-      <div class="composer-bar">
-        <div class="composer-tools">
-          {allowImages && <>
-            <button type="button" class="btn btn-ghost btn-icon" aria-label="Attach an image" title="Attach an image (or paste / drop one)" disabled={disabled || images.length >= MAX_IMAGES} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
-            <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
-          </>}
-          {suggestFiles && <button type="button" class="btn btn-ghost btn-icon" aria-label="Tag a file" title="Tag a file with @" disabled={disabled}
-            onClick={() => { const t = box.current; if (!t) return; const p = t.selectionStart ?? text.length; const pre = text.slice(0, p), needs = pre && !/\s$/.test(pre) ? " " : ""; setText(pre + needs + "@" + text.slice(p)); const np = p + needs.length + 1; placeCaret(pre + needs + "@" + text.slice(p), np); }}><span class="at">@</span></button>}
-          {tools}
-        </div>
-        {running && steering
-          ? <div class="composer-actions">
-              <button type="button" class="btn btn-ghost btn-icon composer-stop" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>
-              <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Steering" : "Steer"} title="Interrupt the agent and redirect it with this message"><Icon name="send" size={16} /><span>{sending ? "Steering…" : "Steer"}</span></button>
-            </div>
-          : running
-          ? <button type="button" class="btn btn-danger composer-send" onClick={onStop} aria-label="Stop"><Icon name="stop" size={16} /><span>Stop</span></button>
-          : <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : "Send"}><Icon name="send" size={16} /><span>{sending ? "Sending…" : "Send"}</span></button>}
       </div>
+      {foot && <p class="composer-foot faint xs">{foot}</p>}
     </div>
   );
 }

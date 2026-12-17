@@ -142,7 +142,7 @@ has it open, and the hints carry ids, never file names or content. The socket ne
 
 The workspace **Agent** tab has two modes: full-access **Chat** and **Continuous development**. Both use Claude Code, Codex, opencode or Antigravity CLI on the
 device. Agent sessions are off by default and can only be enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
-**Quick switcher:** press Ctrl+K (Cmd+K on a Mac), or tap Search in the navigation (phones included), and type to jump to a page, a device, a workspace, its Git or Agent tab, or the daemon log; inside a workspace it also finds files and folders by name. On a keyboard, `/` opens it too, and `g` then `f`, `g` or `a` jumps to a workspace's Files, Git or Agent tab (`g` then `d` goes to Devices). These single keys are ignored while you are typing in a field.
+**Quick switcher:** press Ctrl+K (Cmd+K on a Mac), or tap Search in the navigation (phones included), and type to jump to a page, a device, a workspace, its Git or Agent tab, or the daemon log; inside a workspace it also finds files and folders by name. On a keyboard, `/` opens it too, and `g` then `f`, `g` or `a` jumps to a workspace's Files, Git or Agent tab (`g` then `d` goes to Devices, `g` then `c` to the Calendar). These single keys are ignored while you are typing in a field.
 
 Only one agent activity can run on a device at a time. Chat and continuous development share the provider's on-demand model and effort picker.
 
@@ -150,18 +150,22 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
   conversation and its attached images from the device). Claude Code and opencode continue their own sessions; Codex and Antigravity get the earlier turns
   replayed as context.
 - *Account → Notifications* can notify this browser when an agent finishes while Doroko is in the background (the tab title also gets a marker). It only works while Doroko is open in some tab or window, since there is no push service, and the notification never contains anything that was said.
-- A button in the conversation header copies the whole thread as Markdown (your messages, the agent's text, and a one-line note per tool call; tool output is never included).
+- The conversation's menu copies the whole thread as Markdown (your messages, the agent's text, and a one-line note per tool call; tool output is never included).
 - Each finished reply ends with a small usage line (time taken, tokens in and out, and cost where the agent reports it).
-- Replies stream live as text, with every tool call shown as a compact row that opens to its input and output. Markdown is rendered as real elements (never
-  as HTML) with code blocks, tables and lists; links open only for http(s) and mail.
+- Replies stream live as text. What the agent does is told in words ("Read src/auth.ts", "Ran bun test"), whatever its CLI calls its tools; each step opens
+  to its input and output, and an edit to its before and after. Several steps in a row fold into a count ("Read 5 files, edited 2 files"). Once a reply is
+  done, its working-out folds into one line ("Worked for 3m 12s, 10 steps") above the answer; questions, notices and errors are never folded, and the files
+  it changed are listed as links. Markdown is rendered as real elements (never as HTML) with code blocks, tables and lists; links open only for http(s) and mail.
+- The conversation follows new text while you are at the end and lets go as soon as you scroll up; a button brings you back. Conversations are grouped by what
+  is running or waiting for you, then by day, and can be searched. On wide screens the list can be hidden.
 - **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the
   existing image preview (policy checked, image types only) and shows it inline. Web images in a reply are never fetched.
 - **Images in:** paste, drop or attach up to three images (Antigravity cannot take them). They are shrunk in the browser, sent to the device in small pieces,
   and checked there as real png/jpeg/gif/webp by their bytes. An image that is uploaded but never sent is removed from the device after an hour.
 - **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
   cannot be tagged.
-- Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the composer changes it for the next message.
-- **Stop or steer:** while the agent is answering, the composer has *Stop* and *Steer*. Steer interrupts the reply and sends your message at once as the
+- Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the message box (behind **+** on phones) changes it for the next message.
+- **Stop or steer:** while the agent is answering, the send button stops it; type something and it steers instead, with *Stop* beside it. Steer interrupts the reply and sends your message at once as the
   next one: the interrupted reply is kept (marked as redirected), the agent continues its own session (Claude Code, opencode; the others get the
   conversation replayed) and is told it was redirected and that its earlier work is still in place. Steering a conversation that is not answering is
   an ordinary message.
@@ -200,36 +204,78 @@ Every agent Doroko starts (chat, single runs, continuous development) gets a pri
 lines are added to the agent's instructions naming what is available. Claude Code (`--mcp-config`) and opencode (`mcp` config) also get it as an MCP server
 named `doroko` (streamable HTTP, JSON responses), so the same functions appear as native tools.
 
-The documentation is split into small linked skills, so an agent reads only what it needs: `GET /skill` is the root skill (how to call the bridge and an
-index of topics, each with its endpoints and key rule), `GET /skill/<topic>` is one topic (when to use it and when not, endpoints and their MCP tool names,
-inputs, answer, the enforced rules, examples), `GET /skill/tools/<name>` documents one of your tools, and `GET /skill.json` is the same catalog for programs.
-The rules are written from the same limits the bridge enforces (`daemon/bridgedocs.ts`), every API answer carries a `Link: </skill/<topic>>; rel="describedby"`
-header, errors include `"skill": "/skill/<topic>"`, and each MCP tool's description ends with its rules and the `doroko_guide` topic to read.
+**A tree, not a list.** Everything is exposed hierarchically so a device with many tools does not flood the agent's context; the agent opens only
+what it needs:
 
-| Endpoint | MCP tool | What it does |
+```
+/skill                          index: how to call it; one line per capability, grouped in sections, with counts ("tools: 37 in 5 groups")
+/skill/<capability>             when to use it, its actions with inputs and answers, the enforced rules, an example, and its tools (or groups)
+/skill/<capability>?group=<g>   one group of the person's tools or skills
+/skill/<capability>/<name>      one tool or skill
+/skill.json                     the same tree for programs
+```
+
+Every action has an address: `<capability>.<action>` (`calendar.create`, `progress.set`) or `<capability>/<name>` for the person's tools and skills
+(`tools/deploy`). Over MCP an agent gets only a few tools up front: the pinned actions (`doroko_ask`, `doroko_ask_wait`, `doroko_notify`,
+`doroko_schedule`, `doroko_context`), the person's tools while there are 5 or fewer (otherwise only the pinned ones), plus `doroko_guide` (read any page
+above) and `doroko_call` (run any address). The instructions added to the prompt name capabilities with counts and the pinned tools, never the whole tree.
+Every answer carries `Link: </skill/<capability>>; rel="describedby"`, errors include `"skill"`, and each MCP tool's description ends with its rules.
+
+| Capability | HTTP | What it does |
 |---|---|---|
-| `POST /ask`, `GET /ask/<id>` | `doroko_ask`, `doroko_ask_wait` | A question card with buttons and/or a text box in the conversation (and the inbox). The call long-polls ~100 s at a time until answered, expired or cancelled. Chat only. |
-| `POST /notify` | `doroko_notify` | A notice in the reply, the inbox, and a browser notification |
-| `POST /progress` | `doroko_progress` | One live progress bar per reply |
-| `POST/GET /schedules`, `DELETE /schedules/<id>` | `doroko_schedule`, `doroko_schedules`, `doroko_schedule_cancel` | The agent books its own follow-up run (continuing the conversation, or a new one; once or every N minutes) |
-| `GET /tools`, `POST /tools/<name>` | the tool's own name | Tools the person defined (below) |
-| `GET /skills`, `GET /skills/<name>` | `doroko_skill` | Markdown skills the person wrote |
-| `GET /skill`, `GET /skill/<topic>`, `GET /skill.json` | `doroko_guide` | The bridge's own linked skills (see above) |
-| `GET /context` | `doroko_context` | Device, workspace, working folder, conversation, notes |
+| `ask` (chat only) | `POST /ask`, `GET /ask/<id>` | A question card with buttons and/or a text box in the conversation (and the inbox). Long-polls ~100 s per call until answered, expired or cancelled. |
+| `notify` | `POST /notify` | A notice in the reply, the inbox, and a browser notification |
+| `progress` | `POST /progress` | One live progress bar per reply |
+| `calendar` | `POST/GET /calendar`, `GET /calendar/queue`, `DELETE /calendar/<id>` | Plans a follow-up for itself, or work for another agent or workspace on the same device (see *The calendar and agent queues*) |
+| `tools` | `GET /tools[?group=]`, `POST /tools/<name>` | The person's scripts and web requests |
+| `skills` | `GET /skills[?group=]`, `GET /skills/<name>` | The person's markdown skills |
+| `context` | `GET /context` | Device, workspace, working folder, conversation, notes, counts |
 
-**Tools, skills and schedules** are managed per device on *Device → Agent tools* (`#/d/<id>/tools`), or through the API (`POST /api/devices/<id>/rpc`
-with `tools.list|save|delete|run`, `schedule.list|save|delete|run`, `chat.answer`). A tool is a **script** (an argv with `{{input}}` placeholders, run
+**Code layout** (`daemon/bridge/`): `index.ts` (sessions, tokens, MCP config), `types.ts` (the `Capability`, `Action`, `Child` and `Field` declarations),
+`capabilities/` (one module per capability, listed in `capabilities/index.ts`), `registry.ts` (addresses, routes, invocation), `input.ts` (validation, MCP
+schemas and input docs from the same `Field` list), `docs.ts` (the skill tree, catalog and preamble), `server.ts` and `mcp.ts` (the two ways in, both through
+the registry), `toolstore.ts` (the tools and skills). **To add a capability**, write a module exporting a `Capability` (its actions, their inputs,
+`run`, its docs and rules) and add it to `capabilities/index.ts`: its routes, address, MCP access, skill page, catalog entry and preamble mention follow, and
+the contract test in `bridge.test.ts` checks it (unique routes and names, documented inputs, path parameters declared, at most six pinned MCP tools).
+
+**Tools and skills** are managed per device on *Device → Agent tools* (`#/d/<id>/tools`), or through the API (`POST /api/devices/<id>/rpc`
+with `tools.list|save|delete|run`, `chat.answer`). A tool is a **script** (an argv with `{{input}}` placeholders, run
 without a shell in the workspace folder, inputs also as JSON on stdin), a **web request** (https, or http on loopback; saved header values such as API keys
-are added by the device and never returned to the dashboard or shown to the agent), or a **skill** (markdown instructions). Tools can be limited to one
-workspace. Schedules run on the device whether or not a dashboard is open, wait and retry while the agent is busy, and never run while agent sessions
-are off or the device is read-only. **Inbox** (in the navigation) collects questions, notifications and schedule failures from every device (kept on the
-server for 30 days, newest 200 per user); browser notifications for them are generic and never contain what the agent wrote.
+are added by the device and never returned to the dashboard or shown to the agent), or a **skill** (markdown instructions). Each has a **group** (where
+agents find it) and can be **pinned** (offered directly); tools can be limited to one workspace. **Inbox** (in the navigation) collects questions,
+notifications and failed calendar tasks from every device (kept on the server for 30 days, newest 200 per user); browser notifications for them are generic
+and never contain what the agent wrote.
 
 Security: the bridge listens on loopback only, refuses requests carrying an `Origin`/`Sec-Fetch-Site` header (browsers) or a foreign `Host` (DNS rebinding),
-caps bodies at 64 KB, rate limits each session, and caps questions, notices and schedules per reply. A token works only while the reply that received it
+caps bodies at 64 KB, rate limits each session, and caps questions, notices and calendar tasks per reply. A token works only while the reply that received it
 runs; it is never on a command line or in the prompt (the Claude MCP config holding it is a 0600 file removed when the reply ends). An agent already has
 full CLI access, so the bridge gives it nothing new on the device; secret tool headers hide a key from the conversation, not from a determined agent that
 reads the daemon's config folder. Inbox notices need protocol 17 on both ends.
+
+### The calendar and agent queues
+
+**Calendar** (`#/calendar`) is one calendar per account for agent tasks on all of its devices. A task has a prompt, a time (once, or every N minutes), and a
+target: device, workspace, agent and model. It either continues a conversation or starts a new one, and can **share another conversation as context**: its
+transcript (up to 40,000 characters, newest messages first to be kept) is copied when the task is saved and given to the agent as a private file. *Agenda*
+shows what runs now and the week ahead, *Month* also shows what already ran, and *Queue* shows each agent's queue. In a conversation, *Schedule a follow-up*
+plans the next step there. Agents plan work through the bridge (`calendar` above), only for the device they run on, at most 30 tasks an hour.
+
+When a task comes due, the server puts it in its agent's queue and delivers it when the device is online and its agent is free, one at a time per device, in
+order (*Run next* moves one to the front). A busy agent or an offline device makes it wait, for up to 24 hours. A failed delivery is retried after 30 seconds,
+2, 10, 30 and 60 minutes; after six attempts the job fails and tells you in the inbox. If the conversation it should continue was deleted, it starts a new one.
+Each job has an id that the device remembers, so a delivery repeated after a lost answer or a server restart does not run twice. A repeating task whose last
+run is still waiting is not queued again. Repeats count elapsed minutes, so a daily task moves by an hour when daylight saving time changes. Nothing runs
+while agent sessions are off or the device is read-only.
+
+**Hand over** (in a conversation) moves it to another agent, workspace or device. The agent is stopped, the history is sent to the target in pieces and becomes a
+conversation there, and the new agent is told to read the full transcript (a 0600 file in the daemon's config folder) before it continues with your
+instructions. Planned tasks for that conversation follow it. The old one stays, read-only, with a link to the new one, or is deleted if you ask. Files are not
+copied (push them first when changing device), attached images stay behind, and tool output is shortened. Both devices must be online.
+
+The API: `GET|POST /api/calendar`, `PATCH|DELETE /api/calendar/<id>`, `POST /api/calendar/<id>/run`, `GET /api/queue`, `POST /api/queue/<job>/cancel|retry|top`,
+`POST /api/handover`. Task prompts and shared transcripts are stored in the server's database: a transcript goes when its task does, and is dropped from
+finished jobs after a day; finished jobs are kept for 30 days. All of this needs protocol 19; schedules kept on a device by an older daemon move to the calendar
+the first time it connects. Code: `server/calendar.ts`, `shared/calendar.ts`, `web/calendar/`, and the last part of `daemon/agentchat.ts`.
 
 ## Device-owner controls (the `doroko` CLI)
 

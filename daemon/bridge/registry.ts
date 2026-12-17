@@ -1,0 +1,94 @@
+import { TOOL_NAME } from "../../shared/bridge.ts";
+import { CAPABILITIES } from "./capabilities/index.ts";
+import { parseInput } from "./input.ts";
+import { ApiError, type Action, type Capability, type Child, type Session } from "./types.ts";
+
+/**
+ * The tree of capabilities, and the one place that resolves an address or an HTTP route to something runnable. HTTP, MCP and the docs
+ * all go through here, so they always agree.
+ */
+
+/** A capability with at most this many children shows them all directly (own MCP tools, named in the preamble); past it, only pinned ones. */
+export const AUTO_DIRECT_MAX = 5;
+/** A capability's skill lists children one by one up to this many; past it, it lists groups and each group gets its own page. */
+export const LIST_MAX = 15;
+
+const byId = new Map(CAPABILITIES.map((c) => [c.id, c]));
+export const capabilities = () => CAPABILITIES;
+export const capability = (id: string) => byId.get(id);
+export const available = (c: Capability, s: Session) => !c.modes || c.modes.includes(s.mode);
+export const address = (c: Capability, a: Action) => `${c.id}.${a.name}`;
+export const childAddress = (c: Capability, ch: Child) => `${c.id}/${ch.name}`;
+
+export type Target = { cap: Capability; action: Action; child?: undefined } | { cap: Capability; child: Child; action?: undefined };
+
+/** "calendar.create" or "tools/deploy". */
+export function resolve(addr: string, s: Session): Target {
+  const dot = /^([a-z]{1,20})\.([a-z]{1,20})$/.exec(addr);
+  if (dot) {
+    const cap = byId.get(dot[1]!), action = cap?.actions.find((a) => a.name === dot[2]);
+    if (cap && action) return { cap, action };
+  }
+  const slash = /^([a-z]{1,20})\/([a-z][a-z0-9_-]{0,39})$/.exec(addr);
+  if (slash) {
+    const cap = byId.get(slash[1]!), child = cap?.children?.list(s).find((c) => c.name === slash[2]);
+    if (cap && child) return { cap, child };
+    if (cap?.children) throw new ApiError(404, `no ${cap.children.noun} named "${slash[2]}" here (doroko_guide path "${cap.id}" lists them)`);
+  }
+  throw new ApiError(404, `unknown action "${addr}": use "<capability>.<action>" (e.g. calendar.create) or "<capability>/<name>" (e.g. tools/deploy); doroko_guide lists them`);
+}
+
+/** Run an action or child with raw input (already merged from path, query and body). */
+export async function invoke(s: Session, t: Target, raw: Record<string, unknown>): Promise<unknown> {
+  if (!available(t.cap, s)) throw new ApiError(409, `${t.cap.title} is not available in ${s.mode} mode (only in: ${t.cap.modes!.join(", ")}).`);
+  if (t.action) return t.action.run(s, parseInput(t.action.input, raw));
+  return t.child.run(s, raw);
+}
+
+type Route = { method: string; re: RegExp; params: string[]; target: (s: Session, m: RegExpExecArray) => Target };
+const routes: Route[] = [];
+for (const cap of CAPABILITIES) {
+  for (const action of cap.actions) {
+    const params: string[] = [];
+    const src = (cap.base + action.path).replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{(\w+)\}/g, (_m, p: string) => { params.push(p); return "([^/]+)"; });
+    routes.push({ method: action.method, re: new RegExp(`^${src}$`), params, target: () => ({ cap, action }) });
+  }
+  if (cap.children) {
+    const ch = cap.children;
+    routes.push({
+      method: ch.method, re: new RegExp(`^${cap.base}/([a-z][a-z0-9_-]{0,39})$`), params: [],
+      target: (s, m) => {
+        if (!TOOL_NAME.test(m[1]!)) throw new ApiError(404, "not found");
+        const child = ch.list(s).find((c) => c.name === m[1]);
+        if (!child) throw new ApiError(404, `no ${ch.noun} named "${m[1]}" here (GET ${cap.base} lists them)`);
+        return { cap, child };
+      },
+    });
+  }
+}
+
+/** The target of an HTTP request, with its path parameters, or null when no route matches. */
+export function route(method: string, path: string, s: Session): { target: Target; params: Record<string, string> } | null {
+  for (const r of routes) {
+    if (r.method !== method) continue;
+    const m = r.re.exec(path);
+    if (m) return { target: r.target(s, m), params: Object.fromEntries(r.params.map((p, i) => [p, decodeURIComponent(m[i + 1]!)])) };
+  }
+  return null;
+}
+
+/** The capability a path belongs to (for skill links on answers, even when the call failed). */
+export const capabilityForPath = (path: string) => CAPABILITIES.find((c) => path === c.base || path.startsWith(c.base + "/"));
+
+/** Children shown directly: all of them while there are few, otherwise only pinned ones. */
+export function directChildren(c: Capability, s: Session): Child[] {
+  const all = c.children?.list(s) ?? [];
+  return all.length <= AUTO_DIRECT_MAX ? all : all.filter((x) => x.pinned);
+}
+
+/** Children by group, groups sorted, "general" first. */
+export function groups(children: Child[]): [string, Child[]][] {
+  const m = new Map<string, Child[]>();
+  for (const c of children) (m.get(c.group) ?? m.set(c.group, []).get(c.group)!).push(c);
+  return [...m].sort(([a], [b]) => (a === "general" ? -1 : b === "general" ? 1 : a.localeCompare(b)));
+}

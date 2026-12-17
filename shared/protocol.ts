@@ -22,7 +22,11 @@ export type DesktopDeviceMsg =
 /** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
 export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
 /** Protocol 17+: something for the person's inbox (an agent asked a question, sent a notification, a schedule failed). Only sent to servers on 17+. */
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg | DeviceNotice;
+/** Protocol 19+: a request the device makes of the server (an agent using the account calendar); answered with `res`. Allowlisted on the server. */
+export type DeviceReq = { t: "req"; id: string; method: string; params: unknown };
+/** Protocol 19+: a queued job the server delivered has finished on the device. */
+export type DeviceJob = { t: "job"; job: string; state: "done" | "error" | "stopped"; thread: string };
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg | DeviceNotice | DeviceReq | DeviceJob;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
@@ -36,6 +40,8 @@ export type ServerMsg =
   // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
   | { t: "watch"; ws: string[] }
   | { t: "rpc"; id: string; method: string; params: unknown }
+  // the answer to a device's `req`
+  | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
   | TerminalServerMsg
   | DesktopServerMsg;
 
@@ -82,7 +88,7 @@ function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[
   return true;
 }
 export function parseServerMsg(raw: unknown): ServerMsg | null {
-  if (typeof raw !== "string" || raw.length > 64 * 1024) return null;
+  if (typeof raw !== "string" || raw.length > 256 * 1024) return null; // a queued task can carry a shared transcript (CAL_LIMITS.context), and JSON escaping grows it
   try {
     const m = JSON.parse(raw);
     if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
@@ -112,6 +118,8 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     if (m?.t === "incompatible" && Number.isSafeInteger(m.minProtocol) && m.minProtocol > 0)
       return { t: "incompatible", minProtocol: m.minProtocol, latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "" };
     if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
+    if (m?.t === "res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
+      return { t: "res", id: m.id, ok: m.ok, result: m.result, ...(typeof m.error === "string" ? { error: m.error.slice(0, 500) } : {}) };
     if (m?.t === "watch" && Array.isArray(m.ws) && m.ws.length <= MAX_WATCH && m.ws.every((x: unknown) => typeof x === "string" && ID_RE.test(x))) return { t: "watch", ws: m.ws };
   } catch {}
   return null;
@@ -128,6 +136,10 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
   if (m.t === "notice") return parseNotice(m);
+  if (m.t === "req" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && /^[a-z][a-z.]{0,40}$/.test(m.method))
+    return { t: "req", id: m.id, method: m.method, params: m.params };
+  if (m.t === "job" && typeof m.job === "string" && /^[0-9a-f]{16}$/.test(m.job) && typeof m.thread === "string" && /^[0-9a-f]{16}$/.test(m.thread) && (m.state === "done" || m.state === "error" || m.state === "stopped"))
+    return { t: "job", job: m.job, state: m.state, thread: m.thread };
   if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes")) return { t: "event", ws: m.ws, ev: m.ev };
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
@@ -185,7 +197,9 @@ export type DashEvent =
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
   | { t: "rpc_res"; id: string; ok: false; error: string }
   | { t: "api_res"; id: string; status: number; data: unknown }
-  | { t: "notice"; item: InboxItem };
+  | { t: "notice"; item: InboxItem }
+  // the account calendar or a queue changed: reload it
+  | { t: "cal" };
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const MAX_DASH_REQUEST_BYTES = 64 * 1024;
@@ -242,6 +256,7 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
   try {
     const m = JSON.parse(raw);
     if (m?.t === "hello") return { t: "hello" };
+    if (m?.t === "cal") return { t: "cal" };
     if (m?.t === "online" && typeof m.dev === "string" && ID_RE.test(m.dev) && typeof m.online === "boolean")
       return { t: "online", dev: m.dev, online: m.online };
     if (m?.t === "changed" && typeof m.dev === "string" && ID_RE.test(m.dev)

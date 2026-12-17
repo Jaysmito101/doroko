@@ -7,7 +7,7 @@ import { agentPolicy } from "./policy.ts";
 import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
-import * as bridge from "./bridge.ts";
+import * as bridge from "./bridge/index.ts";
 
 /** Agent CLI sessions use full provider permissions and the same environment as a new terminal (see agentenv.ts).
  * Sessions remain opt-in per device, with fixed argv and a concurrency cap; output is never cut off (the newest 256 KB is kept for display). Prompts go on stdin, never on the command line. */

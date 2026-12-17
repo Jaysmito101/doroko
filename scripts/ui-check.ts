@@ -184,7 +184,7 @@ try {
     ok(/How auth works/.test(t) && !!(await page.$(".md-code pre code")) && !!(await page.$(".md table")) && !!(await page.$(".md ol li")), `${name}: markdown reply renders as real elements`);
     ok(!!(await page.$(".tool .tool-name")) && /Glob/.test(t), `${name}: the tool call is shown`);
     ok(await page.$eval(".md-imgbtn img", (i: any) => i.complete && i.naturalWidth > 0), `${name}: the image the agent pointed at shows inline`);
-    ok(!!(await page.$(".bubble .chip, .bubble .att")), `${name}: the message shows its attachment`);
+    ok(!!(await page.$(".msg-user .chip, .msg-user .att")), `${name}: the message shows its attachment`);
     ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
     ok(/1\.2k in/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line shows tokens used`);
     await page.bringToFront(); // the clipboard only works for a focused page

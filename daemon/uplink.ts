@@ -1,23 +1,58 @@
+import { randomBytes } from "node:crypto";
 import type { DeviceNotice } from "../shared/bridge.ts";
+import type { DeviceJob } from "../shared/protocol.ts";
 
 /**
- * Messages the daemon starts itself (not answers to the server): notices for the person's inbox. main.ts sets the sender while
- * connected to a server that understands them (protocol 17+); otherwise a few recent ones wait here and go out on the next connection.
+ * What the daemon sends the server on its own (not answers to the server's requests):
+ *   notice  something for the person's inbox (protocol 17+)
+ *   job     a queued job the server delivered has finished (protocol 19+)
+ *   req     a request of the server, answered with `res`: an agent using the account calendar (protocol 19+)
+ * main.ts connects this to the live socket and says which protocol the server speaks; nothing is sent to a server too old to understand
+ * it. While disconnected, a few recent notices and job reports wait here and go out on the next connection.
  */
-let sender: ((m: DeviceNotice) => void) | null = null;
-const queue: { m: DeviceNotice; at: number }[] = [];
-const MAX_QUEUE = 20, MAX_AGE_MS = 60 * 60_000;
+type Out = DeviceNotice | DeviceJob;
+const MIN: Record<Out["t"] | "req", number> = { notice: 17, job: 19, req: 19 };
+let link: { send: (m: unknown) => void; protocol: number } | null = null;
+const queue: { m: Out; at: number }[] = [];
+const MAX_QUEUE = 50, MAX_AGE_MS = 6 * 3600_000;
+const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
-export function setSender(fn: ((m: DeviceNotice) => void) | null) {
-  sender = fn;
-  if (!fn) return;
+/** Connected to a server speaking `protocol` (or disconnected: null). */
+export function connect(l: { send: (m: unknown) => void; protocol: number } | null) {
+  link = l;
+  if (!l) { for (const [id, p] of pending) { clearTimeout(p.timer); pending.delete(id); p.reject(new Error("disconnected from the server")); } return; }
   const now = Date.now();
-  for (const q of queue.splice(0)) if (now - q.at < MAX_AGE_MS) fn(q.m);
+  for (const q of queue.splice(0)) if (now - q.at < MAX_AGE_MS) send(q.m);
+}
+
+function send(m: Out) {
+  if (link && link.protocol >= MIN[m.t]) { try { link.send(m); return; } catch { /* queue it */ } }
+  else if (link) return; // connected to a server that cannot use it: drop
+  queue.push({ m, at: Date.now() });
+  if (queue.length > MAX_QUEUE) queue.shift();
 }
 
 export function sendNotice(n: Omit<DeviceNotice, "t">) {
-  const m: DeviceNotice = { t: "notice", ...n, title: n.title.slice(0, 120), body: n.body.slice(0, 1000) };
-  if (sender) { try { sender(m); return; } catch { /* fall through to the queue */ } }
-  queue.push({ m, at: Date.now() });
-  if (queue.length > MAX_QUEUE) queue.shift();
+  send({ t: "notice", ...n, title: n.title.slice(0, 120), body: n.body.slice(0, 1000) });
+}
+export function sendJob(j: Omit<DeviceJob, "t">) { send({ t: "job", ...j }); }
+
+/** Ask the server something (the account calendar). Fails at once when not connected to a server that supports it. */
+export function request<T = unknown>(method: string, params: unknown, timeoutMs = 20_000): Promise<T> {
+  if (!link) return Promise.reject(new Error("not connected to the Doroko server right now; try again shortly"));
+  if (link.protocol < MIN.req) return Promise.reject(new Error("the Doroko server is too old for this (update the server)"));
+  const id = randomBytes(9).toString("base64url");
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error("the server did not answer in time")); }, timeoutMs);
+    pending.set(id, { resolve: (v) => resolve(v as T), reject, timer });
+    try { link!.send({ t: "req", id, method, params }); } catch (e) { clearTimeout(timer); pending.delete(id); reject(e as Error); }
+  });
+}
+
+/** The server's answer to a request. */
+export function onResponse(m: { id: string; ok: boolean; result?: unknown; error?: string }) {
+  const p = pending.get(m.id);
+  if (!p) return;
+  clearTimeout(p.timer); pending.delete(m.id);
+  if (m.ok) p.resolve(m.result); else p.reject(new Error(m.error ?? "the server refused the request"));
 }

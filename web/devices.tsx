@@ -343,10 +343,10 @@ export function DevicePage({ id }: { id: string }) {
             </Section>
 
             <Section title="Agent tools" action={<LinkButton href={href(["d", id, "tools"])}>Open</LinkButton>}>
-              {protocol < 17 ? <Notice tone="warn">Update this daemon to give agents questions, notifications, schedules and your own tools.</Notice> : (
+              {protocol < 17 ? <Notice tone="warn">Update this daemon to give agents questions, notifications, the calendar and your own tools.</Notice> : (
                 <div class="list">
                   <a class="item item-link" href={href(["d", id, "tools"])}><span class="item-lead"><Icon name="tool" size={16} /><span class="item-main"><span class="item-title">Tools & skills</span><span class="item-sub">Scripts, web requests and instructions agents can use</span></span></span><Icon name="chevron-right" size={16} /></a>
-                  <a class="item item-link" href={href(["d", id, "tools"], { tab: "schedules" })}><span class="item-lead"><Icon name="history" size={16} /><span class="item-main"><span class="item-title">Schedules</span><span class="item-sub">Agent runs at a set time, once or repeating</span></span></span><Icon name="chevron-right" size={16} /></a>
+                  <a class="item item-link" href={href(["calendar"])}><span class="item-lead"><Icon name="calendar" size={16} /><span class="item-main"><span class="item-title">Calendar</span><span class="item-sub">Agent tasks at a set time, once or repeating, on every device</span></span></span><Icon name="chevron-right" size={16} /></a>
                 </div>
               )}
             </Section>

@@ -11,6 +11,7 @@ test("g then f / g / a go to the workspace tabs, only inside a workspace", () =>
 });
 test("g then d goes to Devices from anywhere; other keys mean nothing", () => {
   expect(chordTarget("d", ["account"])).toBe("#/");
+  expect(chordTarget("c", ws)).toBe("#/calendar");
   expect(chordTarget("x", ws)).toBeNull();
 });
 test("typing fields are recognised", () => {

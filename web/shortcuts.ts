@@ -8,6 +8,7 @@ export function chordTarget(key: string, route: string[]): string | null {
     case "g": return tab("git");
     case "a": return tab("agent");
     case "d": return "#/";
+    case "c": return "#/calendar";
     default: return null;
   }
 }

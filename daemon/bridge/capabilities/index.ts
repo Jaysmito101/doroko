@@ -1,0 +1,16 @@
+import type { Capability } from "../types.ts";
+import { ask } from "./ask.ts";
+import { context } from "./context.ts";
+import { notify } from "./notify.ts";
+import { progress } from "./progress.ts";
+import { calendar } from "./calendar.ts";
+import { skills } from "./skills.ts";
+import { tools } from "./tools.ts";
+
+/**
+ * Every capability of the bridge, in index order. To add one: write a module next to these that exports a Capability (see types.ts),
+ * and list it here. Its HTTP routes, MCP access, skills, catalog entry and preamble line follow from the declaration.
+ */
+export const CAPABILITIES: Capability[] = [ask, notify, progress, calendar, tools, skills, context];
+
+export { answer, waiting } from "./ask.ts";

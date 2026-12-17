@@ -54,7 +54,19 @@ let focusUsers = 0;
 /** While mounted, phones give this view the whole screen: the app's bottom bar and the workspace header step aside (styles: .focus-view). The view must offer its own way back. */
 export function useFocusView() {
   useEffect(() => {
-    focusUsers++; document.documentElement.classList.add("focus-view");
-    return () => { if (--focusUsers === 0) document.documentElement.classList.remove("focus-view"); };
+    const html = document.documentElement, vv = window.visualViewport;
+    focusUsers++; html.classList.add("focus-view");
+    // iOS lays its keyboard over the page instead of shrinking it, and scrolls the page to reach the field. Follow the part that is really visible.
+    const fit = () => {
+      if (!vv || vv.scale > 1.01) return; // zoomed in: leave the page alone
+      const covered = innerHeight - vv.height > 80;
+      if (covered) { html.style.setProperty("--view-h", `${Math.round(vv.height)}px`); if (vv.offsetTop > 0) scrollTo(0, 0); } else html.style.removeProperty("--view-h");
+      html.classList.toggle("keyboard", covered);
+    };
+    vv?.addEventListener("resize", fit); vv?.addEventListener("scroll", fit);
+    return () => {
+      vv?.removeEventListener("resize", fit); vv?.removeEventListener("scroll", fit);
+      if (--focusUsers === 0) { html.classList.remove("focus-view", "keyboard"); html.style.removeProperty("--view-h"); }
+    };
   }, []);
 }

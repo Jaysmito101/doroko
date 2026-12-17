@@ -13,6 +13,7 @@ async function loadTargets(): Promise<Target[]> {
   const to = (parts: string[], q?: Record<string, string | undefined>) => href(parts, q);
   const out: Target[] = [
     { id: "devices", label: "Devices", icon: "monitor", hash: to([]) },
+    { id: "calendar", label: "Calendar", icon: "calendar", hash: to(["calendar"]) },
     { id: "account", label: "Account", icon: "user", hash: to(["account"]) },
   ];
   const r = await api<Device[]>("/api/devices");

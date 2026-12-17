@@ -28,8 +28,12 @@ export type Turn = {
   blocks: Block[];
   /** What the agent reported using for this reply (not every agent reports every number). */
   usage?: { input: number; output: number; cost?: number };
-  /** Started by a schedule, or by the person steering (a message sent while the previous reply was still running). */
-  via?: "schedule" | "steer";
+  /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
+  via?: "schedule" | "steer" | "queue" | "handover";
+  /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
+  imported?: true;
+  /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
+  job?: string;
   /** This reply was stopped because the person steered the agent with a new message. */
   interrupted?: "steer";
   /** Bumped on every change to this turn so a poller only fetches what moved. */
@@ -41,8 +45,22 @@ export type ThreadSummary = {
   model?: string;
   /** The running reply is waiting for the person to answer a question. */
   waiting?: boolean;
+  /** How the latest reply stands. */
+  last?: Turn["state"];
+  /** The start of the latest reply, for the conversation list. */
+  preview?: string;
+  /** This conversation moved to another agent (it is read-only here now). */
+  handedOver?: HandedOver;
+  /** This conversation was taken over from another agent. */
+  from?: HandoverFrom;
 };
-export type Thread = ThreadSummary & { effort?: string; session?: string; rev: number; turnList: Turn[] };
+export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
+export type HandoverFrom = { agent: string; device: string; workspace: string; title: string };
+export type Thread = ThreadSummary & {
+  effort?: string; session?: string; rev: number; turnList: Turn[];
+  /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
+  handover?: { from: HandoverFrom; file: string; briefed: boolean };
+};
 
 /** A poll answer: the thread's meta plus only the turns that changed since the caller's revision. */
 export type ThreadPoll = { thread: ThreadSummary; rev: number; turns: Turn[]; total: number };

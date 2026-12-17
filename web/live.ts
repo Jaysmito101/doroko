@@ -3,7 +3,7 @@ import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashE
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 
 /** Events pages use to reload device and workspace data. */
-export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" }>;
+export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "cal" }>;
 
 let sock: WebSocket | null = null;
 let open = false;

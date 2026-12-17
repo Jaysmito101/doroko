@@ -60,6 +60,13 @@ export function broadcastNotice(userId: number, item: InboxItem) {
   for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "notice", item });
 }
 
+/** The account calendar or an agent queue changed: tell this user's dashboards to reload it (coalesced). */
+const calTimers = new Map<number, ReturnType<typeof setTimeout>>();
+export function broadcastCal(userId: number) {
+  if (calTimers.has(userId)) return;
+  calTimers.set(userId, setTimeout(() => { calTimers.delete(userId); for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "cal" }); }, 300));
+}
+
 /** A device reported a change in a workspace: tell the dashboards watching it. */
 export function relayChange(dev: string, ws: string, ev: "fs" | "git" | "chat" | "continuous" | "notes") {
   const k = key(dev, ws);

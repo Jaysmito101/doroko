@@ -31,7 +31,6 @@
 .bsched { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px dashed var(--border-strong); border-radius: var(--r-2); font-size: var(--fs-sm); color: var(--text-2); min-width: 0; }
 .bsched:hover { background: var(--surface-2); }
 .bsched svg { flex-shrink: 0; color: var(--accent); }
-.via { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 2px; font-size: var(--fs-xs); color: var(--text-3); }
 .warn-text { color: var(--warn); font-weight: 600; }
 
 /* ---- nav badge ---- */
@@ -64,3 +63,5 @@
 .prose-sm h3 { margin: 0 0 6px; font-size: var(--fs-md); }
 .prose-sm p { margin: 0 0 8px; }
 .prose-sm .kv { margin-bottom: 8px; }
+.tool-group + .tool-group { margin-top: var(--sp-2); }
+.tool-group-head { display: flex; align-items: center; gap: 6px; padding: 0 2px 4px; font-size: var(--fs-sm); color: var(--text-2); }
