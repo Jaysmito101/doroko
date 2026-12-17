@@ -38,24 +38,27 @@ export const targetText = (dir: Directory, t: Target) =>
 export type Place = { dev: string; ws: string; agent: string };
 export const samePlace = (a: Place, b: Place) => a.dev === b.dev && a.ws === b.ws && a.agent === b.agent;
 
-/** Device, workspace and agent, and (folded away) the model. Changing the device picks something valid on it. */
-export function TargetPicker({ dir, value, onChange, choice, keepModel, avoidAgent }: {
-  dir: Directory; value: Place; onChange: (p: Place) => void; choice: AgentChoice;
-  /** The model already chosen for this task, shown until another is picked. */
-  keepModel?: string;
-  /** Preselect another agent than this one, when there is one. */
-  avoidAgent?: string;
-}) {
-  const usable = dir.devices.filter(canPlan), dev = dir.devices.find((d) => d.id === value.dev);
-  const ws = dir.ws(value.dev), agents = dir.agents(value.dev);
-  useEffect(() => { // fill in what is not chosen yet, as the lists arrive
+/** Fills in what is not chosen yet (device, workspace, agent) as the lists arrive. Call it where the picker may be folded away. */
+export function usePlaceDefaults(dir: Directory, value: Place, onChange: (p: Place) => void, avoidAgent?: string) {
+  const usable = dir.devices.filter(canPlan);
+  useEffect(() => {
     const next = {
       dev: value.dev || (usable.find((d) => d.online) ?? usable[0])?.id || "",
-      ws: value.ws || ws[0]?.id || "",
-      agent: value.agent || (agents.find((a) => a.id !== avoidAgent) ?? agents[0])?.id || "",
+      ws: value.ws || dir.ws(value.dev)[0]?.id || "",
+      agent: value.agent || (dir.agents(value.dev).find((a) => a.id !== avoidAgent) ?? dir.agents(value.dev)[0])?.id || "",
     };
     if (!samePlace(next, value)) onChange(next);
   });
+}
+
+/** Device, workspace and agent, and (folded away) the model. Changing the device picks something valid on it. */
+export function TargetPicker({ dir, value, onChange, choice, keepModel }: {
+  dir: Directory; value: Place; onChange: (p: Place) => void; choice: AgentChoice;
+  /** The model already chosen for this task, shown until another is picked. */
+  keepModel?: string;
+}) {
+  const usable = dir.devices.filter(canPlan), dev = dir.devices.find((d) => d.id === value.dev);
+  const ws = dir.ws(value.dev), agents = dir.agents(value.dev);
   if (!dir.loading && !usable.length) return <Notice tone="warn">Update the daemon on a device to plan work for its agents.</Notice>;
   // something chosen earlier that the lists do not show (its device is offline) stays selected
   const wsOptions = ws.map((w) => ({ value: w.id, label: w.name })), agentOptions = agents.map((a) => ({ value: a.id, label: a.name }));

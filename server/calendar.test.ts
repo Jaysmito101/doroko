@@ -152,6 +152,20 @@ describe("devices using the calendar for their agents", () => {
   });
 });
 
+describe("agents reading other conversations", () => {
+  test("only on the owner's other online devices, listed or read as a transcript, and nothing else", async () => {
+    answer = (c) => c.method === "chat.threads" ? { ok: true, result: [{ id: T, title: "Auth", agent: "codex", ws: "w1", turns: 2, updatedAt: 5, extra: "x" }, { id: "0".repeat(16), title: "Empty", agent: "codex", ws: "w1", turns: 0, updatedAt: 6 }] }
+      : c.method === "chat.transcript" ? { ok: true, result: { title: "Auth", text: "# Auth\x1b\nplan" } } : { ok: true, result: null };
+    expect(await cal.deviceRequest("cal-d1", "conversations.remote", { device: "server", op: "list" })).toEqual([{ id: T, title: "Auth", agent: "codex", ws: "w1", turns: 2, updatedAt: 5 }]);
+    expect(await cal.deviceRequest("cal-d1", "conversations.remote", { device: "SERVER", op: "read", thread: T, max: 2000 })).toEqual({ text: "# Auth\nplan" });
+    await expect(cal.deviceRequest("cal-d1", "conversations.remote", { device: "other", op: "list" })).rejects.toThrow(/no device named/); // another account's
+    await expect(cal.deviceRequest("cal-d1", "conversations.remote", { device: "laptop", op: "list" })).rejects.toThrow(/this device/);
+    await expect(cal.deviceRequest("cal-d1", "conversations.remote", { device: "server", op: "read", thread: "../x", max: 2000 })).rejects.toThrow(/invalid/);
+    online.delete("cal-d2");
+    await expect(cal.deviceRequest("cal-d1", "conversations.remote", { device: "server", op: "list" })).rejects.toThrow(/offline/);
+  });
+});
+
 describe("handover", () => {
   const bundle = "QUJD".repeat(25_000); // 100,000 characters: several pieces
   const device = (c: Call) => c.method === "chat.thread" ? { ok: true, result: { thread: { running: false } } }

@@ -297,6 +297,19 @@ export function jobReport(deviceId: string, m: DeviceJob) {
 /** The device came online: try its queue now. */
 export function deviceOnline(deviceId: string) { hold.delete(deviceId); queueMicrotask(() => void tick()); }
 
+/** Another of the owner's devices, by name, that is online (what an agent asks for after the person approved it on its own device). */
+function otherDevice(dev: { owner_id: number }, deviceId: string, nameValue: unknown): { name: string; target: string } {
+  if (!deps) throw new Error("the server is starting; try again shortly");
+  const name = typeof nameValue === "string" ? nameValue.slice(0, 100) : "";
+  if (!name) throw new Error("name the device");
+  const found = db.query<{ id: string }, [number, string]>("SELECT id FROM devices WHERE owner_id = ? AND name = ? COLLATE NOCASE").all(dev.owner_id, name);
+  if (found.length !== 1) throw new Error(found.length ? `more than one device is named "${name}"` : `no device named "${name}" on this account`);
+  const target = found[0]!.id;
+  if (target === deviceId) throw new Error("that is this device: leave out device");
+  if (!deps.online(target)) throw new Error(`${name} is offline`);
+  return { name, target };
+}
+
 // ---------------- requests from devices (agents using the calendar through the bridge) ----------------
 export async function deviceRequest(deviceId: string, method: string, params: unknown): Promise<unknown> {
   const dev = deviceRow(deviceId);
@@ -326,20 +339,35 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       return { ok: true };
     }
     case "notes.remote": { // an agent reading notes on another of the owner's devices; the person approved it on the asking device
-      if (!deps) throw new Error("the server is starting; try again shortly");
       if (!hit(`notes-remote:${deviceId}`, 60, 60_000)) throw new Error("slow down");
-      const name = typeof p.device === "string" ? p.device.slice(0, 100) : "";
       const query = validNotesQuery(p.query);
-      if (!name || !query) throw new Error("invalid notes request");
-      const found = db.query<{ id: string }, [number, string]>("SELECT id FROM devices WHERE owner_id = ? AND name = ? COLLATE NOCASE").all(dev.owner_id, name);
-      if (found.length !== 1) throw new Error(found.length ? `more than one device is named "${name}"` : `no device named "${name}" on this account`);
-      const target = found[0]!.id;
-      if (target === deviceId) throw new Error("that is this device: leave out device");
-      if (!deps.online(target)) throw new Error(`${name} is offline`);
+      if (!query) throw new Error("invalid notes request");
+      const { name, target } = otherDevice(dev, deviceId, p.device);
       audit(dev.owner_id, "notes_read_by_agent", `${dev.name} read notes on ${name} (${query.op})`.slice(0, 200));
-      const r = await deps.call(target, "notes.query", query, 15_000);
+      const r = await deps!.call(target, "notes.query", query, 15_000);
       if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without shared notes` : r.error ?? "failed");
       return r.result;
+    }
+    case "conversations.remote": { // the same for conversations: list them, or read one as a transcript
+      if (!hit(`conv-remote:${deviceId}`, 60, 60_000)) throw new Error("slow down");
+      const { name, target } = otherDevice(dev, deviceId, p.device);
+      if (p.op === "list") {
+        audit(dev.owner_id, "conversations_read_by_agent", `${dev.name} listed conversations on ${name}`.slice(0, 200));
+        const r = await deps!.call(target, "chat.threads", {}, 15_000);
+        if (!r.ok) throw new Error(r.error ?? "failed");
+        const limit = typeof p.limit === "number" && p.limit >= 1 && p.limit <= 50 ? Math.floor(p.limit) : 20;
+        return (r.result as { id: string; title: string; agent: string; ws: string; turns: number; updatedAt: number; handedOver?: unknown }[])
+          .filter((t) => t.turns > 0 && !t.handedOver).slice(0, limit).map((t) => ({ id: t.id, title: t.title, agent: t.agent, ws: t.ws, turns: t.turns, updatedAt: t.updatedAt }));
+      }
+      if (p.op === "read") {
+        const max = typeof p.max === "number" && Number.isInteger(p.max) && p.max >= 1000 && p.max <= CAL_LIMITS.context ? p.max : null;
+        if (typeof p.thread !== "string" || !/^[0-9a-f]{16}$/.test(p.thread) || max === null) throw new Error("invalid conversation request");
+        audit(dev.owner_id, "conversations_read_by_agent", `${dev.name} read a conversation on ${name}`.slice(0, 200));
+        const r = await deps!.call(target, "chat.transcript", { thread: p.thread, max }, 15_000);
+        if (!r.ok) throw new Error(r.error ?? "failed");
+        return { text: String((r.result as { text?: unknown }).text ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").slice(0, max) };
+      }
+      throw new Error("invalid conversation request");
     }
     default: throw new Error("unknown request");
   }

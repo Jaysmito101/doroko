@@ -4,7 +4,7 @@ import { api, useLoad } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { usePageTitle } from "../prefs.ts";
 import { go } from "../router.ts";
-import { Badge, Button, Card, Empty, ErrorBox, Header, IconButton, Segmented, Spinner } from "../ui.tsx";
+import { Badge, Button, Card, Disclosure, Empty, ErrorBox, Header, IconButton, Segmented, Spinner } from "../ui.tsx";
 import { type Directory, targetText, useDirectory } from "./directory.tsx";
 import { type Draft, EventEditor, editDraft, newDraft } from "./editor.tsx";
 import { ACTIVE, addDays, dayKey, dayLabel, everyText, history, monthGrid, startOfDay, time, upcoming } from "./model.ts";
@@ -18,7 +18,7 @@ const AHEAD_DAYS = 7;
  * The account calendar (#/calendar): agent tasks on every device.
  *   Agenda  what runs now and what is next, day by day
  *   Month   the same on a month grid, with what already ran
- *   Queue   each agent's queue
+ *   Queue   what is running or waiting, and what just finished
  */
 export function CalendarPage({ view }: { view: string }) {
   usePageTitle("Calendar");
@@ -51,7 +51,7 @@ function EventRow({ e, at, count = 1, when, dir, onEdit }: { e: CalEvent; at?: n
         <span class="cal-time">{at ? time(at) : "–"}</span>
         <span class="item-main"><span class="item-title">{e.title}</span><span class="item-sub">{[when, targetText(dir, e.target), e.every && everyText(e.every)].filter(Boolean).join(" · ")}</span></span>
         {e.context && <span title={`Shares “${e.context.title}” as context`}><Icon name="attach" size={14} class="faint" /></span>}
-        {e.createdBy === "agent" && <Badge tone="accent">by agent</Badge>}
+        {e.createdBy === "agent" && <Badge tone="accent">agent</Badge>}
         {count > 1 && <Badge>×{count}</Badge>}
       </span>
     </button>
@@ -74,8 +74,12 @@ function Agenda({ data, dir, onEdit, onChanged }: ViewProps) {
       {[...days].sort(([a], [b]) => a.localeCompare(b)).map(([k, slots]) => (
         <section key={k}><h2 class="cal-day">{dayLabel(slots[0]!.at)}</h2><div class="list">{slots.map((s) => <EventRow key={s.event.id} e={s.event} at={s.at} count={s.count} dir={dir} onEdit={onEdit} />)}</div></section>
       ))}
-      {later.length > 0 && <section><h2 class="cal-day">Later</h2><div class="list">{later.map((e) => <EventRow key={e.id} e={e} at={e.nextAt!} when={dayLabel(e.nextAt!)} dir={dir} onEdit={onEdit} />)}</div></section>}
-      {paused.length > 0 && <section><h2 class="cal-day">Paused</h2><div class="list">{paused.map((e) => <EventRow key={e.id} e={e} dir={dir} onEdit={onEdit} />)}</div></section>}
+      {later.length + paused.length > 0 && <Disclosure title="Later and paused" meta={<span class="small">{later.length + paused.length}</span>}>
+        <div class="list">
+          {later.map((e) => <EventRow key={e.id} e={e} at={e.nextAt!} when={dayLabel(e.nextAt!)} dir={dir} onEdit={onEdit} />)}
+          {paused.map((e) => <EventRow key={e.id} e={e} when="paused" dir={dir} onEdit={onEdit} />)}
+        </div>
+      </Disclosure>}
     </div>
   );
 }

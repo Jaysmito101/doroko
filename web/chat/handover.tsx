@@ -1,7 +1,7 @@
 import { useState } from "preact/hooks";
 import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { api, toast } from "../api.ts";
-import { AGENT_NAME, type Place, TargetPicker, samePlace, useDirectory } from "../calendar/directory.tsx";
+import { AGENT_NAME, type Place, TargetPicker, samePlace, useDirectory, usePlaceDefaults } from "../calendar/directory.tsx";
 import { EventEditor, newDraft } from "../calendar/editor.tsx";
 import { go, href } from "../router.ts";
 import { Button, Field, Notice, Sheet } from "../ui.tsx";
@@ -14,6 +14,7 @@ export function HandoverSheet({ devId, wsId, meta, onClose, onDone }: { devId: s
   const dir = useDirectory();
   const [place, setPlace] = useState<Place>({ dev: devId, ws: wsId, agent: "" });
   const [note, setNote] = useState(""), [remove, setRemove] = useState(false), [busy, setBusy] = useState(false);
+  usePlaceDefaults(dir, place, setPlace, meta.agent);
   const choice = useAgentChoice(place.dev, dir.agents(place.dev), place.agent);
   const same = samePlace(place, { dev: devId, ws: wsId, agent: meta.agent });
   const online = !!dir.devices.find((d) => d.id === place.dev)?.online;
@@ -30,8 +31,8 @@ export function HandoverSheet({ devId, wsId, meta, onClose, onDone }: { devId: s
   return (
     <Sheet title="Hand over to another agent" large scrollable onClose={onClose}>
       <div class="stack">
-        <p class="small faint">{AGENT_NAME[meta.agent] ?? meta.agent} stops, and the new agent gets every message with a full transcript, then continues. Files are not copied: for another device, push your changes first. Attached images stay behind.</p>
-        <TargetPicker dir={dir} value={place} onChange={setPlace} choice={choice} avoidAgent={meta.agent} />
+        <p class="small faint">The new agent gets the whole conversation and carries on; {AGENT_NAME[meta.agent] ?? meta.agent} stops. Files are not copied: for another device, push your changes first.</p>
+        <TargetPicker dir={dir} value={place} onChange={setPlace} choice={choice} />
         <Field label="Instructions (optional)" id="ho-note"><textarea id="ho-note" rows={3} maxLength={8000} value={note} placeholder="Continue from where it stopped." onInput={(e) => setNote(e.currentTarget.value)} /></Field>
         <label class="cbx"><input type="checkbox" checked={remove} onChange={(e) => setRemove(e.currentTarget.checked)} />Delete the old conversation afterwards</label>
         {!online && place.dev && !dir.loading && <Notice tone="warn">That device is offline. Both devices must be online for a handover.</Notice>}

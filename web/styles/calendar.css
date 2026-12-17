@@ -13,8 +13,6 @@
 .cal-row .item-end { gap: 0; }
 .cal-time { flex: none; min-width: 2.9em; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text-2); }
 .err-text { color: var(--danger); }
-.cal-lanes { display: grid; gap: var(--sp-5); grid-template-columns: minmax(0, 1fr); align-items: start; }
-.cal-lane-state { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; }
 
 .cal-month { display: grid; gap: var(--sp-4); grid-template-columns: minmax(0, 1fr); align-items: start; }
 .cal-month-head { margin-bottom: 4px; }
@@ -40,7 +38,6 @@
 @media (min-width: 640px) { .cal-target { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (hover: hover) { .cal-cell:hover, button.cal-row:hover, .cal-row:has(> a:hover) { background: var(--surface-2); } }
 @media (min-width: 1100px) {
-  .cal-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cal-month { grid-template-columns: minmax(0, 1fr) 360px; }
   .cal-cell { align-items: stretch; min-height: 92px; padding: 4px; }
   .cal-cell b { align-self: flex-start; }

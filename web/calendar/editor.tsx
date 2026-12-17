@@ -3,8 +3,8 @@ import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { CAL_LIMITS, type CalEvent } from "../../shared/calendar.ts";
 import { api, rpc, toast, useLoad } from "../api.ts";
 import { useAgentChoice } from "../chat/picker.tsx";
-import { Button, Field, Select, Sheet } from "../ui.tsx";
-import { type Directory, type Place, TargetPicker, samePlace } from "./directory.tsx";
+import { Button, Disclosure, Field, Notice, Select, Sheet } from "../ui.tsx";
+import { type Directory, type Place, TargetPicker, samePlace, targetText, usePlaceDefaults } from "./directory.tsx";
 import { addDays, everyText, localInput, startOfDay } from "./model.ts";
 
 export type Draft = {
@@ -34,6 +34,8 @@ export function EventEditor({ dir, draft, onClose, onSaved }: { dir: Directory; 
   const [busy, setBusy] = useState("");
   const set = (p: Partial<Draft>) => setD((cur) => ({ ...cur, ...p }));
   const online = !!dir.devices.find((x) => x.id === d.place.dev)?.online;
+  const changePlace = (place: Place) => set({ place, ...(samePlace(place, d.place) ? {} : { thread: "" }) });
+  usePlaceDefaults(dir, d.place, changePlace);
   const choice = useAgentChoice(d.place.dev, dir.agents(d.place.dev), d.place.agent);
   const threads = useLoad(() => (online ? rpc<ThreadSummary[]>(d.place.dev, "chat.threads") : Promise.resolve([])), [d.place.dev, online]);
   const open = (threads.data ?? []).filter((t) => !t.handedOver);
@@ -58,16 +60,10 @@ export function EventEditor({ dir, draft, onClose, onSaved }: { dir: Directory; 
   const save = () => act("save", d.id ? "Saved" : d.at <= Date.now() ? "Added to the queue" : "Scheduled", d.id ? self : "/api/calendar", d.id ? "PATCH" : "POST", body());
 
   const quick: [string, () => number][] = [["Now", () => Date.now()], ["In 1 hour", () => Date.now() + 3600_000], ["Tomorrow 9:00", () => atNine(addDays(startOfDay(Date.now()), 1))]];
-  const contextKey = d.context ? `${d.context.dev}/${d.context.thread}` : "";
-  const contexts = open.filter((t) => t.id !== d.thread && t.turns > 0).map((t) => ({ value: `${d.place.dev}/${t.id}`, label: t.title }));
-  // one the lists do not show (on another device, or its device is offline) stays selectable
-  if (d.context && !contexts.some((c) => c.value === contextKey)) contexts.unshift({ value: contextKey, label: d.context.title });
-
   return (
     <Sheet title={d.id ? "Edit task" : "Schedule a task"} large scrollable onClose={onClose}>
       <div class="stack">
         <Field label="Task" id="cal-prompt"><textarea id="cal-prompt" rows={4} maxLength={CAL_LIMITS.prompt} value={d.prompt} placeholder="Check for outdated dependencies and notify me about security advisories." onInput={(e) => set({ prompt: e.currentTarget.value })} /></Field>
-        <Field label="Title (optional)" id="cal-title"><input id="cal-title" value={d.title} maxLength={CAL_LIMITS.title} placeholder={d.prompt.split("\n")[0]!.slice(0, 60) || "Dependency check"} onInput={(e) => set({ title: e.currentTarget.value })} /></Field>
         <div class="cal-quick" role="group" aria-label="When">{quick.map(([label, at]) => <Button sm key={label} onClick={() => set({ at: at() })}>{label}</Button>)}</div>
         <div class="grid2">
           <Field label={every ? "Next run" : "When"} id="cal-at"><input id="cal-at" type="datetime-local" value={localInput(d.at)} onInput={(e) => { const t = Date.parse(e.currentTarget.value); if (Number.isFinite(t)) set({ at: t }); }} /></Field>
@@ -75,15 +71,16 @@ export function EventEditor({ dir, draft, onClose, onSaved }: { dir: Directory; 
             options={[{ value: "", label: "Once" }, ...REPEATS.map((v) => ({ value: v, label: capital(everyText(Number(v))) })), { value: "custom", label: "Custom…" }]} /></Field>
         </div>
         {custom && <Field label="Every (minutes)" id="cal-every" hint={`${CAL_LIMITS.minEvery} to ${CAL_LIMITS.maxEvery}`}><input id="cal-every" inputMode="numeric" value={d.every} onInput={(e) => set({ every: e.currentTarget.value.replace(/\D/g, "") })} /></Field>}
-        <TargetPicker dir={dir} value={d.place} choice={choice} keepModel={keepsModel ? d.model : undefined} onChange={(place) => set({ place, ...(samePlace(place, d.place) ? {} : { thread: "" }) })} />
-        <div class="grid2">
-          <Field label="Conversation"><Select label="Conversation" search value={d.thread} onChange={(v) => set({ thread: v, ...(v && d.context?.thread === v ? { context: null } : {}) })}
-            options={[{ value: "", label: "Start a new one" }, ...here.map((t) => ({ value: t.id, label: t.title })), ...(d.thread && !here.some((t) => t.id === d.thread) ? [{ value: d.thread, label: "Current conversation" }] : [])]} /></Field>
-          <Field label="Share as context" hint={d.context ? "Its transcript is copied now and given to the agent." : undefined}><Select label="Share as context" search value={contextKey}
-            onChange={(v) => { const [dev, thread] = v.split("/"); set({ context: v ? { dev: dev!, thread: thread!, title: contexts.find((c) => c.value === v)?.label ?? "conversation" } : null }); }}
-            options={[{ value: "", label: "Nothing" }, ...contexts]} /></Field>
-        </div>
-        <p class="faint xs">It joins the agent's queue at that time and starts as soon as the agent is free. If the device is offline or busy, it waits for up to a day.</p>
+        <Disclosure title="Runs on" meta={<span class="small truncate">{[targetText(dir, d.place), d.thread ? "continues a conversation" : ""].filter(Boolean).join(" · ")}</span>}>
+          <div class="stack">
+            <TargetPicker dir={dir} value={d.place} choice={choice} keepModel={keepsModel ? d.model : undefined} onChange={changePlace} />
+            <Field label="Conversation"><Select label="Conversation" search value={d.thread} onChange={(v) => set({ thread: v })}
+              options={[{ value: "", label: "Start a new one" }, ...here.map((t) => ({ value: t.id, label: t.title })), ...(d.thread && !here.some((t) => t.id === d.thread) ? [{ value: d.thread, label: "Current conversation" }] : [])]} /></Field>
+            <Field label="Title (optional)" id="cal-title"><input id="cal-title" value={d.title} maxLength={CAL_LIMITS.title} placeholder={d.prompt.split("\n")[0]!.slice(0, 60) || "Dependency check"} onInput={(e) => set({ title: e.currentTarget.value })} /></Field>
+          </div>
+        </Disclosure>
+        {d.context && <Notice tone="accent" action={<Button sm onClick={() => set({ context: null })}>Remove</Button>}>Includes “{d.context.title}” as context.</Notice>}
+        <p class="faint xs">It starts when the agent is free; if the device is offline or busy it waits up to a day. The agent can read your other conversations if you approve.</p>
         <div class="cal-actions">
           <Button primary disabled={!!busy || !valid} onClick={() => void save()}>{busy === "save" ? "Saving…" : d.id ? "Save" : "Schedule"}</Button>
           {d.id ? <>
