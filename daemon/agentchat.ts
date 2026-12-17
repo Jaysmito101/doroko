@@ -14,10 +14,12 @@ import { parserFor, type AgentEvent } from "./agentparse.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { IMAGE_CHUNK, MAX_IMAGE, MAX_IMAGE_TOTAL } from "./fs.ts";
+import { agentPolicy, resolveIn } from "./policy.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { notesKey, promptContext } from "./workspacenotes.ts";
+import { listClaude, readClaude } from "./nativechats.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
@@ -700,6 +702,33 @@ export function importThread(logger: Logger, a: { ws: string; upload: string; ag
   save(t);
   notify(a.ws, "chat");
   logger.info(`agent thread ${id} taken over from ${a.from.agent} on ${a.from.device} (${turns.length} turns)`);
+  return summary(t);
+}
+
+/** The agent's own sessions for a workspace (not started in Doroko), with those already brought in marked. */
+export function nativeSessions(wsId: string, agent: string) {
+  load();
+  if (agent !== "claude-code") throw new Error("this agent's own sessions cannot be brought in yet");
+  const have = new Map([...threads.values()].filter((t) => t.agent === agent && t.session).map((t) => [t.session!, t.id]));
+  return listClaude(ws.get(wsId).path).map((s) => ({ ...s, ...(have.has(s.id) ? { thread: have.get(s.id)! } : {}) }));
+}
+
+/** Bring one of the agent's own sessions in as a Doroko conversation. Continuing it resumes that very session. Doing it twice opens the same one. */
+export function importNative(logger: Logger, a: { ws: string; agent: string; session: string }): ThreadSummary {
+  load();
+  if (a.agent !== "claude-code") throw new Error("this agent's own sessions cannot be brought in yet");
+  const have = [...threads.values()].find((t) => t.agent === a.agent && t.session === a.session);
+  if (have) return summary(have);
+  const chat = readClaude(ws.get(a.ws).path, a.session);
+  const now = Date.now(), id = randomBytes(8).toString("hex");
+  const t: Thread = {
+    id, agent: a.agent, ws: a.ws, title: chat.title, createdAt: chat.startedAt || now, updatedAt: chat.turns[chat.turns.length - 1]?.endedAt || now, turns: chat.turns.length, running: false,
+    rev: chat.turns.length, turnList: chat.turns, session: a.session, ...(chat.model ? { model: chat.model } : {}),
+  };
+  threads.set(id, t);
+  save(t);
+  notify(a.ws, "chat");
+  logger.info(`agent thread ${id} brought in from a ${a.agent} session (${chat.turns.length} turns)`);
   return summary(t);
 }
 

@@ -4,6 +4,7 @@ import { rpc, toast, useLoad } from "./api.ts";
 import { type Route, go, href } from "./router.ts";
 import { useFlag } from "./prefs.ts";
 import { type AgentInfo, useAgentChoice } from "./chat/picker.tsx";
+import { ImportSheet } from "./chat/nativeimport.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
@@ -36,7 +37,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
   const [deleting, setDeleting] = useState("");
   const mode = route.parts[5] === "continuous" ? "continuous" : "chat";
   const reviewingPatch = mode === "continuous" && route.parts[6] === "patch";
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false), [importing, setImporting] = useState(false);
   const [side, setSide] = useFlag("chat-side", true);
   // what holds the device's one agent: re-read when a chat or continuous run here changes, and when you switch modes
   const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId, mode], 5000,
@@ -94,6 +95,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
             {modes}
             <div class="agent-side-list">
               <Button block icon="plus" class="new-chat" aria-current={fresh ? "page" : undefined} onClick={() => here({ new: "1" })}>New chat</Button>
+              {installed.some((a) => a.id === "claude-code") && <Button block ghost sm icon="download" class="import-chat" onClick={() => setImporting(true)}>Import from Claude Code</Button>}
               {threads.loading && !threads.data ? <Spinner /> : (
                 <ThreadList threads={threads.data ?? []} agentName={name} current={current} busyId={deleting}
                   hrefFor={(id) => href(agentPath, { t: id })} onDelete={remove} onRename={rename} />
@@ -110,6 +112,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
           </section>
         </div>
       )}
+      {importing && <ImportSheet devId={devId} wsId={wsId} onClose={() => setImporting(false)} onOpen={(t) => { setImporting(false); threads.reload(); here({ t }); }} />}
       {notesOpen && <WorkspaceNotesSheet devId={devId} wsId={wsId} onClose={() => setNotesOpen(false)} />}
     </div>
   );
