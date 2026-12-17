@@ -189,6 +189,37 @@ usage at the reported reset time when available (otherwise every five minutes), 
 *Workspace notes* stores multiple project-specific notes on the device. Chat, continuous development and single agent runs include them in every prompt for
 that workspace. Notes can be edited or removed from the Agent tab.
 
+### The Doroko bridge (agents talking back)
+
+Every agent Doroko starts (chat, single runs, continuous development) gets a private connection back to Doroko: a small HTTP API the daemon serves on
+`127.0.0.1` at a random port. Its address and a per-reply token are in the agent's environment (`DOROKO_BRIDGE_URL`, `DOROKO_BRIDGE_TOKEN`), and a short
+"root skill" is added to the agent's instructions; the full guide is served at `GET /skill`. Claude Code (`--mcp-config`) and opencode (`mcp` config) also
+get it as an MCP server named `doroko` (streamable HTTP, JSON responses), so the same functions appear as native tools.
+
+| Endpoint | MCP tool | What it does |
+|---|---|---|
+| `POST /ask`, `GET /ask/<id>` | `doroko_ask`, `doroko_ask_wait` | A question card with buttons and/or a text box in the conversation (and the inbox). The call long-polls ~100 s at a time until answered, expired or cancelled. Chat only. |
+| `POST /notify` | `doroko_notify` | A notice in the reply, the inbox, and a browser notification |
+| `POST /progress` | `doroko_progress` | One live progress bar per reply |
+| `POST/GET /schedules`, `DELETE /schedules/<id>` | `doroko_schedule`, `doroko_schedules`, `doroko_schedule_cancel` | The agent books its own follow-up run (continuing the conversation, or a new one; once or every N minutes) |
+| `GET /tools`, `POST /tools/<name>` | the tool's own name | Tools the person defined (below) |
+| `GET /skills`, `GET /skills/<name>` | `doroko_skill` | Markdown skills the person wrote |
+| `GET /context` | `doroko_context` | Device, workspace, working folder, conversation, notes |
+
+**Tools, skills and schedules** are managed per device on *Device → Agent tools* (`#/d/<id>/tools`), or through the API (`POST /api/devices/<id>/rpc`
+with `tools.list|save|delete|run`, `schedule.list|save|delete|run`, `chat.answer`). A tool is a **script** (an argv with `{{input}}` placeholders, run
+without a shell in the workspace folder, inputs also as JSON on stdin), a **web request** (https, or http on loopback; saved header values such as API keys
+are added by the device and never returned to the dashboard or shown to the agent), or a **skill** (markdown instructions). Tools can be limited to one
+workspace. Schedules run on the device whether or not a dashboard is open, wait and retry while the agent is busy, and never run while agent sessions
+are off or the device is read-only. **Inbox** (in the navigation) collects questions, notifications and schedule failures from every device (kept on the
+server for 30 days, newest 200 per user); browser notifications for them are generic and never contain what the agent wrote.
+
+Security: the bridge listens on loopback only, refuses requests carrying an `Origin`/`Sec-Fetch-Site` header (browsers) or a foreign `Host` (DNS rebinding),
+caps bodies at 64 KB, rate limits each session, and caps questions, notices and schedules per reply. A token works only while the reply that received it
+runs; it is never on a command line or in the prompt (the Claude MCP config holding it is a 0600 file removed when the reply ends). An agent already has
+full CLI access, so the bridge gives it nothing new on the device; secret tool headers hide a key from the conversation, not from a determined agent that
+reads the daemon's config folder. Inbox notices need protocol 17 on both ends.
+
 ## Device-owner controls (the `doroko` CLI)
 
 What the dashboard can browse and change directly is decided on that machine, never from the dashboard. Agent CLI sessions use full provider permissions after being enabled. These commands edit the local

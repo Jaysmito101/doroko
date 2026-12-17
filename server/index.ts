@@ -11,13 +11,14 @@ import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { handleGithub } from "./github.ts";
 import { handleAdmin } from "./admin.ts";
+import { addNotice, handleInbox } from "./inbox.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
-import { broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
+import { broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
@@ -250,7 +251,7 @@ async function dashboardRpc(userId: number, ip: string, deviceId: string, method
   if (!params || typeof method !== "string") return { status: 400, error: "invalid rpc" };
   if (AUDITED_RPC.has(method) && !(method === "git.stash" && params.action === "count")) { // "count" is a read-only poll
     // what, where, and only non-sensitive specifics (never prompts, commit messages or file contents)
-    const extra = method === "ws.clone" ? ` ${params.url}` : method === "agent.run" ? ` (${params.agent})` : method === "git.stash" ? ` ${params.action}` : "";
+    const extra = method === "ws.clone" ? ` ${params.url}` : method === "agent.run" ? ` (${params.agent})` : method === "git.stash" ? ` ${params.action}` : method === "tools.save" ? ` ${params.kind} "${params.name}"` : "";
     audit(userId, "device_action", `${method}${extra} on ${dev.name}`, ip);
   }
   const r = await callDevice(dev.id, method, params, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
@@ -271,6 +272,8 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/admin\/users\/\d+\/password-reset$/.test(pathname)) return method === "POST";
   if (/^\/api\/admin\/users\/\d+$/.test(pathname)) return method === "DELETE";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
+  if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
+  if (pathname === "/api/inbox/read") return method === "POST";
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
@@ -472,6 +475,10 @@ async function handleApi(c: Ctx): Promise<Response> {
       const p = validateRpc("continuous.attachment", params); // the same checks as any request to the device
       return p ? callDevice(dev, "continuous.attachment", p, RPC_DEFAULT_TIMEOUT_MS) : Promise.resolve({ ok: false, error: "invalid request" });
     });
+    return r ?? err(404, "not found");
+  }
+  if (path === "/api/inbox" || path.startsWith("/api/inbox/")) {
+    const r = await handleInbox(req, s, path);
     return r ?? err(404, "not found");
   }
   if (path.startsWith("/api/github/")) {
@@ -721,6 +728,12 @@ const server = Bun.serve<WsData>({
             (SELECT MAX(seq) FROM device_logs WHERE device_id = ?) - ?`).run(id, id, config.logKeep);
         })();
         ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
+        return;
+      }
+      if (m.t === "notice") { // an agent asked a question or sent a notification: into the owner's inbox, and to their open dashboards
+        if (!hit(`notice:${ws.data.deviceId}`, 60, 60_000)) return;
+        const r = addNotice(ws.data.deviceId, m);
+        if (r) broadcastNotice(r.userId, r.item);
         return;
       }
       if (m.t === "event") {

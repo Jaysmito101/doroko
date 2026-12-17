@@ -27,10 +27,24 @@ out({ type: "assistant", message: { id: "msg_a", content: [{ type: "text", text:
 await sleep(150);
 out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_fake1", content: [{ type: "text", text: "a.txt" }] }] } });
 if (prompt.includes("SLOW")) await sleep(30_000);
+// "BRIDGE": use the Doroko bridge like a real agent would (notify, progress, a question it waits on, a tool the person defined).
+let bridgeNote = "";
+if (prompt.includes("BRIDGE")) {
+  const U = process.env.DOROKO_BRIDGE_URL, T = process.env.DOROKO_BRIDGE_TOKEN, mcp = flag("--mcp-config");
+  const h = { authorization: `Bearer ${T}`, "content-type": "application/json" };
+  const post = async (p: string, b: unknown) => (await fetch(U + p, { method: "POST", headers: h, body: JSON.stringify(b) })).json();
+  await post("/notify", { title: "Halfway there", body: "the bridge works", level: "success" });
+  await post("/progress", { label: "Working", value: 1, max: 2 });
+  let r = await post("/ask?wait=20", { question: "Pick a color", options: ["red", "blue"] });
+  while (r.status === "waiting") r = await (await fetch(`${U}/ask/${r.id}?wait=20`, { headers: h })).json();
+  const tool = await post("/tools/e2e_echo", { msg: "hi" });
+  const { existsSync } = await import("node:fs");
+  bridgeNote = ` bridge:answer=${r.answer ?? r.status} tool=${String(tool.output ?? tool.error).trim()} mcp=${mcp && existsSync(mcp) ? "yes" : "no"} guide=${systemPrompt.includes("DOROKO_BRIDGE_URL") ? "yes" : "no"}`;
+}
 out({ type: "stream_event", event: { type: "message_start", message: { id: "msg_b" } } });
 out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
 const rich = ["## How auth works", "", "The login flow lives in `src/auth.ts` and has **three** steps:", "", "1. Check the *password* with argon2id", "2. Create a session", "3. Return a CSRF token", "", "```ts", "export async function login(user: string, pw: string) {", "  return createSession(await verify(user, pw));", "}", "```", "", "| file | role |", "|---|---|", "| auth.ts | login |", "| db.ts | storage |", "", "> Sessions expire after 30 days.", "", "Here is the screenshot: ![the pixel](doroko-image:pixel.png)"].join(String.fromCharCode(10));
-const reply = prompt.includes("RICH") ? rich : `resumed:${resume ?? "no"} images:${images} preamble:${systemPrompt.includes("doroko-image:") ? "yes" : "no"} prompt:${prompt.split("\n")[0]}\n\n![the pixel](doroko-image:pixel.png)`;
+const reply = prompt.includes("RICH") ? rich : `resumed:${resume ?? "no"} images:${images} preamble:${systemPrompt.includes("doroko-image:") ? "yes" : "no"} prompt:${prompt.split("\n")[0]}${bridgeNote}\n\n![the pixel](doroko-image:pixel.png)`;
 out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: reply } } });
 out({ type: "assistant", message: { id: "msg_b", content: [{ type: "text", text: reply }] } });
 if (prompt.includes("FAIL")) { out({ type: "result", is_error: true, result: "simulated failure" }); process.exit(1); }

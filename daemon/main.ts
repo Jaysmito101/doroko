@@ -17,6 +17,9 @@ import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus }
 import * as continuous from "./continuous.ts";
 import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
+import * as chat from "./agentchat.ts";
+import * as schedule from "./schedule.ts";
+import { setSender } from "./uplink.ts";
 
 export const VERSION = DAEMON_VERSION;
 
@@ -54,6 +57,11 @@ function run() {
   const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
   const logger = new Logger(configDir());
   continuous.recover(logger);
+  // Scheduled agent runs continue (or start) a conversation; they run on this device whether or not a dashboard is open.
+  schedule.start(logger, (s) => {
+    const r = chat.send(logger, { ws: s.ws, agent: s.agent, prompt: s.prompt, ...(s.thread && chat.exists(s.thread) ? { thread: s.thread } : {}), ...(s.model ? { model: s.model } : {}), ...(s.effort ? { effort: s.effort } : {}), via: "schedule" });
+    return { thread: r.id };
+  });
   let attempt = 0;
   let ws: WebSocket | null = null;
   let inflightAt = 0;
@@ -141,6 +149,8 @@ function run() {
         logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
         if (m.protocol < PROTOCOL_VERSION) logger.warn(`the server is older than this daemon (protocol ${m.protocol} < ${PROTOCOL_VERSION}); some features may be unavailable until the server is updated`);
         logger.resync(m.lastSeq); inflightAt = 0; flush();
+        // inbox notices are protocol 17: an older server would hang up on a message it does not know
+        setSender(m.protocol >= 17 ? (n) => { if (sock.readyState === 1) sock.send(JSON.stringify(n)); else throw new Error("offline"); } : null);
         if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
           logger.info(`update available: ${VERSION} -> ${m.latest}`);
           if (updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update");
@@ -164,6 +174,7 @@ function run() {
     };
     sock.onclose = (ev) => {
       clearInterval(beat);
+      setSender(null);
       stopAll(); // the server re-sends the watch list when we reconnect
       terminal.closeAll();
       desktop.closeAll();

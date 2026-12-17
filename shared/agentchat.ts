@@ -5,7 +5,16 @@
 export type Block =
   | { k: "text"; text: string }
   | { k: "tool"; id: string; name: string; input: string; status: "running" | "ok" | "error"; output: string }
-  | { k: "error"; text: string };
+  | { k: "error"; text: string }
+  // Sent by the agent through the Doroko bridge (shared/bridge.ts):
+  /** A question for the person, with optional buttons and/or a free-text answer. The agent waits for it. */
+  | { k: "ask"; id: string; question: string; options: string[]; allowText: boolean; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; at: number }
+  /** Something the agent wants the person to notice (also goes to their inbox). */
+  | { k: "notice"; level: "info" | "success" | "warn" | "error"; title: string; body: string }
+  /** One progress indicator per reply, updated in place. */
+  | { k: "progress"; label: string; value?: number; max?: number; done: boolean }
+  /** The agent scheduled a follow-up run. */
+  | { k: "scheduled"; id: string; title: string; at: number; every?: number };
 
 export type Attachment = { name: string; mime: string; size: number; id: string };
 
@@ -19,6 +28,8 @@ export type Turn = {
   blocks: Block[];
   /** What the agent reported using for this reply (not every agent reports every number). */
   usage?: { input: number; output: number; cost?: number };
+  /** Started by a schedule rather than typed by the person. */
+  via?: "schedule";
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };
@@ -26,6 +37,8 @@ export type Turn = {
 export type ThreadSummary = {
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string;
+  /** The running reply is waiting for the person to answer a question. */
+  waiting?: boolean;
 };
 export type Thread = ThreadSummary & { effort?: string; session?: string; rev: number; turnList: Turn[] };
 
@@ -53,3 +66,15 @@ export const AGENT_PREAMBLE =
   "To show the user an image that exists inside this workspace (a screenshot, a diagram, a chart), write it as a markdown image whose " +
   "address is doroko-image: followed by the path relative to the workspace root, for example ![login page](doroko-image:docs/login.png). " +
   "Only png, jpg, gif, webp, svg and similar image files can be shown. Keep replies concise and use markdown.";
+
+/** Text size of a block, for keeping a turn within LIMITS.turnBytes. */
+export function blockBytes(b: Block): number {
+  switch (b.k) {
+    case "text": case "error": return b.text.length;
+    case "tool": return b.input.length + b.output.length;
+    case "ask": return b.question.length + (b.answer?.length ?? 0) + b.options.join("").length;
+    case "notice": return b.title.length + b.body.length;
+    case "progress": return b.label.length;
+    case "scheduled": return b.title.length;
+  }
+}

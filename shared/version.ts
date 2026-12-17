@@ -9,10 +9,10 @@
 import pkg from "../package.json" with { type: "json" };
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
-export const PROTOCOL_VERSION = 16; // 16: remote desktop mouse/keyboard control over a WebRTC data channel; 15: direct WebRTC H.264 live desktop video; 14: direct WebRTC remote desktop signaling; 13: lossless binary terminal input for xterm mouse protocols; 12: Git remote management and submodule lifecycle; 11: interactive remote shell; 10: GitHub-aware remote publishing for approved patches; 9: editing continuous patches by hand; 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
+export const PROTOCOL_VERSION = 17; // 17: agent bridge notices (inbox); 16: remote desktop mouse/keyboard control over a WebRTC data channel; 15: direct WebRTC H.264 live desktop video; 14: direct WebRTC remote desktop signaling; 13: lossless binary terminal input for xterm mouse protocols; 12: Git remote management and submodule lifecycle; 11: interactive remote shell; 10: GitHub-aware remote publishing for approved patches; 9: editing continuous patches by hand; 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
 export const MIN_PEER_PROTOCOL = PROTOCOL_VERSION;
 /** The release that introduced each protocol level. Add a line (and bump package.json) whenever PROTOCOL_VERSION changes. */
-export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3", 9: "0.3.8", 10: "0.3.11", 11: "0.3.12", 12: "0.3.13", 13: "0.3.15", 14: "0.3.17", 15: "0.3.18", 16: "0.3.21" };
+export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3", 9: "0.3.8", 10: "0.3.11", 11: "0.3.12", 12: "0.3.13", 13: "0.3.15", 14: "0.3.17", 15: "0.3.18", 16: "0.3.21", 17: "0.3.22" };
 
 /** Compare dotted numeric versions ("0.10.2" > "0.9.9"); ignores any "-prerelease" suffix. */
 export function cmpVersion(a: string, b: string): -1 | 0 | 1 {

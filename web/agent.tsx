@@ -195,7 +195,7 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
           <b class="truncate">{meta?.title ?? "…"}</b>
           <span class="faint xs truncate">{meta ? installed.find((a) => a.id === meta.agent)?.name ?? meta.agent : ""}{meta?.model ? ` · ${meta.model}` : ""}</span>
         </div>
-        {running && <Badge tone="accent">answering</Badge>}
+        {running && (meta?.waiting ? <Badge tone="warn">needs your answer</Badge> : <Badge tone="accent">answering</Badge>)}
         {meta && turns.length > 0 && <IconButton icon="copy" class="desk-only" label="Copy conversation as markdown" onClick={() => void copyAll()} />}
         {meta && <IconButton icon="pencil" class="desk-only" label="Rename conversation" onClick={() => void rename()} />}
         {meta && <IconButton icon="trash" class="desk-only" label="Delete conversation" onClick={del} />}
@@ -212,7 +212,7 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
       {gone ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : (
         <>
           {error && !gone && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
-          {!meta && !error ? <Spinner /> : <Transcript turns={turns} devId={devId} wsId={wsId} onRetry={(t) => { void send({ text: t.prompt, images: [], mentions: (t.prompt.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) }); }} />}
+          {!meta && !error ? <Spinner /> : <Transcript turns={turns} devId={devId} wsId={wsId} threadId={threadId} onRetry={(t) => { void send({ text: t.prompt, images: [], mentions: (t.prompt.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) }); }} />}
           <Composer id={threadId} onSend={send} onStop={stop} running={running} disabled={!meta} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
             placeholder={running ? "The agent is answering…" : "Reply…"}
             tools={<button type="button" class="btn btn-ghost btn-sm chat-model desk-only" onClick={() => setSetup(true)} title="Change the model for the next message"><Icon name="settings" size={14} /><span class="truncate">{choice.modelId ? choice.label : "default model"}</span></button>} />

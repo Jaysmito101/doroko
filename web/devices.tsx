@@ -341,6 +341,15 @@ export function DevicePage({ id }: { id: string }) {
               )}
               <p class="faint xs">Refresh to read each CLI's account quota or recent usage. Run full-access sessions from a workspace's Agent tab.</p>
             </Section>
+
+            <Section title="Agent tools" action={<LinkButton href={href(["d", id, "tools"])}>Open</LinkButton>}>
+              {protocol < 17 ? <Notice tone="warn">Update this daemon to give agents questions, notifications, schedules and your own tools.</Notice> : (
+                <div class="list">
+                  <a class="item item-link" href={href(["d", id, "tools"])}><span class="item-lead"><Icon name="tool" size={16} /><span class="item-main"><span class="item-title">Tools & skills</span><span class="item-sub">Scripts, web requests and instructions agents can use</span></span></span><Icon name="chevron-right" size={16} /></a>
+                  <a class="item item-link" href={href(["d", id, "tools"], { tab: "schedules" })}><span class="item-lead"><Icon name="history" size={16} /><span class="item-main"><span class="item-title">Schedules</span><span class="item-sub">Agent runs at a set time, once or repeating</span></span></span><Icon name="chevron-right" size={16} /></a>
+                </div>
+              )}
+            </Section>
           </div>
 
           <aside class="stack">

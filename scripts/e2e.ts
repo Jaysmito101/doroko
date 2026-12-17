@@ -2,7 +2,7 @@
 // Run: bun scripts/e2e.ts
 import { PROTOCOL_VERSION } from "../shared/version.ts";
 import { createHmac } from "node:crypto";
-import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,6 +29,7 @@ writeFileSync(join(repo, ".env"), "TOP_SECRET=1\n");
 git("add", "-A"); git("commit", "-qm", "init");
 
 process.env.DOROKO_DATA = data; process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
+process.env.DOROKO_TASK = "DorokoE2eNoSuchTask"; // every daemon and CLI started below inherits this: none may ever query, stop or delete the real scheduled task
 const { db } = await import("../server/db.ts");
 db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
 
@@ -347,6 +348,49 @@ try {
   await Bun.sleep(600);
   ok(evMsgsC.some((m) => m.t === "changed" && m.ws === ws && m.ev === "chat") && evMsgsC.filter((m) => m.ev === "chat").length < 40, "a chat reply sends the watching dashboard a few 'chat changed' hints (coalesced, not one per word)");
   evSockC.close();
+
+  // ---- the agent bridge: tools the person defines, a question the agent waits on, notifications into the inbox, schedules ----
+  const echoCmd = [process.execPath, "-e", "console.log('echo:'+JSON.parse(require('fs').readFileSync(0,'utf8')).msg)"];
+  const tsv = await rpc("tools.save", { kind: "script", name: "e2e_echo", description: "echo", command: echoCmd, params: [{ name: "msg", type: "string", description: "", required: true }] });
+  ok(tsv.status === 200 && /^[0-9a-f]{16}$/.test(tsv.data.result.id), "a script tool can be added through the API");
+  const hsv = await rpc("tools.save", { kind: "http", name: "e2e_hook", url: "https://example.invalid/hook", headers: [{ name: "Authorization", value: "Bearer e2e-secret-value" }] });
+  const tlist = await rpc("tools.list");
+  ok(hsv.status === 200 && !JSON.stringify(tlist.data.result).includes("e2e-secret-value") && tlist.data.result.find((t: any) => t.name === "e2e_hook")?.headerNames?.[0] === "Authorization", "secret header values never come back to the dashboard");
+  ok(!readFileSync(join(polDirC, "daemon.log"), "utf8").includes("e2e-secret-value") && !serverLog.includes("e2e-secret-value"), "nor into any log");
+  ok((await rpc("tools.save", { kind: "http", name: "bad", url: "http://example.com/x" })).status === 400 && (await rpc("tools.save", { kind: "script", name: "doroko_x", command: ["ls"] })).status === 400, "plain-http URLs and reserved names are refused");
+  const trun = await rpc("tools.run", { ws, id: tsv.data.result.id, input: { msg: "test" } });
+  ok(trun.status === 200 && trun.data.result.ok === true && trun.data.result.output.trim() === "echo:test", "a tool can be tested from the dashboard");
+  const brC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "BRIDGE please" });
+  const brT = brC.data.result.id as string;
+  const asked = await waitC(brT, (r) => r.turns.length > 0 && lastTurnC(r).blocks.some((b: any) => b.k === "ask" && b.state === "waiting"));
+  const askB = lastTurnC(asked).blocks.find((b: any) => b.k === "ask");
+  ok(askB?.question === "Pick a color" && askB.options.join() === "red,blue", "the agent's question appears in the reply with its options");
+  ok(lastTurnC(asked).blocks.some((b: any) => b.k === "notice" && b.title === "Halfway there" && b.level === "success") && lastTurnC(asked).blocks.some((b: any) => b.k === "progress" && b.max === 2), "its notification and progress bar appear too");
+  ok(((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === brT)?.waiting === true, "the conversation list shows it is waiting for an answer");
+  const inbox1 = await call("/api/inbox");
+  ok(inbox1.status === 200 && inbox1.data.items.some((i: any) => i.kind === "ask" && i.thread === brT && i.dev === devId) && inbox1.data.items.some((i: any) => i.kind === "notify" && i.title === "Halfway there") && inbox1.data.unread >= 2, "the question and the notification reach the server inbox");
+  ok((await rpc("chat.answer", { thread: brT, ask: "nothex", answer: "x" })).status === 400 && (await rpc("chat.answer", { thread: brT, ask: askB.id, answer: "green" })).status === 422, "malformed answers and answers outside the options are refused");
+  ok((await rpc("chat.answer", { thread: brT, ask: askB.id, answer: "blue" })).status === 200, "the person answers from the dashboard");
+  const brDone = await waitC(brT, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running", 20000);
+  const brTxt = lastTurnC(brDone).blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("");
+  ok(/bridge:answer=blue/.test(brTxt), "the agent receives the answer and continues", brTxt.slice(0, 300));
+  ok(/tool=echo:hi/.test(brTxt), "the agent calls the person's tool through the bridge", brTxt.slice(0, 300));
+  ok(/mcp=yes/.test(brTxt) && /guide=yes/.test(brTxt), "claude gets the MCP config and the bridge instructions", brTxt.slice(0, 300));
+  ok(lastTurnC(brDone).blocks.find((b: any) => b.k === "ask")?.state === "answered" && !lastTurnC(brDone).blocks.some((b: any) => b.k === "progress"), "the answered question is kept; the progress bar goes when the reply ends");
+  ok(!existsSync(join(polDirC, "bridge")) || readdirSync(join(polDirC, "bridge")).length === 0, "the per-reply MCP config file is removed afterwards");
+  ok((await call("/api/inbox/read", "POST", {})).status === 200 && (await call("/api/inbox")).data.unread === 0, "the inbox can be marked read");
+  const at = Date.now() + 3600_000;
+  const ssv = await rpc("schedule.save", { ws, agent: "claude-code", prompt: "check later", at, every: 60 });
+  ok(ssv.status === 200 && ssv.data.result.createdBy === "user" && ssv.data.result.every === 60, "a schedule can be created");
+  ok((await rpc("schedule.save", { ws, agent: "claude-code", prompt: "x", at, every: 1 })).status === 400 && (await rpc("schedule.save", { ws: "nope", agent: "claude-code", prompt: "x", at })).status === 422, "bad intervals and unknown workspaces are refused");
+  ok(((await rpc("schedule.list", { ws })).data.result as any[]).some((s) => s.id === ssv.data.result.id), "schedules are listed");
+  ok((await rpc("schedule.delete", { id: ssv.data.result.id })).status === 200 && ((await rpc("schedule.list")).data.result as any[]).length === 0, "and can be deleted");
+  cli("readonly", "on");
+  ok((await rpc("tools.save", { kind: "skill", name: "ro", content: "x" })).status === 422 && (await rpc("tools.list")).status === 200, "read-only mode blocks changing tools but still lists them");
+  cli("readonly", "off");
+  for (const t of (await rpc("tools.list")).data.result as any[]) await rpc("tools.delete", { id: t.id });
+  ok(((await rpc("tools.list")).data.result as any[]).length === 0, "tools can be deleted");
+  ok((await call("/api/inbox", "DELETE")).status === 200 && (await call("/api/inbox")).data.items.length === 0, "the inbox can be cleared");
   // rename
   ok((await rpc("chat.rename", { thread: thC, title: "A better name" })).data.result.title === "A better name" && ((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === thC).title === "A better name", "a conversation can be renamed");
   ok((await rpc("chat.rename", { thread: thC, title: "   " })).status === 400 && (await rpc("chat.rename", { thread: thC, title: "x".repeat(81) })).status === 400 && (await rpc("chat.rename", { thread: thC, title: "bad\u0007title" })).status === 400, "empty, over-long and control-character titles are refused");

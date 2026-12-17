@@ -1,5 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { MAX_WATCH, type DashEvent, type DashSubMsg } from "../shared/protocol.ts";
+import type { InboxItem } from "../shared/bridge.ts";
 import { config } from "./config.ts";
 import { db } from "./db.ts";
 
@@ -52,6 +53,11 @@ export function broadcastOnline(dev: string, online: boolean) {
   const row = db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(dev);
   if (!row) return;
   for (const s of socks) if (s.data.userId === row.owner_id) sendDash(s, { t: "online", dev, online });
+}
+
+/** A new inbox item for this user: tell all of their open dashboards. */
+export function broadcastNotice(userId: number, item: InboxItem) {
+  for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "notice", item });
 }
 
 /** A device reported a change in a workspace: tell the dashboards watching it. */

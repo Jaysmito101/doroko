@@ -9,6 +9,8 @@ import { uploadImage } from "./images.ts";
 import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ToolCard } from "./toolcard.tsx";
+import { AskCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
+import { href } from "../router.ts";
 
 type ToolBlock = Extract<Block, { k: "tool" }>;
 
@@ -37,6 +39,7 @@ export function UserMessage({ turn, devId }: { turn: Turn; devId: string }) {
         {turn.attachments.length > 0 && (
           <div class="chips">{turn.attachments.map((a) => <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>
         )}
+        {turn.via === "schedule" && <div class="via"><Icon name="history" size={12} />Scheduled run</div>}
         <p>{parts.map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
       </div>
     </div>
@@ -89,13 +92,17 @@ function ReplyActions({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
 }
 
 /** One agent reply: text (as markdown, with images it points at), tool calls, errors, and a pulse while it is still going. */
-export function AssistantMessage({ turn, devId, wsId, onRetry }: { turn: Turn; devId: string; wsId: string; onRetry?: () => void }) {
+export function AssistantMessage({ turn, devId, wsId, threadId, onRetry }: { turn: Turn; devId: string; wsId: string; threadId: string; onRetry?: () => void }) {
   const running = turn.state === "running";
   const out: preact.ComponentChildren[] = [];
   for (let i = 0; i < turn.blocks.length; i++) {
     const b = turn.blocks[i]!;
     if (b.k === "text") { if (b.text) out.push(<Markdown key={i} text={b.text} img={(path, alt) => <WorkspaceImage devId={devId} wsId={wsId} path={path} alt={alt} />} />); }
     else if (b.k === "error") out.push(<Notice key={i} tone="danger">{b.text}</Notice>);
+    else if (b.k === "ask") out.push(<AskCard key={"a" + b.id} b={b} devId={devId} threadId={threadId} />);
+    else if (b.k === "notice") out.push(<NoticeCard key={i} b={b} />);
+    else if (b.k === "progress") { if (running && !b.done) out.push(<ProgressBar key="progress" b={b} />); }
+    else if (b.k === "scheduled") out.push(<ScheduledCard key={"s" + b.id} b={b} toolsHref={href(["d", devId, "tools"], { tab: "schedules" })} />);
     else {
       const group: ToolBlock[] = [b]; const at = i;
       while (turn.blocks[i + 1]?.k === "tool") group.push(turn.blocks[++i] as ToolBlock);
@@ -103,11 +110,12 @@ export function AssistantMessage({ turn, devId, wsId, onRetry }: { turn: Turn; d
     }
   }
   const last = turn.blocks[turn.blocks.length - 1];
+  const asking = turn.blocks.some((b) => b.k === "ask" && b.state === "waiting");
   return (
     <div class="msg msg-agent">
       <div class="reply">
         {out}
-        {running && <div class="working" role="status" aria-live="polite"><span class="dots"><i /><i /><i /></span>{last?.k === "tool" && last.status === "running" ? `Running ${last.name}…` : "Working…"}</div>}
+        {running && <div class="working" role="status" aria-live="polite"><span class="dots"><i /><i /><i /></span>{asking ? "Waiting for your answer…" : last?.k === "tool" && last.status === "running" ? `Running ${last.name}…` : "Working…"}</div>}
         {turn.state === "stopped" && <div class="faint small">Stopped.</div>}
         {!running && <ReplyActions turn={turn} onRetry={turn.state === "done" ? undefined : onRetry} />}
         {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <div class="faint small">No reply.</div>}
@@ -176,7 +184,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
 }
 
 /** The scrolling message list. Follows new text while you are at the bottom; shows a "latest" button when you have scrolled up. */
-export function Transcript({ turns, devId, wsId, onRetry }: { turns: Turn[]; devId: string; wsId: string; onRetry?: (turn: Turn) => void }) {
+export function Transcript({ turns, devId, wsId, threadId, onRetry }: { turns: Turn[]; devId: string; wsId: string; threadId: string; onRetry?: (turn: Turn) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const [stuck, setStuck] = useState(true);
   const stickRef = useRef(true);
@@ -189,7 +197,7 @@ export function Transcript({ turns, devId, wsId, onRetry }: { turns: Turn[]; dev
         {turns.map((t) => (
           <div class="turn" key={t.id}>
             <UserMessage turn={t} devId={devId} />
-            <AssistantMessage turn={t} devId={devId} wsId={wsId} onRetry={onRetry && t === turns[turns.length - 1] ? () => onRetry(t) : undefined} />
+            <AssistantMessage turn={t} devId={devId} wsId={wsId} threadId={threadId} onRetry={onRetry && t === turns[turns.length - 1] ? () => onRetry(t) : undefined} />
           </div>
         ))}
       </div>

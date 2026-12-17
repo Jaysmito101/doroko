@@ -17,6 +17,7 @@ import { configDir } from "./paths.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import { promptContext } from "./workspacenotes.ts";
+import * as bridge from "./bridge.ts";
 import * as history from "./patchhistory.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { ChunkStore } from "./chunks.ts";
@@ -578,7 +579,12 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   if (!bin) throw new Error("agent CLI not found");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
   const args = argsFor(task.agent, { model: task.model, effort: task.effort, images, resume });
-  const proc = Bun.spawn([bin, ...args], { cwd: worktree, env: envFor(task.agent, worktree), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+  // The Doroko bridge (notify, progress, schedules, the person's tools and skills); no questions: nobody follows a continuous run live.
+  const br = bridge.open({ mode: "continuous", ws: task.ws, cwd: worktree, agent: task.agent, model: task.model, effort: task.effort });
+  prompt = `${prompt}\n\n[Doroko: ${br.preamble()}]`;
+  let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+  try { proc = Bun.spawn([bin, ...args], { cwd: worktree, env: { ...envFor(task.agent, worktree), ...br.env }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
+  catch (e) { br.close(); throw e; }
   const active: Live = { proc, cancel: null };
   live.set(task.id, active);
   const body = task.agent === "antigravity" && images.length ? `${prompt}\n\nReference images are available in this worktree: ${images.map((image) => image.path).join(", ")}` : prompt;
@@ -616,7 +622,7 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   };
   try {
     await Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, true), pump(proc.stderr as ReadableStream<Uint8Array>, false), proc.exited]);
-  } finally { live.delete(task.id); }
+  } finally { live.delete(task.id); br.close(); }
   return { exit: proc.exitCode ?? -1, output, response, cancelled: active.cancel !== null || task.state === "paused" || task.state === "stopped" };
 }
 

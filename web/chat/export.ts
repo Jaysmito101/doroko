@@ -13,7 +13,10 @@ export function conversationMarkdown(title: string, agent: string, turns: Turn[]
     for (const b of t.blocks) {
       if (b.k === "text") { if (b.text.trim()) out.push(b.text.trim(), ""); }
       else if (b.k === "tool") out.push(`> Tool: ${b.name}${toolSummary(b.input) ? " " + toolSummary(b.input) : ""}${b.status === "error" ? " (failed)" : ""}`, "");
-      else out.push(`> Error: ${b.text}`, "");
+      else if (b.k === "error") out.push(`> Error: ${b.text}`, "");
+      else if (b.k === "ask") out.push(`> Question: ${b.question}`, `> Answer: ${b.state === "answered" ? b.answer : `(${b.state})`}`, "");
+      else if (b.k === "notice") out.push(`> **${b.title}**${b.body ? " " + b.body : ""}`, "");
+      else if (b.k === "scheduled") out.push(`> Scheduled: ${b.title} (${new Date(b.at).toLocaleString()})`, "");
     }
     if (t.state === "stopped") out.push("_Stopped._", "");
   }

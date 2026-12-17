@@ -7,6 +7,7 @@ import { agentPolicy } from "./policy.ts";
 import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
+import * as bridge from "./bridge.ts";
 
 /** Agent CLI sessions use full provider permissions and the same environment as a new terminal (see agentenv.ts).
  * Sessions remain opt-in per device, with fixed argv and a concurrency cap; output is never cut off (the newest 256 KB is kept for display). Prompts go on stdin, never on the command line. */
@@ -39,7 +40,8 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   if (!bin) throw new Error("agent not installed");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
   const root = ws.get(wsId).path;
-  const env = agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {}, root);
+  const br = bridge.open({ logger, mode: "run", ws: wsId, cwd: root, agent, model: options.model, effort: options.effort });
+  const env = { ...agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {}, root), ...br.env };
   const id = randomBytes(8).toString("hex");
   const run: Run = { id, agent, ws: wsId, startedAt: Date.now(), endedAt: 0, exit: null, out: "", dropped: 0, proc: null, prompt };
   const args = [...ARGV[agent]!];
@@ -51,14 +53,14 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   const optionIndex = agent === "claude-code" || agent === "opencode" ? 1 : inputOption >= 0 ? inputOption : args.length;
   args.splice(optionIndex, 0, ...selected);
   const owner = `run:${id}`;
-  agentlock.claim(owner, "single run", wsId);
+  try { agentlock.claim(owner, "single run", wsId); } catch (e) { br.close(); throw e; }
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
-  catch (e) { agentlock.release(owner); throw e; }
+  catch (e) { agentlock.release(owner); br.close(); throw e; }
   run.proc = proc;
   runs.set(id, run);
   logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (full access)`);
-  const body = prompt + promptContext(wsId);
+  const body = prompt + promptContext(wsId) + `\n\n[Context for you, not the user: ${br.preamble()}]`;
   const input = agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: body } }) + "\n" : body;
   proc.stdin.write(input); proc.stdin.end();
 
@@ -93,7 +95,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
     if (antigravity && !emitted && finalResponse) append(clean(finalResponse));
   };
   void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, agent === "antigravity"), pump(proc.stderr as ReadableStream<Uint8Array>), proc.exited]).then(() => {
-    run.endedAt = Date.now(); run.exit = proc.exitCode; run.proc = null;
+    run.endedAt = Date.now(); run.exit = proc.exitCode; run.proc = null; br.close();
     agentlock.release(owner);
     logger.info(`agent run ${id} finished (exit ${run.exit})`);
     for (const r of [...runs.values()].filter((x) => x.endedAt).sort((a, b) => b.startedAt - a.startedAt).slice(KEEP)) runs.delete(r.id);

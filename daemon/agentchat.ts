@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
+import * as bridge from "./bridge.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
 import { agentEnv } from "./agentenv.ts";
@@ -60,7 +61,17 @@ function saveSoon(t: Thread) {
   if (timers.has(t.id)) return;
   timers.set(t.id, setTimeout(() => { timers.delete(t.id); if (threads.has(t.id)) save(t); }, 800));
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}) });
+
+/** Whether a conversation still exists (a schedule continues it, or starts a new one when it was deleted). */
+export function exists(id: string) { load(); return threads.has(id); }
+
+/** The person answered a question the agent asked through the bridge. */
+export function answer(id: string, ask: string, text: string) {
+  load();
+  if (!threads.has(id)) throw new Error("unknown thread");
+  return bridge.answer(id, ask, text);
+}
 
 export function list(wsId?: string): ThreadSummary[] {
   load();
@@ -185,17 +196,18 @@ export function image(id: string): { mime: string; size: number; data: string } 
 }
 
 // ---------------- running a turn ----------------
-type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[] };
+type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "schedule" };
 
 /** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
-export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean }): string[] {
+export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string }): string[] {
   const model = o.model ? (agent === "opencode" && o.effort ? `${o.model}#${o.effort}` : o.model) : "";
   switch (agent) {
     case "claude-code": return [
       "-p", ...(o.session ? ["--resume", o.session] : []), ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
       "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ...(o.claudeStreamInput ? ["--input-format", "stream-json"] : []),
-      "--append-system-prompt", AGENT_PREAMBLE,
+      ...(o.mcpConfig ? ["--mcp-config", o.mcpConfig] : []),
+      "--append-system-prompt", AGENT_PREAMBLE + (o.system ? "\n\n" + o.system : ""),
     ];
     case "codex": return [
       "exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
@@ -227,11 +239,12 @@ function replay(t: Thread): string {
   return s.length > 8000 ? s.slice(-8000) : s;
 }
 
-const turnBytes = (t: Turn) => t.blocks.reduce((n, b) => n + (b.k === "text" ? b.text.length : b.k === "error" ? b.text.length : b.input.length + b.output.length), 0);
+const turnBytes = (t: Turn) => t.blocks.reduce((n, b) => n + blockBytes(b), 0);
 function trim(t: Turn) {
   while (turnBytes(t) > LIMITS.turnBytes && t.blocks.length > 1) {
     const big = t.blocks.find((b) => b.k === "tool" && b.output.length > 200) as Extract<Block, { k: "tool" }> | undefined;
-    if (big) big.output = big.output.slice(0, 200) + "…"; else t.blocks.shift();
+    const drop = t.blocks.findIndex((b) => b.k !== "ask"); // an open question is never dropped: the person still has to see it
+    if (big) big.output = big.output.slice(0, 200) + "…"; else if (drop >= 0) t.blocks.splice(drop, 1); else break;
   }
 }
 
@@ -271,26 +284,48 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
-    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev,
+    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(a.via ? { via: a.via } : {}),
     attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
   };
   const history = RESUMES.has(a.agent) ? "" : replay(t);
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
   const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
   const body = a.prompt + tagged + promptContext(a.ws);
+  // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
+  const thread0 = t;
+  let bump = () => {};
+  const blockOf = <K extends Block["k"]>(k: K, pred: (b: Extract<Block, { k: K }>) => boolean = () => true) => turn.blocks.find((b) => b.k === k && pred(b as Extract<Block, { k: K }>)) as Extract<Block, { k: K }> | undefined;
+  const br = bridge.open({
+    logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort,
+    hooks: {
+      ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
+      settle: (id, state, answer) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; bump(); } },
+      notice: (n) => { turn.blocks.push({ k: "notice", ...n }); bump(); },
+      progress: (p) => {
+        const i = turn.blocks.findIndex((b) => b.k === "progress");
+        if (p.done) { if (i >= 0) turn.blocks.splice(i, 1); }
+        else if (i >= 0) turn.blocks[i] = { k: "progress", ...p }; else turn.blocks.push({ k: "progress", ...p });
+        bump();
+      },
+      scheduled: (s) => { turn.blocks.push({ k: "scheduled", id: s.id, title: s.title, at: s.at, ...(s.every ? { every: s.every } : {}) }); bump(); },
+    },
+  });
+  const system = br.preamble();
   const needsPreamble = a.agent !== "claude-code"; // claude gets it as a system prompt
-  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;
+  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
-  const args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream });
-
-  const env = agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {}, root);
+  let args: string[], env: Record<string, string>;
+  try {
+    args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig(), system } : {}) });
+    env = { ...agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...JSON.parse(OPENCODE_FULL_ACCESS), mcp: br.opencodeMcp() }) } : {}, root), ...br.env };
+  } catch (e) { br.close(); if (created) threads.delete(thread0.id); throw e; }
 
   const owner = `chat:${t.id}`;
-  agentlock.claim(owner, "chat", a.ws);
+  try { agentlock.claim(owner, "chat", a.ws); } catch (e) { br.close(); if (created) threads.delete(t.id); throw e; }
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
-  catch (e) { agentlock.release(owner); if (created) threads.delete(t.id); throw e; }
+  catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
   logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
@@ -303,6 +338,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
 
   const thread = t;
   const touch = () => { turn.rev = ++thread.rev; thread.updatedAt = Date.now(); saveSoon(thread); notify(thread.ws, "chat"); };
+  bump = () => { trim(turn); touch(); };
   const apply = (e: AgentEvent) => {
     const last = turn.blocks[turn.blocks.length - 1];
     if (e.t === "textstart") { if (!(last?.k === "text" && last.text === "")) turn.blocks.push({ k: "text", text: "" }); }
@@ -329,6 +365,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     if (buf.trim()) line(buf);
   };
   void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
+    br.close(); // the token stops working; open questions become "cancelled"
+    turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
     const hadError = turn.blocks.some((b) => b.k === "error");
     turn.endedAt = Date.now();
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";

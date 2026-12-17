@@ -1,4 +1,5 @@
 // Wire protocol shared by server and daemon. All inbound messages are validated.
+import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
@@ -20,7 +21,8 @@ export type DesktopDeviceMsg =
   | { t: "desktop"; session: string; event: "error"; message: string };
 /** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
 export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg;
+/** Protocol 17+: something for the person's inbox (an agent asked a question, sent a notification, a schedule failed). Only sent to servers on 17+. */
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg | DeviceNotice;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
@@ -125,6 +127,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   try { m = JSON.parse(raw); } catch { return null; }
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
+  if (m.t === "notice") return parseNotice(m);
   if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes")) return { t: "event", ws: m.ws, ev: m.ev };
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
@@ -181,7 +184,8 @@ export type DashEvent =
   | { t: "hello" }
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
   | { t: "rpc_res"; id: string; ok: false; error: string }
-  | { t: "api_res"; id: string; status: number; data: unknown };
+  | { t: "api_res"; id: string; status: number; data: unknown }
+  | { t: "notice"; item: InboxItem };
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const MAX_DASH_REQUEST_BYTES = 64 * 1024;
@@ -258,6 +262,11 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
       if (m.ok) return { t: "rpc_res", id: m.id, ok: true, result: m.result };
       return { t: "rpc_res", id: m.id, ok: false, error: typeof m.error === "string" ? m.error.slice(0, 500) : "device error" };
+    }
+    if (m?.t === "notice" && m.item && typeof m.item === "object" && Number.isSafeInteger(m.item.id) && typeof m.item.dev === "string" && ID_RE.test(m.item.dev)) {
+      const n = parseNotice(m.item);
+      if (n && typeof m.item.device === "string" && Number.isFinite(m.item.ts))
+        return { t: "notice", item: { id: m.item.id, dev: m.item.dev, device: m.item.device.slice(0, 64), ws: n.ws, thread: n.thread ?? "", kind: n.kind, level: n.level, title: n.title, body: n.body, ts: m.item.ts, read: m.item.read === true } };
     }
     if (m?.t === "api_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
       && Number.isInteger(m.status) && m.status >= 100 && m.status <= 599)

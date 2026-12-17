@@ -18,6 +18,8 @@ import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
+import * as tools from "./tools.ts";
+import * as schedule from "./schedule.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
@@ -28,11 +30,12 @@ const CHANGES_THINGS = new Set([
   "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
+  "tools.save", "tools.delete", "tools.run", "schedule.save", "schedule.delete", "schedule.run",
 ]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run", "tools.list", "schedule.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["tools.save", "tools.run", "schedule.save", "chat.answer", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -141,6 +144,21 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.rename": return chat.rename(p.thread as string, p.title as string);
     case "chat.stop": return chat.stop(logger, p.thread as string);
     case "chat.delete": return chat.del(logger, p.thread as string);
+    case "chat.answer": return chat.answer(p.thread as string, p.ask as string, p.answer as string);
+    case "tools.list": return tools.listViews();
+    case "tools.save": return tools.save(p);
+    case "tools.delete": return tools.remove(p.id as string);
+    case "tools.run": {
+      const t = tools.list().find((x) => x.id === p.id);
+      if (!t) throw new Error("unknown tool");
+      const r = await tools.run(t, p.input, root());
+      logger.info(`tool ${t.name} (${t.kind}) tested from the dashboard: ${r.ok ? "ok" : "failed"}`);
+      return r;
+    }
+    case "schedule.list": return schedule.list(p.ws as string | undefined);
+    case "schedule.save": ws.get(p.ws as string); return schedule.save(p);
+    case "schedule.delete": return schedule.remove(p.id as string);
+    case "schedule.run": return schedule.runNow(p.id as string);
     case "continuous.list": return continuous.list(p.ws as string);
     case "continuous.patch": return continuous.patch(p.task as string, p.proposal as string);
     case "continuous.attachment": return continuous.attachment(p.task as string, p.proposal as string, p.revision as number, p.attachment as string);

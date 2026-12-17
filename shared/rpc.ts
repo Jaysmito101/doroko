@@ -2,6 +2,8 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
+import { BRIDGE_LIMITS, validateScheduleInput, validateToolInput } from "./bridge.ts";
+
 export type RpcParams = Record<string, unknown>;
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -57,7 +59,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "schedule.run": 30_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -412,6 +414,27 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (typeof p.task !== "string" || !HEX16.test(p.task) || typeof p.proposal !== "string" || !HEX16.test(p.proposal)) return null;
       if (p.comment !== undefined && (typeof p.comment !== "string" || p.comment.length > 1000 || /[\x00-\x1f\x7f]/.test(p.comment))) return null;
       return { task: p.task, proposal: p.proposal, ...(typeof p.comment === "string" && p.comment.trim() ? { comment: p.comment.trim() } : {}) };
+    }
+    // ---- the agent bridge: tools, skills, schedules, answers (shared/bridge.ts, daemon/bridge.ts) ----
+    case "tools.list": return {};
+    case "tools.save": { const t = validateToolInput(p); return t ? (t as RpcParams) : null; }
+    case "tools.delete":
+    case "schedule.delete":
+    case "schedule.run":
+      return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
+    case "tools.run": {
+      const w = ws();
+      if (!w || typeof p.id !== "string" || !HEX16.test(p.id)) return null;
+      const input = p.input === undefined ? {} : p.input;
+      if (!isObj(input) || JSON.stringify(input).length > 16_000) return null;
+      return { ws: w, id: p.id, input };
+    }
+    case "schedule.list": { if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
+    case "schedule.save": { const s = validateScheduleInput(p); return s ? (s as RpcParams) : null; }
+    case "chat.answer": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.ask !== "string" || !HEX16.test(p.ask) || typeof p.answer !== "string") return null;
+      const answer = p.answer.trim();
+      return answer && answer.length <= BRIDGE_LIMITS.answer && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(answer) ? { thread: p.thread, ask: p.ask, answer } : null;
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
     case "workspace.storage": { const w = ws(); return w ? { ws: w } : null; }
