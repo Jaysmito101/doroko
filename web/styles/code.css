@@ -34,3 +34,6 @@
 .cl.target { background: var(--warn-soft); box-shadow: inset 3px 0 0 var(--warn); }
 .dn-btn { background: none; border: 0; padding: 0 10px; font: inherit; color: inherit; text-align: right; cursor: pointer; }
 @media (hover: hover) { .dn-btn:hover { color: var(--accent); } }
+
+/* step output: shell commands and diffs (web/chat/highlight.tsx) */
+.tk-cmd { color: var(--accent); font-weight: 600; } .tk-f { color: var(--tk-number); } .tk-v { color: var(--tk-number); } .tk-o { color: var(--text-3); } .tk-key { color: var(--tk-keyword); }

@@ -20,6 +20,7 @@ import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
+import * as p2p from "./p2p.ts";
 import * as tools from "./bridge/toolstore.ts";
 
 let active = 0;
@@ -38,7 +39,7 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
 const PRIVATE_CONTENT = new Set(["notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
@@ -217,6 +218,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "fs.mkdir": return fsx.mkdir(root(), p.path as string);
     case "fs.rename": return fsx.renamePath(root(), p.from as string, p.to as string);
     case "fs.delete": return fsx.deletePath(root(), p.path as string);
+    case "remote.p2p": return p2p.handleOffer(logger, p.sdp as string);
+    case "remote.fs": return p2p.executeRemoteFs(p as p2p.RemoteFsParams);
     default: throw new Error("unknown method");
   }
 }

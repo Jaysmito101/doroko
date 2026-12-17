@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { refName, relPath, validateRpc } from "./rpc.ts";
+import { validDataChannelSdp } from "./protocol.ts";
 
 describe("relPath", () => {
   test("accepts normal relative paths", () => {
@@ -208,5 +209,39 @@ describe("chat.media", () => {
     expect(validateRpc("chat.media", { id, offset: -1 })).toBeNull();
     expect(validateRpc("chat.media", { id, offset: 1.5 })).toBeNull();
     expect(validateRpc("chat.media", { id, offset: "0" })).toBeNull();
+  });
+});
+
+describe("remote P2P and workspace RPC validation", () => {
+  const dcSdp = [
+    "v=0",
+    "o=- 1 1 IN IP4 127.0.0.1",
+    "s=-",
+    "t=0 0",
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+    "c=IN IP4 0.0.0.0",
+    "a=ice-ufrag:abcd",
+    "a=ice-pwd:abcdefghijklmnopqrstuvwx",
+    "a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF",
+    "a=setup:actpass",
+    "",
+  ].join("\r\n");
+
+  test("validDataChannelSdp allows SCTP datachannel SDP and rejects media or malformed SDPs", () => {
+    expect(validDataChannelSdp(dcSdp)).toBe(true);
+    expect(validateRpc("remote.p2p", { sdp: dcSdp })).toEqual({ sdp: dcSdp });
+    expect(validDataChannelSdp(dcSdp.replace("m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "m=video 9 UDP/TLS/RTP/SAVPF 96"))).toBe(false);
+    expect(validateRpc("remote.p2p", { sdp: dcSdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" })).toBeNull();
+  });
+
+  test("remote.fs enforces safe workspace names, paths, and bounds", () => {
+    expect(validateRpc("remote.fs", { op: "tree", ws: "proj" })).toEqual({ op: "tree", ws: "proj", path: "" });
+    expect(validateRpc("remote.fs", { op: "find", ws: "w1", q: "app", dirs: true })).toEqual({ op: "find", ws: "w1", q: "app", dirs: true });
+    expect(validateRpc("remote.fs", { op: "read", ws: "proj", path: "src/index.ts", from: 10, lines: 50 })).toEqual({ op: "read", ws: "proj", path: "src/index.ts", from: 10, lines: 50 });
+    expect(validateRpc("remote.fs", { op: "chunk", ws: "proj", path: "dist/out.bin", offset: 0 })).toEqual({ op: "chunk", ws: "proj", path: "dist/out.bin", offset: 0 });
+    expect(validateRpc("remote.fs", { op: "read", ws: "proj", path: "../etc/passwd" })).toBeNull();
+    expect(validateRpc("remote.fs", { op: "tree", ws: "proj", path: ".git" })).toBeNull();
+    expect(validateRpc("remote.fs", { op: "chunk", ws: "proj", path: "a.bin", offset: -5 })).toBeNull();
+    expect(validateRpc("remote.fs", { op: "write", ws: "proj", path: "a.txt" })).toBeNull();
   });
 });

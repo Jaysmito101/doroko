@@ -109,3 +109,22 @@ describe("more policy types", async () => {
     expect(m.listAllowed().extra).toEqual([]);
   });
 });
+
+describe("remote shell switch", async () => {
+  const m = await import("./policycli.ts"), p = await import("./policy.ts"), t = await import("./terminal.ts");
+  test("is on by default, can be turned off and on again from the device, and an off shell cannot be listed or opened", () => {
+    rmSync(polFile, { force: true });
+    expect(p.terminalPolicy().enabled).toBe(true);
+    expect(m.getKey("terminal.enabled")).toBe(true);
+    m.setKey("terminal.enabled", "off");
+    expect(p.terminalPolicy().enabled).toBe(false);
+    expect(m.describePolicy()).toMatch(/Remote shell\s+OFF/);
+    expect(() => t.listShells()).toThrow(/turned off/);
+    const sent: any[] = [];
+    t.handleMessage({ info() {}, warn() {}, error() {} } as any, { t: "terminal", dev: "d", session: "a".repeat(16), action: "open", shell: "x", cols: 80, rows: 24 } as any, (m) => sent.push(m));
+    expect(JSON.stringify(sent)).toMatch(/turned off/);
+    m.setKey("terminal.enabled", "on");
+    expect(p.terminalPolicy().enabled).toBe(true);
+    expect(m.describePolicy()).toMatch(/Remote shell\s+ON/);
+  });
+});

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "./log.ts";
-import { ownerPolicy } from "./policy.ts";
+import { ownerPolicy, terminalPolicy } from "./policy.ts";
 import type { TerminalDeviceMsg, TerminalServerMsg } from "../shared/protocol.ts";
 
 type Shell = { id: string; label: string; exe: string; args: string[] };
@@ -36,6 +36,7 @@ function detectedShells(): Shell[] {
 }
 
 export function listShells() {
+  if (!terminalPolicy().enabled) throw new Error("The remote shell is turned off on this device. Turn it on there with: doroko terminal on");
   return detectedShells().map(({ id, label }) => ({ id, label }));
 }
 
@@ -56,6 +57,7 @@ function close(id: string) {
 }
 
 function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { action: "open" }>, send: (message: TerminalDeviceMsg) => void) {
+  if (!terminalPolicy().enabled) return fail(send, msg.session, "The remote shell is turned off on this device. Turn it on there with: doroko terminal on");
   if (ownerPolicy().readOnly) return fail(send, msg.session, "Dashboard shell access is disabled while this device is read-only.");
   if (sessions.has(msg.session)) return fail(send, msg.session, "That terminal session already exists.");
   if (sessions.size >= MAX_SESSIONS) return fail(send, msg.session, "This device already has the maximum number of remote shells open.");
@@ -129,6 +131,7 @@ export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (mes
   const active = sessions.get(msg.session);
   if (!active) return;
   if (msg.action === "close") return close(msg.session);
+  if (!terminalPolicy().enabled) { close(msg.session); return; } // switched off while open
   if (msg.action === "resize") {
     try { active.terminal.resize(msg.cols, msg.rows); } catch { close(msg.session); }
     return;

@@ -404,3 +404,23 @@ describe("media capability and MCP image output", () => {
     s.close();
   });
 });
+
+describe("remote P2P workspace file capability", () => {
+  test("exposes skill docs, rejects self device, checks approval, and reports tunnel status", async () => {
+    const { s, call, mcpCall } = session("chat");
+    const skill = await (await call("/skill/remote")).text();
+    expect(skill).toContain("remote.tree");
+    expect(skill).toContain("remote.read");
+    expect(skill).toContain("remote.pull");
+
+    const st = (await mcpCall("doroko", { action: "remote.status", input: {} })) as any;
+    expect(st.isError).toBe(false);
+    expect(JSON.parse(st.content[0].text)).toMatchObject({ incomingCount: 0 });
+
+    // Refuses non-chat approvals cleanly without blocking
+    const run = session("run");
+    expect((await run.call("/remote/tree?device=other-box&ws=proj")).status).toBe(409);
+    run.s.close();
+    s.close();
+  });
+});

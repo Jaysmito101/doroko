@@ -4,6 +4,7 @@
 
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
+import { validDataChannelSdp } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
 
 export type RpcParams = Record<string, unknown>;
@@ -554,6 +555,32 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
     case "notes.query": return validNotesQuery(p);
+    case "remote.p2p": return validDataChannelSdp(p.sdp) ? { sdp: p.sdp } : null;
+    case "remote.fs": {
+      const wsName = typeof p.ws === "string" && p.ws.trim() && p.ws.length <= 100 && !CTRL.test(p.ws) ? p.ws.trim() : null;
+      if (!wsName) return null;
+      if (p.op === "tree") {
+        const path = relPath(p.path ?? "", true);
+        return path === null ? null : { op: "tree", ws: wsName, path };
+      }
+      if (p.op === "find") {
+        const q = typeof p.q === "string" && p.q.trim() && p.q.length <= 120 && !CTRL.test(p.q) ? p.q.trim() : null;
+        if (!q || (p.dirs !== undefined && typeof p.dirs !== "boolean")) return null;
+        return { op: "find", ws: wsName, q, ...(p.dirs !== undefined ? { dirs: p.dirs } : {}) };
+      }
+      if (p.op === "read") {
+        const path = relPath(p.path);
+        const from = int(p.from, 1, 1_000_000, 1);
+        const lines = int(p.lines, 1, 500, 200);
+        return path && from !== null && lines !== null ? { op: "read", ws: wsName, path, from, lines } : null;
+      }
+      if (p.op === "chunk") {
+        const path = relPath(p.path);
+        const offset = int(p.offset, 0, 100 * 1024 * 1024, 0);
+        return path && offset !== null ? { op: "chunk", ws: wsName, path, offset } : null;
+      }
+      return null;
+    }
     case "workspace.storage": { const w = ws(); return w ? { ws: w } : null; }
     case "workspace.git.maintain": { const w = ws(); return w && (p.action === "prune" || p.action === "gc") ? { ws: w, action: p.action } : null; }
     case "workspace.worktree.delete": {

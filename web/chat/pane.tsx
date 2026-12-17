@@ -52,7 +52,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
   const [sheet, setSheet] = useState<"" | "followup" | "handover">("");
-  const [prefill, setPrefill] = useState<Prefill>();
+  const [prefill, setPrefill] = useState<Prefill>(), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
   useFocusView();
@@ -76,8 +76,11 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
   const retry = (text: string) => void post({ text, images: [], mentions: (text.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) });
   const compact = async () => {
-    try { await rpc(devId, "chat.compact", { thread: threadId }); void refresh(); onChanged(); }
+    if (compacting) return;
+    setCompacting(true);
+    try { await rpc(devId, "chat.compact", { thread: threadId }); toast("Conversation compacted"); void refresh(); onChanged(); }
     catch (e) { toast(/invalid request/.test((e as Error).message) ? "Update this device's daemon to compact conversations" : (e as Error).message, true); }
+    setCompacting(false);
   };
   const ctx = meta?.context, big = (ctx ?? 0) >= CONTEXT_WARN;
   const copyAll = async () => {
@@ -92,14 +95,15 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {meta && <AgentMark agent={meta.agent} name={name} />}
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
-          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
+          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
+        {meta && !moved && !running && turns.length > 0 && <IconButton icon="minimize" class={big ? "" : "desk-only"} label={compacting ? "Compacting…" : `Compact conversation${ctx ? ` (${tokens(ctx)} context)` : ""}`} disabled={compacting} onClick={() => void compact()} />}
         {meta && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
         {meta && !moved && turns.length > 0 && <IconButton icon="share" class="desk-only" label="Hand over to another agent" onClick={() => setSheet("handover")} />}
         {meta && <Menu label="Conversation options" title="Conversation" items={[
           !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
           !moved && turns.length > 0 && { icon: "share", label: "Hand over to another agent", onClick: () => setSheet("handover") },
-          !moved && !running && turns.length > 0 && { icon: "minimize", label: "Compact conversation", hint: ctx ? `${tokens(ctx)} context` : undefined, onClick: () => void compact() },
+          !moved && !running && turns.length > 0 && { icon: "minimize", label: compacting ? "Compacting…" : "Compact conversation", hint: ctx ? `${tokens(ctx)} context` : undefined, onClick: () => void compact() },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },

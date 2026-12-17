@@ -1,25 +1,34 @@
 import { useState } from "preact/hooks";
 import { Icon, type IconName } from "../icons.tsx";
 import { type Kind, type Step, bareCommand, describe, editDiff, summarize } from "./activity.ts";
+import { Code, Diff, Json, Shell, isDiff } from "./highlight.tsx";
 
 const ICON: Record<Kind, IconName> = { read: "file", search: "search", edit: "pencil", run: "terminal", web: "external", plan: "list", agent: "agent", tool: "tool" };
 const pretty = (input: string) => { try { return JSON.stringify(JSON.parse(input), null, 2); } catch { return input; } };
 const lines = (s: string) => s.replace(/\n$/, "").split("\n");
+
+/** What a step answered: a diff in diff colours, anything else as it came. */
+function Output({ text, err }: { text: string; err: boolean }) {
+  return isDiff(text) && !err ? <pre class="step-out"><Diff text={text} /></pre> : <pre class={err ? "step-err" : ""}>{text}</pre>;
+}
 
 /** What a step carried: an edit as before and after, a command as you would see it in a terminal, anything else as sent and answered. */
 function StepBody({ s, kind, full }: { s: Step; kind: Kind; full: string }) {
   const diff = kind === "edit" ? editDiff(s.input) : null;
   if (diff) return (
     <div class="step-body">
-      <pre class="step-diff">{diff.before && lines(diff.before).map((l, i) => <span class="del" key={"d" + i}>{l + "\n"}</span>)}{lines(diff.after).map((l, i) => <span class="add" key={"a" + i}>{l + "\n"}</span>)}</pre>
+      <pre class="step-diff">{diff.before && lines(diff.before).map((l, i) => <span class="del" key={"d" + i}><Code text={l} />{"\n"}</span>)}{lines(diff.after).map((l, i) => <span class="add" key={"a" + i}><Code text={l} />{"\n"}</span>)}</pre>
       {s.status === "error" && s.output && <pre class="step-err">{s.output}</pre>}
     </div>
   );
   return (
     <div class="step-body">
-      {kind === "run" ? <pre><b class="step-prompt">$ </b>{full}{s.output && "\n\n" + s.output}</pre> : <>
-        {s.input && s.input !== "{}" && <pre>{pretty(bareCommand(s.input))}</pre>}
-        {s.output && <pre class={s.status === "error" ? "step-err" : ""}>{s.output}</pre>}
+      {kind === "run" ? <>
+        <pre class="step-cmd"><b class="step-prompt">$ </b><Shell text={full} /></pre>
+        {s.output && <Output text={s.output} err={s.status === "error"} />}
+      </> : <>
+        {s.input && s.input !== "{}" && <pre><Json text={pretty(bareCommand(s.input))} /></pre>}
+        {s.output && <Output text={s.output} err={s.status === "error"} />}
       </>}
       {!s.output && s.status !== "running" && <p class="faint xs">No output.</p>}
     </div>

@@ -291,6 +291,7 @@ doroko deny ~/private        # hide a folder even though it is inside an allowed
 doroko readonly on|off       # the dashboard can look but not change anything on this device
 doroko network on|off        # block/allow git fetch, pull, push, clone and network-backed submodules from the dashboard
 doroko agents on|off         # agent sessions with full CLI permissions
+doroko terminal on|off       # the dashboard's remote shell on this device (default on)
 doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
 doroko updates --remote on|off --auto on|off
 doroko policy                # everything above in one view

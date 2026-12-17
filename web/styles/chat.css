@@ -131,7 +131,7 @@
 .step-body pre { margin: 0; max-height: 280px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); color: var(--text-2); font-size: var(--fs-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body .step-err { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); color: var(--danger); }
 .step-prompt { color: var(--accent); font-weight: 600; user-select: none; }
-.step-body .step-diff { padding: 6px 0; } .step-diff span { display: block; padding: 0 10px; }
+.step-body .step-diff { padding: 6px 0; } .step-diff > span { display: block; padding: 0 10px; }
 .step-diff .del { background: var(--diff-del-bg); } .step-diff .add { background: var(--diff-add-bg); color: var(--text); }
 .step-diff .del::before { content: "- "; color: var(--danger); } .step-diff .add::before { content: "+ "; color: var(--ok); }
 .changed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -300,3 +300,9 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .chats-tabs { padding: 0 var(--sp-3) var(--sp-2); }
 .chatsplit .agent-side-list { padding-top: 0; }
 @media (max-width: 899px) { .focus-view .chatsplit { height: var(--view-h, 100dvh); } }
+
+.step-body .step-cmd { color: var(--text); }
+.step-body .step-out { padding: 6px 0; white-space: pre; overflow-x: auto; }
+.step-out .dl { display: block; padding: 0 10px; }
+.step-out .dl-add { background: var(--diff-add-bg); color: var(--text); } .step-out .dl-del { background: var(--diff-del-bg); }
+.step-out .dl-hunk { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); } .step-out .dl-meta { color: var(--text-3); }

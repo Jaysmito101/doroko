@@ -30,6 +30,19 @@ export function get(id: string): Workspace {
   return { ...w, path: r };
 }
 
+/** Resolve a workspace by exact id or exact case-insensitive name, re-validating policy. */
+export function resolveWorkspace(idOrName: string): Workspace {
+  const all = load();
+  const q = idOrName.trim();
+  if (!q) throw new Error("specify a workspace id or name");
+  const byId = all.find((x) => x.id === q);
+  if (byId) return { ...byId, path: checkWorkspaceDir(byId.path) };
+  const matches = all.filter((x) => x.name.toLowerCase() === q.toLowerCase());
+  if (matches.length > 1) throw new Error(`more than one workspace is named "${q}"; pass its workspace id from devices.list`);
+  if (matches.length === 1) return { ...matches[0]!, path: checkWorkspaceDir(matches[0]!.path) };
+  throw new Error(`unknown workspace "${q}"`);
+}
+
 export async function list() {
   return Promise.all(load().map(async (w) => {
     let isGit = false;

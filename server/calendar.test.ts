@@ -209,4 +209,15 @@ describe("agents discovering devices", () => {
     expect(list[1].workspaces).toBeUndefined();
     expect(JSON.stringify(list)).not.toContain("secret");
   });
+
+  test("relays remote.fs and rejects invalid remote.p2p or cross-account targets", async () => {
+    online.add("cal-d2");
+    calls = [];
+    answer = (c) => c.method === "remote.fs" ? { ok: true, result: { path: "", entries: [{ name: "a.ts", type: "file", size: 12 }], total: 1 } } : { ok: true, result: null };
+    const r = await cal.deviceRequest("cal-d1", "remote.fs", { device: "server", op: "tree", ws: "w1", path: "" }) as any;
+    expect(r.entries[0].name).toBe("a.ts");
+    expect(calls[0]).toMatchObject({ dev: "cal-d2", method: "remote.fs", params: { op: "tree", ws: "w1", path: "" } });
+    await expect(cal.deviceRequest("cal-d1", "remote.fs", { device: "server", op: "tree", ws: "w1", path: "../secret" })).rejects.toThrow(/invalid remote file/);
+    await expect(cal.deviceRequest("cal-d1", "remote.p2p", { device: "server", sdp: "bad" })).rejects.toThrow(/invalid WebRTC P2P offer/);
+  });
 });

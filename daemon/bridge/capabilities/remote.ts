@@ -1,0 +1,198 @@
+import { hostname } from "node:os";
+import { relPath } from "../../../shared/rpc.ts";
+import * as p2p from "../../p2p.ts";
+import { resolveWriteTarget } from "../../policy.ts";
+import { ApiError, bad, spend, type Capability, type Field, type Session } from "../types.ts";
+import { approve } from "./ask.ts";
+
+/**
+ * Fast P2P remote workspace access and file transfer across the person's online Doroko devices.
+ *
+ * Security & scope:
+ *   - Every device requires explicit approval from the person once per reply (`approve`).
+ *   - Strictly limited to registered workspaces on the remote device (read-only on the peer: no secrets, no `.git`, no symlinks).
+ *   - File transfers stream directly over an encrypted WebRTC DataChannel (falling back to chunked server relay only if direct NAT traversal fails)
+ *     and write only into a validated path inside the agent's local workspace.
+ */
+
+const MAX_REMOTE_CALLS_PER_TURN = 60;
+
+const deviceField: Field = { name: "device", type: "string", required: true, max: 100, desc: "Name of another online device on this account (see devices.list)." };
+const wsField: Field = { name: "ws", type: "string", required: true, max: 100, desc: "Workspace id or name on that remote device." };
+
+function cleanRel(raw: unknown, allowEmpty = false, label = "path"): string {
+  if (raw === undefined || raw === "") {
+    if (allowEmpty) return "";
+    throw bad(`"${label}" is required`);
+  }
+  if (typeof raw !== "string") throw bad(`"${label}" must be a workspace-relative path`);
+  const norm = raw.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+  const r = relPath(norm, allowEmpty);
+  if (r === null) throw bad(`"${label}" must stay inside the workspace (no "..", absolute paths, or .git)`);
+  return r;
+}
+
+async function authorizePeer(s: Session, dev: string): Promise<string> {
+  const name = dev.trim();
+  if (!name || name.toLowerCase() === hostname().toLowerCase()) {
+    throw bad(`"${dev}" is this device — read workspace files locally instead`);
+  }
+  const ok = await approve(
+    s,
+    `remote:${name.toLowerCase()}`,
+    `Let this agent read and transfer workspace files from "${name}" (over direct P2P)? (for the rest of this reply)`,
+  );
+  if (ok === "waiting") throw new ApiError(409, "Waiting for the person to approve: repeat the same call to keep waiting.");
+  if (ok === "no") throw new ApiError(403, `The person did not allow accessing workspace files on "${name}". Continue without them.`);
+  return name;
+}
+
+function mapPeerError(e: unknown): never {
+  if (e instanceof ApiError) throw e;
+  const msg = (e as Error).message || "remote file operation failed";
+  throw new ApiError(/not connected|too old|did not answer|offline/i.test(msg) ? 503 : 400, msg);
+}
+
+export const remote: Capability = {
+  id: "remote",
+  base: "/remote",
+  section: "The person's setup",
+  title: "Remote workspace files (P2P)",
+  summary: "Browse, search, read, and pull files from a workspace on another of your online devices over fast P2P WebRTC DataChannels.",
+  use: [
+    "Reading or copying files, builds, assets, logs, or configs from a workspace on another Doroko device without manual copying.",
+    "Discovering which files exist in a remote device's workspace (`remote.tree` / `remote.find`) before reading or transferring them.",
+  ],
+  avoid: [
+    "Accessing files on the current device (read local files directly).",
+    "Calling on another device needlessly (each remote device asks the person once per reply for approval).",
+  ],
+  rules: [
+    "Strictly scoped to registered workspaces on the remote peer and read-only on that peer.",
+    "Secret files (.env, *.pem, *.key, credentials, etc.), `.git`, symlinks, and paths outside the workspace are always blocked.",
+    `At most ${MAX_REMOTE_CALLS_PER_TURN} remote workspace requests per reply; P2P transfers support up to ${Math.round(p2p.MAX_P2P_FILE / (1024 * 1024))} MB per file (relay fallback up to ${Math.round(p2p.MAX_RELAY_FILE / (1024 * 1024))} MB).`,
+    "The person approves once per target device per reply (only in chat mode).",
+  ],
+  related: ["devices", "notes", "conversations"],
+  example: { action: "remote.pull", input: { device: "build-box", ws: "doroko", path: "dist/report.json", savePath: "tmp/report.json" } },
+  actions: [
+    {
+      name: "tree",
+      method: "GET",
+      path: "/tree",
+      summary: "List files and folders inside a remote device's workspace directory.",
+      input: [
+        { ...deviceField, in: "query" },
+        { ...wsField, in: "query" },
+        { name: "path", type: "string", max: 500, in: "query", desc: "Optional folder path relative to the remote workspace root (default: root)." },
+      ],
+      answer: `{"transport": "p2p" | "relay", "workspace": {"id", "name"}, "path", "entries": [{"name", "type", "size"}], "total"}`,
+      async run(s, i) {
+        spend(s, "remote", MAX_REMOTE_CALLS_PER_TURN, "remote workspace requests");
+        const dev = await authorizePeer(s, i.device);
+        const rel = cleanRel(i.path, true);
+        try {
+          const r = await p2p.remoteQuery<Record<string, unknown>>(dev, { op: "tree", ws: i.ws, path: rel }, { logger: s.logger });
+          return { transport: r.transport, ...r.data };
+        } catch (e) { mapPeerError(e); }
+      },
+    },
+    {
+      name: "find",
+      method: "GET",
+      path: "/find",
+      summary: "Search file or folder names inside a remote device's workspace.",
+      input: [
+        { ...deviceField, in: "query" },
+        { ...wsField, in: "query" },
+        { name: "q", type: "string", required: true, max: 120, in: "query", desc: "Case-insensitive path substring to search for." },
+        { name: "dirs", type: "boolean", in: "query", desc: "Include matching folder paths (trailing slash)." },
+      ],
+      answer: `{"transport", "workspace", "q", "results": string[], "capped": boolean}`,
+      async run(s, i) {
+        spend(s, "remote", MAX_REMOTE_CALLS_PER_TURN, "remote workspace requests");
+        const dev = await authorizePeer(s, i.device);
+        try {
+          const r = await p2p.remoteQuery<Record<string, unknown>>(dev, { op: "find", ws: i.ws, q: i.q, ...(i.dirs !== undefined ? { dirs: i.dirs } : {}) }, { logger: s.logger });
+          return { transport: r.transport, ...r.data };
+        } catch (e) { mapPeerError(e); }
+      },
+    },
+    {
+      name: "read",
+      method: "GET",
+      path: "/read",
+      summary: "Read text lines from a file inside a remote device's workspace without copying it to disk.",
+      input: [
+        { ...deviceField, in: "query" },
+        { ...wsField, in: "query" },
+        { name: "path", type: "string", required: true, max: 500, in: "query", desc: "File path relative to the remote workspace root." },
+        { name: "from", type: "integer", min: 1, maxValue: 1_000_000, in: "query", desc: "1-based start line (default 1)." },
+        { name: "lines", type: "integer", min: 1, maxValue: 500, in: "query", desc: "Max lines to read (default 200, max 500)." },
+      ],
+      answer: `{"transport", "path", "binary", "size", "totalLines"?, "from"?, "to"?, "truncated"?, "content"}`,
+      async run(s, i) {
+        spend(s, "remote", MAX_REMOTE_CALLS_PER_TURN, "remote workspace requests");
+        const dev = await authorizePeer(s, i.device);
+        const rel = cleanRel(i.path, false);
+        try {
+          const r = await p2p.remoteQuery<Record<string, unknown>>(
+            dev,
+            { op: "read", ws: i.ws, path: rel, ...(i.from ? { from: i.from } : {}), ...(i.lines ? { lines: i.lines } : {}) },
+            { logger: s.logger },
+          );
+          return { transport: r.transport, ...r.data };
+        } catch (e) { mapPeerError(e); }
+      },
+    },
+    {
+      name: "pull",
+      method: "POST",
+      path: "/pull",
+      summary: "Fast P2P file transfer from a remote workspace directly into the local workspace (auto-verified via SHA-256).",
+      input: [
+        deviceField,
+        wsField,
+        { name: "path", type: "string", required: true, max: 500, desc: "Source file path inside the remote workspace." },
+        { name: "savePath", type: "string", max: 500, desc: "Optional local workspace destination path (defaults to the same relative path)." },
+      ],
+      answer: `{"ok": true, "transport": "p2p" | "relay", "savedPath", "bytes", "sha256", "durationMs", "throughputMBps"}`,
+      async run(s, i) {
+        spend(s, "remote", MAX_REMOTE_CALLS_PER_TURN, "remote workspace requests");
+        const dev = await authorizePeer(s, i.device);
+        const remoteRel = cleanRel(i.path, false, "path");
+        const localRel = i.savePath ? cleanRel(i.savePath, false, "savePath") : remoteRel;
+        let destAbs: string;
+        try {
+          destAbs = resolveWriteTarget(s.cwd, localRel);
+        } catch (e) {
+          throw bad((e as Error).message);
+        }
+        try {
+          const r = await p2p.remotePullFile(dev, i.ws, remoteRel, destAbs, { logger: s.logger });
+          s.logger?.info(`bridge: pulled ${dev}:${i.ws}/${remoteRel} -> ${localRel} (${r.bytes}B via ${r.transport} in ${r.durationMs}ms)`);
+          return {
+            ok: true,
+            transport: r.transport,
+            savedPath: localRel,
+            bytes: r.bytes,
+            sha256: r.sha256,
+            durationMs: r.durationMs,
+            throughputMBps: r.throughputMBps,
+            ...(r.fallbackReason ? { fallbackReason: r.fallbackReason } : {}),
+          };
+        } catch (e) { mapPeerError(e); }
+      },
+    },
+    {
+      name: "status",
+      method: "GET",
+      path: "/status",
+      summary: "Show open peer-to-peer WebRTC DataChannel tunnels on this device.",
+      answer: `{"outgoing": [{"device", "state", "openedAt"}], "incomingCount": number}`,
+      run() {
+        return p2p.status();
+      },
+    },
+  ],
+};

@@ -7,7 +7,7 @@ import { audit } from "./audit.ts";
 import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { hit } from "./ratelimit.ts";
-import { validNotesQuery } from "../shared/rpc.ts";
+import { validNotesQuery, validateRpc } from "../shared/rpc.ts";
 
 /**
  * The account calendar and the agent queues.
@@ -346,6 +346,29 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       audit(dev.owner_id, "notes_read_by_agent", `${dev.name} read notes on ${name} (${query.op})`.slice(0, 200));
       const r = await deps!.call(target, "notes.query", query, 15_000);
       if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without shared notes` : r.error ?? "failed");
+      return r.result;
+    }
+    case "remote.p2p": { // direct WebRTC DataChannel signaling between two of the owner's devices
+      if (!hit(`p2p-remote:${deviceId}`, 30, 60_000)) throw new Error("slow down");
+      const valid = validateRpc("remote.p2p", { sdp: p.sdp });
+      if (!valid) throw new Error("invalid WebRTC P2P offer");
+      const { name, target } = otherDevice(dev, deviceId, p.device);
+      audit(dev.owner_id, "p2p_signal_by_agent", `${dev.name} opened P2P file channel to ${name}`.slice(0, 200));
+      const r = await deps!.call(target, "remote.p2p", valid, 15_000);
+      if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without P2P file transfer` : r.error ?? "failed");
+      return r.result;
+    }
+    case "remote.fs": { // workspace read/tree/find and chunked relay fallback on another of the owner's devices
+      if (!hit(`fs-remote:${deviceId}`, 120, 60_000)) throw new Error("slow down");
+      const { device: _d, ...rest } = p;
+      const valid = validateRpc("remote.fs", rest);
+      if (!valid) throw new Error("invalid remote file request");
+      const { name, target } = otherDevice(dev, deviceId, p.device);
+      if (valid.op !== "chunk" || valid.offset === 0) {
+        audit(dev.owner_id, "remote_files_by_agent", `${dev.name} read ${valid.op} on ${name}:${valid.ws}`.slice(0, 200));
+      }
+      const r = await deps!.call(target, "remote.fs", valid, 25_000);
+      if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without remote file access` : r.error ?? "failed");
       return r.result;
     }
     case "devices.remote": { // the owner's devices and their workspaces, for an agent the person approved on its own device

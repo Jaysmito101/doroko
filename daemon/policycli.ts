@@ -3,7 +3,7 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, terminalPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
@@ -121,6 +121,7 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
+  "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
   "desktop.control": { type: "bool", help: "also let that dashboard control this device's mouse and keyboard during screen sharing (default off)" },
@@ -140,6 +141,7 @@ export function getKey(key: string): unknown {
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
     case "files.write": return f.write;
+    case "terminal.enabled": return terminalPolicy().enabled;
     case "desktop.enabled": return d.enabled;
     case "desktop.control": return d.control;
     case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto;
@@ -175,6 +177,7 @@ export function describePolicy(): string {
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
     `File editing       ${f.write && !o.readOnly ? "ON (dashboard Files IDE can write/create/rename/delete)" : f.write ? "ON in config, but blocked by Read-only mode" : "off (view only)"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
+    `Remote shell       ${terminalPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a terminal on this device)") : "OFF (the dashboard cannot open a terminal)"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,
@@ -182,6 +185,6 @@ export function describePolicy(): string {
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",
     `Policy file: ${file()}`,
-    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, files write on|off, agents on|off, desktop on|off, desktop control on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
+    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, files write on|off, terminal on|off, agents on|off, desktop on|off, desktop control on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
   ].join("\n");
 }

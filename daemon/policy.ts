@@ -46,6 +46,11 @@ export function agentPolicy(): { enabled: boolean } {
   return { enabled: a?.enabled === true };
 }
 
+/** The dashboard's remote shell (a terminal on this device) is ON unless the device owner turns it off (`doroko terminal off`). */
+export function terminalPolicy(): { enabled: boolean } {
+  return { enabled: policyFile().terminal?.enabled !== false };
+}
+
 /** Direct file editing/creation/deletion from the Files IDE is OFF unless the device owner enables it (`doroko files write on`). */
 export function filesPolicy(): { write: boolean } {
   const f = policyFile().files;

@@ -75,6 +75,18 @@ export function validDesktopSdp(v: unknown): v is string {
     !!payload && payloads.has(payload)
       && new RegExp(`^a=fmtp:${payload}[ \\t]+[^\\r\\n]*packetization-mode=1(?:[; \\t]|$)`, "im").test(v));
 }
+
+/** P2P workspace file transfer uses one SCTP data channel over WebRTC; refuse audio, video, or malformed SDP. */
+export function validDataChannelSdp(v: unknown): v is string {
+  if (typeof v !== "string" || v.length < 16 || v.length > MAX_DESKTOP_SDP_BYTES
+    || new TextEncoder().encode(v).byteLength > MAX_DESKTOP_SDP_BYTES
+    || !/^v=0\r?\n/.test(v) || !/^a=fingerprint:sha-256\s/m.test(v)
+    || !/^a=ice-ufrag:/m.test(v) || !/^a=ice-pwd:/m.test(v) || !/^a=setup:/m.test(v)
+    || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)) return false;
+  const media = [...v.matchAll(/^m=([^\s]+)/gm)].map((match) => match[1]?.toLowerCase());
+  if (media.length !== 1 || media[0] !== "application") return false;
+  return /^m=application[ \t]+\d+[ \t]+UDP\/DTLS\/SCTP[ \t]+webrtc-datachannel\r?$/im.test(v);
+}
 function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
   if (!Array.isArray(chunks) || chunks.length < 1 || chunks.length > 128) return false;
   let size = 0;

@@ -17,6 +17,7 @@ import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus }
 import * as continuous from "./continuous.ts";
 import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
+import * as p2p from "./p2p.ts";
 import * as uplink from "./uplink.ts";
 import { migrateLocalSchedules } from "./bridge/legacyschedules.ts";
 
@@ -175,6 +176,7 @@ function run() {
       stopAll(); // the server re-sends the watch list when we reconnect
       terminal.closeAll();
       desktop.closeAll();
+      p2p.closeAll();
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
@@ -322,6 +324,13 @@ function policyCmd(cmd: string, args: string[]) {
   } else if (cmd === "disallow") {
     if (!pathArg) throw new Error("usage: doroko disallow <folder>");
     console.log(`no longer allowed: ${disallowPath(pathArg)}\nWorkspaces already added inside it stop working until it is allowed again.`);
+  } else if (cmd === "terminal") {
+    const toggle = onoff(args.find((a) => !a.startsWith("--")));
+    const show = () => console.log(describePolicy().split("\n").filter((l) => /^Remote shell/.test(l)).join("\n"));
+    if (toggle === undefined) { show(); console.log("\nTurn the dashboard's remote shell on or off for this device:  doroko terminal on|off"); return; }
+    setKey("terminal.enabled", toggle ? "on" : "off");
+    show();
+    if (!toggle) console.log("\nOpen shells are closed as soon as they next send input; none can be opened until you turn it back on.");
   } else if (cmd === "agents") {
     const toggle = onoff(args.find((a) => !a.startsWith("--")));
     if (args.includes("--trust-repo-config")) throw new Error("--trust-repo-config is no longer used; agent modes now use full CLI permissions.");
@@ -432,7 +441,7 @@ async function main() {
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
     case "doctor": process.exit(await runDoctor());
-    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "files": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
+    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "files": case "terminal": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);
