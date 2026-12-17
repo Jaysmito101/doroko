@@ -35,11 +35,11 @@ const connect = (protocol = 19) => uplink.connect({ protocol, send: (m: any) => 
 } });
 connect();
 
-type Ev = { asks: any[]; settled: any[]; notices: any[]; progress: any[]; scheduled: any[] };
+type Ev = { asks: any[]; settled: any[]; notices: any[]; progress: any[]; scheduled: any[]; media: any[] };
 function session(mode: "chat" | "run" = "chat") {
-  const ev: Ev = { asks: [], settled: [], notices: [], progress: [], scheduled: [] };
+  const ev: Ev = { asks: [], settled: [], notices: [], progress: [], scheduled: [], media: [] };
   const s = bridge.open({ logger: log, mode, ws: "w1", cwd: proj, agent: "claude-code", ...(mode === "chat" ? { thread: "0123456789abcdef" } : {}), hooks: mode === "chat" ? {
-    ask: (a: any) => ev.asks.push(a), settle: (...a: any[]) => ev.settled.push(a), notice: (n: any) => ev.notices.push(n), progress: (p: any) => ev.progress.push(p), scheduled: (x: any) => ev.scheduled.push(x),
+    ask: (a: any) => ev.asks.push(a), settle: (...a: any[]) => ev.settled.push(a), notice: (n: any) => ev.notices.push(n), progress: (p: any) => ev.progress.push(p), scheduled: (x: any) => ev.scheduled.push(x), media: (m: any) => ev.media.push(m),
   } : {} });
   const call = (path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) => fetch(s.url + path, {
     method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
@@ -328,5 +328,79 @@ describe("shared validation", () => {
     expect(parseNotice({ ws: "w1", kind: "shell", title: "a", body: "" })).toBeNull();
     expect(parseNotice({ ws: "../w", kind: "notify", title: "a", body: "" })).toBeNull();
     expect(parseNotice({ ws: "w1", kind: "notify", title: "   ", body: "" })).toBeNull();
+  });
+});
+
+describe("media capability and MCP image output", () => {
+  // Minimal valid 1x1 PNG bytes
+  const TINY_PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  // Minimal valid MP4 ftyp header bytes
+  const TINY_MP4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00, 0x69, 0x73, 0x6f, 0x6d]);
+
+  test("media.inspect returns native MCP image content without bloating HTTP JSON, and blocks secrets/escapes", async () => {
+    writeFileSync(join(proj, "preview.png"), TINY_PNG);
+    writeFileSync(join(proj, ".env.png"), TINY_PNG);
+    const { s, call, mcpCall } = session();
+
+    const skill = await (await call("/skill/media")).text();
+    expect(skill).toContain("media.screenshot");
+    expect(skill).toContain("media.window");
+    expect(skill).toContain("media.record");
+    expect(skill).toContain("media.send");
+
+    // HTTP inspect returns clean JSON without base64 blob
+    const httpRes = await (await call("/media/inspect", { body: { path: "preview.png" } })).json();
+    expect(httpRes).toMatchObject({ ok: true, path: "preview.png", mime: "image/png" });
+    expect(JSON.stringify(httpRes)).not.toContain("iVBORw0K");
+
+    // MCP inspect returns text JSON AND native image block
+    const mcpRes = (await mcpCall("doroko", { action: "media.inspect", input: { path: "preview.png" } })) as any;
+    expect(mcpRes.isError).toBe(false);
+    expect(mcpRes.content.length).toBe(2);
+    expect(mcpRes.content[0].type).toBe("text");
+    expect(mcpRes.content[1]).toMatchObject({ type: "image", mimeType: "image/png" });
+    expect(mcpRes.content[1].data).toContain("iVBORw0K");
+
+    // Secret files & traversal are blocked
+    expect((await call("/media/inspect", { body: { path: ".env.png" } })).status).toBe(404);
+    expect((await call("/media/inspect", { body: { path: "../outside.png" } })).status).toBe(400);
+    s.close();
+  });
+
+  test("media.send attaches workspace image and video directly to the chat reply and forbids run mode", async () => {
+    writeFileSync(join(proj, "clip.mp4"), TINY_MP4);
+    writeFileSync(join(proj, "notmedia.png"), Buffer.from("hello plain text"));
+    const { s, ev, call, mcpCall } = session("chat");
+
+    const imgOut = (await mcpCall("doroko", { action: "media.send", input: { path: "preview.png", caption: "UI frame" } })) as any;
+    expect(imgOut.isError).toBe(false);
+    expect(JSON.parse(imgOut.content[0].text)).toMatchObject({ ok: true, sentToChat: true, kind: "image", mime: "image/png" });
+    expect(ev.media.at(-1)).toMatchObject({ kind: "image", name: "preview.png", mime: "image/png", caption: "UI frame" });
+
+    const vidOut = (await mcpCall("doroko", { action: "media.send", input: { path: "clip.mp4", caption: "Demo" } })) as any;
+    expect(vidOut.isError).toBe(false);
+    expect(JSON.parse(vidOut.content[0].text)).toMatchObject({ ok: true, sentToChat: true, kind: "video", mime: "video/mp4" });
+    expect(ev.media.at(-1)).toMatchObject({ kind: "video", name: "clip.mp4", mime: "video/mp4", caption: "Demo" });
+
+    // Magic bytes mismatch fails cleanly
+    expect((await call("/media/send", { body: { path: "notmedia.png" } })).status).toBe(400);
+    s.close();
+
+    // Non-chat run mode rejects media.send
+    const run = session("run");
+    expect((await run.call("/media/send", { body: { path: "preview.png" } })).status).toBe(409);
+    run.s.close();
+  });
+
+  test("parameter validation rejects incomplete crop region, missing window target, or unknown recording id", async () => {
+    const { s, call } = session();
+    expect((await call("/media/screenshot", { body: { x: 0, y: 0, width: 100 } })).status).toBe(400);
+    expect((await call("/media/window", { body: {} })).status).toBe(400);
+    expect((await call("/media/record", { body: { target: "window" } })).status).toBe(400);
+    expect((await call("/media/record/stop", { body: { id: "0123456789abcdef" } })).status).toBe(404);
+    s.close();
   });
 });

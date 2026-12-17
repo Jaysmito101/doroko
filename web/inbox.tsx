@@ -31,7 +31,7 @@ function useInbox() {
   return { items, unread, error };
 }
 
-export const threadHref = (i: InboxItem) => i.thread ? href(["d", i.dev, "w", i.ws, "agent", "chat"], { t: i.thread }) : href(["d", i.dev, "w", i.ws, "agent", "chat"]);
+export const threadHref = (i: InboxItem) => i.thread ? href(["c", i.dev, i.ws, i.thread]) : href(["d", i.dev, "w", i.ws, "agent", "chat"]);
 
 /** The unread count, for a badge or a tab. */
 export const useInboxCount = () => useInbox().unread;

@@ -43,6 +43,7 @@ function blockLine(b: Block): string | null {
     case "scheduled": return `> Scheduled: ${b.title} (${new Date(b.at).toISOString()})`;
     case "progress": return null;
     case "widget": return `> Showed a widget: ${b.title}`;
+    case "media": return `> Sent ${b.kind}: ${b.name}${b.caption ? ` (${b.caption})` : ""}`;
   }
 }
 

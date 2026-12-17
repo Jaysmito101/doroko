@@ -197,3 +197,16 @@ describe("workspace.git.maintain", () => {
     expect(validateRpc("workspace.git.maintain", { ws: "../x", action: "gc" })).toBeNull();
   });
 });
+
+describe("chat.media", () => {
+  const id = "0123456789abcdef";
+  test("accepts hex16 id with optional integer offset and rejects malformed params", () => {
+    expect(validateRpc("chat.media", { id })).toEqual({ id });
+    expect(validateRpc("chat.media", { id, offset: 0 })).toEqual({ id, offset: 0 });
+    expect(validateRpc("chat.media", { id, offset: 1024 })).toEqual({ id, offset: 1024 });
+    expect(validateRpc("chat.media", { id: "bad" })).toBeNull();
+    expect(validateRpc("chat.media", { id, offset: -1 })).toBeNull();
+    expect(validateRpc("chat.media", { id, offset: 1.5 })).toBeNull();
+    expect(validateRpc("chat.media", { id, offset: "0" })).toBeNull();
+  });
+});

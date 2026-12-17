@@ -74,6 +74,25 @@ function shouldSend(s: Session, explicit: unknown): boolean {
   return explicit === true;
 }
 
+async function attachToChat(s: Session, buf: Buffer, name: string, caption?: string) {
+  const chat = await import("../../agentchat.ts");
+  let saved: ReturnType<typeof chat.saveMedia>;
+  try {
+    saved = chat.saveMedia(buf, name, caption);
+  } catch (e) {
+    throw bad((e as Error).message);
+  }
+  s.hooks.media?.({
+    id: saved.id,
+    kind: saved.kind,
+    name: saved.name,
+    mime: saved.mime,
+    size: saved.size,
+    ...(saved.caption ? { caption: saved.caption } : {}),
+  });
+  return saved;
+}
+
 async function deliverCapture(
   s: Session,
   asset: { buffer: Buffer; mime: string; ext: string; name: string; width?: number; height?: number; durationMs?: number; extra?: Record<string, unknown> },
@@ -84,17 +103,8 @@ async function deliverCapture(
   let mediaId: string | undefined;
 
   if (sendChat) {
-    const chat = await import("../../agentchat.ts");
-    const saved = chat.saveMedia(asset.buffer, asset.name, opts.caption);
+    const saved = await attachToChat(s, asset.buffer, asset.name, opts.caption);
     mediaId = saved.id;
-    s.hooks.media?.({
-      id: saved.id,
-      kind: saved.kind,
-      name: saved.name,
-      mime: saved.mime,
-      size: saved.size,
-      ...(saved.caption ? { caption: saved.caption } : {}),
-    });
     s.logger?.info(`bridge: media ${saved.id} (${saved.kind}, ${saved.mime}, ${saved.size}B) attached to conversation ${s.thread}`);
   }
 
@@ -376,16 +386,7 @@ export const media: Capability = {
         if (!st.isFile()) throw bad("target path is not a file");
         if (st.size > CAPTURE_MAX_BYTES) throw bad(`media file exceeds ${Math.round(CAPTURE_MAX_BYTES / (1024 * 1024))} MiB limit`);
         const buf = readFileSync(full);
-        const chat = await import("../../agentchat.ts");
-        const saved = chat.saveMedia(buf, basename(rel), i.caption);
-        s.hooks.media({
-          id: saved.id,
-          kind: saved.kind,
-          name: saved.name,
-          mime: saved.mime,
-          size: saved.size,
-          ...(saved.caption ? { caption: saved.caption } : {}),
-        });
+        const saved = await attachToChat(s, buf, basename(rel), i.caption);
         s.logger?.info(`bridge: workspace media ${saved.id} (${rel}, ${saved.size}B) sent to conversation ${s.thread}`);
         return { ok: true, sentToChat: true, mediaId: saved.id, kind: saved.kind, mime: saved.mime, size: saved.size };
       },

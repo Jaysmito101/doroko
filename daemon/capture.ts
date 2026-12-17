@@ -358,13 +358,14 @@ export function matchWindow(windows: WindowInfo[], opts: { windowId?: string; ti
   const q = opts.title?.trim().toLowerCase();
   if (!q) throw new Error("Provide either windowId or title to capture a window.");
   const visible = windows.filter((w) => !w.minimized);
-  const pool = visible.length ? visible : windows;
-  const exact = pool.find((w) => w.title.toLowerCase() === q);
-  if (exact) return exact;
-  const activeHit = pool.find((w) => w.active && (w.title.toLowerCase().includes(q) || w.process?.toLowerCase() === q));
-  if (activeHit) return activeHit;
-  const sub = pool.find((w) => w.title.toLowerCase().includes(q) || w.process?.toLowerCase().includes(q));
-  if (sub) return sub;
+  for (const pool of visible.length < windows.length ? [visible, windows] : [windows]) {
+    const exact = pool.find((w) => w.title.toLowerCase() === q);
+    if (exact) return exact;
+    const activeHit = pool.find((w) => w.active && (w.title.toLowerCase().includes(q) || w.process?.toLowerCase() === q));
+    if (activeHit) return activeHit;
+    const sub = pool.find((w) => w.title.toLowerCase().includes(q) || w.process?.toLowerCase().includes(q));
+    if (sub) return sub;
+  }
   throw new Error(`No open window matching "${opts.title}". Call media.windows to inspect open titles.`);
 }
 

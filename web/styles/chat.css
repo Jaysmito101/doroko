@@ -290,3 +290,13 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .newchat-where > * { flex: 1; min-width: 0; }
 .newchat-page { display: flex; flex-direction: column; height: calc(100dvh - var(--nav-h) - var(--sat) - var(--sab)); min-height: 360px; }
 @media (min-width: 900px) { .newchat-page { height: 100dvh; } }
+
+/* Chats (#/): the list and the open conversation in one window; the same frame as a workspace's Agent tab */
+.chatsplit { display: flex; flex-direction: column; height: calc(100dvh - var(--nav-h) - var(--sat) - var(--sab)); min-height: 360px; }
+.chatsplit .agentview { flex: 1; min-height: 0; }
+@media (min-width: 900px) { .chatsplit { height: 100dvh; } }
+.chats-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: calc(var(--sp-3) + var(--sat)) var(--sp-3) var(--sp-2); }
+.chats-top h1 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
+.chats-tabs { padding: 0 var(--sp-3) var(--sp-2); }
+.chatsplit .agent-side-list { padding-top: 0; }
+@media (max-width: 899px) { .focus-view .chatsplit { height: var(--view-h, 100dvh); } }

@@ -137,8 +137,10 @@ const STARTERS: [IconName, string, string][] = [
 ];
 
 /** A new conversation: who to ask, a few ways to begin, and the message box. */
-export function NewChat({ devId, wsId, wsName, base, installed, choice, head, onSent }: {
+export function NewChat({ devId, wsId, wsName, base, installed, choice, head, onSent, open }: {
   devId: string; wsId: string; wsName?: string; base: string[]; installed: AgentInfo[]; choice: AgentChoice; head: ComponentChildren; onSent: () => void;
+  /** Where to go once the first message is sent (default: the conversation in the workspace's Agent tab). */
+  open?: (t: ThreadSummary) => void;
 }) {
   const [prefill, setPrefill] = useState<Prefill>();
   const model = useModelPicker(choice, installed);
@@ -146,7 +148,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
   const send = async (o: Outgoing) => {
     const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
     if (!t) return false;
-    onSent(); go(base, { t: t.id });
+    onSent(); if (open) open(t); else go(base, { t: t.id });
     return true;
   };
   return (
