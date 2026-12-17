@@ -102,3 +102,9 @@
 .share-actions { display: flex; gap: 4px; flex: none; }
 .share-log .item { padding-left: 0; padding-right: 0; }
 @media (max-width: 560px) { .share-item { flex-wrap: wrap; } .share-actions { width: 100%; justify-content: flex-end; } }
+
+/* the screen over the app until the dashboard socket first connects */
+.connecting { position: fixed; inset: 0; z-index: 900; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); background: var(--bg); color: var(--text-2); font-size: var(--fs-sm); }
+.connecting p { margin: 0; }
+.connecting-spin { width: 22px; height: 22px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; }
+@media (prefers-reduced-motion: no-preference) { .connecting-spin { animation: connecting-turn .8s linear infinite; } @keyframes connecting-turn { to { transform: rotate(360deg); } } }

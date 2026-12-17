@@ -12,6 +12,7 @@ import { SharedAssetsPage } from "./shared-assets.tsx";
 import { PasswordSetupPage } from "./setup.tsx";
 import { chordTarget, isTyping } from "./shortcuts.ts";
 import { applyTheme } from "./theme.ts";
+import { useLiveConnection } from "./live.ts";
 import { ErrorBoundary, Sheet } from "./ui.tsx";
 import { WorkspacePage } from "./workspace.tsx";
 import { CalendarPage } from "./calendar/page.tsx";
@@ -36,6 +37,20 @@ function useOnline() {
     return () => { removeEventListener("online", up); removeEventListener("offline", down); };
   }, []);
   return on;
+}
+
+/** Covers the app until the dashboard socket first connects: nothing live works before it, so nothing is shown half-loaded. */
+function Connecting() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 6000); return () => clearTimeout(t); }, []);
+  return (
+    <div class="connecting" role="status" aria-live="polite">
+      <Logo size={40} />
+      <span class="connecting-spin" aria-hidden="true" />
+      <p>{slow ? "Still connecting to Doroko…" : "Connecting…"}</p>
+      {slow && <button type="button" class="btn btn-sm" onClick={() => location.reload()}>Reload</button>}
+    </div>
+  );
 }
 
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
@@ -79,6 +94,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   useEffect(() => setMore(false), [route]);
   const unread = useInboxFeed();
   const online = useOnline();
+  const { connected, everConnected } = useLiveConnection();
   const [searching, setSearching] = useState(false);
   const parts = useRef(route.parts);
   parts.current = route.parts;
@@ -114,7 +130,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
-      <main class="main">{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
+      <main class="main">{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting to Doroko… live updates are paused.</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
           <a class="menu-item" href={href(["desktop"])}><Icon name="desktop" size={18} /><span>Remote desktop</span></a>
@@ -123,6 +139,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         </div>
       </Sheet>}
       {searching && <Palette route={route} onClose={() => setSearching(false)} />}
+      {!everConnected && <Connecting />}
       <Toasts />
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 
@@ -27,6 +27,16 @@ const pendingRequests = new Map<string, PendingRequest>();
 const MAX_PENDING_REQUESTS = 128;
 
 export const liveActive = () => open;
+
+/** Whether the dashboard socket is open, and whether it ever has been this page load (for the app's connecting screen). */
+let everOpen = false;
+const connListeners = new Set<() => void>();
+const emitConn = () => connListeners.forEach((f) => f());
+export function useLiveConnection() {
+  const [, tick] = useState(0);
+  useEffect(() => { const f = () => tick((n) => n + 1); connListeners.add(f); return () => { connListeners.delete(f); }; }, []);
+  return { connected: open, everConnected: everOpen };
+}
 
 function inUse() { return listeners.size > 0 || terminalListeners.size > 0 || desktopListeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
 
@@ -66,7 +76,7 @@ function connect() {
   sock = s;
   s.onopen = () => {
     if (sock !== s) return;
-    open = true;
+    open = true; everOpen = true; emitConn();
     retry = 0;
     sendSubs();
     flushRpc();
@@ -89,7 +99,7 @@ function connect() {
   };
   s.onclose = (ev) => {
     if (sock !== s) return;
-    open = false;
+    open = false; emitConn();
     sock = null;
     if (ev.code === 4003) {
       failPendingRequests(new Error("session ended"));
