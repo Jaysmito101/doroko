@@ -72,6 +72,9 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
   const sub = s && isGit ? `${s.branch === "(detached)" ? "detached @ " + s.oid.slice(0, 7) : s.branch}${s.upstream ? ` · ↑${s.ahead} ↓${s.behind}` : ""}` : me?.path;
   const current = tabs.some((t) => t.id === tab) ? tab : "files";
 
+  const subGit = route.q.get("g");
+  const wideGit = current === "git" && !view && ["branches", "stash", "remotes", "submodules", "pulls"].includes(subGit ?? "");
+
   return (
     <>
       <div class={view ? "m-hide" : ""}>
@@ -79,7 +82,7 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
         <Tabs items={tabs} current={current} />
       </div>
 
-      <div class={"ws" + (current === "agent" ? " single" : view ? " has-view" : current === "git" && route.q.get("g") === "pulls" ? " wide" : "")}>
+      <div class={"ws" + (current === "agent" ? " single" : view ? " has-view" : wideGit ? " wide" : "")}>
         <section class="pane-list">
           <ErrorBoundary reset={tab}>
             {current === "files" && <FilesTab devId={devId} wsId={wsId} base={base} route={route} status={isGit ? s : null} />}

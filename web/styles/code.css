@@ -1,5 +1,5 @@
 /* Diff and code viewers. Monospace, token-driven colours, horizontally scrollable on phones. */
-.dsummary { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 10px var(--sp-3); font-size: var(--fs-sm); color: var(--text-2); }
+.dsummary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); padding: 10px var(--sp-3); font-size: var(--fs-sm); color: var(--text-2); }
 .add-c { color: var(--ok); font-weight: 600; } .del-c { color: var(--danger); font-weight: 600; }
 .dfile { border-top: 1px solid var(--border); }
 .dfhead { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: 8px var(--sp-3); background: var(--surface); position: sticky; top: calc(var(--header-h) + var(--sat)); z-index: 5; cursor: pointer; border-bottom: 1px solid var(--border); }

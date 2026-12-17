@@ -1,6 +1,6 @@
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
-import { api, rpc, useLoad } from "./api.ts";
+import { api, rpc } from "./api.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
 import { NewChat } from "./chat/pane.tsx";
@@ -10,28 +10,41 @@ import { Icon } from "./icons.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { go, href } from "./router.ts";
-import { Button, Card, Empty, ErrorBox, Header, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
+import { Button, Card, Empty, Header, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
 
 type Row = ThreadSummary & { dev: string; cached?: boolean };
 const PAGE = 25;
 const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"]] as const;
 
 /**
- * Every conversation on every online device, newest first. A device that is offline or does not answer shows what the server last
- * remembered of its list (server/chatcache.ts), marked as saved.
+ * Every conversation on every online device, newest first. The server's saved list (server/chatcache.ts) paints at once; each device's
+ * live answer replaces its part as it arrives, and a device that is offline or silent keeps showing what was saved, marked as such.
  */
 function useAllChats(dir: Directory) {
-  const online = dir.devices.filter((d) => d.online), key = dir.devices.map((d) => d.id + (d.online ? "+" : "-")).join(",");
-  return useLoad(async () => {
-    const rows: Row[] = [], failed: string[] = [], got = new Set<string>();
-    await Promise.all(online.map(async (d) => {
-      try { for (const t of await rpc<ThreadSummary[]>(d.id, "chat.threads")) rows.push({ ...t, dev: d.id }); got.add(d.id); } catch { failed.push(d.name); }
-    }));
-    const saved = await api<{ items: (ThreadSummary & { dev: string })[] }>("/api/chats/cache");
-    let stale = 0;
-    if (saved.ok) for (const t of saved.data.items) if (!got.has(t.dev) && dir.devices.some((d) => d.id === t.dev)) { rows.push({ ...t, running: false, waiting: false, cached: true }); stale++; }
-    return { rows, failed, stale };
-  }, [key], 10_000);
+  const [saved, setSaved] = useState<(ThreadSummary & { dev: string })[] | null>(null);
+  const [live, setLive] = useState<Record<string, ThreadSummary[] | null>>({}); // null: the device did not answer
+  const [pending, setPending] = useState(true);
+  useEffect(() => { void api<{ items: (ThreadSummary & { dev: string })[] }>("/api/chats/cache").then((r) => setSaved(r.ok ? r.data.items : [])); }, []);
+  const key = dir.devices.filter((d) => d.online).map((d) => d.id).join(",");
+  useEffect(() => {
+    if (dir.loading) return;
+    let alive = true;
+    const run = async () => {
+      const ids = key.split(",").filter(Boolean);
+      await Promise.all(ids.map((id) => rpc<ThreadSummary[]>(id, "chat.threads").then((l) => { if (alive) setLive((p) => ({ ...p, [id]: l })); }, () => { if (alive) setLive((p) => ({ ...p, [id]: null })); })));
+      if (alive) setPending(false);
+    };
+    void run();
+    const t = setInterval(() => { if (!document.hidden) void run(); }, 10_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [key, dir.loading]);
+  const known = new Set(dir.devices.map((d) => d.id)), answered = new Set(Object.entries(live).filter(([, l]) => l).map(([id]) => id));
+  const rows: Row[] = [];
+  for (const id of answered) for (const t of live[id]!) rows.push({ ...t, dev: id });
+  let stale = 0;
+  for (const t of saved ?? []) if (!answered.has(t.dev) && (dir.loading || known.has(t.dev))) { rows.push({ ...t, running: false, waiting: false, cached: true }); stale++; }
+  const failed = dir.devices.filter((d) => live[d.id] === null && d.online).map((d) => d.name);
+  return { rows, failed, stale, ready: saved !== null || answered.size > 0, settled: !pending && !dir.loading && saved !== null };
 }
 
 /**
@@ -58,7 +71,7 @@ export function ChatsPage({ view }: { view: string }) {
 function AllChats({ dir }: { dir: Directory }) {
   const all = useAllChats(dir);
   const [q, setQ] = useState(""), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
-  const rows = all.data?.rows ?? [];
+  const rows = all.rows;
   const agentsSeen = useMemo(() => [...new Set(rows.map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -74,9 +87,8 @@ function AllChats({ dir }: { dir: Directory }) {
   const filtering = !!(q || device || agent || status);
   const sorted = [...filtered].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.updatedAt - a.updatedAt).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
-  if (all.error) return <ErrorBox msg={all.error} retry={all.reload} />;
-  if (!all.data) return <Spinner />;
-  if (!rows.length && !all.data.failed.length) return (
+  if (!all.ready) return <Spinner />;
+  if (!rows.length && !all.failed.length) return !all.settled ? <Spinner /> : (
     <Card><Empty icon="message" title="No chats yet"><p class="small">Start one with any agent on any of your devices; it stays here so you can come back to it.</p><Button primary icon="plus" onClick={() => go(["new"])}>New chat</Button></Empty></Card>
   );
   return (
@@ -88,8 +100,8 @@ function AllChats({ dir }: { dir: Directory }) {
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
         {filtering && <Button sm ghost onClick={() => { setQ(""); setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); }}>Clear</Button>}
       </div>
-      {all.data.stale > 0 && <p class="faint xs">Chats on devices that are offline are the ones last saved on the server; they open once the device is back.</p>}
-      {all.data.failed.length > 0 && <p class="faint xs">Could not reach {all.data.failed.join(", ")}: its chats are not listed right now.</p>}
+      {all.stale > 0 && <p class="faint xs">Chats on devices that are offline are the ones last saved on the server; they open once the device is back.</p>}
+      {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
           <section key={title}>
