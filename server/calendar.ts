@@ -7,6 +7,7 @@ import { audit } from "./audit.ts";
 import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { hit } from "./ratelimit.ts";
+import { validNotesQuery } from "../shared/rpc.ts";
 
 /**
  * The account calendar and the agent queues.
@@ -323,6 +324,22 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       if (!e || e.user_id !== dev.owner_id || !mine(e)) throw new Error("unknown task on this device");
       deleteEvent(dev.owner_id, e.id);
       return { ok: true };
+    }
+    case "notes.remote": { // an agent reading notes on another of the owner's devices; the person approved it on the asking device
+      if (!deps) throw new Error("the server is starting; try again shortly");
+      if (!hit(`notes-remote:${deviceId}`, 60, 60_000)) throw new Error("slow down");
+      const name = typeof p.device === "string" ? p.device.slice(0, 100) : "";
+      const query = validNotesQuery(p.query);
+      if (!name || !query) throw new Error("invalid notes request");
+      const found = db.query<{ id: string }, [number, string]>("SELECT id FROM devices WHERE owner_id = ? AND name = ? COLLATE NOCASE").all(dev.owner_id, name);
+      if (found.length !== 1) throw new Error(found.length ? `more than one device is named "${name}"` : `no device named "${name}" on this account`);
+      const target = found[0]!.id;
+      if (target === deviceId) throw new Error("that is this device: leave out device");
+      if (!deps.online(target)) throw new Error(`${name} is offline`);
+      audit(dev.owner_id, "notes_read_by_agent", `${dev.name} read notes on ${name} (${query.op})`.slice(0, 200));
+      const r = await deps.call(target, "notes.query", query, 15_000);
+      if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without shared notes` : r.error ?? "failed");
+      return r.result;
     }
     default: throw new Error("unknown request");
   }

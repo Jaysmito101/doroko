@@ -17,6 +17,36 @@ function settle(a: Ask, state: "answered" | "expired" | "cancelled", answer?: st
   a.waiters.clear();
 }
 
+function post(s: Session, question: string, options: string[], allowText: boolean, minutes: number): Ask {
+  const id = randomBytes(8).toString("hex");
+  const a: Ask = { id, question, options, allowText, session: s, state: "waiting", waiters: new Set(), timer: setTimeout(() => settle(a, "expired"), minutes * 60_000) };
+  asks.set(id, a);
+  s.hooks.ask!({ id, question, options, allowText });
+  sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: question + (options.length ? `\n[${options.join(" / ")}]` : "") });
+  s.logger?.info(`bridge: question ${id} asked in conversation ${s.thread}`);
+  return a;
+}
+
+const approvals = new WeakMap<Session, Map<string, Ask>>();
+const ALLOW = "Allow", DENY = "Deny";
+/**
+ * The person's explicit yes for something the agent may not do on its own (reading another device's notes). Asked once per key per reply,
+ * as a card only they can answer; the answer holds for the rest of the reply. "waiting": not answered yet, call again to keep waiting.
+ */
+export async function approve(s: Session, key: string, question: string): Promise<"yes" | "no" | "waiting"> {
+  if (!s.hooks.ask) throw new ApiError(409, "this needs the person's approval, and nobody is following this run live");
+  let m = approvals.get(s);
+  if (!m) approvals.set(s, (m = new Map()));
+  let a = m.get(key);
+  if (!a || a.state === "expired") {
+    if ([...asks.values()].filter((x) => x.session === s && x.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
+    spend(s, "approvals", 3, "approval requests");
+    m.set(key, (a = post(s, question, [ALLOW, DENY], false, 10)));
+  }
+  await waitFor(a, DEFAULT_WAIT_S);
+  return a.state === "answered" ? (a.answer === ALLOW ? "yes" : "no") : a.state === "waiting" ? "waiting" : "no";
+}
+
 /** The person answered in the dashboard (rpc chat.answer). */
 export function answer(thread: string, id: string, text: string) {
   const a = asks.get(id);
@@ -72,13 +102,7 @@ export const ask: Capability = {
         const options: string[] = i.options ?? [];
         const allowText = i.allowText === true || options.length === 0;
         const minutes = i.timeoutMinutes ?? 60;
-        const id = randomBytes(8).toString("hex");
-        const a: Ask = { id, question: i.question, options, allowText, session: s, state: "waiting", waiters: new Set(), timer: setTimeout(() => settle(a, "expired"), minutes * 60_000) };
-        asks.set(id, a);
-        s.hooks.ask({ id, question: i.question, options, allowText });
-        sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: i.question + (options.length ? `\n[${options.join(" / ")}]` : "") });
-        s.logger?.info(`bridge: question ${id} asked in conversation ${s.thread}`);
-        return waitFor(a, i.wait ?? DEFAULT_WAIT_S);
+        return waitFor(post(s, i.question, options, allowText, minutes), i.wait ?? DEFAULT_WAIT_S);
       },
     },
     {

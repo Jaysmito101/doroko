@@ -66,6 +66,20 @@ export const RPC_TIMEOUT_MS: Record<string, number> = {
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
 /** Returns normalized params, or null if the call is not allowed / malformed. */
+/** A read of notes on this device by an agent on another of the owner's devices (after the person approved it there). */
+export function validNotesQuery(p: unknown): { op: "list" | "search" | "read"; ws?: string; query?: string; context?: number; limit?: number; id?: string; from?: number; lines?: number } | null {
+  if (!isObj(p) || (p.op !== "list" && p.op !== "search" && p.op !== "read")) return null;
+  const int = (v: unknown, lo: number, hi: number) => v === undefined || (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi);
+  const line = (v: unknown, max: number) => v === undefined || (typeof v === "string" && v.length > 0 && v.length <= max && !CTRL.test(v));
+  if (!line(p.ws, 100) || !line(p.query, 200) || !int(p.context, 0, 3) || !int(p.limit, 1, 50) || !int(p.from, 1, 100_000) || !int(p.lines, 1, 200)) return null;
+  if (p.id !== undefined && (typeof p.id !== "string" || !HEX16.test(p.id))) return null;
+  if (p.op === "search" && !p.query) return null;
+  if (p.op === "read" && !p.id) return null;
+  const out: Record<string, unknown> = { op: p.op };
+  for (const k of ["ws", "query", "context", "limit", "id", "from", "lines"]) if (p[k] !== undefined) out[k] = p[k];
+  return out as ReturnType<typeof validNotesQuery>;
+}
+
 export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
   if (typeof method !== "string") return null;
   const p = raw === undefined ? {} : raw;
@@ -473,6 +487,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return answer && answer.length <= BRIDGE_LIMITS.answer && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(answer) ? { thread: p.thread, ask: p.ask, answer } : null;
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
+    case "notes.query": return validNotesQuery(p);
     case "workspace.storage": { const w = ws(); return w ? { ws: w } : null; }
     case "workspace.git.maintain": { const w = ws(); return w && (p.action === "prune" || p.action === "gc") ? { ws: w, action: p.action } : null; }
     case "workspace.worktree.delete": {

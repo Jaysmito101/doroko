@@ -66,11 +66,11 @@ export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string
 }
 
 const short = (n: number) => (n >= 1_000_000 ? (n / 1_000_000).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(n >= 10_000 ? 0 : 1) + "k" : String(n));
-/** "12s · 1.2k in · 340 out · $0.02": what the reply took, as far as the agent said. */
+/** "12s · 1.2k in · 40k cached · 340 out · $0.02": what the reply took, as far as the agent said. */
 export function usageLine(turn: Turn): string {
   const parts: string[] = [], u = turn.usage;
   if (turn.endedAt && turn.startedAt) parts.push(duration(turn.endedAt - turn.startedAt));
-  if (u && (u.input || u.output)) { parts.push(`${short(u.input)} in`, `${short(u.output)} out`); if (u.cost) parts.push("$" + (u.cost < 0.01 ? u.cost.toFixed(4) : u.cost.toFixed(2))); }
+  if (u && (u.input || u.output || u.cached)) { parts.push(`${short(u.input)} in`, ...(u.cached ? [`${short(u.cached)} cached`] : []), `${short(u.output)} out`); if (u.cost) parts.push("$" + (u.cost < 0.01 ? u.cost.toFixed(4) : u.cost.toFixed(2))); }
   return parts.join(" · ");
 }
 

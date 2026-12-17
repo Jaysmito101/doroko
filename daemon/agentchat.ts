@@ -17,7 +17,7 @@ import { agentPolicy, resolveIn } from "./policy.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
-import { promptContext } from "./workspacenotes.ts";
+import { notesKey, promptContext } from "./workspacenotes.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
@@ -375,7 +375,10 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     const h = t.handover;
     brief += `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
   }
-  const body = (via === "steer" ? STEER_NOTE : "") + brief + a.prompt + tagged + promptContext(a.ws);
+  // The notes pointer: a resumed session already has it from an earlier message, so it is sent again only when the notes changed.
+  const nKey = notesKey(a.ws);
+  const notes = resume && t.notesKey === nKey ? "" : promptContext(a.ws);
+  const body = (via === "steer" ? STEER_NOTE : "") + brief + a.prompt + tagged + notes;
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
   const thread0 = t;
   let bump = () => {};
@@ -417,6 +420,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
+  if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
   logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
@@ -438,7 +442,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
     else if (e.t === "error") turn.blocks.push({ k: "error", text: e.text });
     else if (e.t === "session") thread.session = e.id;
-    else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cost !== undefined) u.cost = (u.cost ?? 0) + e.cost; }
+    else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cached) u.cached = (u.cached ?? 0) + e.cached; if (e.cost !== undefined) u.cost = (u.cost ?? 0) + e.cost; }
     else return;
     trim(turn); touch();
   };

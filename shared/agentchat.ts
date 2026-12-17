@@ -29,7 +29,8 @@ export type Turn = {
   state: "running" | "done" | "error" | "stopped";
   blocks: Block[];
   /** What the agent reported using for this reply (not every agent reports every number). */
-  usage?: { input: number; output: number; cost?: number };
+  /** cached: tokens read from the prompt cache (cheap), counted apart from input. */
+  usage?: { input: number; output: number; cost?: number; cached?: number };
   /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
   via?: "schedule" | "steer" | "queue" | "handover" | "widget";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
@@ -62,6 +63,8 @@ export type Thread = ThreadSummary & {
   effort?: string; session?: string; rev: number; turnList: Turn[];
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
+  /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */
+  notesKey?: string;
 };
 
 /** A poll answer: the thread's meta plus only the turns that changed since the caller's revision. */
