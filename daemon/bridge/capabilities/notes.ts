@@ -34,7 +34,7 @@ export const notes: Capability = {
     "Notes in other workspaces on this device: ws \"all\" or a workspace name. On another device: device, after the person approves (once per device per reply; only in chat).",
     "Read only. On this device the notes are also files (one per note) you can rg; the path is in your prompt.",
   ],
-  related: ["context"],
+  related: ["devices", "context"],
   example: { action: "notes.search", input: { query: "deploy", context: 1 } },
   actions: [
     {

@@ -348,6 +348,23 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without shared notes` : r.error ?? "failed");
       return r.result;
     }
+    case "devices.remote": { // the owner's devices and their workspaces, for an agent the person approved on its own device
+      if (!hit(`devices-remote:${deviceId}`, 30, 60_000)) throw new Error("slow down");
+      if (!deps) throw new Error("the server is starting; try again shortly");
+      audit(dev.owner_id, "devices_listed_by_agent", `${dev.name} listed the account's devices`.slice(0, 200));
+      const rows = db.query<{ id: string; name: string; os: string; arch: string; version: string | null; last_seen: number | null }, [number]>("SELECT id, name, os, arch, version, last_seen FROM devices WHERE owner_id = ? ORDER BY name LIMIT 50").all(dev.owner_id);
+      return await Promise.all(rows.map(async (d) => {
+        const online = deps!.online(d.id);
+        let workspaces: { id: string; name: string }[] | undefined;
+        if (online) {
+          try {
+            const r = await deps!.call(d.id, "ws.list", {}, 8_000);
+            if (r.ok && Array.isArray(r.result)) workspaces = (r.result as { id?: unknown; name?: unknown }[]).filter((w) => typeof w.id === "string" && typeof w.name === "string").slice(0, 50).map((w) => ({ id: String(w.id).slice(0, 64), name: String(w.name).slice(0, 100) }));
+          } catch { /* listed without workspaces */ }
+        }
+        return { name: d.name, os: d.os, arch: d.arch, version: d.version ?? "", online, lastSeen: d.last_seen ?? 0, self: d.id === deviceId, ...(workspaces ? { workspaces } : {}) };
+      }));
+    }
     case "conversations.remote": { // the same for conversations: list them, or read one as a transcript
       if (!hit(`conv-remote:${deviceId}`, 60, 60_000)) throw new Error("slow down");
       const { name, target } = otherDevice(dev, deviceId, p.device);
@@ -356,8 +373,10 @@ export async function deviceRequest(deviceId: string, method: string, params: un
         const r = await deps!.call(target, "chat.threads", {}, 15_000);
         if (!r.ok) throw new Error(r.error ?? "failed");
         const limit = typeof p.limit === "number" && p.limit >= 1 && p.limit <= 50 ? Math.floor(p.limit) : 20;
+        const names = new Map<string, string>(); // workspace ids to names, when the device says them
+        try { const w = await deps!.call(target, "ws.list", {}, 8_000); if (w.ok && Array.isArray(w.result)) for (const x of w.result as { id?: unknown; name?: unknown }[]) if (typeof x.id === "string" && typeof x.name === "string") names.set(x.id, x.name.slice(0, 100)); } catch { /* ids stay */ }
         return (r.result as { id: string; title: string; agent: string; ws: string; turns: number; updatedAt: number; handedOver?: unknown }[])
-          .filter((t) => t.turns > 0 && !t.handedOver).slice(0, limit).map((t) => ({ id: t.id, title: t.title, agent: t.agent, ws: t.ws, turns: t.turns, updatedAt: t.updatedAt }));
+          .filter((t) => t.turns > 0 && !t.handedOver).slice(0, limit).map((t) => ({ id: t.id, title: t.title, agent: t.agent, ws: names.get(t.ws) ?? t.ws, turns: t.turns, updatedAt: t.updatedAt }));
       }
       if (p.op === "read") {
         const max = typeof p.max === "number" && Number.isInteger(p.max) && p.max >= 1000 && p.max <= CAL_LIMITS.context ? p.max : null;

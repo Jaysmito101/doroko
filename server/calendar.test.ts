@@ -197,3 +197,16 @@ describe("handover", () => {
     expect(calls).toEqual([]); // nothing was stopped
   });
 });
+
+describe("agents discovering devices", () => {
+  test("lists the owner's own devices with workspaces of the online ones, never another account's", async () => {
+    answer = (c) => c.method === "ws.list" ? { ok: true, result: [{ id: "w1", name: "app", path: "C:/secret/path" }] } : { ok: true, result: null };
+    online.delete("cal-d2");
+    const list = await cal.deviceRequest("cal-d1", "devices.remote", {}) as any[];
+    expect(list.map((d) => d.name)).toEqual(["laptop", "server"]);
+    expect(list[0]).toMatchObject({ self: true, online: true, workspaces: [{ id: "w1", name: "app" }] });
+    expect(list[1]).toMatchObject({ self: false, online: false });
+    expect(list[1].workspaces).toBeUndefined();
+    expect(JSON.stringify(list)).not.toContain("secret");
+  });
+});
