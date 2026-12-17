@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtSize, rpc, toast, useLoad } from "./api.ts";
 import { CodeView, type FileContent } from "./code.tsx";
 import { Icon, type IconName } from "./icons.tsx";
@@ -37,49 +37,93 @@ function writeJson(key: string, val: unknown) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
 }
 
-function useOpenTabs(devId: string, wsId: string) {
-  const key = `doroko:idetabs:${devId}:${wsId}`;
-  const [tabs, setTabs] = useState<string[]>(() => {
-    const v = readJson<unknown>(key, []);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 24) : [];
-  });
-  const save = (next: string[]) => {
-    const clipped = next.slice(0, 24);
-    setTabs(clipped);
-    writeJson(key, clipped);
+type TabState = { tabs: string[]; preview: string | null };
+
+function tabsKey(devId: string, wsId: string) { return `doroko:idetabs2:${devId}:${wsId}`; }
+
+function readTabState(devId: string, wsId: string): TabState {
+  const v = readJson<unknown>(tabsKey(devId, wsId), null);
+  if (v && typeof v === "object" && Array.isArray((v as TabState).tabs)) {
+    const tabs = (v as TabState).tabs.filter((x): x is string => typeof x === "string").slice(0, 24);
+    const preview = typeof (v as TabState).preview === "string" && tabs.includes((v as TabState).preview!) ? (v as TabState).preview : null;
+    return { tabs, preview };
+  }
+  return { tabs: [], preview: null };
+}
+
+function writeTabState(devId: string, wsId: string, next: TabState) {
+  const clipped: TabState = {
+    tabs: next.tabs.slice(-24),
+    preview: next.preview && next.tabs.slice(-24).includes(next.preview) ? next.preview : null,
   };
-  const ensureTab = useCallback((path: string) => {
-    if (!path) return;
-    setTabs((cur) => {
-      if (cur.includes(path)) return cur;
-      const next = [...cur, path].slice(-24);
-      writeJson(key, next);
-      return next;
-    });
-  }, [key]);
+  writeJson(tabsKey(devId, wsId), clipped);
+  window.dispatchEvent(new CustomEvent("doroko:idetabs", { detail: { devId, wsId, state: clipped } }));
+  return clipped;
+}
+
+function openIdeTab(devId: string, wsId: string, path: string, pin = false) {
+  if (!path) return;
+  const cur = readTabState(devId, wsId);
+  if (cur.tabs.includes(path)) {
+    if (pin && cur.preview === path) writeTabState(devId, wsId, { tabs: cur.tabs, preview: null });
+    return;
+  }
+  if (!pin && cur.preview && cur.tabs.includes(cur.preview)) {
+    const nextTabs = cur.tabs.map((p) => (p === cur.preview ? path : p));
+    writeTabState(devId, wsId, { tabs: nextTabs, preview: path });
+    return;
+  }
+  const nextTabs = [...cur.tabs, path].slice(-24);
+  writeTabState(devId, wsId, { tabs: nextTabs, preview: pin ? cur.preview : path });
+}
+
+function pinIdeTab(devId: string, wsId: string, path: string) {
+  if (!path) return;
+  const cur = readTabState(devId, wsId);
+  if (!cur.tabs.includes(path)) {
+    writeTabState(devId, wsId, { tabs: [...cur.tabs, path], preview: cur.preview });
+  } else if (cur.preview === path) {
+    writeTabState(devId, wsId, { tabs: cur.tabs, preview: null });
+  }
+}
+
+function useOpenTabs(devId: string, wsId: string) {
+  const [state, setState] = useState<TabState>(() => readTabState(devId, wsId));
+  useEffect(() => {
+    setState(readTabState(devId, wsId));
+    const onSync = (ev: Event) => {
+      const d = (ev as CustomEvent).detail;
+      if (d?.devId === devId && d?.wsId === wsId) setState(d.state);
+    };
+    window.addEventListener("doroko:idetabs", onSync);
+    return () => window.removeEventListener("doroko:idetabs", onSync);
+  }, [devId, wsId]);
+
   const closeTab = useCallback((path: string, current: string, onNavigate: (nextPath: string | null) => void) => {
-    setTabs((cur) => {
-      const idx = cur.indexOf(path);
-      const next = cur.filter((p) => p !== path);
-      writeJson(key, next);
-      if (current === path) {
-        const replacement = next[Math.min(idx, next.length - 1)] ?? null;
-        onNavigate(replacement);
-      }
-      return next;
-    });
-  }, [key]);
-  const renameTab = useCallback((from: string, to: string) => {
-    setTabs((cur) => {
-      const next = cur.map((p) => (p === from ? to : p.startsWith(from + "/") ? to + p.slice(from.length) : p));
-      writeJson(key, next);
-      return next;
-    });
-  }, [key]);
+    const cur = readTabState(devId, wsId);
+    const idx = cur.tabs.indexOf(path);
+    const nextTabs = cur.tabs.filter((p) => p !== path);
+    const nextPreview = cur.preview === path ? null : cur.preview;
+    writeTabState(devId, wsId, { tabs: nextTabs, preview: nextPreview });
+    if (current === path) {
+      const replacement = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? null;
+      onNavigate(replacement);
+    }
+  }, [devId, wsId]);
+
   const closeOthers = useCallback((keep: string) => {
-    save(keep ? [keep] : []);
-  }, [key]);
-  return { tabs, ensureTab, closeTab, renameTab, closeOthers };
+    const cur = readTabState(devId, wsId);
+    writeTabState(devId, wsId, { tabs: keep ? [keep] : [], preview: cur.preview === keep ? keep : null });
+  }, [devId, wsId]);
+
+  return {
+    tabs: state.tabs,
+    previewTab: state.preview,
+    openTab: (p: string, pin = false) => openIdeTab(devId, wsId, p, pin),
+    pinTab: (p: string) => pinIdeTab(devId, wsId, p),
+    closeTab,
+    closeOthers,
+  };
 }
 
 export function fileIconName(name: string): IconName {
@@ -93,18 +137,25 @@ function useFsCaps(devId: string, wsId: string) {
   return useLoad<FsCaps>(() => rpc<FsCaps>(devId, "fs.caps", { ws: wsId }), [devId, wsId], 15_000);
 }
 
-function ReadOnlySheet({ caps, onClose }: { caps?: FsCaps | null; onClose: () => void }) {
-  const cmd = caps?.readOnly ? "doroko readonly off && doroko files write on" : "doroko files write on";
+export function ReadOnlySheet({ caps, capsError, onClose }: { caps?: { write: boolean; policyWrite: boolean; readOnly: boolean; isGit: boolean } | null; capsError?: string; onClose: () => void }) {
+  const staleDaemon = !!capsError && /invalid request/i.test(capsError);
+  const cmd = staleDaemon ? "doroko restart" : caps?.readOnly ? "doroko readonly off && doroko files write on" : "doroko files write on";
   const copy = async () => { try { await navigator.clipboard.writeText(cmd); toast("Command copied"); } catch { toast("Copy failed", true); } };
   return (
-    <Sheet title="Read-only workspace" onClose={onClose}>
+    <Sheet title={staleDaemon ? "Daemon update / restart required" : "Read-only workspace"} onClose={onClose}>
       <div class="stack">
         <p class="small">
-          {caps?.readOnly
-            ? "This device is currently in Read-only mode, so the dashboard cannot edit, create, rename, or delete files."
-            : "File editing from the Files IDE is off by default on this device."}
+          {staleDaemon
+            ? "The connected device daemon is running an older build that does not yet expose file-write capabilities."
+            : caps?.readOnly
+              ? "This device is currently in Read-only mode, so the dashboard cannot edit, create, rename, or delete files."
+              : "File editing from the Files IDE is off by default on this device."}
         </p>
-        <p class="small faint">Run this on the device to allow editing workspace files (effective immediately; secret files and paths outside the workspace stay protected):</p>
+        <p class="small faint">
+          {staleDaemon
+            ? "Restart or update the daemon on the device, then enable editing with `doroko files write on`:"
+            : "Run this on the device to allow editing workspace files (effective immediately; secret files and paths outside the workspace stay protected):"}
+        </p>
         <pre class="codeblock">{cmd}</pre>
         <Button primary block icon="copy" onClick={copy}>Copy CLI command</Button>
       </div>
@@ -114,13 +165,14 @@ function ReadOnlySheet({ caps, onClose }: { caps?: FsCaps | null; onClose: () =>
 
 // ---------------- Shared Explorer + Global Grep Panel ----------------
 export function FileExplorerPanel({
-  devId, wsId, base, route, status, onSelectFile,
+  devId, wsId, base, route, status, initialMode, onSelectFile,
 }: {
-  devId: string; wsId: string; base: string[]; route: Route; status: Status | null; onSelectFile?: () => void;
+  devId: string; wsId: string; base: string[]; route: Route; status: Status | null; initialMode?: "explorer" | "search"; onSelectFile?: () => void;
 }) {
   const urlDir = route.q.get("dir") ?? "";
   const activePath = route.q.get("path") ?? "";
-  const [mode, setMode] = useState<"explorer" | "search">(() => (route.q.get("fmode") === "search" ? "search" : "explorer"));
+  const [mode, setMode] = useState<"explorer" | "search">(() => initialMode ?? (route.q.get("fmode") === "search" ? "search" : "explorer"));
+  const grepInputRef = useRef<HTMLInputElement>(null);
   const caps = useFsCaps(devId, wsId);
   const writable = !!caps.data?.write;
   const [roInfo, setRoInfo] = useState(false);
@@ -153,6 +205,7 @@ export function FileExplorerPanel({
   const [grepInclude, setGrepInclude] = useState("");
   const [grepRes, setGrepRes] = useState<GrepRes | null>(null);
   const [grepErr, setGrepErr] = useState("");
+  const [grepNote, setGrepNote] = useState("");
   const [grepBusy, setGrepBusy] = useState(false);
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
   const [showReplace, setShowReplace] = useState(false);
@@ -214,17 +267,34 @@ export function FileExplorerPanel({
     return () => window.removeEventListener("doroko:live", onMsg);
   }, [devId, wsId, refreshTree]);
 
-  // Keyboard shortcut Ctrl/Cmd+Shift+F -> jump to Search/Grep
+  // Keyboard shortcut Ctrl/Cmd+Shift+F -> jump to Search/Grep and focus input
+  const focusGrep = useCallback(() => {
+    setMode("search");
+    requestAnimationFrame(() => {
+      grepInputRef.current?.focus();
+      grepInputRef.current?.select();
+    });
+  }, []);
+
   useEffect(() => {
+    if (initialMode === "search") focusGrep();
+  }, [initialMode, focusGrep]);
+
+  useEffect(() => {
+    const onSearchEv = () => focusGrep();
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        setMode("search");
+        focusGrep();
       }
     };
+    window.addEventListener("doroko:files-search", onSearchEv);
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+    return () => {
+      window.removeEventListener("doroko:files-search", onSearchEv);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [focusGrep]);
 
   // Filename filter (Explorer)
   useEffect(() => {
@@ -239,11 +309,11 @@ export function FileExplorerPanel({
     return () => clearTimeout(t);
   }, [filterQ, devId, wsId]);
 
-  // Global grep across workspace
+  // Global grep across workspace (with automatic git.grep fallback if daemon is older)
   const runGrep = useCallback(async (qStr: string) => {
     const term = qStr.trim();
-    if (!term) { setGrepRes(null); setGrepErr(""); return; }
-    setGrepBusy(true); setGrepErr("");
+    if (!term) { setGrepRes(null); setGrepErr(""); setGrepNote(""); return; }
+    setGrepBusy(true); setGrepErr(""); setGrepNote("");
     try {
       const r = await rpc<GrepRes>(devId, "fs.grep", {
         ws: wsId, q: term,
@@ -255,7 +325,34 @@ export function FileExplorerPanel({
       setGrepRes(r);
       setCollapsedFiles(new Set());
     } catch (e) {
-      setGrepErr((e as Error).message);
+      const msg = (e as Error).message;
+      if (/invalid request/i.test(msg)) {
+        if (term.length < 2) {
+          setGrepRes(null);
+          setGrepErr("");
+          setGrepNote("Type at least 2 characters (restart the daemon/server to enable single-char, regex, and filter search).");
+        } else {
+          try {
+            const g = await rpc<{ hits: { path: string; line: number; text: string }[]; truncated: boolean }>(devId, "git.grep", { ws: wsId, q: term });
+            const lower = term.toLowerCase();
+            const files = new Set<string>();
+            const hits: GrepHit[] = g.hits.map((h) => {
+              files.add(h.path);
+              const idx = h.text.toLowerCase().indexOf(lower);
+              return { path: h.path, line: h.line, col: idx >= 0 ? idx : 0, len: idx >= 0 ? term.length : 0, text: h.text };
+            });
+            setGrepRes({ hits, files: files.size, totalHits: hits.length, truncated: g.truncated });
+            setCollapsedFiles(new Set());
+            setGrepNote((grepCase || grepWord || grepRegex || grepInclude.trim())
+              ? "Using basic Git grep (restart the server/daemon to enable Aa, W, .*, and file filter)."
+              : "");
+          } catch (e2) {
+            setGrepErr((e2 as Error).message);
+          }
+        }
+      } else {
+        setGrepErr(msg);
+      }
     } finally {
       setGrepBusy(false);
     }
@@ -263,7 +360,7 @@ export function FileExplorerPanel({
 
   useEffect(() => {
     if (mode !== "search") return;
-    if (!grepQ.trim()) { setGrepRes(null); setGrepErr(""); return; }
+    if (!grepQ.trim()) { setGrepRes(null); setGrepErr(""); setGrepNote(""); return; }
     const t = setTimeout(() => { void runGrep(grepQ); }, 280);
     return () => clearTimeout(t);
   }, [mode, grepQ, grepCase, grepWord, grepRegex, grepInclude, runGrep]);
@@ -298,7 +395,8 @@ export function FileExplorerPanel({
     writeJson(expKey, [...next].slice(0, 60));
   };
 
-  const openFile = (p: string, line?: number) => {
+  const openFile = (p: string, line?: number, pin = false) => {
+    openIdeTab(devId, wsId, p, pin);
     go([...base, "files"], { view: "file", path: p, dir: dirOf(p), line: line ? String(line) : undefined });
     onSelectFile?.();
   };
@@ -328,7 +426,7 @@ export function FileExplorerPanel({
         toast(`Created ${clean}`);
         setCreateKind(null);
         refreshTree();
-        openFile(clean);
+        openFile(clean, undefined, true);
       }
     } catch (err) { toast((err as Error).message, true); }
     finally { setCrudBusy(false); }
@@ -447,7 +545,7 @@ export function FileExplorerPanel({
               icon={fileIconName(e.name)}
               selected={sel}
               href={href([...base, "files"], { dir: dirOf(path), view: "file", path })}
-              onClick={(ev) => { ev.preventDefault(); openFile(path); }}
+              onClick={(ev) => { ev.preventDefault(); openFile(path, undefined, ev.detail >= 2); }}
               label={<span class="truncate">{e.name}</span>}
               end={letter ? <StatusBadge letter={letter} /> : undefined}
               trailing={
@@ -540,7 +638,7 @@ export function FileExplorerPanel({
         <div class="ide-grep-panel">
           <div class="ide-searchbox">
             <Icon name="search" size={15} />
-            <input type="search" aria-label="Search across files" placeholder="Grep across all files…" value={grepQ}
+            <input ref={grepInputRef} type="search" aria-label="Search across files" placeholder="Grep across all files…" value={grepQ}
               autocapitalize="none" autocorrect="off" spellcheck={false}
               onInput={(e) => setGrepQ((e.currentTarget as HTMLInputElement).value)}
               onKeyDown={(e) => { if (e.key === "Enter") void runGrep(grepQ); else if (e.key === "Escape" && grepQ) { e.preventDefault(); setGrepQ(""); } }} />
@@ -572,6 +670,7 @@ export function FileExplorerPanel({
             </div>
           )}
 
+          {grepNote && <Notice tone="warn">{grepNote}</Notice>}
           {grepErr && <ErrorBox msg={grepErr} />}
           {grepBusy && !grepRes && <Spinner />}
           {grepRes && (
@@ -653,7 +752,7 @@ export function FileExplorerPanel({
         </Sheet>
       )}
 
-      {roInfo && <ReadOnlySheet caps={caps.data} onClose={() => setRoInfo(false)} />}
+      {roInfo && <ReadOnlySheet caps={caps.data} capsError={caps.error} onClose={() => setRoInfo(false)} />}
     </div>
   );
 }
@@ -703,10 +802,10 @@ export function FileViewer({
     (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "fs",
   );
   const caps = useFsCaps(devId, wsId);
-  const { tabs, ensureTab, closeTab, closeOthers } = useOpenTabs(devId, wsId);
+  const { tabs, previewTab, openTab, pinTab, closeTab, closeOthers } = useOpenTabs(devId, wsId);
   const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerMode, setDrawerMode] = useState<"explorer" | "search" | null>(null);
   const [crumbDir, setCrumbDir] = useState<string | null>(null);
   const [crumbEntries, setCrumbEntries] = useState<TreeEntry[] | null>(null);
   const [roInfo, setRoInfo] = useState(false);
@@ -719,7 +818,14 @@ export function FileViewer({
   const writable = !!caps.data?.write;
   const lang = useMemo(() => languageForFile(path), [path]);
 
-  useEffect(() => { ensureTab(path); }, [path, ensureTab]);
+  useEffect(() => { openTab(path, false); }, [path]);
+  useEffect(() => {
+    const onSearchEv = () => {
+      if (matchMedia("(max-width: 1099px)").matches) setDrawerMode("search");
+    };
+    window.addEventListener("doroko:files-search", onSearchEv);
+    return () => window.removeEventListener("doroko:files-search", onSearchEv);
+  }, []);
 
   // Load sibling entries when tapping a breadcrumb segment
   useEffect(() => {
@@ -785,7 +891,7 @@ export function FileViewer({
   return (
     <div class="viewer ide-viewer">
       <Header title={name} sub={path} onBack={onClose}>
-        <Button sm ghost icon="folder" class="m-only-btn" onClick={() => setDrawerOpen(true)}>Files</Button>
+        <Button sm ghost icon="folder" class="m-only-btn" onClick={() => setDrawerMode("explorer")}>Files</Button>
         {entry && !entry.untracked && !entry.conflict && (
           <Button sm onClick={() => go([...base, "git"], { g: "changes", view: "diff", mode: entry.worktree !== "." ? "working" : "staged", path })}>Diff</Button>
         )}
@@ -795,7 +901,9 @@ export function FileViewer({
         <Menu label="File options" title={name} items={[
           { icon: "copy", label: "Copy relative path", onClick: () => void copyPath() },
           caps.data?.isGit && { icon: "history", label: "File git history", onClick: () => go([...base, "git"], { g: "history", path }) },
-          { icon: "folder", label: "Open Explorer / Search", onClick: () => setDrawerOpen(true) },
+          { icon: "folder", label: "Open Explorer / Search", onClick: () => setDrawerMode("explorer") },
+          { icon: "search", label: "Search across files", onClick: () => setDrawerMode("search") },
+          previewTab === path && { icon: "check", label: "Keep tab open", onClick: () => pinTab(path) },
           tabs.length > 1 && { icon: "x", label: "Close other tabs", onClick: () => closeOthers(path) },
           { icon: "info", label: writable ? "Editing enabled" : "Read-only info", onClick: () => setRoInfo(true) },
         ]} />
@@ -805,12 +913,13 @@ export function FileViewer({
         <div class="ide-tabs" role="tablist" aria-label="Open files">
           {tabs.map((t) => {
             const active = t === path;
+            const isPreview = t === previewTab;
             const tName = t.split("/").pop() ?? t;
             const tDirty = !!dirtyMap[t];
             const tEntry = status?.entries.find((e) => e.path === t);
             return (
-              <div class={"ide-tab" + (active ? " active" : "")} key={t} role="tab" aria-selected={active}>
-                <button type="button" class="ide-tab-btn" onClick={() => switchTo(t)} title={t}>
+              <div class={"ide-tab" + (active ? " active" : "") + (isPreview ? " preview" : "")} key={t} role="tab" aria-selected={active}>
+                <button type="button" class="ide-tab-btn" onClick={() => switchTo(t)} onDblClick={() => pinTab(t)} title={isPreview ? `${t} (preview — double-click to keep open)` : t}>
                   <Icon name={fileIconName(tName)} size={13} class="faint shrink-0" />
                   <span class="truncate">{tName}</span>
                   {tDirty && <span class="ide-tab-dirty" title="Unsaved changes" />}
@@ -874,15 +983,18 @@ export function FileViewer({
                 editable={writable}
                 saving={saving}
                 onSave={handleSave}
-                onDirtyChange={(d) => setDirtyMap((m) => (m[path] === d ? m : { ...m, [path]: d }))}
+                onDirtyChange={(d) => {
+                  if (d) pinTab(path);
+                  setDirtyMap((m) => (m[path] === d ? m : { ...m, [path]: d }));
+                }}
                 onExplainReadOnly={() => setRoInfo(true)}
               />
             ))}
       </div>
 
-      {drawerOpen && (
-        <Sheet title="Workspace Explorer" large scrollable onClose={() => setDrawerOpen(false)}>
-          <FileExplorerPanel devId={devId} wsId={wsId} base={base} route={fallbackRoute} status={status} onSelectFile={() => setDrawerOpen(false)} />
+      {drawerMode && (
+        <Sheet title="Workspace Explorer" large scrollable onClose={() => setDrawerMode(null)}>
+          <FileExplorerPanel devId={devId} wsId={wsId} base={base} route={fallbackRoute} status={status} initialMode={drawerMode} onSelectFile={() => setDrawerMode(null)} />
         </Sheet>
       )}
 
@@ -911,7 +1023,7 @@ export function FileViewer({
         </Sheet>
       )}
 
-      {roInfo && <ReadOnlySheet caps={caps.data} onClose={() => setRoInfo(false)} />}
+      {roInfo && <ReadOnlySheet caps={caps.data} capsError={caps.error} onClose={() => setRoInfo(false)} />}
     </div>
   );
 }

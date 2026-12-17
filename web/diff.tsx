@@ -34,19 +34,29 @@ const STATUS_TONE: Record<string, Tone> = { added: "ok", deleted: "danger", rena
 
 const SYNTAX_MAX_LINES = 1500; // colouring is skipped for very large diffs to keep phones quick
 
-function Unified({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
+function Unified({ hunks, syn, onLine }: { hunks: Hunk[]; syn: boolean; onLine?: (n: number) => void }) {
   return (
     <div class="dtable" role="table">
       {hunks.map((h, i) => (
         <div key={i}>
           <div class="dhunk">{h.header}</div>
-          {h.lines.map((l, j) => (
-            <div class={"dl " + l.kind} key={j}>
-              <span class="dn">{l.o ?? ""}</span><span class="dn">{l.n ?? ""}</span>
-              <span class="ds">{l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}</span>
-              <span class="dt"><LineText l={l} syn={syn} /></span>
-            </div>
-          ))}
+          {h.lines.map((l, j) => {
+            const target = l.n ?? l.o;
+            return (
+              <div class={"dl " + l.kind} key={j}>
+                {onLine && target ? (
+                  <>
+                    <button type="button" class="dn dn-btn" aria-label={`Open line ${target} in editor`} title={`Edit at line ${target}`} onClick={() => onLine(target)}>{l.o ?? ""}</button>
+                    <button type="button" class="dn dn-btn" aria-label={`Open line ${target} in editor`} title={`Edit at line ${target}`} onClick={() => onLine(target)}>{l.n ?? ""}</button>
+                  </>
+                ) : (
+                  <><span class="dn">{l.o ?? ""}</span><span class="dn">{l.n ?? ""}</span></>
+                )}
+                <span class="ds">{l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "}</span>
+                <span class="dt"><LineText l={l} syn={syn} /></span>
+              </div>
+            );
+          })}
         </div>
       ))}
     </div>
@@ -54,7 +64,7 @@ function Unified({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
 }
 
 /** Side-by-side: pairs consecutive deletions with additions. */
-function Split({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
+function Split({ hunks, syn, onLine }: { hunks: Hunk[]; syn: boolean; onLine?: (n: number) => void }) {
   return (
     <div class="dtable split">
       {hunks.map((h, i) => {
@@ -76,10 +86,12 @@ function Split({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
             {rows.map(([a, b], j) => (
               <div class="dl2" key={j}>
                 <div class={"dl half " + (a && a.kind === "del" ? "del" : a ? "ctx" : "empty")}>
-                  <span class="dn">{a?.o ?? ""}</span><span class="dt">{a ? <LineText l={a} syn={syn} /> : ""}</span>
+                  {onLine && (a?.n ?? a?.o) ? <button type="button" class="dn dn-btn" aria-label={`Open line ${a!.n ?? a!.o} in editor`} onClick={() => onLine((a!.n ?? a!.o)!)}>{a?.o ?? ""}</button> : <span class="dn">{a?.o ?? ""}</span>}
+                  <span class="dt">{a ? <LineText l={a} syn={syn} /> : ""}</span>
                 </div>
                 <div class={"dl half " + (b && b.kind === "add" ? "add" : b ? "ctx" : "empty")}>
-                  <span class="dn">{b?.n ?? ""}</span><span class="dt">{b ? <LineText l={b} syn={syn} /> : ""}</span>
+                  {onLine && b?.n ? <button type="button" class="dn dn-btn" aria-label={`Open line ${b.n} in editor`} onClick={() => onLine(b.n!)}>{b.n}</button> : <span class="dn">{b?.n ?? ""}</span>}
+                  <span class="dt">{b ? <LineText l={b} syn={syn} /> : ""}</span>
                 </div>
               </div>
             ))}
@@ -91,7 +103,10 @@ function Split({ hunks, syn }: { hunks: Hunk[]; syn: boolean }) {
 }
 
 /** `extra` may supply a richer view for a file git shows only as binary (an image's before/after); return null to keep the plain note. */
-export function DiffView({ diff, truncated, onOpenFile, extra }: { diff: string; truncated?: boolean; onOpenFile?: (p: string) => void; extra?: (f: { path: string; status: string }) => preact.ComponentChildren }) {
+export function DiffView({ diff, truncated, onOpenFile, onSelectLine, extra }: {
+  diff: string; truncated?: boolean; onOpenFile?: (p: string) => void; onSelectLine?: (path: string, line: number) => void;
+  extra?: (f: { path: string; status: string }) => preact.ComponentChildren;
+}) {
   const files = parseDiff(diff);
   const [split, setSplit] = useState(false);
   const [wrap, setWrap] = useWrap();
@@ -122,7 +137,9 @@ export function DiffView({ diff, truncated, onOpenFile, extra }: { diff: string;
               <span class="dcount"><b class="add-c">+{f.adds}</b> <b class="del-c">-{f.dels}</b></span>
             </header>
             {show && (f.binary ? (extra?.(f) ?? <p class="faint small pad">Binary or large file not shown.</p>) : (
-              <div class="dscroll">{split ? <Split hunks={f.hunks} syn={lines <= SYNTAX_MAX_LINES} /> : <Unified hunks={f.hunks} syn={lines <= SYNTAX_MAX_LINES} />}</div>
+              <div class="dscroll">{split
+                ? <Split hunks={f.hunks} syn={lines <= SYNTAX_MAX_LINES} onLine={onSelectLine ? (ln) => onSelectLine(f.path, ln) : undefined} />
+                : <Unified hunks={f.hunks} syn={lines <= SYNTAX_MAX_LINES} onLine={onSelectLine ? (ln) => onSelectLine(f.path, ln) : undefined} />}</div>
             ))}
             {show && onOpenFile && f.status !== "deleted" && <Button sm link onClick={() => onOpenFile(f.path)}>View file</Button>}
             {!show && !collapsed[f.path] && <p class="faint small pad">Hidden: diff is very large. Collapse other files to see this one.</p>}

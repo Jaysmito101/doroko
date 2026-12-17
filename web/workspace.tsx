@@ -41,6 +41,10 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
       if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const box = document.querySelector<HTMLInputElement>("input[type=search]");
         if (box) { e.preventDefault(); box.focus(); box.select(); }
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f" && rawTab === "files") {
+        e.preventDefault();
+        setHideExplorer(false);
+        requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("doroko:files-search")));
       } else if (e.key === "Escape" && !typing && view && !document.querySelector(".sheet, .lightbox")) {
         go([...base, rawTab === "git" || LEGACY_GIT[rawTab] ? "git" : rawTab], rawTab === "files" ? { dir: route.q.get("dir") ?? undefined } : { g: route.q.get("g") ?? undefined });
       }

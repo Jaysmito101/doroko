@@ -6,6 +6,7 @@
   box-sizing: border-box;
   display: flex !important;
   flex-direction: column;
+  width: 100%;
   height: 100%;
   color: var(--text);
   background: var(--bg);
@@ -15,7 +16,7 @@
 
 .cm-scroller {
   display: flex !important;
-  align-items: flex-start !important;
+  align-items: stretch !important;
   flex: 1;
   min-height: 0;
   width: 100%;
@@ -84,6 +85,7 @@
 .cm-gutters {
   flex-shrink: 0;
   display: flex;
+  align-self: stretch;
   min-height: 100%;
   box-sizing: border-box;
   z-index: 20;
@@ -125,6 +127,8 @@
 
 .cm-activeLine { background: color-mix(in srgb, var(--surface-2) 55%, transparent); }
 .cm-activeLineGutter { background: var(--surface-2); color: var(--text); }
+.cm-git-add { box-shadow: inset 3px 0 0 var(--ok); background: color-mix(in srgb, var(--ok) 7%, transparent); }
+.cm-git-mod { box-shadow: inset 3px 0 0 var(--warn); background: color-mix(in srgb, var(--warn) 7%, transparent); }
 .cm-target-line { background: var(--warn-soft) !important; box-shadow: inset 3px 0 0 var(--warn); }
 
 .cm-matchingBracket { background: var(--accent-soft); outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
