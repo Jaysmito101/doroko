@@ -53,6 +53,7 @@ export const widget: Capability = {
     `The page is at most ${W.html} characters, data at most ${W.data} characters of JSON, and at most ${W.perTurn} widgets per reply.`,
     "It runs in a sandbox: no network (no fetch, no external scripts, styles, fonts or images; use inline SVG or data: URLs), no cookies or storage, no popups, no forms that submit. Everything must be inline.",
     "Inside the page: doroko.send(value) sends JSON (at most 8000 characters) to you, doroko.data is your data, doroko.onData(fn) runs when you update it, doroko.chart(el, spec) and doroko.table(el, rows) draw in Doroko's style, and CSS variables (--bg, --surface, --text, --text-2, --border, --accent, --ok, --warn, --danger, --c1 to --c6) match the dashboard theme. Buttons, inputs and tables are already styled.",
+    "The page cannot touch the dashboard around it: window.parent, window.top, window.frameElement and their document are cross-origin and throw \"Blocked a frame with origin 'null'\". Never measure or resize the frame yourself; the height follows the content automatically. Talk to the dashboard only with doroko.send.",
     "Events reach you while this reply runs (widget.events); after it ends, an event starts the next message in the conversation, so a widget can keep the conversation going.",
     `The dashboard passes on at most ${W.burst} events per 10 seconds per widget: send on clicks and submits, not on every keystroke.`,
   ],
