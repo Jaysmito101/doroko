@@ -9,6 +9,8 @@ import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
 import { Icon } from "./icons.tsx";
 import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
 import type { Device } from "./devices.tsx";
+import { pqE2eOn } from "./prefs.ts";
+import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
 import type { TerminalInputChunk } from "../shared/protocol.ts";
 
 type Shell = { id: string; label: string };
@@ -78,6 +80,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
   const fit = useRef<FitAddon | null>(null);
   const search = useRef<SearchAddon | null>(null);
   const sessionRef = useRef("");
+  const e2eRef = useRef<{ kx?: ReturnType<typeof initiateKeyExchange>; sess?: PqSession; tx: Promise<void>; rx: Promise<void> } | null>(null);
   const input = useRef<TerminalInputChunk[]>([]);
   const inputTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -174,11 +177,27 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     term.current = screen;
     fit.current = addon;
     search.current = searchAddon;
+    const sendShellControl = (id: string, inner: { action: "resize"; cols: number; rows: number } | { action: "input-batch"; chunks: TerminalInputChunk[] }) => {
+      const e2e = e2eRef.current;
+      if (!e2e) return sendTerminal({ t: "terminal", dev: devId, session: id, ...inner });
+      if (!e2e.sess) return true; // wait until E2E key exchange completes before sending input/resize
+      const sess = e2e.sess;
+      e2e.tx = e2e.tx.then(async () => {
+        if (sessionRef.current !== id || e2eRef.current?.sess !== sess) return;
+        try {
+          const env = await sess.encrypt("c", inner);
+          if (sessionRef.current === id) sendTerminal({ t: "terminal", dev: devId, session: id, action: "e2e", ...env });
+        } catch {
+          stopOnInputError();
+        }
+      });
+      return true;
+    };
     const fitScreen = () => {
       try {
         addon.fit();
         const id = sessionRef.current;
-        if (id) sendTerminal({ t: "terminal", dev: devId, session: id, action: "resize", cols: screen.cols, rows: screen.rows });
+        if (id) sendShellControl(id, { action: "resize", cols: screen.cols, rows: screen.rows });
       } catch {}
     };
     const observer = new ResizeObserver(() => {
@@ -191,6 +210,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     let flushInput: () => void;
     const stopOnInputError = () => {
       clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
+      e2eRef.current = null;
       sessionRef.current = ""; setSession(""); setState("error");
       screen.write("\r\n[Could not send input. The remote shell was closed.]\r\n");
     };
@@ -204,7 +224,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
           ? { encoding: chunk.encoding, data: binaryToBase64(chunk.data) }
           : chunk);
         batch = []; size = 0;
-        if (sendTerminal({ t: "terminal", dev: devId, session: id, action: "input-batch", chunks: current })) return true;
+        if (sendShellControl(id, { action: "input-batch", chunks: current })) return true;
         stopOnInputError();
         return false;
       };
@@ -283,20 +303,66 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     });
     const eventSub = subscribeTerminals((event: TerminalEvent) => {
       if (event.session !== sessionRef.current) return;
-      if (event.event === "ready") {
-        setState("open");
-        screen.focus();
-      } else if (event.event === "data") {
-        const text = atob(event.data);
+      const writeB64 = (b64: string) => {
+        const text = atob(b64);
         const bytes = new Uint8Array(text.length);
         for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
         screen.write(bytes);
+      };
+      if (event.event === "ready") {
+        const e2e = e2eRef.current;
+        if (e2e?.kx) {
+          if (!event.e2e) {
+            clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
+            sendTerminal({ t: "terminal", dev: devId, session: event.session, action: "close" });
+            e2eRef.current = null; sessionRef.current = ""; setSession(""); setState("error");
+            screen.write("\r\n[Update this device daemon for post-quantum E2E shell encryption, or turn off Encrypted dashboard in Account.]\r\n");
+            return;
+          }
+          const id = event.session;
+          void e2e.kx.finish(event.e2e).then((sess) => {
+            if (sessionRef.current !== id || e2eRef.current !== e2e) return;
+            e2e.sess = sess;
+            e2e.kx = undefined;
+            setState("open");
+            fitScreen();
+            screen.focus();
+          }).catch(() => {
+            if (sessionRef.current !== id) return;
+            sendTerminal({ t: "terminal", dev: devId, session: id, action: "close" });
+            e2eRef.current = null; sessionRef.current = ""; setSession(""); setState("error");
+            screen.write("\r\n[Post-quantum E2E shell handshake failed.]\r\n");
+          });
+          return;
+        }
+        setState("open");
+        screen.focus();
+      } else if (event.event === "e2e") {
+        const e2e = e2eRef.current;
+        if (!e2e) return;
+        const id = event.session;
+        e2e.rx = e2e.rx.then(async () => {
+          if (sessionRef.current !== id || !e2e.sess) return;
+          try {
+            const inner = await e2e.sess.decrypt<{ data?: unknown }>("s", { sid: event.sid, seq: event.seq, iv: event.iv, ct: event.ct });
+            if (typeof inner?.data === "string") writeB64(inner.data);
+          } catch {
+            sendTerminal({ t: "terminal", dev: devId, session: id, action: "close" });
+            e2eRef.current = null; sessionRef.current = ""; setSession(""); setState("error");
+            screen.write("\r\n[Invalid encrypted terminal frame; session closed.]\r\n");
+          }
+        });
+      } else if (event.event === "data") {
+        if (e2eRef.current) return; // refuse plaintext output on an encrypted shell
+        writeB64(event.data);
       } else if (event.event === "exit") {
         clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
+        e2eRef.current = null;
         sessionRef.current = ""; setSession(""); setState("closed");
         screen.write(`\r\n[Shell exited with code ${event.code}]\r\n`);
       } else {
         clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
+        e2eRef.current = null;
         sessionRef.current = ""; setSession(""); setState("error");
         screen.write(`\r\n[${event.message}]\r\n`);
       }
@@ -321,9 +387,12 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     screen.clear();
     screen.write(`Connecting to ${deviceName} · ${shellLabel}…\r\n`);
+    const e2e = pqE2eOn() ? { kx: initiateKeyExchange(), tx: Promise.resolve(), rx: Promise.resolve() } : null;
+    e2eRef.current = e2e;
     sessionRef.current = id; setSession(id); setState("connecting");
     fit.current?.fit();
-    if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "open", shell: shellId, cols: screen.cols, rows: screen.rows })) {
+    if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "open", shell: shellId, cols: screen.cols, rows: screen.rows, ...(e2e?.kx ? { e2e: e2e.kx.offer } : {}) })) {
+      e2eRef.current = null;
       sessionRef.current = ""; setSession(""); setState("error");
       screen.write("\r\n[Dashboard connection is reconnecting. Try opening the shell again.]\r\n");
     }
@@ -333,6 +402,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     const id = sessionRef.current;
     if (!id) return;
     clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
+    e2eRef.current = null;
     sendTerminal({ t: "terminal", dev: devId, session: id, action: "close" });
     sessionRef.current = ""; setSession(""); setState("closed");
     term.current?.write("\r\n[Shell closed]\r\n");

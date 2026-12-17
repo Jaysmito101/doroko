@@ -13,8 +13,9 @@ export type LogEntry = { seq: number; ts: number; level: "info" | "warn" | "erro
 export type DeviceLogs = { t: "logs"; entries: LogEntry[] };
 export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unknown; error?: string };
 export type TerminalDeviceMsg =
-  | { t: "terminal"; session: string; event: "ready"; shell: string }
+  | { t: "terminal"; session: string; event: "ready"; shell: string; e2e?: PqAnswer }
   | { t: "terminal"; session: string; event: "data"; data: string }
+  | { t: "terminal"; session: string; event: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; session: string; event: "exit"; code: number }
   | { t: "terminal"; session: string; event: "error"; message: string };
 export type DesktopDeviceMsg =
@@ -48,10 +49,11 @@ export type ServerMsg =
 
 export type TerminalInputChunk = { encoding: "utf8" | "binary"; data: string };
 export type TerminalServerMsg =
-  | { t: "terminal"; session: string; action: "open"; shell: string; cols: number; rows: number }
+  | { t: "terminal"; session: string; action: "open"; shell: string; cols: number; rows: number; e2e?: PqOffer }
   | { t: "terminal"; session: string; action: "input"; data: string }
   | { t: "terminal"; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; session: string; action: "resize"; cols: number; rows: number }
+  | { t: "terminal"; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; session: string; action: "close" };
 export type DesktopServerMsg =
   | { t: "desktop"; session: string; action: "open"; monitor: string; sdp: string }
@@ -88,7 +90,7 @@ export function validDataChannelSdp(v: unknown): v is string {
   if (media.length !== 1 || media[0] !== "application") return false;
   return /^m=application[ \t]+\d+[ \t]+UDP\/DTLS\/SCTP[ \t]+webrtc-datachannel\r?$/im.test(v);
 }
-function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
+export function validTerminalInputBatch(chunks: unknown): chunks is TerminalInputChunk[] {
   if (!Array.isArray(chunks) || chunks.length < 1 || chunks.length > 128) return false;
   let size = 0;
   for (const chunk of chunks) {
@@ -106,14 +108,17 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     const m = JSON.parse(raw);
     if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
       if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
-        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
-        return { t: "terminal", session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows };
+        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100
+        && (m.e2e === undefined || isPqOffer(m.e2e)))
+        return { t: "terminal", session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows, ...(m.e2e ? { e2e: m.e2e } : {}) };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", session: m.session, action: "input", data: m.data };
       if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
         return { t: "terminal", session: m.session, action: "input-batch", chunks: m.chunks };
       if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
         return { t: "terminal", session: m.session, action: "resize", cols: m.cols, rows: m.rows };
+      if (m.action === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES))
+        return { t: "terminal", session: m.session, action: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.action === "close") return { t: "terminal", session: m.session, action: "close" };
     }
     if (m?.t === "desktop" && validDesktopSession(m.session)) {
@@ -157,10 +162,12 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
   if (m.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
-    if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell))
-      return { t: "terminal", session: m.session, event: "ready", shell: m.shell };
+    if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell) && (m.e2e === undefined || isPqAnswer(m.e2e)))
+      return { t: "terminal", session: m.session, event: "ready", shell: m.shell, ...(m.e2e ? { e2e: m.e2e } : {}) };
     if (m.event === "data" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 32_000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.data))
       return { t: "terminal", session: m.session, event: "data", data: m.data };
+    if (m.event === "e2e" && isPqEnvelope(m, MAX_CTRL_BYTES))
+      return { t: "terminal", session: m.session, event: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
     if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session: m.session, event: "exit", code: m.code };
     if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
   }
@@ -192,10 +199,11 @@ export type DashSubMsg = { t: "sub"; items: DashSub[] };
 export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
 export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; csrf: string; body: unknown };
 export type DashTerminalMsg =
-  | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number }
+  | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number; e2e?: PqOffer }
   | { t: "terminal"; dev: string; session: string; action: "input"; data: string }
   | { t: "terminal"; dev: string; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
+  | { t: "terminal"; dev: string; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; dev: string; session: string; action: "close" };
 export type DashDesktopMsg =
   | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string }
@@ -230,14 +238,17 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
     if (m?.t === "terminal" && typeof m.dev === "string" && ID_RE.test(m.dev)
       && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
       if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
-        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
-        return { t: "terminal", dev: m.dev, session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows };
+        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100
+        && (m.e2e === undefined || isPqOffer(m.e2e)))
+        return { t: "terminal", dev: m.dev, session: m.session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows, ...(m.e2e ? { e2e: m.e2e } : {}) };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", dev: m.dev, session: m.session, action: "input", data: m.data };
       if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
         return { t: "terminal", dev: m.dev, session: m.session, action: "input-batch", chunks: m.chunks };
       if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
         return { t: "terminal", dev: m.dev, session: m.session, action: "resize", cols: m.cols, rows: m.rows };
+      if (m.action === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES))
+        return { t: "terminal", dev: m.dev, session: m.session, action: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.action === "close") return { t: "terminal", dev: m.dev, session: m.session, action: "close" };
     }
     if (m?.t === "desktop" && typeof m.dev === "string" && ID_RE.test(m.dev) && validDesktopSession(m.session)) {
@@ -284,10 +295,12 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
       && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes"))
       return { t: "changed", dev: m.dev, ws: m.ws, ev: m.ev };
     if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
-      if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell))
-        return { t: "terminal", session: m.session, event: "ready", shell: m.shell };
+      if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell) && (m.e2e === undefined || isPqAnswer(m.e2e)))
+        return { t: "terminal", session: m.session, event: "ready", shell: m.shell, ...(m.e2e ? { e2e: m.e2e } : {}) };
       if (m.event === "data" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 32_000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.data))
         return { t: "terminal", session: m.session, event: "data", data: m.data };
+      if (m.event === "e2e" && isPqEnvelope(m, MAX_CTRL_BYTES))
+        return { t: "terminal", session: m.session, event: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session: m.session, event: "exit", code: m.code };
       if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
     }

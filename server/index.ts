@@ -185,7 +185,10 @@ function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMs
     const dashboardSessions = [...terminalTunnels.values()].filter((item) => item.dash === dash).length;
     if (userSessions >= 3 || dashboardSessions >= 1) return sendTerminalError(dash, message.session, "Close an existing remote shell before opening another.");
     terminalTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash });
-    const forwarded = sendTerminalToDevice(message.dev, { t: "terminal", session: message.session, action: "open", shell: message.shell, cols: message.cols, rows: message.rows });
+    const forwarded = sendTerminalToDevice(message.dev, {
+      t: "terminal", session: message.session, action: "open", shell: message.shell, cols: message.cols, rows: message.rows,
+      ...(message.e2e ? { e2e: message.e2e } : {}),
+    });
     if (!forwarded) {
       terminalTunnels.delete(message.session);
       return sendTerminalError(dash, message.session, "The device disconnected before the shell could start.");
@@ -204,6 +207,7 @@ function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMs
   if (message.action === "input") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "input", data: message.data });
   else if (message.action === "input-batch") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "input-batch", chunks: message.chunks });
   else if (message.action === "resize") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "resize", cols: message.cols, rows: message.rows });
+  else if (message.action === "e2e") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "e2e", sid: message.sid, seq: message.seq, iv: message.iv, ct: message.ct });
 }
 
 /** Tell a device which workspaces dashboards are looking at, so it watches those and no others. Only devices that speak protocol 3+. */
@@ -768,7 +772,7 @@ const server = Bun.serve<WsData>({
       if (m.t === "terminal") {
         const tunnel = terminalTunnels.get(m.session);
         if (!tunnel || tunnel.deviceId !== ws.data.deviceId) return;
-        if (m.event === "data" && tunnel.dash.getBufferedAmount() > 1_000_000) {
+        if ((m.event === "data" || m.event === "e2e") && tunnel.dash.getBufferedAmount() > 1_000_000) {
           endTerminal(m.session, "Shell output exceeded the live connection buffer limit; the session was closed.");
           return;
         }

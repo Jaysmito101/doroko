@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initiateKeyExchange } from "../shared/pqc.ts";
+import { parseDashEvent, parseDashMsg, parseDeviceMsg, parseServerMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "doroko-e2e-"));
 const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -58,5 +59,49 @@ describe("daemon post-quantum E2E RPC", () => {
     const afterClose = await handleRpc(log, "e2e.rpc", await sess.encrypt("c", { method: "ws.list", params: {} }));
     expect(afterClose.ok).toBe(false);
     expect((afterClose as any).error).toContain("unknown e2e session");
+  });
+
+  test("validates terminal E2E handshake and encrypted terminal I/O frames across protocol parsers", async () => {
+    const kx = initiateKeyExchange();
+    const session = "0123456789abcdef0123456789abcdef";
+
+    // Dash -> Server -> Daemon open carries PQ offer
+    const dashOpen = parseDashMsg(JSON.stringify({ t: "terminal", dev: "d1", session, action: "open", shell: "pwsh", cols: 80, rows: 24, e2e: kx.offer }));
+    expect(dashOpen).toMatchObject({ t: "terminal", action: "open", e2e: kx.offer });
+    const srvOpen = parseServerMsg(JSON.stringify({ t: "terminal", session, action: "open", shell: "pwsh", cols: 80, rows: 24, e2e: kx.offer }));
+    expect(srvOpen).toMatchObject({ t: "terminal", action: "open", e2e: kx.offer });
+
+    const terminal = await import("./terminal.ts");
+    const policyFile = join(configDir(), "policy.json");
+    writeFileSync(policyFile, JSON.stringify({ terminal: { enabled: true } }));
+
+    const msgs: TerminalDeviceMsg[] = [];
+    const send = (m: TerminalDeviceMsg) => msgs.push(m);
+    const shells = terminal.listShells();
+    expect(shells.length).toBeGreaterThan(0);
+
+    terminal.handleMessage(log, { t: "terminal", session, action: "open", shell: shells[0]!.id, cols: 80, rows: 24, e2e: kx.offer }, send);
+
+    // Wait briefly for ready event with PQ answer
+    for (let i = 0; i < 40 && !msgs.some((m) => m.event === "ready"); i++) await Bun.sleep(25);
+    const ready = msgs.find((m): m is Extract<TerminalDeviceMsg, { event: "ready" }> => m.event === "ready");
+    expect(ready?.e2e).toBeDefined();
+    expect(parseDeviceMsg(JSON.stringify(ready!))).toMatchObject({ t: "terminal", event: "ready", e2e: ready!.e2e });
+
+    const clientSess = await kx.finish(ready!.e2e!);
+    const resizeEnv = await clientSess.encrypt("c", { action: "resize", cols: 100, rows: 30 });
+    expect(parseDashMsg(JSON.stringify({ t: "terminal", dev: "d1", session, action: "e2e", ...resizeEnv }))).toMatchObject({ action: "e2e", sid: resizeEnv.sid });
+    terminal.handleMessage(log, { t: "terminal", session, action: "e2e", ...resizeEnv }, send);
+
+    // If any initial PTY output was emitted, it MUST arrive only as event: "e2e" (never plaintext "data")
+    expect(msgs.some((m) => m.event === "data")).toBe(false);
+    for (const m of msgs.filter((x): x is Extract<TerminalDeviceMsg, { event: "e2e" }> => x.event === "e2e")) {
+      expect(parseDashEvent(JSON.stringify(m))).toMatchObject({ t: "terminal", event: "e2e" });
+      const dec = await clientSess.decrypt<{ data: string }>("s", m);
+      expect(typeof dec.data).toBe("string");
+    }
+
+    terminal.handleMessage(log, { t: "terminal", session, action: "close" }, send);
+    terminal.closeAll();
   });
 });
