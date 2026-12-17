@@ -285,3 +285,8 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .widget-frame { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
 .widget-frame.full { flex: 1; height: 100%; min-height: 60dvh; }
 .widget-status { margin: 0; padding: 4px 12px 8px; }
+
+.newchat-where { display: flex; gap: var(--sp-2); width: 100%; max-width: calc(760px + var(--sp-3) * 2); margin: 0 auto; padding: 0 var(--sp-3); }
+.newchat-where > * { flex: 1; min-width: 0; }
+.newchat-page { display: flex; flex-direction: column; height: calc(100dvh - var(--nav-h) - var(--sat) - var(--sab)); min-height: 360px; }
+@media (min-width: 900px) { .newchat-page { height: 100dvh; } }

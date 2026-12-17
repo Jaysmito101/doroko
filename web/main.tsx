@@ -15,7 +15,7 @@ import { applyTheme } from "./theme.ts";
 import { ErrorBoundary, Sheet } from "./ui.tsx";
 import { WorkspacePage } from "./workspace.tsx";
 import { CalendarPage } from "./calendar/page.tsx";
-import { ChatsPage } from "./chats.tsx";
+import { ChatsPage, NewChatPage } from "./chats.tsx";
 import { useInboxFeed } from "./inbox.tsx";
 import { ToolsPage } from "./tools/page.tsx";
 import type { ComponentType } from "preact";
@@ -61,6 +61,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else if (a === "terminal") page = RemoteShellPage ? <RemoteShellPage /> : <p class="loading">Loading terminal…</p>;
   else if (a === "desktop") page = RemoteDesktopPage ? <RemoteDesktopPage /> : <p class="loading">Loading remote desktop…</p>;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "files"} route={route} />;
+  else if (a === "new") page = <NewChatPage />;
   else if (a === "devices") page = <DevicesPage />;
   else if (a === "inbox") page = <ChatsPage view="notifications" />;
   else if (a === "calendar") page = <CalendarPage view={route.q.get("view") ?? "agenda"} />;
@@ -72,7 +73,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const onShares = a === "shares";
   const onTerminal = a === "terminal";
   const onDesktop = a === "desktop";
-  const onChats = !a || a === "inbox";
+  const onChats = !a || a === "inbox" || a === "new";
   const onCalendar = a === "calendar";
   const [more, setMore] = useState(false);
   useEffect(() => setMore(false), [route]);

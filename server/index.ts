@@ -12,6 +12,7 @@ import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { handleGithub } from "./github.ts";
 import { handleAdmin } from "./admin.ts";
 import { addNotice, handleInbox } from "./inbox.ts";
+import { forgetChat, handleChatCache, rememberChats } from "./chatcache.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { AUDITED_RPC, audit } from "./audit.ts";
@@ -257,7 +258,13 @@ async function dashboardRpc(userId: number, ip: string, deviceId: string, method
     audit(userId, "device_action", `${method}${extra} on ${dev.name}`, ip);
   }
   const r = await callDevice(dev.id, method, params, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
-  if (r.ok) return { status: 200, result: r.result };
+  if (r.ok) {
+    try { // the chat list is remembered for while the device is away (server/chatcache.ts)
+      if (method === "chat.threads") rememberChats(userId, dev.id, r.result, params.ws === undefined);
+      else if (method === "chat.delete" && typeof params.thread === "string") forgetChat(dev.id, params.thread);
+    } catch { /* a cache problem never fails the request */ }
+    return { status: 200, result: r.result };
+  }
   if (r.error === "offline") return { status: 409, error: "device is offline" };
   if (r.error === "timeout") return { status: 504, error: "device did not respond in time" };
   return { status: 422, error: r.error ?? "device error" };
@@ -276,6 +283,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
   if (pathname === "/api/inbox/read") return method === "POST";
+  if (pathname === "/api/chats/cache") return method === "GET" || method === "PATCH" || method === "DELETE";
   if (pathname === "/api/calendar") return method === "GET" || method === "POST";
   if (/^\/api\/calendar\/[0-9a-f]{16}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (/^\/api\/calendar\/[0-9a-f]{16}\/run$/.test(pathname)) return method === "POST";
@@ -491,6 +499,10 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/inbox" || path.startsWith("/api/inbox/")) {
     const r = await handleInbox(req, s, path);
+    return r ?? err(404, "not found");
+  }
+  if (path === "/api/chats/cache") {
+    const r = await handleChatCache(req, s, path);
     return r ?? err(404, "not found");
   }
   if (path.startsWith("/api/github/")) {

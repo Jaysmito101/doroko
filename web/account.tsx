@@ -88,6 +88,31 @@ function Appearance() {
   );
 }
 
+/** How many chats the server remembers for while a device is away (server/chatcache.ts). */
+function ChatMemory() {
+  const { data, error, reload } = useLoad(async () => { const r = await api<{ keep: number; max: number; items: unknown[] }>("/api/chats/cache"); if (!r.ok) throw new Error("failed to load"); return r.data; }, []);
+  const [v, setV] = useState<string | null>(null);
+  const shown = v ?? String(data?.keep ?? "");
+  const save = async () => {
+    const r = await api<{ error?: string }>("/api/chats/cache", "PATCH", { keep: Number(shown) });
+    if (!r.ok) { toast(r.data?.error ?? "Could not save", true); return; }
+    toast("Saved"); setV(null); reload();
+  };
+  const clear = async () => { if (!confirm("Forget the saved chat list? It fills again as your devices answer.")) return; await api("/api/chats/cache", "DELETE"); toast("Cleared"); reload(); };
+  return (
+    <Section title="Chats">
+      <Card>
+        {error ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : <div class="stack">
+          <Field label="Chats the server remembers" id="chat-keep" hint={`Titles and a short preview of the newest chats, shown while a device is offline. 0 turns it off; up to ${data.max}. Messages are never stored.`}>
+            <input id="chat-keep" inputMode="numeric" value={shown} onInput={(e) => setV(e.currentTarget.value.replace(/\D/g, ""))} />
+          </Field>
+          <div class="row wrap"><Button sm primary disabled={v === null || shown === "" || Number(shown) > data.max} onClick={() => void save()}>Save</Button><Button sm ghost danger icon="trash" onClick={() => void clear()}>Forget saved list ({data.items.length})</Button></div>
+        </div>}
+      </Card>
+    </Section>
+  );
+}
+
 function Notifications() {
   const [state, setState] = useState(notificationState());
   const [on, setOn] = useState(notificationsOn());
@@ -206,6 +231,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
         {loading && !data && <Spinner />}
         {data && <>
           <Appearance />
+          <ChatMemory />
           <Notifications />
           <Password />
           <Totp enabled={data.totp} onChange={reload} />

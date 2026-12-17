@@ -1,30 +1,36 @@
 import { useMemo, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
-import { rpc, toast, useLoad } from "./api.ts";
-import { type Directory, type Place, TargetPicker, targetText, usePlaceDefaults, useDirectory, workspaceName } from "./calendar/directory.tsx";
+import { api, rpc, useLoad } from "./api.ts";
+import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
+import { NewChat } from "./chat/pane.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
-import { sendMessage } from "./chat/thread.tsx";
 import { groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { go, href } from "./router.ts";
-import { Button, Card, Empty, ErrorBox, Field, Header, Segmented, Select, Sheet, Spinner } from "./ui.tsx";
+import { Button, Card, Empty, ErrorBox, Header, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
 
-type Row = ThreadSummary & { dev: string };
+type Row = ThreadSummary & { dev: string; cached?: boolean };
 const PAGE = 25;
 const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"]] as const;
 
-/** Every conversation on every online device, newest first. A device that does not answer is named, not hidden. */
+/**
+ * Every conversation on every online device, newest first. A device that is offline or does not answer shows what the server last
+ * remembered of its list (server/chatcache.ts), marked as saved.
+ */
 function useAllChats(dir: Directory) {
-  const online = dir.devices.filter((d) => d.online), key = online.map((d) => d.id).join(",");
+  const online = dir.devices.filter((d) => d.online), key = dir.devices.map((d) => d.id + (d.online ? "+" : "-")).join(",");
   return useLoad(async () => {
-    const rows: Row[] = [], failed: string[] = [];
+    const rows: Row[] = [], failed: string[] = [], got = new Set<string>();
     await Promise.all(online.map(async (d) => {
-      try { for (const t of await rpc<ThreadSummary[]>(d.id, "chat.threads")) rows.push({ ...t, dev: d.id }); } catch { failed.push(d.name); }
+      try { for (const t of await rpc<ThreadSummary[]>(d.id, "chat.threads")) rows.push({ ...t, dev: d.id }); got.add(d.id); } catch { failed.push(d.name); }
     }));
-    return { rows, failed };
+    const saved = await api<{ items: (ThreadSummary & { dev: string })[] }>("/api/chats/cache");
+    let stale = 0;
+    if (saved.ok) for (const t of saved.data.items) if (!got.has(t.dev) && dir.devices.some((d) => d.id === t.dev)) { rows.push({ ...t, running: false, waiting: false, cached: true }); stale++; }
+    return { rows, failed, stale };
   }, [key], 10_000);
 }
 
@@ -36,22 +42,20 @@ export function ChatsPage({ view }: { view: string }) {
   usePageTitle("Chats");
   const dir = useDirectory();
   const unread = useInboxCount();
-  const [creating, setCreating] = useState(false);
   const notes = view === "notifications";
   return (
     <>
-      <Header title="Chats"><Button sm primary icon="plus" onClick={() => setCreating(true)}>New chat</Button></Header>
+      <Header title="Chats"><Button sm primary icon="plus" onClick={() => go(["new"])}>New chat</Button></Header>
       <div class="page cal-page chats-page">
         <Segmented value={notes ? "notifications" : "chats"} label="Chats or notifications" onChange={(v) => go([], v === "chats" ? undefined : { view: v })}
           options={[["chats", "Chats"], ["notifications", unread ? `Notifications (${unread > 99 ? "99+" : unread})` : "Notifications"]]} />
-        {notes ? <div class="cal-agenda"><Notifications /></div> : <AllChats dir={dir} onNew={() => setCreating(true)} />}
+        {notes ? <div class="cal-agenda"><Notifications /></div> : <AllChats dir={dir} />}
       </div>
-      {creating && <NewChatSheet dir={dir} onClose={() => setCreating(false)} />}
     </>
   );
 }
 
-function AllChats({ dir, onNew }: { dir: Directory; onNew: () => void }) {
+function AllChats({ dir }: { dir: Directory }) {
   const all = useAllChats(dir);
   const [q, setQ] = useState(""), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
   const rows = all.data?.rows ?? [];
@@ -73,9 +77,8 @@ function AllChats({ dir, onNew }: { dir: Directory; onNew: () => void }) {
   if (all.error) return <ErrorBox msg={all.error} retry={all.reload} />;
   if (!all.data) return <Spinner />;
   if (!rows.length && !all.data.failed.length) return (
-    <Card><Empty icon="message" title="No chats yet"><p class="small">Start one with any agent on any of your devices; it stays here so you can come back to it.</p><Button primary icon="plus" onClick={onNew}>New chat</Button></Empty></Card>
+    <Card><Empty icon="message" title="No chats yet"><p class="small">Start one with any agent on any of your devices; it stays here so you can come back to it.</p><Button primary icon="plus" onClick={() => go(["new"])}>New chat</Button></Empty></Card>
   );
-  const device1 = dir.devices.find((d) => d.id === device);
   return (
     <div class="stack cal-agenda">
       <div class="thread-search"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search chats" aria-label="Search chats" onInput={(e) => reset(setQ)(e.currentTarget.value)} /></div>
@@ -85,8 +88,8 @@ function AllChats({ dir, onNew }: { dir: Directory; onNew: () => void }) {
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
         {filtering && <Button sm ghost onClick={() => { setQ(""); setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); }}>Clear</Button>}
       </div>
+      {all.data.stale > 0 && <p class="faint xs">Chats on devices that are offline are the ones last saved on the server; they open once the device is back.</p>}
       {all.data.failed.length > 0 && <p class="faint xs">Could not reach {all.data.failed.join(", ")}: its chats are not listed right now.</p>}
-      {device1 && !device1.online && <p class="faint xs">{device1.name} is offline: its chats cannot be listed.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
           <section key={title}>
@@ -106,7 +109,7 @@ function AllChats({ dir, onNew }: { dir: Directory; onNew: () => void }) {
 const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity" };
 
 function ChatRow({ t, dir }: { t: Row; dir: Directory }) {
-  const where = [dir.devices.find((d) => d.id === t.dev)?.name, workspaceName(dir, { dev: t.dev, ws: t.ws })].filter(Boolean).join(" · ");
+  const where = [dir.devices.find((d) => d.id === t.dev)?.name, workspaceName(dir, { dev: t.dev, ws: t.ws }), t.cached && "saved"].filter(Boolean).join(" · ");
   const name = AGENT_LABEL[t.agent] ?? t.agent;
   return (
     <li class="thread">
@@ -122,28 +125,24 @@ function ChatRow({ t, dir }: { t: Row; dir: Directory }) {
   );
 }
 
-/** Start a conversation from here: pick where (device, workspace, agent), say what, and it opens in its workspace. */
-function NewChatSheet({ dir, onClose }: { dir: Directory; onClose: () => void }) {
-  const [place, setPlace] = useState<Place>({ dev: "", ws: "", agent: "" }), [text, setText] = useState(""), [busy, setBusy] = useState(false);
-  usePlaceDefaults(dir, place, setPlace);
-  const choice = useAgentChoice(place.dev, dir.agents(place.dev), place.agent);
-  const online = !!dir.devices.find((d) => d.id === place.dev)?.online;
-  const ready = !!text.trim() && !!place.dev && !!place.ws && !!place.agent && online;
-  const start = async () => {
-    setBusy(true);
-    const t = await sendMessage(place.dev, place.ws, { text: text.trim(), images: [], mentions: [] }, { agent: place.agent, ...choice.options });
-    if (!t) { setBusy(false); return; }
-    toast("Started"); onClose();
-    go(["d", place.dev, "w", place.ws, "agent", "chat"], { t: t.id });
-  };
-  return (
-    <Sheet title="New chat" large scrollable onClose={onClose}>
-      <div class="stack">
-        <Field label="Message" id="nc-text"><textarea id="nc-text" rows={4} maxLength={40_000} value={text} placeholder="What should we work on?" onInput={(e) => setText(e.currentTarget.value)} /></Field>
-        <TargetPicker dir={dir} value={place} onChange={setPlace} choice={choice} />
-        <p class="faint xs">{place.dev && place.ws && place.agent ? `${targetText(dir, place)}. ` : ""}The agent can edit files and run commands there with full access.</p>
-        <div class="cal-actions"><Button primary icon="send" disabled={busy || !ready} onClick={() => void start()}>{busy ? "Starting…" : "Start chat"}</Button><Button onClick={onClose}>Cancel</Button></div>
-      </div>
-    </Sheet>
-  );
+/** Start a conversation from here (#/new): the same screen as a workspace's new chat, with where it runs chosen at the top. */
+export function NewChatPage() {
+  usePageTitle("New chat");
+  const dir = useDirectory();
+  const [dev, setDev] = useState(""), [ws, setWs] = useState("");
+  const usable = dir.devices.filter((d) => d.online && d.protocol >= 19);
+  const device = dev && usable.some((d) => d.id === dev) ? dev : usable[0]?.id ?? "";
+  const list = dir.ws(device), wsId = list.some((w) => w.id === ws) ? ws : list[0]?.id ?? "";
+  const installed = dir.agents(device);
+  const choice = useAgentChoice(device, installed);
+  const head = <>
+    <header class="chat-head bare"><IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} /><b class="bare-title">New chat</b></header>
+    <div class="newchat-where">
+      <Select sm label="Device" value={device} onChange={(v) => { setDev(v); setWs(""); }} placeholder={dir.loading ? "Loading…" : "Choose…"} empty="No device online" options={usable.map((d) => ({ value: d.id, label: d.name }))} />
+      <Select sm label="Workspace" value={wsId} onChange={setWs} placeholder="Workspace" empty="No workspaces" options={list.map((w) => ({ value: w.id, label: w.name }))} />
+    </div>
+  </>;
+  if (!dir.loading && !usable.length) return <div class="newchat-page"><div class="chat newchat">{head}<div class="pad"><Empty icon="monitor" title="No device is online">Start a chat once one of your devices is connected.</Empty></div></div></div>;
+  if (!device || !wsId || !installed.length) return <div class="newchat-page"><div class="chat newchat">{head}<Spinner /></div></div>;
+  return <div class="newchat-page"><NewChat key={device + wsId} devId={device} wsId={wsId} wsName={list.find((w) => w.id === wsId)?.name} base={["d", device, "w", wsId, "agent", "chat"]} installed={installed} choice={choice} head={head} onSent={() => {}} /></div>;
 }
