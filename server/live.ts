@@ -1,5 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { MAX_WATCH, type DashEvent, type DashSubMsg } from "../shared/protocol.ts";
+import type { PqSession } from "../shared/pqc.ts";
 import type { InboxItem } from "../shared/bridge.ts";
 import { config } from "./config.ts";
 import { db } from "./db.ts";
@@ -8,7 +9,7 @@ import { db } from "./db.ts";
  * The authenticated dashboard websocket carries dashboard API and RPC requests/responses alongside live change hints.
  * Workspace watch events remain content-free; device results only go to the dashboard socket that made the request.
  */
-export type DashData = { kind: "dash"; userId: number; idHash: string; ip: string; subs: Set<string> };
+export type DashData = { kind: "dash"; userId: number; idHash: string; ip: string; subs: Set<string>; e2e?: PqSession; tx?: Promise<void>; rx?: Promise<void> };
 type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
@@ -16,7 +17,20 @@ const socks = new Set<Sock>();
 const key = (dev: string, ws: string) => dev + "/" + ws;
 
 const owns = (userId: number, dev: string) => !!db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(dev, userId);
-export const sendDash = (s: Sock, e: DashEvent) => { try { s.send(JSON.stringify(e)); } catch {} };
+export const sendDash = (s: Sock, e: DashEvent) => {
+  const sess = s.data.e2e;
+  if (!sess || e.t === "e2e" || e.t === "e2e_open") {
+    try { s.send(JSON.stringify(e)); } catch {}
+    return;
+  }
+  const run = async () => {
+    try {
+      const env = await sess.encrypt("s", e);
+      if (s.data.e2e === sess) s.send(JSON.stringify({ t: "e2e", ...env }));
+    } catch {}
+  };
+  s.data.tx = (s.data.tx ?? Promise.resolve()).then(run, run);
+};
 
 /** Workspaces on `dev` that any connected dashboard is looking at. */
 export function watchedFor(dev: string): string[] {

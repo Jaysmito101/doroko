@@ -20,7 +20,9 @@ import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
+import * as e2e from "./e2e.ts";
 import * as p2p from "./p2p.ts";
+import { type PqEnvelope, type PqOffer } from "../shared/pqc.ts";
 import * as tools from "./bridge/toolstore.ts";
 
 let active = 0;
@@ -39,13 +41,21 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
 const PRIVATE_CONTENT = new Set(["notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
+  if (method === "e2e.open") {
+    try { return { ok: true, result: await e2e.openSession(p as PqOffer) }; }
+    catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
+  if (method === "e2e.rpc") {
+    try { return { ok: true, result: await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw) => handleRpc(logger, innerM, innerRaw)) }; }
+    catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
   const own = ownerPolicy();
   if (own.readOnly && CHANGES_THINGS.has(method) && !(method === "git.stash" && (p.action === "count" || p.action === "list")))
     return { ok: false, error: "this device is read-only for the dashboard (the owner can change that on the device: doroko readonly off)" };

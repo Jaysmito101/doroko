@@ -10,6 +10,14 @@ export function useFlag(key: string, initial: boolean): [boolean, (v: boolean) =
 /** Soft-wrap long lines in the code and diff viewers. On by default on narrow screens, where sideways scrolling is painful. */
 export const useWrap = () => useFlag("wrap", typeof matchMedia === "function" && matchMedia("(max-width: 700px)").matches);
 
+/** Hybrid ML-KEM-768 + X25519 end-to-end encryption for dashboard conversations and WebSocket traffic. */
+export const PQ_E2E_KEY = "doroko:pq-e2e";
+export const pqE2eOn = (): boolean => { try { return localStorage.getItem(PQ_E2E_KEY) === "1"; } catch { return false; } };
+export function setPqE2e(on: boolean) {
+  try { localStorage.setItem(PQ_E2E_KEY, on ? "1" : "0"); } catch {}
+  window.dispatchEvent(new Event("doroko:pq-e2e"));
+}
+
 /**
  * Put where you are in the browser tab's title ("demo-app · Files · Doroko") so several open tabs can be told apart; restores the plain
  * title when the page goes away. A leading "● " (set when an agent finishes in the background) is kept out of the way.

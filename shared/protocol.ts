@@ -1,5 +1,6 @@
 // Wire protocol shared by server and daemon. All inbound messages are validated.
 import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
+import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
@@ -199,13 +200,17 @@ export type DashTerminalMsg =
 export type DashDesktopMsg =
   | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string }
   | { t: "desktop"; dev: string; session: string; action: "close" };
-export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashDesktopMsg;
+export type DashE2eOpenMsg = { t: "e2e_open" } & PqOffer;
+export type DashE2eMsg = { t: "e2e" } & PqEnvelope;
+export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashDesktopMsg | DashE2eOpenMsg | DashE2eMsg;
 export type DashEvent =
   | { t: "online"; dev: string; online: boolean }
   | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
   | TerminalDeviceMsg
   | DesktopDeviceMsg
   | { t: "hello" }
+  | { t: "e2e_open" } & PqAnswer
+  | { t: "e2e" } & PqEnvelope
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
   | { t: "rpc_res"; id: string; ok: false; error: string }
   | { t: "api_res"; id: string; status: number; data: unknown }
@@ -214,7 +219,7 @@ export type DashEvent =
   | { t: "cal" };
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
-export const MAX_DASH_REQUEST_BYTES = 64 * 1024;
+export const MAX_DASH_REQUEST_BYTES = 256 * 1024;
 export const MAX_DASH_EVENT_BYTES = 16 * 1024 * 1024;
 
 export function parseDashMsg(raw: unknown): DashMsg | null {
@@ -258,6 +263,8 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       && (m.method === "GET" || m.method === "POST" || m.method === "PUT" || m.method === "PATCH" || m.method === "DELETE")
       && typeof m.csrf === "string" && m.csrf.length <= 128)
       return { t: "api", id: m.id, path: m.path, method: m.method, csrf: m.csrf, body: m.body };
+    if (m?.t === "e2e_open" && isPqOffer(m)) return { t: "e2e_open", mlkemPk: m.mlkemPk, x25519Pk: m.x25519Pk, nonce: m.nonce };
+    if (m?.t === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES)) return { t: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
   } catch { return null; }
   return null;
 }
@@ -268,6 +275,8 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
   try {
     const m = JSON.parse(raw);
     if (m?.t === "hello") return { t: "hello" };
+    if (m?.t === "e2e_open" && isPqAnswer(m)) return { t: "e2e_open", sid: m.sid, mlkemCt: m.mlkemCt, x25519Pk: m.x25519Pk, nonce: m.nonce };
+    if (m?.t === "e2e" && isPqEnvelope(m, MAX_DASH_EVENT_BYTES)) return { t: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
     if (m?.t === "cal") return { t: "cal" };
     if (m?.t === "online" && typeof m.dev === "string" && ID_RE.test(m.dev) && typeof m.online === "boolean")
       return { t: "online", dev: m.dev, online: m.online };

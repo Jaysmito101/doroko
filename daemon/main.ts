@@ -17,6 +17,7 @@ import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus }
 import * as continuous from "./continuous.ts";
 import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
+import * as e2e from "./e2e.ts";
 import * as p2p from "./p2p.ts";
 import * as uplink from "./uplink.ts";
 import { migrateLocalSchedules } from "./bridge/legacyschedules.ts";
@@ -177,6 +178,7 @@ function run() {
       terminal.closeAll();
       desktop.closeAll();
       p2p.closeAll();
+      e2e.closeAll();
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly

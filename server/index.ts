@@ -22,7 +22,8 @@ import {
   login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
 } from "./auth.ts";
 import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
-import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
+import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
+import { acceptKeyExchange } from "../shared/pqc.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
@@ -690,38 +691,69 @@ const server = Bun.serve<WsData>({
         }
         const m = parseDashMsg(raw);
         if (!m) { dash.close(1008, "protocol error"); return; }
-        if (m.t === "terminal") {
-          if (!hit(`terminal:${dash.data.idHash}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
-          handleTerminal(dash, m);
+        const dispatchDash = (msg: DashMsg) => {
+          if (msg.t === "terminal") {
+            if (!hit(`terminal:${dash.data.idHash}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
+            handleTerminal(dash, msg);
+            return;
+          }
+          if (msg.t === "desktop") {
+            if (!hit(`desktop:${dash.data.idHash}`, 120, 10_000)) { dash.close(1008, "slow down"); return; }
+            handleDesktop(dash, msg);
+            return;
+          }
+          if (!hit(`dash:${dash.data.idHash}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
+          if (msg.t === "sub") { for (const d of onDashMessage(dash, msg)) pushWatch(d); return; }
+          if (msg.t === "rpc") {
+            void dashboardRpc(session.userId, dash.data.ip, msg.dev, msg.method, msg.params).then((r) => {
+              if (r.status === 429 || r.status === 403 || r.status >= 500)
+                slog("http", { method: "WS", path: `/api/devices/${msg.dev}/rpc`, status: r.status, ip: dash.data.ip });
+              if (r.status === 200) sendDash(dash, { t: "rpc_res", id: msg.id, ok: true, result: r.result });
+              else sendDash(dash, { t: "rpc_res", id: msg.id, ok: false, error: r.error ?? "device error" });
+            }).catch((e) => {
+              console.error("dashboard rpc error", e instanceof Error ? e.message : e);
+              slog("http", { method: "WS", path: `/api/devices/${msg.dev}/rpc`, status: 500, ip: dash.data.ip });
+              sendDash(dash, { t: "rpc_res", id: msg.id, ok: false, error: "internal error" });
+            });
+            return;
+          }
+          if (msg.t === "api") {
+            void dashboardApi(dash, session, msg).then((r) => {
+              sendDash(dash, { t: "api_res", id: msg.id, status: r.status, data: r.data });
+            }).catch((e) => {
+              console.error("dashboard api error", e instanceof Error ? e.message : e);
+              slog("http", { method: `WS ${msg.method}`, path: new URL(msg.path, config.origin).pathname, status: 500, ip: dash.data.ip });
+              sendDash(dash, { t: "api_res", id: msg.id, status: 500, data: { error: "internal error" } });
+            });
+          }
+        };
+        if (m.t === "e2e_open") {
+          void acceptKeyExchange(m).then(({ answer, session: pq }) => {
+            if (ws.readyState !== 1) return;
+            dash.data.e2e = pq;
+            sendDash(dash, { t: "e2e_open", ...answer });
+          }).catch(() => { try { dash.close(1008, "e2e handshake error"); } catch {} });
           return;
         }
-        if (m.t === "desktop") {
-          if (!hit(`desktop:${dash.data.idHash}`, 120, 10_000)) { dash.close(1008, "slow down"); return; }
-          handleDesktop(dash, m);
+        if (m.t === "e2e") {
+          const pq = dash.data.e2e;
+          if (!pq) { dash.close(1008, "e2e session not opened"); return; }
+          const step = async () => {
+            try {
+              const innerRaw = await pq.decrypt<unknown>("c", m);
+              const inner = parseDashMsg(JSON.stringify(innerRaw));
+              if (!inner || inner.t === "e2e" || inner.t === "e2e_open") { dash.close(1008, "invalid e2e payload"); return; }
+              const fresh = refreshDashSession(dash);
+              if (!fresh) { dash.close(4003, "session ended"); return; }
+              dispatchDash(inner);
+            } catch {
+              try { dash.close(1008, "bad e2e message"); } catch {}
+            }
+          };
+          dash.data.rx = (dash.data.rx ?? Promise.resolve()).then(step, step);
           return;
         }
-        if (!hit(`dash:${dash.data.idHash}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
-        if (m.t === "sub") { for (const d of onDashMessage(dash, m)) pushWatch(d); return; }
-        if (m.t === "rpc") {
-          void dashboardRpc(session.userId, dash.data.ip, m.dev, m.method, m.params).then((r) => {
-            if (r.status === 429 || r.status === 403 || r.status >= 500)
-              slog("http", { method: "WS", path: `/api/devices/${m.dev}/rpc`, status: r.status, ip: dash.data.ip });
-            if (r.status === 200) sendDash(dash, { t: "rpc_res", id: m.id, ok: true, result: r.result });
-            else sendDash(dash, { t: "rpc_res", id: m.id, ok: false, error: r.error ?? "device error" });
-          }).catch((e) => {
-            console.error("dashboard rpc error", e instanceof Error ? e.message : e);
-            slog("http", { method: "WS", path: `/api/devices/${m.dev}/rpc`, status: 500, ip: dash.data.ip });
-            sendDash(dash, { t: "rpc_res", id: m.id, ok: false, error: "internal error" });
-          });
-          return;
-        }
-        void dashboardApi(dash, session, m).then((r) => {
-          sendDash(dash, { t: "api_res", id: m.id, status: r.status, data: r.data });
-        }).catch((e) => {
-          console.error("dashboard api error", e instanceof Error ? e.message : e);
-          slog("http", { method: `WS ${m.method}`, path: new URL(m.path, config.origin).pathname, status: 500, ip: dash.data.ip });
-          sendDash(dash, { t: "api_res", id: m.id, status: 500, data: { error: "internal error" } });
-        });
+        dispatchDash(m);
         return;
       }
       const m = parseDeviceMsg(raw);

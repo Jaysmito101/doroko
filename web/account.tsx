@@ -1,4 +1,4 @@
-import { disableNotifications, enableNotifications, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
+import { disableNotifications, enableNotifications, notificationState, notificationsOn, pqE2eOn, setPqE2e, usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
@@ -82,6 +82,36 @@ function Appearance() {
           <div><div class="card-title">Theme</div><div class="faint small">Follows your device unless set here.</div></div>
           <Segmented label="Theme" value={theme} onChange={(t) => { setTheme(t); setT(t); }}
             options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
+        </div>
+      </Card>
+    </Section>
+  );
+}
+
+function EncryptedDashboard() {
+  const [on, setOn] = useState(pqE2eOn());
+  const toggle = async () => {
+    const next = !on;
+    setPqE2e(next);
+    setOn(next);
+    if (next) {
+      try { await api("/api/chats/cache", "DELETE"); } catch {}
+      toast("Post-quantum E2E encryption enabled");
+    } else {
+      toast("Encrypted dashboard turned off");
+    }
+  };
+  return (
+    <Section title="Encrypted dashboard" action={<Badge tone={on ? "ok" : "neutral"}>{on ? "ML-KEM-768 + X25519" : "Off"}</Badge>}>
+      <Card>
+        <div class="row">
+          <div>
+            <div class="card-title">Post-quantum end-to-end encryption</div>
+            <div class="faint small">
+              Encrypts all WebSocket frames and device RPCs (chats, files, and replies) end-to-end between this browser and each device using hybrid ML-KEM-768 + X25519 + AES-256-GCM so the relay server cannot read conversation contents.
+            </div>
+          </div>
+          <Button sm aria-pressed={on} class={on ? "btn-on" : ""} onClick={() => void toggle()}>{on ? "On" : "Off"}</Button>
         </div>
       </Card>
     </Section>
@@ -231,6 +261,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
         {loading && !data && <Spinner />}
         {data && <>
           <Appearance />
+          <EncryptedDashboard />
           <ChatMemory />
           <Notifications />
           <Password />

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
+import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
+import { pqE2eOn } from "./prefs.ts";
 
 /** Events pages use to reload device and workspace data. */
 export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "cal" }>;
@@ -11,13 +13,19 @@ let retry = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let stopped = true;
 let requestSeq = 0;
+let wsSession: PqSession | null = null;
+let wsTx: Promise<void> = Promise.resolve();
+let wsRx: Promise<void> = Promise.resolve();
+const devSessions = new Map<string, PqSession>();
+const devHandshakes = new Map<string, Promise<PqSession>>();
+
 const listeners = new Set<(e: LiveEvent) => void>();
 const terminalListeners = new Set<(e: Extract<DashEvent, { t: "terminal" }>) => void>();
 const desktopListeners = new Set<(e: Extract<DashEvent, { t: "desktop" }>) => void>();
 const watches = new Map<string, number>(); // "dev/ws" -> how many components watch it
 
 type PendingRequest = {
-  payload: string;
+  body: Record<string, unknown>;
   sent: boolean;
   timer: ReturnType<typeof setTimeout>;
   resolve: (result: unknown) => void;
@@ -40,17 +48,35 @@ export function useLiveConnection() {
 
 function inUse() { return listeners.size > 0 || terminalListeners.size > 0 || desktopListeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
 
+function sendObj(s: WebSocket, obj: Record<string, unknown>): boolean {
+  const sess = wsSession;
+  if (!sess) {
+    if (pqE2eOn()) return false;
+    try { s.send(JSON.stringify(obj)); return true; } catch { return false; }
+  }
+  const run = async () => {
+    if (sock !== s || s.readyState !== 1) return;
+    try {
+      const env = await sess.encrypt("c", obj);
+      if (sock === s && s.readyState === 1) s.send(JSON.stringify({ t: "e2e", ...env }));
+    } catch {}
+  };
+  wsTx = wsTx.then(run, run);
+  return true;
+}
+
 function sendSubs() {
   if (!sock || !open) return;
   const items = [...watches.keys()].slice(0, 20).map((k) => { const [dev, ws] = k.split("/"); return { dev, ws }; });
-  try { sock.send(JSON.stringify({ t: "sub", items })); } catch {}
+  sendObj(sock, { t: "sub", items });
 }
 
 function flushRpc() {
   if (!sock || !open) return;
   for (const p of pendingRequests.values()) {
     if (p.sent) continue;
-    try { sock.send(p.payload); p.sent = true; } catch { return; }
+    if (sendObj(sock, p.body)) p.sent = true;
+    else return;
   }
 }
 
@@ -69,38 +95,86 @@ function failPendingRequests(error: Error, sentOnly = false) {
   }
 }
 
+function dispatchDashEvent(e: DashEvent) {
+  if (e.t === "rpc_res") {
+    settleRequest(e.id, (p) => e.ok ? p.resolve(e.result) : p.reject(new Error(e.error)));
+    return;
+  }
+  if (e.t === "api_res") {
+    settleRequest(e.id, (p) => p.resolve({ ok: e.status >= 200 && e.status < 300, status: e.status, data: e.data }));
+    return;
+  }
+  if (e.t === "terminal") { terminalListeners.forEach((f) => f(e)); return; }
+  if (e.t === "desktop") { desktopListeners.forEach((f) => f(e)); return; }
+  if (e.t === "hello" || e.t === "e2e" || e.t === "e2e_open") return;
+  listeners.forEach((f) => f(e));
+}
+
 function connect() {
   if (stopped || sock) return;
   let s: WebSocket;
   try { s = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/dashboard"); } catch { return schedule(); }
   sock = s;
+  wsSession = null;
+  let pendingKx: ReturnType<typeof initiateKeyExchange> | null = null;
+
   s.onopen = () => {
     if (sock !== s) return;
-    open = true; everOpen = true; emitConn();
-    retry = 0;
-    sendSubs();
-    flushRpc();
+    if (!pqE2eOn()) {
+      open = true; everOpen = true; emitConn();
+      retry = 0;
+      sendSubs();
+      flushRpc();
+      return;
+    }
+    try {
+      pendingKx = initiateKeyExchange();
+      s.send(JSON.stringify({ t: "e2e_open", ...pendingKx.offer }));
+    } catch {
+      try { s.close(1008, "e2e init failed"); } catch {}
+    }
   };
   s.onmessage = (m) => {
     const e = parseDashEvent(String(m.data));
     if (!e) return;
-    if (e.t === "rpc_res") {
-      settleRequest(e.id, (p) => e.ok ? p.resolve(e.result) : p.reject(new Error(e.error)));
+    if (e.t === "e2e_open") {
+      const kx = pendingKx;
+      pendingKx = null;
+      if (!kx || sock !== s) return;
+      void kx.finish(e).then((pq) => {
+        if (sock !== s || s.readyState !== 1) return;
+        wsSession = pq;
+        open = true; everOpen = true; emitConn();
+        retry = 0;
+        sendSubs();
+        flushRpc();
+      }).catch(() => { try { s.close(1008, "e2e handshake failed"); } catch {} });
       return;
     }
-    if (e.t === "api_res") {
-      settleRequest(e.id, (p) => p.resolve({ ok: e.status >= 200 && e.status < 300, status: e.status, data: e.data }));
+    if (e.t === "e2e") {
+      const pq = wsSession;
+      if (!pq || sock !== s) return;
+      const step = async () => {
+        try {
+          const inner = await pq.decrypt<unknown>("s", e);
+          const parsed = parseDashEvent(JSON.stringify(inner));
+          if (parsed && parsed.t !== "e2e" && parsed.t !== "e2e_open") dispatchDashEvent(parsed);
+        } catch {
+          try { s.close(1008, "bad e2e frame"); } catch {}
+        }
+      };
+      wsRx = wsRx.then(step, step);
       return;
     }
-    if (e.t === "terminal") { terminalListeners.forEach((f) => f(e)); return; }
-    if (e.t === "desktop") { desktopListeners.forEach((f) => f(e)); return; }
-    if (e.t === "hello") return;
-    listeners.forEach((f) => f(e));
+    // Never accept unencrypted events after an encrypted socket session is required (ignore only pre-open hello banner)
+    if (pqE2eOn() && e.t !== "hello") return;
+    dispatchDashEvent(e);
   };
   s.onclose = (ev) => {
     if (sock !== s) return;
     open = false; emitConn();
     sock = null;
+    wsSession = null;
     if (ev.code === 4003) {
       failPendingRequests(new Error("session ended"));
       stopped = true;
@@ -148,7 +222,23 @@ function release() {
   const s = sock;
   sock = null;
   open = false;
+  wsSession = null;
   s?.close(1000);
+}
+
+// Re-establish encrypted / plain socket cleanly whenever the user toggles PQ E2E in Settings
+if (typeof window !== "undefined") {
+  window.addEventListener("doroko:pq-e2e", () => {
+    devSessions.clear();
+    devHandshakes.clear();
+    const s = sock;
+    if (!s) return;
+    open = false; emitConn();
+    sock = null;
+    wsSession = null;
+    s.close(1000);
+    if (inUse()) { stopped = false; connect(); }
+  });
 }
 
 // A phone that was in the background (or lost signal) comes back: reconnect now instead of waiting out the retry delay.
@@ -159,19 +249,19 @@ function wake() {
 }
 if (typeof document !== "undefined") { document.addEventListener("visibilitychange", wake); addEventListener("online", wake); }
 
-/** Send an allowlisted device RPC over the authenticated dashboard websocket. */
-export function dashboardRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
+function rawDashRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}, timeoutOverride?: number): Promise<T> {
   requestSeq = (requestSeq + 1) % 0x7fffffff;
   const id = `${Date.now().toString(36)}_${requestSeq.toString(36)}`;
-  const payload = JSON.stringify({ t: "rpc", id, dev: deviceId, method, params });
+  const body = { t: "rpc", id, dev: deviceId, method, params };
+  const payload = JSON.stringify(body);
   if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES)
     return Promise.reject(new Error("device request is too large"));
-  const timeout = (RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) + 10_000;
+  const timeout = (timeoutOverride ?? RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) + 10_000;
   return new Promise<T>((resolve, reject) => {
     if (pendingRequests.size >= MAX_PENDING_REQUESTS) { reject(new Error("too many pending dashboard requests")); return; }
     const timer = setTimeout(() => settleRequest(id, (p) => p.reject(new Error("device request timed out"))), timeout);
     pendingRequests.set(id, {
-      payload,
+      body,
       sent: false,
       timer,
       resolve: (result) => resolve(result as T),
@@ -182,18 +272,68 @@ export function dashboardRpc<T = unknown>(deviceId: string, method: string, para
   });
 }
 
+async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
+  const cached = devSessions.get(deviceId);
+  if (cached) return cached;
+  const inflight = devHandshakes.get(deviceId);
+  if (inflight) return inflight;
+  const task = (async () => {
+    const kx = initiateKeyExchange();
+    let ans: any;
+    try {
+      ans = await rawDashRpc(deviceId, "e2e.open", kx.offer, 20_000);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/invalid rpc|unknown method|invalid request/i.test(msg)) {
+        throw new Error("Update this device daemon for post-quantum E2E encryption, or switch Encrypted Dashboard off in Account.");
+      }
+      throw e;
+    }
+    const sess = await kx.finish(ans);
+    devSessions.set(deviceId, sess);
+    return sess;
+  })().finally(() => devHandshakes.delete(deviceId));
+  devHandshakes.set(deviceId, task);
+  return task;
+}
+
+/** Send an allowlisted device RPC over the authenticated dashboard websocket (end-to-end PQ-encrypted when enabled). */
+export async function dashboardRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
+  if (!pqE2eOn()) return rawDashRpc<T>(deviceId, method, params);
+  const timeout = RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const sess = await ensureDeviceE2e(deviceId);
+    const env = await sess.encrypt("c", { method, params });
+    try {
+      const resEnv = await rawDashRpc<PqEnvelope>(deviceId, "e2e.rpc", env, timeout);
+      const inner = await sess.decrypt<{ ok: boolean; result?: unknown; error?: string }>("s", resEnv);
+      if (inner.ok) return inner.result as T;
+      throw new Error(inner.error ?? "device error");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (attempt === 0 && /unknown e2e session|mismatched e2e session|replayed|out-of-window/i.test(msg)) {
+        devSessions.delete(deviceId);
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw new Error("e2e handshake failed");
+}
+
 export type DashboardApiResult<T> = { ok: boolean; status: number; data: T };
 export function dashboardApi<T = any>(path: string, method: string, body: unknown, csrf: string): Promise<DashboardApiResult<T>> {
   requestSeq = (requestSeq + 1) % 0x7fffffff;
   const id = `${Date.now().toString(36)}_${requestSeq.toString(36)}`;
-  const payload = JSON.stringify({ t: "api", id, path, method, csrf, body });
+  const reqBody = { t: "api", id, path, method, csrf, body };
+  const payload = JSON.stringify(reqBody);
   if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES)
     return Promise.reject(new Error("dashboard request is too large"));
   return new Promise<DashboardApiResult<T>>((resolve, reject) => {
     if (pendingRequests.size >= MAX_PENDING_REQUESTS) { reject(new Error("too many pending dashboard requests")); return; }
     const timer = setTimeout(() => settleRequest(id, (p) => p.reject(new Error("dashboard request timed out"))), 60_000);
     pendingRequests.set(id, {
-      payload,
+      body: reqBody,
       sent: false,
       timer,
       resolve: (result) => resolve(result as DashboardApiResult<T>),
@@ -216,7 +356,7 @@ export function sendTerminal(message: DashTerminalMsg): boolean {
   const payload = JSON.stringify(message);
   if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES) return false;
   if (!sock || !open) { retain(); return false; }
-  try { sock.send(payload); return true; } catch { return false; }
+  return sendObj(sock, message);
 }
 
 /** Keep the authenticated dashboard socket open and receive signaling while a desktop view is mounted. */
@@ -231,7 +371,7 @@ export function sendDesktop(message: DashDesktopMsg): boolean {
   const payload = JSON.stringify(message);
   if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES) return false;
   if (!sock || !open) { retain(); return false; }
-  try { sock.send(payload); return true; } catch { return false; }
+  return sendObj(sock, message);
 }
 
 /** Calls `fn` for every live event while the component is mounted. */

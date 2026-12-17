@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { refName, relPath, validateRpc } from "./rpc.ts";
+import { initiateKeyExchange } from "./pqc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
 
 describe("relPath", () => {
@@ -243,5 +244,17 @@ describe("remote P2P and workspace RPC validation", () => {
     expect(validateRpc("remote.fs", { op: "tree", ws: "proj", path: ".git" })).toBeNull();
     expect(validateRpc("remote.fs", { op: "chunk", ws: "proj", path: "a.bin", offset: -5 })).toBeNull();
     expect(validateRpc("remote.fs", { op: "write", ws: "proj", path: "a.txt" })).toBeNull();
+  });
+});
+
+describe("e2e PQ RPC validation", () => {
+  test("accepts valid e2e.open offers and e2e.rpc envelopes, rejects malformed inputs", () => {
+    const kx = initiateKeyExchange();
+    expect(validateRpc("e2e.open", kx.offer)).toEqual(kx.offer);
+    expect(validateRpc("e2e.open", { mlkemPk: "short", x25519Pk: "x", nonce: "y" })).toBeNull();
+    const env = { sid: "0123456789abcdef", seq: 1, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(24) };
+    expect(validateRpc("e2e.rpc", env)).toEqual(env);
+    expect(validateRpc("e2e.rpc", { ...env, seq: 0 })).toBeNull();
+    expect(validateRpc("e2e.rpc", { ...env, sid: "bad" })).toBeNull();
   });
 });
