@@ -182,37 +182,37 @@ try {
     await sleep(400);
     const t = await text(page);
     ok(/How auth works/.test(t) && !!(await page.$(".md-code pre code")) && !!(await page.$(".md table")) && !!(await page.$(".md ol li")), `${name}: markdown reply renders as real elements`);
-    ok(!!(await page.$(".tool .tool-name")) && /Glob/.test(t), `${name}: the tool call is shown`);
+    ok(!!(await page.$(".step .step-verb")) && /Searched/.test(t), `${name}: what the agent did is told in words`);
     ok(await page.$eval(".md-imgbtn img", (i: any) => i.complete && i.naturalWidth > 0), `${name}: the image the agent pointed at shows inline`);
     ok(!!(await page.$(".msg-user .chip, .msg-user .att")), `${name}: the message shows its attachment`);
     ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
     ok(/1\.2k in/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line shows tokens used`);
     await page.bringToFront(); // the clipboard only works for a focused page
-    // on a phone the conversation's actions are in its ⋯ menu; on a desktop they are icons in its header
-    const headAction = async (item: RegExp, icon: string) => {
-      if (!mobile) { await page.click(`button[aria-label="${icon}"]`); return; }
-      await page.click('button[aria-label="Conversation options"]'); await sleep(400);
+    // the conversation's actions are in its ⋯ menu (a sheet on a phone, a popover on a desktop)
+    const headAction = async (item: RegExp, _icon: string) => {
+      await page.click('.chat-head button[aria-label="Conversation options"]'); await sleep(400);
       await page.evaluate((src: string) => { ([...document.querySelectorAll(".menu-item")].find((x) => new RegExp(src).test(x.textContent ?? "")) as HTMLElement).click(); }, item.source);
     };
     if (mobile) {
       const room = await page.evaluate(() => ({ nav: getComputedStyle(document.querySelector(".nav")!).display, top: document.querySelector(".top") ? getComputedStyle(document.querySelector(".top")!).display : "none", transcript: document.querySelector(".transcript")!.getBoundingClientRect().height, vh: innerHeight, composer: document.querySelector(".composer")!.getBoundingClientRect().height }));
       ok(room.nav === "none" && room.top === "none" && room.transcript > room.vh * 0.7 && room.composer < 70, `${name}: an open conversation gets the whole phone screen (${JSON.stringify(room)})`);
     }
-    await headAction(/Copy conversation/, "Copy conversation as markdown"); await sleep(400);
+    await headAction(/Copy as Markdown/, "Copy as Markdown"); await sleep(400);
     const clip: string = await page.evaluate(() => navigator.clipboard.readText()).catch((e: Error) => "ERR " + e.message);
     const copied = /## You/.test(clip) && /## Agent/.test(clip) && /> Tool: Glob/.test(clip) && /How auth works/.test(clip);
     ok(copied, `${name}: Copy conversation puts the whole thread on the clipboard as markdown` + (copied ? "" : " [got " + JSON.stringify(clip.slice(0, 300)) + "]"));
     await headAction(/^Rename/, "Rename conversation"); await sleep(900);
     ok(/Auth deep dive/.test(await page.$eval(".chat-title", (e: Element) => e.textContent ?? "")), `${name}: Rename changes the title`);
     await page.click(".composer textarea"); await page.type(".composer textarea", "FAIL now"); await page.click(".composer-send");
-    await page.waitForFunction(() => /Try again/.test(document.body.innerText), { timeout: 15000 });
+    await page.waitForSelector('button[aria-label="Try again"]', { timeout: 15000 });
     ok(/simulated failure/.test(await text(page)), `${name}: a failed reply shows the agent's error and offers Try again`);
     await page.click(".composer textarea"); await page.keyboard.press("ArrowUp");
     ok((await page.$eval(".composer textarea", (e: any) => e.value as string)) === "FAIL now", `${name}: up arrow in an empty message box recalls the last message sent`);
     await page.keyboard.type("!"); // typing continues at the end of the recalled text
     ok((await page.$eval(".composer textarea", (e: any) => e.value as string)) === "FAIL now!", `${name}: and the caret is at the end of it`);
     if (mobile) { await page.click(".chat-back"); await sleep(600); }
-    await page.click('.thread button[aria-label^="Delete"]'); await sleep(1000);
+    await page.click(".thread .thread-menu button"); await sleep(400);
+    await page.evaluate(() => { ([...document.querySelectorAll(".menu-item")].find((x) => /Delete/.test(x.textContent ?? "")) as HTMLElement).click(); }); await sleep(1000);
     ok(!(await page.$(".thread")), `${name}: deleting removes the conversation`);
     await page.close();
   }
