@@ -2,10 +2,10 @@ import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { addDays, startOfDay } from "../calendar/model.ts";
 
 /** The conversation list, in sections: what is running (waiting for you first), then by age. `q` keeps the ones containing every typed word. */
-export function groupThreads(threads: ThreadSummary[], q = "", now = Date.now()): [string, ThreadSummary[]][] {
+export function groupThreads<T extends ThreadSummary>(threads: T[], q = "", now = Date.now()): [string, T[]][] {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const today = startOfDay(now), yesterday = addDays(today, -1), week = addDays(today, -7);
-  const groups: [string, ThreadSummary[]][] = [["Active", []], ["Today", []], ["Yesterday", []], ["Last 7 days", []], ["Older", []]];
+  const groups: [string, T[]][] = [["Active", []], ["Today", []], ["Yesterday", []], ["Last 7 days", []], ["Older", []]];
   for (const t of [...threads].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.updatedAt - a.updatedAt)) {
     const text = `${t.title} ${t.preview ?? ""}`.toLowerCase();
     if (!words.every((w) => text.includes(w))) continue;

@@ -92,7 +92,7 @@ try {
   // ---------- accessibility: every control has a name, every field a label, on the main screens ----------
   {
     const page = await open(390, 844, true);
-    const routes = ["#/", `#/d/${devId}`, `#/d/${devId}/logs`, `${base}/files`, `${base}/files?view=file&path=src%2Fapp.ts`, `${base}/git?g=changes`, `${base}/git?g=history`, `${base}/git?g=branches`, `${base}/git?g=stash`, `${base}/agent`, "#/account"];
+    const routes = ["#/", "#/devices", `#/d/${devId}`, `#/d/${devId}/logs`, `${base}/files`, `${base}/files?view=file&path=src%2Fapp.ts`, `${base}/git?g=changes`, `${base}/git?g=history`, `${base}/git?g=branches`, `${base}/git?g=stash`, `${base}/agent`, "#/account"];
     for (const r of routes) {
       await go(page, r, 1100);
       const bad: string[] = await page.evaluate(() => {
@@ -153,7 +153,8 @@ try {
     ok(/^demo-app · Files · Doroko$/.test(await title(`${base}/files`)), "tab title: a workspace's Files tab");
     ok(/^demo-app · Git · Doroko$/.test(await title(`${base}/git?g=changes`)), "tab title: a workspace's Git tab");
     ok(/^Account · Doroko$/.test(await title("#/account")), "tab title: Account");
-    ok(/^Devices · Doroko$/.test(await title("#/")), "tab title: Devices");
+    ok(/^Devices · Doroko$/.test(await title("#/devices")), "tab title: Devices");
+    ok(/^Chats · Doroko$/.test(await title("#/")), "tab title: Chats");
     await page.close();
   }
 

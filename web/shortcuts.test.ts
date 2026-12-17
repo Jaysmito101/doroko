@@ -10,7 +10,8 @@ test("g then f / g / a go to the workspace tabs, only inside a workspace", () =>
   expect(chordTarget("g", [])).toBeNull();
 });
 test("g then d goes to Devices from anywhere; other keys mean nothing", () => {
-  expect(chordTarget("d", ["account"])).toBe("#/");
+  expect(chordTarget("d", ["account"])).toBe("#/devices");
+  expect(chordTarget("h", ["account"])).toBe("#/");
   expect(chordTarget("c", ws)).toBe("#/calendar");
   expect(chordTarget("x", ws)).toBeNull();
 });

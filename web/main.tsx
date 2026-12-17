@@ -15,7 +15,8 @@ import { applyTheme } from "./theme.ts";
 import { ErrorBoundary, Sheet } from "./ui.tsx";
 import { WorkspacePage } from "./workspace.tsx";
 import { CalendarPage } from "./calendar/page.tsx";
-import { InboxPage, useInboxFeed } from "./inbox.tsx";
+import { ChatsPage } from "./chats.tsx";
+import { useInboxFeed } from "./inbox.tsx";
 import { ToolsPage } from "./tools/page.tsx";
 import type { ComponentType } from "preact";
 
@@ -60,17 +61,18 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else if (a === "terminal") page = RemoteShellPage ? <RemoteShellPage /> : <p class="loading">Loading terminal…</p>;
   else if (a === "desktop") page = RemoteDesktopPage ? <RemoteDesktopPage /> : <p class="loading">Loading remote desktop…</p>;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "files"} route={route} />;
-  else if (a === "inbox") page = <InboxPage />;
+  else if (a === "devices") page = <DevicesPage />;
+  else if (a === "inbox") page = <ChatsPage view="notifications" />;
   else if (a === "calendar") page = <CalendarPage view={route.q.get("view") ?? "agenda"} />;
   else if (a === "d" && b && c === "tools") page = <ToolsPage key={b} devId={b} tab={route.q.get("tab") ?? "tools"} />;
   else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
-  else page = <DevicesPage />;
+  else page = <ChatsPage view={route.q.get("view") ?? "chats"} />;
   const onAccount = a === "account";
   const onShares = a === "shares";
   const onTerminal = a === "terminal";
   const onDesktop = a === "desktop";
-  const onInbox = a === "inbox";
+  const onChats = !a || a === "inbox";
   const onCalendar = a === "calendar";
   const [more, setMore] = useState(false);
   useEffect(() => setMore(false), [route]);
@@ -100,12 +102,12 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     <div class="app">
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} />Doroko</div>
-        <a class="nav-link" href={href([])} aria-current={!onAccount && !onShares && !onTerminal && !onDesktop && !onInbox && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href([])} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
+        <a class="nav-link" href={href(["devices"])} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
         <a class="nav-link" href={href(["calendar"])} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
         <a class="nav-link" href={href(["terminal"])} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
         <a class="nav-link nav-wide" href={href(["desktop"])} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
         <a class="nav-link nav-wide" href={href(["shares"])} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
-        <a class="nav-link" href={href(["inbox"])} aria-current={onInbox ? "page" : undefined} aria-label={unread ? `Inbox, ${unread} unread` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Inbox</span></a>
         <a class="nav-link nav-wide" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>

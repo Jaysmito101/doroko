@@ -1,10 +1,10 @@
 /** One thing the quick switcher can jump to. */
-export type TargetIcon = "monitor" | "calendar" | "user" | "folder" | "file" | "branch" | "terminal" | "agent";
+export type TargetIcon = "message" | "monitor" | "calendar" | "user" | "folder" | "file" | "branch" | "terminal" | "agent";
 /** `hash` is where it goes (an address like "#/d/abc/w/xyz/git"). */
 export type Target = { id: string; label: string; hint?: string; icon: TargetIcon; hash: string };
 
 const KEY = "doroko:recent-targets", MAX_RECENT = 6;
-const ICONS = new Set<string>(["monitor", "user", "folder", "file", "branch", "terminal", "agent"]);
+const ICONS = new Set<string>(["message", "calendar", "monitor", "user", "folder", "file", "branch", "terminal", "agent"]);
 /** The places opened from the switcher, newest first (kept in this browser only). */
 export function readRecent(storage: Pick<Storage, "getItem"> | undefined = typeof localStorage === "undefined" ? undefined : localStorage): Target[] {
   try {

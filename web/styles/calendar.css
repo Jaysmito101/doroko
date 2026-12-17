@@ -47,3 +47,10 @@
   .cal-chip.done { background: var(--ok-soft); }
   .cal-chip.bad { background: var(--danger-soft); }
 }
+
+/* Chats: every conversation, filtered */
+.chats-filters { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.chats-filters > * { flex: 1 1 130px; min-width: 0; }
+.chats-filters > .btn { flex: none; }
+.chats-more { justify-content: space-between; padding: var(--sp-2) 0; }
+.chats-page .threads { gap: 2px; }

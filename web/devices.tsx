@@ -258,7 +258,7 @@ export function DevicePage({ id }: { id: string }) {
     try { await rpc(id, "daemon.uninstall"); } catch (e) { toast((e as Error).message, true); return; }
     await api(`/api/devices/${id}`, "DELETE");
     toast("Doroko is being removed from the device");
-    go([]);
+    go(["devices"]);
   };
   const forceRemove = async () => {
     if (!dev.data) return;
@@ -267,7 +267,7 @@ export function DevicePage({ id }: { id: string }) {
     const r = await api(`/api/devices/${id}`, "DELETE");
     if (!r.ok) { toast("Could not remove the device", true); return; }
     toast("Device removed from the server");
-    go([]);
+    go(["devices"]);
   };
 
   if (dev.loading && !dev.data) return <><Header title="Device" showBack /><Spinner /></>;

@@ -3,12 +3,12 @@ import type { InboxItem } from "../shared/bridge.ts";
 import { ago, api, toast } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useLiveEvents } from "./live.ts";
-import { disableNotifications, enableNotifications, notificationsOn, notificationState, usePageTitle } from "./prefs.ts";
+import { disableNotifications, enableNotifications, notificationsOn, notificationState } from "./prefs.ts";
 import { href } from "./router.ts";
-import { Button, Card, Empty, ErrorBox, Header, Spinner } from "./ui.tsx";
+import { Button, Card, Empty, ErrorBox, Spinner } from "./ui.tsx";
 
 /**
- * The inbox: what agents sent you (questions waiting for an answer, notifications, schedules that could not run), from every device.
+ * Notifications: what agents sent you (questions waiting for an answer, notifications, schedules that could not run), from every device.
  * One small store keeps the nav badge, the page and the live toasts in step.
  */
 let items: InboxItem[] | null = null, unread = 0, error = "";
@@ -33,6 +33,9 @@ function useInbox() {
 
 export const threadHref = (i: InboxItem) => i.thread ? href(["d", i.dev, "w", i.ws, "agent", "chat"], { t: i.thread }) : href(["d", i.dev, "w", i.ws, "agent", "chat"]);
 
+/** The unread count, for a badge or a tab. */
+export const useInboxCount = () => useInbox().unread;
+
 /** Mounted once in the app shell: loads the count, and turns live notices into a toast (and a browser notification when you are elsewhere). */
 export function useInboxFeed() {
   useEffect(() => { void loadInbox(); const t = setInterval(() => { if (!document.hidden) void loadInbox(); }, 120_000); return () => clearInterval(t); }, []);
@@ -54,13 +57,13 @@ export function useInboxFeed() {
 
 const ICON: Record<InboxItem["kind"], IconName> = { ask: "message", notify: "info", schedule: "history" };
 
-export function InboxPage() {
+/** What agents sent you, newest first (shown under Chats). */
+export function Notifications() {
   const { items: list, unread: n, error: err } = useInbox();
-  usePageTitle("Inbox");
   const [notif, setNotif] = useState(notificationsOn());
   useEffect(() => { void loadInbox(); }, []);
   const open = (i: InboxItem) => { if (!i.read) void markRead([i.id]); location.hash = threadHref(i); };
-  const clear = async () => { if (!confirm("Clear the inbox? This removes every item.")) return; await api("/api/inbox", "DELETE"); await loadInbox(); };
+  const clear = async () => { if (!confirm("Clear all notifications? This removes every item.")) return; await api("/api/inbox", "DELETE"); await loadInbox(); };
   const toggleNotif = async () => {
     if (notif) { disableNotifications(); setNotif(false); return; }
     const on = await enableNotifications(); setNotif(on);
@@ -68,10 +71,7 @@ export function InboxPage() {
   };
   return (
     <>
-      <Header title="Inbox" sub={n ? `${n} unread` : undefined}>
-        {n > 0 && <Button sm onClick={() => void markRead()}>Mark all read</Button>}
-      </Header>
-      <div class="page stack">
+      <div class="stack">
         {err && <ErrorBox msg={err} retry={() => void loadInbox()} />}
         {!list && !err ? <Spinner /> : list && list.length === 0 ? <Card><Empty icon="message" title="Nothing yet">
           <p class="small">Questions and notifications from your agents show up here. Agents get the ability to send them automatically.</p>
@@ -84,8 +84,9 @@ export function InboxPage() {
           </button>
         ))}</div>}
         <div class="row wrap">
+          {n > 0 && <Button sm icon="check" onClick={() => void markRead()}>Mark all read</Button>}
           <Button sm icon="info" onClick={() => void toggleNotif()}>{notif ? "Browser notifications: on" : "Turn on browser notifications"}</Button>
-          {!!list?.length && <Button sm ghost danger icon="trash" onClick={() => void clear()}>Clear inbox</Button>}
+          {!!list?.length && <Button sm ghost danger icon="trash" onClick={() => void clear()}>Clear all</Button>}
         </div>
         <p class="faint xs">Notifications appear while Doroko is open in a tab, and say only that something arrived, never what. Items are kept for 30 days.</p>
       </div>

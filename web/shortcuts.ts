@@ -7,7 +7,8 @@ export function chordTarget(key: string, route: string[]): string | null {
     case "f": return tab("files");
     case "g": return tab("git");
     case "a": return tab("agent");
-    case "d": return "#/";
+    case "d": return "#/devices";
+    case "h": return "#/";
     case "c": return "#/calendar";
     default: return null;
   }

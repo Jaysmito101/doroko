@@ -8,8 +8,8 @@ export function HowItWorks({ devId }: { devId: string }) {
         <h3>The Doroko bridge</h3>
         <p class="small">Every agent Doroko starts (chat, single runs, continuous development) gets a private link back to Doroko: a small HTTP API on the device's loopback, with a token that only works while that reply runs. A few lines naming what is available are added to the agent's instructions; the docs are small linked skills (<code>GET /skill</code> is the index, <code>GET /skill/ask</code> one topic with its enforced rules), and every API answer links its skill. Claude Code and opencode also get it as an MCP server named <code>doroko</code>, so the functions show up as native tools.</p>
         <dl class="kv">
-          <dt>Ask</dt><dd>A question card with buttons in the conversation; the agent waits for your answer. Also in your inbox.</dd>
-          <dt>Notify</dt><dd>Milestones and problems, in the conversation, your inbox and (if allowed) a browser notification.</dd>
+          <dt>Ask</dt><dd>A question card with buttons in the conversation; the agent waits for your answer. Also under Notifications on the Chats page.</dd>
+          <dt>Notify</dt><dd>Milestones and problems, in the conversation, Notifications on the Chats page and (if allowed) a browser notification.</dd>
           <dt>Progress</dt><dd>A live progress bar under the reply.</dd>
           <dt>Calendar</dt><dd>The agent plans its own follow-up (“check the deploy in 30 minutes”), or work for another agent on the same device.</dd>
           <dt>Tools</dt><dd>Your scripts and web requests, with secrets kept on the device.</dd>
