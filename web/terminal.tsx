@@ -51,7 +51,7 @@ export function RemoteShellPage() {
               <Select id="terminal-device" value={deviceId} onChange={setDeviceId} empty="No devices"
                 options={availableDevices.map((device) => ({ value: device.id, label: device.name, hint: device.online ? "Online" : "Offline" }))} />
             </Field>
-            <Field label="Shell" id="terminal-shell" hint={shells.error || (selectedDevice?.online ? "Detected on the selected device." : "Select an online device to detect its shells.")}>
+            <Field label="Shell" id="terminal-shell">
               <Select id="terminal-shell" value={shellId} onChange={setShellId} disabled={!selectedDevice?.online || shells.loading}
                 empty={shells.loading ? "Detecting shells…" : shells.error ? "Shell detection failed" : "No shell detected"}
                 options={(shells.data ?? []).map((shell) => ({ value: shell.id, label: shell.label }))} />
@@ -60,7 +60,7 @@ export function RemoteShellPage() {
           {selectedDevice && !selectedDevice.online && <Notice tone="warn">{selectedDevice.name} is offline. Start the Doroko daemon on that device to connect.</Notice>}
           {shells.error && <ErrorBox msg={shells.error} retry={shells.reload} />}
           {selectedDevice?.online && !shells.loading && !shells.error && !shells.data?.length && <Notice>No supported shell was found in the device account’s PATH.</Notice>}
-          <p class="terminal-permissions"><Icon name="info" size={15} /> Commands run as the OS account that runs the Doroko daemon, with that account’s permissions.</p>
+          <p class="terminal-permissions"><Icon name="info" size={15} /> Runs as the device's Doroko daemon account, with its permissions.</p>
         </>}
         </div>
       {selectedDevice?.online && shellId && <TerminalPanel key={`${deviceId}:${shellId}`} devId={deviceId} deviceName={selectedDevice.name} shellId={shellId} shellLabel={shells.data?.find((shell) => shell.id === shellId)?.label ?? shellId} />}
@@ -88,6 +88,10 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
   const [searchQuery, setSearchQuery] = useState("");
   const [searchPosition, setSearchPosition] = useState({ index: -1, count: 0 });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const sendKeys = useRef<(data: string) => void>(() => {});
+  const mods = useRef({ ctrl: false, alt: false });
+  const [modState, setModState] = useState({ ctrl: false, alt: false });
+  const setMods = (next: { ctrl: boolean; alt: boolean }) => { mods.current = next; setModState(next); };
 
   useEffect(() => {
     const syncFullscreen = () => setIsFullscreen(document.fullscreenElement === card.current);
@@ -204,7 +208,16 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
       input.current = [];
       if (id && chunks.length) sendInputBatches(id, chunks);
     };
-    const inputSub = screen.onData((data) => queueInput("utf8", data));
+    sendKeys.current = (data) => queueInput("utf8", data);
+    const inputSub = screen.onData((data) => {
+      const { ctrl, alt } = mods.current;
+      if (ctrl || alt) {
+        mods.current = { ctrl: false, alt: false }; setModState(mods.current);
+        if (ctrl) data = [...data].map(controlChar).join("");
+        if (alt) data = "\x1b" + data;
+      }
+      queueInput("utf8", data);
+    });
     const binaryInputSub = screen.onBinary((data) => queueInput("binary", data));
     const searchSub = searchAddon.onDidChangeResults((result) => setSearchPosition({ index: result.resultIndex, count: result.resultCount }));
     const copyTerminalSelection = async () => {
@@ -242,7 +255,9 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         setState("open");
         screen.focus();
       } else if (event.event === "data") {
-        const bytes = Uint8Array.from(atob(event.data), (character) => character.charCodeAt(0));
+        const text = atob(event.data);
+        const bytes = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
         screen.write(bytes);
       } else if (event.event === "exit") {
         clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
@@ -289,6 +304,23 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     sendTerminal({ t: "terminal", dev: devId, session: id, action: "close" });
     sessionRef.current = ""; setSession(""); setState("closed");
     term.current?.write("\r\n[Shell closed]\r\n");
+  };
+
+  const pressKey = (key: TerminalKey) => {
+    const screen = term.current;
+    if (!screen) return;
+    if (key.mod) { setMods({ ...mods.current, [key.mod]: !mods.current[key.mod] }); screen.focus(); return; }
+    if (key.paste) {
+      void navigator.clipboard.readText().then((text) => screen.paste(text), () => toast("Clipboard access is unavailable", true));
+      return;
+    }
+    let data = key.arrow ? (screen.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + key.arrow : key.send!;
+    const { ctrl, alt } = mods.current;
+    if (ctrl && data.length === 1) data = controlChar(data);
+    if (alt) data = "\x1b" + data;
+    if (ctrl || alt) setMods({ ctrl: false, alt: false });
+    sendKeys.current(data);
+    screen.focus();
   };
 
   const toggleSearch = () => {
@@ -345,6 +377,45 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         <IconButton icon="x" label="Close search" onClick={toggleSearch} />
       </div>}
     <div class="terminal-viewport" ref={host} aria-label="Remote shell terminal" />
+    <div class="terminal-keys" role="toolbar" aria-label="Special keys">
+      {TERMINAL_KEYS.map((key) => <button type="button" key={key.label} class={"terminal-key" + (key.mod && modState[key.mod] ? " is-on" : "") + (key.wide ? " wide" : "")}
+        aria-label={key.name ?? key.label} aria-pressed={key.mod ? modState[key.mod] : undefined} disabled={state !== "open"}
+        onPointerDown={(event) => event.preventDefault() /* keep focus (and the phone keyboard) on the terminal */} onClick={() => pressKey(key)}>{key.label}</button>)}
+    </div>
     <div class="terminal-foot"><span>Ctrl/⌘+Shift+F Find · Ctrl/⌘+Shift+C Copy · Ctrl/⌘+Shift+V Paste</span><span>{socketOpen ? "WebSocket live" : "Reconnecting…"}</span></div>
   </div>;
+}
+
+type TerminalKey = { label: string; name?: string; send?: string; arrow?: "A" | "B" | "C" | "D"; mod?: "ctrl" | "alt"; paste?: boolean; wide?: boolean };
+/** Keys a phone keyboard lacks. Ctrl and Alt latch for the next key, typed or tapped (Ctrl then C sends ^C). */
+const TERMINAL_KEYS: TerminalKey[] = [
+  { label: "Esc", name: "Escape", send: "\x1b", wide: true },
+  { label: "Tab", send: "\t", wide: true },
+  { label: "Ctrl", mod: "ctrl", wide: true },
+  { label: "Alt", mod: "alt", wide: true },
+  { label: "←", name: "Left arrow", arrow: "D" },
+  { label: "↑", name: "Up arrow", arrow: "A" },
+  { label: "↓", name: "Down arrow", arrow: "B" },
+  { label: "→", name: "Right arrow", arrow: "C" },
+  { label: "^C", name: "Control C (interrupt)", send: "\x03", wide: true },
+  { label: "^D", name: "Control D (end of input)", send: "\x04", wide: true },
+  { label: "^Z", name: "Control Z", send: "\x1a", wide: true },
+  { label: "Home", send: "\x1b[H", wide: true },
+  { label: "End", send: "\x1b[F", wide: true },
+  { label: "PgUp", name: "Page up", send: "\x1b[5~", wide: true },
+  { label: "PgDn", name: "Page down", send: "\x1b[6~", wide: true },
+  { label: "|", name: "Pipe", send: "|" },
+  { label: "~", name: "Tilde", send: "~" },
+  { label: "/", name: "Slash", send: "/" },
+  { label: "-", name: "Dash", send: "-" },
+  { label: "Paste", paste: true, wide: true },
+];
+
+/** Ctrl+key as a terminal sends it: letters and @[\\]^_ map to 0x00–0x1f, ? to DEL, space to NUL. */
+function controlChar(ch: string) {
+  if (ch.length !== 1) return ch;
+  if (ch === "?") return "\x7f";
+  if (ch === " ") return "\x00";
+  const code = ch.toUpperCase().charCodeAt(0);
+  return code >= 64 && code <= 95 ? String.fromCharCode(code - 64) : ch;
 }

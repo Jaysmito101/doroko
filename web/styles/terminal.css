@@ -1,16 +1,17 @@
 .terminal-page { gap: var(--sp-3); min-width: 0; }
 .terminal-workspace { display: flex; flex-direction: column; gap: 0; min-width: 0; overflow: hidden; padding: 0; }
 .terminal-session-controls { display: flex; flex-direction: column; gap: var(--sp-2); padding: 12px 16px; border-bottom: 1px solid var(--border); }
-.terminal-control-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); align-items: end; }
+.terminal-control-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2) var(--sp-3); align-items: end; }
 .terminal-session-controls > .notice { margin: 0; }
 .terminal-placeholder { display: grid; min-height: 380px; place-items: center; padding: 24px; color: var(--text-3); font-size: var(--fs-sm); background: #0c0e11; }
 .terminal-permissions { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
 .terminal-permissions svg { flex: none; }
 .terminal-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: #0c0e11; }
 .terminal-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: 52px; padding: 7px 12px 7px 16px; border-bottom: 1px solid #282c34; background: #14171c; }
-.terminal-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.terminal-title { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; }
 .terminal-mark { flex: none; color: var(--accent); }
-.terminal-title > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.terminal-title > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.terminal-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-title .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-title b { color: #edf0f5; font-size: var(--fs-sm); font-weight: 600; }
 .terminal-light { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #75808f; }
@@ -31,18 +32,35 @@
 .terminal-viewport .xterm { height: 100%; }
 .terminal-viewport .xterm-viewport { scrollbar-width: thin; }
 .terminal-viewport .xterm:focus { outline: none; }
+.terminal-keys { display: none; gap: 4px; padding: 6px 8px; overflow-x: auto; border-top: 1px solid #282c34; background: #14171c; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.terminal-keys::-webkit-scrollbar { display: none; }
+.terminal-key { flex: none; min-width: 40px; height: 40px; padding: 0 8px; border: 1px solid #2c313a; border-radius: var(--r-2); color: #d5dae3; background: #1c2027; font: 500 13px/1 var(--font-mono); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.terminal-key.wide { min-width: 48px; }
+.terminal-key:active:not(:disabled) { background: #2a303a; }
+.terminal-key.is-on { border-color: var(--accent); color: #fff; background: color-mix(in srgb, var(--accent) 45%, #1c2027); }
+.terminal-key:disabled { opacity: .45; }
 .terminal-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; padding: 7px 14px; border-top: 1px solid #282c34; color: #8c95a3; background: #14171c; font-size: var(--fs-xs); }
 .terminal-panel:fullscreen { width: 100%; height: 100dvh; border: 0; border-radius: 0; background: #0c0e11; }
 .terminal-panel:fullscreen .terminal-viewport { height: auto; min-height: 0; }
 @media (min-width: 740px) {
   .terminal-control-grid { grid-template-columns: repeat(2, minmax(220px, 1fr)); }
 }
+@media (pointer: coarse), (max-width: 700px) {
+  .terminal-keys { display: flex; }
+  .terminal-foot { display: none; }
+}
 @media (max-width: 600px) {
+  .terminal-page { gap: var(--sp-2); }
   .terminal-session-controls { padding: 10px 12px; }
-  .terminal-toolbar { align-items: flex-start; gap: 8px; padding: 8px 10px; }
-  .terminal-toolbar-actions { flex-wrap: wrap; }
+  .terminal-control-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .terminal-permissions { display: none; }
+  .terminal-toolbar { min-height: 48px; gap: 6px; padding: 6px 6px 6px 10px; }
+  .terminal-title .faint { display: none; }
+  .terminal-mark { display: none; }
+  .terminal-toolbar-actions { gap: 2px; }
+  .terminal-toolbar-actions .btn-icon { width: 40px; height: 40px; min-height: 40px; }
   .terminal-status { display: none; }
   .terminal-searchbar { max-width: none; margin: 7px 8px 0; }
-  .terminal-viewport { min-height: 300px; padding: 10px; }
-  .terminal-foot { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .terminal-viewport { height: 52svh; min-height: 240px; padding: 6px 4px 4px 8px; }
+  .terminal-placeholder { min-height: 240px; }
 }

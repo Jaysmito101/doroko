@@ -11,6 +11,7 @@ type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal };
 const SESSION_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const MAX_SESSIONS = 3;
 const CHUNK_BYTES = 12 * 1024;
+const OUTPUT_FLUSH_MS = 4; // coalesce ConPTY/PTY bursts of tiny writes into a few frames; short enough not to delay echo
 const sessions = new Map<string, Running>();
 
 function detectedShells(): Shell[] {
@@ -63,6 +64,17 @@ function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { action: "
 
   const pending: Uint8Array[] = [];
   let ready = false;
+  let out: Uint8Array[] = [];
+  let outBytes = 0;
+  let outTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushOutput = () => {
+    clearTimeout(outTimer); outTimer = undefined;
+    if (!outBytes) return;
+    const joined = Buffer.concat(out, outBytes);
+    out = []; outBytes = 0;
+    for (let at = 0; at < joined.length; at += CHUNK_BYTES)
+      emit(send, { t: "terminal", session: msg.session, event: "data", data: joined.subarray(at, Math.min(joined.length, at + CHUNK_BYTES)).toString("base64") });
+  };
   let active: Running | undefined;
   try {
     const env: Record<string, string | undefined> = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" };
@@ -78,10 +90,9 @@ function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { action: "
         name: "xterm-256color",
         data: (_terminal, bytes) => {
           if (!ready) { pending.push(new Uint8Array(bytes)); return; }
-          for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {
-            const chunk = bytes.subarray(at, Math.min(bytes.length, at + CHUNK_BYTES));
-            emit(send, { t: "terminal", session: msg.session, event: "data", data: Buffer.from(chunk).toString("base64") });
-          }
+          out.push(new Uint8Array(bytes)); outBytes += bytes.length;
+          if (outBytes >= CHUNK_BYTES) flushOutput();
+          else outTimer ??= setTimeout(flushOutput, OUTPUT_FLUSH_MS);
         },
       },
     });
@@ -99,6 +110,7 @@ function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { action: "
     }
     void proc.exited.then((code) => {
       if (sessions.get(msg.session) !== active) return;
+      flushOutput();
       sessions.delete(msg.session);
       try { active!.terminal.close(); } catch {}
       emit(send, { t: "terminal", session: msg.session, event: "exit", code });

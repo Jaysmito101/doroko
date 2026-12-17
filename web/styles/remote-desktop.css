@@ -1,9 +1,10 @@
 .remote-desktop-page { gap: var(--sp-3); }
-.remote-desktop-controls { display: flex; flex-direction: column; gap: var(--sp-3); }
-.remote-desktop-control-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); align-items: end; }
-.remote-desktop-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-.remote-desktop-actions .btn { flex: 1 1 150px; }
-.remote-desktop-security { display: flex; align-items: flex-start; gap: 9px; padding-top: var(--sp-2); border-top: 1px solid var(--border); color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.remote-desktop-controls { display: flex; flex-direction: column; gap: var(--sp-2); }
+.remote-desktop-control-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-2) var(--sp-3); align-items: end; }
+.remote-desktop-actions { display: flex; grid-column: 1 / -1; gap: var(--sp-2); }
+.remote-desktop-actions .btn:not(.btn-icon) { flex: 1 1 auto; }
+.remote-desktop-actions .btn-icon { flex: none; }
+.remote-desktop-security { display: flex; align-items: flex-start; gap: 7px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
 .remote-desktop-security svg { flex: 0 0 auto; margin-top: 1px; color: var(--ok); }
 
 .remote-desktop-viewer { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-3); background: #08090b; }
@@ -37,12 +38,14 @@
 
 @media (min-width: 700px) {
   .remote-desktop-control-grid { grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) auto; }
-  .remote-desktop-actions .btn { flex: 0 0 auto; }
+  .remote-desktop-actions { grid-column: auto; }
+  .remote-desktop-actions .btn:not(.btn-icon) { flex: 0 0 auto; }
   .remote-desktop-viewer-head { padding-left: 16px; padding-right: 12px; }
   .remote-desktop-preview { min-height: 360px; }
 }
-@media (max-width: 420px) {
-  .remote-desktop-viewer-head { align-items: flex-start; flex-direction: column; padding: 10px 12px; }
-  .remote-desktop-viewer-actions { width: 100%; justify-content: space-between; }
-  .remote-desktop-preview { min-height: 220px; height: 46svh; }
+@media (max-width: 600px) {
+  .remote-desktop-page { gap: var(--sp-2); }
+  .remote-desktop-viewer-head { min-height: 44px; padding: 4px 6px 4px 12px; }
+  .remote-desktop-foot { display: none; }
+  .remote-desktop-preview { min-height: 200px; height: auto; aspect-ratio: 16 / 10; }
 }

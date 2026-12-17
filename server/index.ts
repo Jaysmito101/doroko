@@ -236,7 +236,8 @@ function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
     db.query("DELETE FROM sessions WHERE id_hash = ?").run(dash.data.idHash);
     return null;
   }
-  db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, dash.data.idHash);
+  // Terminal typing sends many frames a second: refresh the idle clock at most every 15s, not one disk write per keystroke.
+  if (now - row.last_seen > 15_000) db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, dash.data.idHash);
   return { userId: row.user_id, username: row.username, csrf: row.csrf, idHash: dash.data.idHash };
 }
 

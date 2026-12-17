@@ -20,20 +20,32 @@ function sessionId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** Waits for ICE candidates (the offer is sent once, no trickle). Stops early once a public (srflx) candidate is in, or
+ *  2.5s after the first candidate, instead of waiting out slow interfaces and STUN retries. */
 function waitForIce(pc: RTCPeerConnection) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
-    const done = () => {
-      if (pc.iceGatheringState !== "complete") return;
-      clearTimeout(timer);
-      pc.removeEventListener("icegatheringstatechange", done);
+    let early: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      clearTimeout(timer); clearTimeout(early);
+      pc.removeEventListener("icegatheringstatechange", onState);
+      pc.removeEventListener("icecandidate", onCandidate);
       resolve();
     };
+    const onState = () => { if (pc.iceGatheringState === "complete") finish(); };
+    const onCandidate = (event: RTCPeerConnectionIceEvent) => {
+      if (!event.candidate) return;
+      if (/ typ srflx /.test(event.candidate.candidate)) { clearTimeout(early); early = setTimeout(finish, 250); }
+      else early ??= setTimeout(finish, 2500);
+    };
     const timer = setTimeout(() => {
-      pc.removeEventListener("icegatheringstatechange", done);
+      clearTimeout(early);
+      pc.removeEventListener("icegatheringstatechange", onState);
+      pc.removeEventListener("icecandidate", onCandidate);
       reject(new Error("The browser could not finish WebRTC network setup. Check that STUN traffic is allowed, then retry."));
     }, 20_000);
-    pc.addEventListener("icegatheringstatechange", done);
+    pc.addEventListener("icegatheringstatechange", onState);
+    pc.addEventListener("icecandidate", onCandidate);
   });
 }
 
@@ -166,6 +178,7 @@ export function RemoteDesktopPage() {
     active.current = run;
     pc.ontrack = (event) => {
       if (active.current !== run || event.track.kind !== "video") return;
+      try { (event.receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null }).jitterBufferTarget = 0; } catch {} // live view: play frames as soon as they decode
       const stream = event.streams[0] ?? new MediaStream([event.track]);
       setVideoStream(stream);
       event.track.onended = () => { if (active.current === run) finishSession(false, "error", "The device ended its live video stream."); };
@@ -218,7 +231,7 @@ export function RemoteDesktopPage() {
               <Select id="desktop-device" value={deviceId} disabled={devices.loading || !!active.current} onChange={setDeviceId} empty="Loading devices…"
                 options={availableDevices.map((device) => ({ value: device.id, label: device.name, hint: device.online ? "Online" : "Offline" }))} />
             </Field>
-            <Field label="Monitor" id="desktop-monitor" hint={selectedDevice && !desktopSupported ? "Update the device daemon to detect displays." : monitors.loading ? "Detecting displays on the selected device…" : "Choose which display to view."}>
+            <Field label="Monitor" id="desktop-monitor">
               <Select id="desktop-monitor" value={monitorId} disabled={!selectedDevice?.online || !desktopSupported || monitors.loading || !!active.current} onChange={setMonitorId}
                 empty={monitors.loading ? "Detecting monitors…" : "No displays available"}
                 options={(monitors.data ?? []).map((monitor) => ({ value: monitor.id, label: monitor.name + (monitor.primary ? " · Primary" : ""), hint: monitor.width && monitor.height ? `${monitor.width} × ${monitor.height}` : undefined }))} />
@@ -228,14 +241,14 @@ export function RemoteDesktopPage() {
                 : <Button primary icon="play" disabled={!selectedDevice?.online || !monitorId || monitors.loading || deviceNeedsUpdate || busy} onClick={() => void start()}>
                   {busy ? "Connecting…" : "View screen"}
                 </Button>}
-              {monitors.data?.length ? <Button icon="refresh" disabled={!selectedDevice?.online || monitors.loading || !!active.current} onClick={() => void monitors.reload()}>Refresh monitors</Button> : null}
+              {monitors.data?.length ? <IconButton icon="refresh" label="Refresh monitors" disabled={!selectedDevice?.online || monitors.loading || !!active.current} onClick={() => void monitors.reload()} /> : null}
             </div>
           </div>
           {selectedDevice && !selectedDevice.online && <Notice tone="warn">{selectedDevice.name} is offline. Start the Doroko daemon on that device to view its screen.</Notice>}
           {deviceNeedsUpdate && <Notice tone="warn" action={<a class="btn btn-sm" href={href(["d", selectedDevice!.id])}>Open device</a>}>Update this device daemon to enable remote desktop.</Notice>}
           {monitors.error && <ErrorBox msg={monitors.error} retry={monitors.reload} />}
           {monitors.data?.length === 0 && selectedDevice?.online && desktopSupported && !monitors.loading && !monitors.error && <Notice tone="warn">No active display was detected on this device.</Notice>}
-          <div class="remote-desktop-security"><Icon name="shield" size={17} /><span>View only. Screen sharing is off by default and must be enabled locally on the device. H.264 video uses encrypted direct WebRTC; the server carries setup messages only. STUN and the device peer can see network candidate addresses.</span></div>
+          <div class="remote-desktop-security"><Icon name="shield" size={15} /><span>View only · enabled locally on the device · encrypted peer-to-peer video; the server only relays setup.</span></div>
         </Card>
 
         <section class="remote-desktop-viewer" ref={viewer} aria-label="Remote screen viewer">
@@ -260,7 +273,7 @@ export function RemoteDesktopPage() {
               </div>}
           </div>
           {error && <div class="remote-desktop-error" role="alert"><Icon name="alert" size={17} /><span>{error}</span><button type="button" aria-label="Dismiss message" onClick={() => setError("")}><Icon name="x" size={17} /></button></div>}
-          <div class="remote-desktop-foot"><span>{selectedDevice?.name ?? "No device selected"}{currentMonitor ? ` · ${currentMonitor.name}` : ""}</span><span>Live H.264 video · direct WebRTC · no recording</span></div>
+          <div class="remote-desktop-foot"><span>{selectedDevice?.name ?? "No device selected"}{currentMonitor ? ` · ${currentMonitor.name}` : ""}</span><span>H.264 · direct WebRTC · not recorded</span></div>
         </section>
       </>}
     </div>

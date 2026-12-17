@@ -73,15 +73,18 @@ function sendError(send: DesktopRun["send"] | ((message: DesktopDeviceMsg) => vo
   send({ t: "desktop", session, event: "error", message: message.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500) });
 }
 
+/** Gathering can take seconds (every interface, STUN retries); stop shortly after a public (srflx) candidate arrives. */
 function waitForIceGathering(pc: RTCPeerConnection) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(() => { subscription.unSubscribe(); resolve(); }, ICE_GATHER_MS);
-    const subscription = pc.iceGatheringStateChange.subscribe((state) => {
-      if (state !== "complete") return;
-      clearTimeout(timer);
-      subscription.unSubscribe();
-      resolve();
+    let early: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => { clearTimeout(timer); clearTimeout(early); state.unSubscribe(); candidate.unSubscribe(); resolve(); };
+    const timer = setTimeout(finish, ICE_GATHER_MS);
+    const state = pc.iceGatheringStateChange.subscribe((value) => { if (value === "complete") finish(); });
+    const candidate = pc.onIceCandidate.subscribe((value) => {
+      if (!value?.candidate) return;
+      if (/ typ srflx /.test(value.candidate)) { clearTimeout(early); early = setTimeout(finish, 250); }
+      else early ??= setTimeout(finish, 2500);
     });
   });
 }
@@ -261,17 +264,17 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     // The answer is signalled once (no trickle ICE), so it must carry the gathered candidates.
+    // FFmpeg starts at the same time: both take a second or more, so the viewer waits for the slower one only.
+    const capturing = startCapture(display.target, track, (reason) => fail(run, `Live screen capture stopped: ${reason}`));
+    capturing.catch(() => {}); // awaited below; don't leave a rejection unhandled while ICE finishes
     await waitForIceGathering(pc);
-    if (cancelled.has(message.session)) return stop(run);
-    if (current !== run || run.stopped) return;
+    const capture = await capturing;
+    if (cancelled.has(message.session)) { capture.stop(); return stop(run); }
+    if (current !== run || run.stopped) return capture.stop();
+    run.capture = capture;
     const sdp = pc.localDescription?.sdp;
     if (!validDesktopSdp(sdp)) throw new Error("The WebRTC video answer was incomplete or did not negotiate H.264.");
     if (!remoteDesktopPolicy().enabled) throw new Error("Remote desktop was disabled locally.");
-    if (current !== run || run.stopped) return;
-
-    const capture = await startCapture(display.target, track, (reason) => fail(run, `Live screen capture stopped: ${reason}`));
-    if (current !== run || run.stopped) capture.stop();
-    else run.capture = capture;
     if (current === run && !run.stopped) {
       logger.info(`remote desktop video connected (${display.name}, ${FPS} fps target, H.264)`);
       send({ t: "desktop", session: run.session, event: "answer", sdp });
