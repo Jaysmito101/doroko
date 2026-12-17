@@ -290,9 +290,9 @@ try {
     ok(await page.evaluate(() => !!document.querySelector(".viewbody .md h3") && !!document.querySelector(".viewbody .md strong")), "markdown preview: a .md file opens rendered");
     await page.waitForFunction(() => !!document.querySelector(".viewbody .md-imgbtn img"), { timeout: 8000 }).catch(() => {});
     ok(await page.evaluate(() => { const i = document.querySelector(".viewbody .md-imgbtn img") as HTMLImageElement | null; return !!i && i.complete && i.naturalWidth > 0; }), "markdown preview: its relative image is found and shown");
-    await page.evaluate(() => { [...document.querySelectorAll(".seg button")].find((b) => b.textContent === "Source")!.click(); });
+    await page.evaluate(() => { [...document.querySelectorAll(".ide-mdbar .seg button")].find((b) => b.textContent === "Source")!.click(); });
     await sleep(400);
-    ok(await page.evaluate(() => !document.querySelector(".viewbody .md") && !!document.querySelector(".viewbody .cl")), "markdown preview: Source shows the numbered lines");
+    ok(await page.evaluate(() => !document.querySelector(".viewbody .md") && !!document.querySelector(".viewbody .cm-line")), "markdown preview: Source shows the numbered lines");
     await page.close();
   }
 
@@ -309,11 +309,11 @@ try {
     await page.keyboard.press("Escape"); await sleep(500);
     ok(!/view=file/.test(page.url()) && /dir=src/.test(page.url()), "desktop: Escape closes the file and stays in the folder");
     await go(page, `${base}/files?view=file&path=long.ts&line=301`, 1200);
-    const r = await page.evaluate(() => { const e = document.querySelector(".cl.target"); const b = e?.getBoundingClientRect(); return { text: e?.textContent ?? "", ok: !!b && b.top >= 0 && b.bottom <= innerHeight }; });
+    const r = await page.evaluate(() => { const e = document.querySelector(".cm-target-line"); const b = e?.getBoundingClientRect(); return { text: e?.textContent ?? "", ok: !!b && b.top >= 0 && b.bottom <= innerHeight }; });
     ok(/NEEDLE_HERE/.test(r.text) && r.ok, "desktop: a link with line=301 scrolls to and highlights that line");
-    await page.evaluate(() => { [...document.querySelectorAll(".dn-btn")].find((b) => b.textContent === "10")!.click(); });
+    await page.evaluate(() => { ([...document.querySelectorAll(".cm-lineNumbers .cm-gutterElement")].find((b) => b.textContent?.trim() === "300") as HTMLElement)!.click(); });
     await sleep(400);
-    ok(/line=10/.test(page.url()), "desktop: tapping a line number puts it in the address");
+    ok(/line=300/.test(page.url()), "desktop: tapping a line number puts it in the address");
     await page.close();
   }
 

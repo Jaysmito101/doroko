@@ -4,7 +4,7 @@ import { ConflictResolver } from "./conflicts.tsx";
 import { DiffView } from "./diff.tsx";
 import { ImageDiff } from "./imagediff.tsx";
 import { FileViewer } from "./files.tsx";
-import { go } from "./router.ts";
+import { go, type Route } from "./router.ts";
 import { type Run, type Status, dirOf, isImage } from "./wstypes.ts";
 import { Button, ErrorBox, Header, Spinner } from "./ui.tsx";
 
@@ -12,13 +12,13 @@ type Show = { hash: string; author: string; at: number; parents: string[]; refs:
 
 /** The right-hand pane: a file, a diff, a commit, or the conflict resolver, chosen by ?view=. */
 export function Viewer({ devId, wsId, base, tab, route, status, run, busy, reload }: {
-  devId: string; wsId: string; base: string[]; tab: string; route: { q: URLSearchParams }; status: Status | null; run: Run; busy: string; reload: () => void;
+  devId: string; wsId: string; base: string[]; tab: string; route: Route; status: Status | null; run: Run; busy: string; reload: () => void;
 }) {
   const view = route.q.get("view")!, path = route.q.get("path") ?? "", mode = route.q.get("mode") ?? "working", hash = route.q.get("hash") ?? "";
   const keep = { g: route.q.get("g") ?? undefined, dir: route.q.get("dir") ?? undefined };
   const close = () => go([...base, tab], tab === "files" ? { dir: keep.dir } : { g: keep.g });
 
-  if (view === "file") return <FileViewer devId={devId} wsId={wsId} base={base} path={path} status={status} line={Number(route.q.get("line")) || undefined} onClose={close} />;
+  if (view === "file") return <FileViewer devId={devId} wsId={wsId} base={base} path={path} status={status} line={Number(route.q.get("line")) || undefined} route={route} onClose={close} />;
   if (view === "conflict") return <ConflictResolver devId={devId} wsId={wsId} path={path} onClose={close} onDone={() => { reload(); close(); }} />;
   return <DiffPane key={[view, path, mode, hash].join("|")} {...{ devId, wsId, base, view, path, mode, hash, status, run, busy, close, reload }} />;
 }

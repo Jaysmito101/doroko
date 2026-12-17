@@ -3,7 +3,7 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, denyDirs, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
@@ -76,6 +76,13 @@ export function setUpdates(o: { allowRemote?: boolean; auto?: boolean }) {
   p.updates = { ...(p.updates && typeof p.updates === "object" ? p.updates : {}), ...(o.allowRemote !== undefined ? { allowRemote: o.allowRemote } : {}), ...(o.auto !== undefined ? { auto: o.auto } : {}) };
   writePolicy(p);
 }
+export function setFiles(o: { write?: boolean }) {
+  const p = readPolicy();
+  const files = { ...(p.files && typeof p.files === "object" ? p.files : {}) };
+  if (o.write !== undefined) files.write = o.write;
+  p.files = files;
+  writePolicy(p);
+}
 
 /** Keep a folder out of the dashboard's reach even though it sits inside an allowed folder (e.g. ~/Documents/private). */
 export function denyPath(raw: string): string {
@@ -114,6 +121,7 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
+  "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
   "desktop.control": { type: "bool", help: "also let that dashboard control this device's mouse and keyboard during screen sharing (default off)" },
   "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
@@ -126,11 +134,12 @@ const parseBool = (v: string) => { const t = v.toLowerCase(); if (["true", "on",
 /** Effective value of one key (what the daemon actually enforces). */
 export function getKey(key: string): unknown {
   const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
-  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy(), d = remoteDesktopPolicy();
+  const a = agentPolicy(), f = filesPolicy(), u = updatePolicy(), o = ownerPolicy(), d = remoteDesktopPolicy();
   switch (key) {
     case "allowedRoots": return listAllowed().extra;
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
+    case "files.write": return f.write;
     case "desktop.enabled": return d.enabled;
     case "desktop.control": return d.control;
     case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto;
@@ -155,7 +164,7 @@ export function resetPolicy() { rmSync(file(), { force: true }); }
 /** Human-readable summary of the effective policy. */
 export function describePolicy(): string {
   const { home, extra } = listAllowed();
-  const a = agentPolicy(), u = updatePolicy(), o = ownerPolicy(), d = remoteDesktopPolicy();
+  const a = agentPolicy(), f = filesPolicy(), u = updatePolicy(), o = ownerPolicy(), d = remoteDesktopPolicy();
   const denied = strs(readPolicy().deniedPaths);
   return [
     "Allowed folders (the dashboard can only browse and add workspaces inside these):",
@@ -164,6 +173,7 @@ export function describePolicy(): string {
     ...(denied.length ? ["", "Protected folders (hidden even inside allowed ones):", ...denied.map((r) => `  ${r}`)] : []),
     "",
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
+    `File editing       ${f.write && !o.readOnly ? "ON (dashboard Files IDE can write/create/rename/delete)" : f.write ? "ON in config, but blocked by Read-only mode" : "off (view only)"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
@@ -172,6 +182,6 @@ export function describePolicy(): string {
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",
     `Policy file: ${file()}`,
-    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, agents on|off, desktop on|off, desktop control on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
+    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, files write on|off, agents on|off, desktop on|off, desktop control on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
   ].join("\n");
 }

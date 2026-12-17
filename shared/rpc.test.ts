@@ -19,7 +19,7 @@ describe("refName", () => {
 describe("validateRpc", () => {
   const ws = "abcDEF123_-";
   test("unknown methods are rejected (no generic exec)", () => {
-    for (const m of ["shell.exec", "exec", "git.raw", "fs.write", "fs.delete", "", undefined, 5]) expect(validateRpc(m, {})).toBeNull();
+    for (const m of ["shell.exec", "exec", "git.raw", "fs.chown", "fs.chmod", "", undefined, 5]) expect(validateRpc(m, {})).toBeNull();
   });
   test("ws ids are strictly validated", () => {
     expect(validateRpc("git.status", { ws })).toEqual({ ws });
@@ -146,6 +146,25 @@ describe("validateRpc", () => {
     expect(validateRpc("fs.find", { ws, q: "" })).toBeNull();
     expect(validateRpc("fs.find", { ws, q: "x".repeat(101) })).toBeNull();
     expect(validateRpc("fs.find", { ws, q: "app" })).not.toBeNull();
+  });
+  test("fs.grep and fs write/mkdir/rename/delete validation", () => {
+    expect(validateRpc("fs.caps", { ws })).toEqual({ ws });
+    expect(validateRpc("fs.grep", { ws, q: "foo", caseSensitive: true, regex: true, wholeWord: true, include: "web/*.tsx" })).toEqual({
+      ws, q: "foo", caseSensitive: true, regex: true, wholeWord: true, include: "web/*.tsx",
+    });
+    expect(validateRpc("fs.grep", { ws, q: "" })).toBeNull();
+    expect(validateRpc("fs.grep", { ws, q: "foo", include: "../secret" })).toBeNull();
+    expect(validateRpc("fs.write", { ws, path: "src/a.ts", content: "hello" })).toEqual({ ws, path: "src/a.ts", content: "hello" });
+    expect(validateRpc("fs.write", { ws, path: "src/a.ts", upload: "0123456789abcdef", expectedMtime: 123 })).toEqual({ ws, path: "src/a.ts", upload: "0123456789abcdef", expectedMtime: 123 });
+    expect(validateRpc("fs.write", { ws, path: "../a.ts", content: "x" })).toBeNull();
+    expect(validateRpc("fs.write", { ws, path: ".git/hooks/pre-commit", content: "x" })).toBeNull();
+    expect(validateRpc("fs.write", { ws, path: "a.ts", content: "x", upload: "0123456789abcdef" })).toBeNull();
+    expect(validateRpc("fs.write", { ws, path: "a.ts", content: "x".repeat(8193) })).toBeNull();
+    expect(validateRpc("fs.mkdir", { ws, path: "src/newdir" })).toEqual({ ws, path: "src/newdir" });
+    expect(validateRpc("fs.rename", { ws, from: "a.ts", to: "b.ts" })).toEqual({ ws, from: "a.ts", to: "b.ts" });
+    expect(validateRpc("fs.rename", { ws, from: "a.ts", to: "a.ts" })).toBeNull();
+    expect(validateRpc("fs.delete", { ws, path: "a.ts" })).toEqual({ ws, path: "a.ts" });
+    expect(validateRpc("fs.delete", { ws, path: "" })).toBeNull();
   });
 });
 

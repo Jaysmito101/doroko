@@ -59,6 +59,15 @@ const P: Record<string, string> = {
   share: "M12 3v12M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7",
   printer: "M7 8V3h10v5M7 17H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M7 14h10v7H7z",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+  code: "m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14",
+  save: "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6",
+  "file-plus": "M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6",
+  "folder-plus": "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 11v5M9.5 13.5h5",
+  "folder-open": "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H7l-2 7H5a2 2 0 0 1-2-2zM7 10h14l-2 7H5z",
+  "fold-all": "M7 5l5 5 5-5M7 19l5-5 5 5",
+  "crosshair": "M12 2v4M12 18v4M2 12h4M18 12h4M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+  outline: "M4 6h16M7 12h13M7 18h10M4 12h.01M4 18h.01",
+  replace: "M4 7h8M4 17h8M15 4l3 3-3 3M18 7h-3M19 14l-3 3 3 3M16 17h3",
 };
 
 export type IconName = keyof typeof P;

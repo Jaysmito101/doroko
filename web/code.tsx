@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useRef } from "preact/hooks";
+import { indentWithTab } from "@codemirror/commands";
+import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
+import { openSearchPanel } from "@codemirror/search";
+import { Decoration, type DecorationSet, EditorView, keymap } from "@codemirror/view";
+import { basicSetup } from "codemirror";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtSize } from "./api.ts";
+import { Icon } from "./icons.tsx";
+import { dorokoEditorTheme, dorokoHighlight, extractSymbols, languageForFile, type IdeSymbol } from "./lang.ts";
 import { useWrap } from "./prefs.ts";
-import { Button } from "./ui.tsx";
+import { Badge, Button, Empty, Sheet } from "./ui.tsx";
 
 const KEYWORDS = new Set(("abstract as async await break case catch class const continue def default defer del delete do elif else enum except export extends " +
   "false fn final finally for from func function go if impl import in instanceof interface is lambda let match mod mut namespace new nil none null of override pass " +
@@ -9,7 +16,7 @@ const KEYWORDS = new Set(("abstract as async await break case catch class const 
 
 type Tok = { t: "c" | "s" | "n" | "k" | ""; v: string };
 
-/** Tiny language-agnostic tokenizer (comments, strings, numbers, keywords). Output is plain text nodes. */
+/** Tiny language-agnostic tokenizer (comments, strings, numbers, keywords). Used by DiffView for fast line coloring. */
 export function tokenize(line: string): Tok[] {
   const out: Tok[] = [];
   const re = /(\/\/.*|#.*|\/\*.*?\*\/|--.*)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`(?:[^`\\]|\\.)*`?)|(\b\d[\d_.xa-fA-F]*\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
@@ -26,32 +33,312 @@ export function tokenize(line: string): Tok[] {
   return out;
 }
 
-export type FileContent = { path: string; binary: boolean; size: number; truncated?: boolean; content: string };
+export type FileContent = { path: string; binary: boolean; size: number; mtimeMs?: number; truncated?: boolean; content: string };
 
-/** `line` (1-based) is scrolled into view and highlighted, e.g. when arriving from a content search hit. */
-export function CodeView({ file, line, onLine }: { file: FileContent; line?: number; onLine?: (n: number) => void }) {
-  const lines = useMemo(() => file.content.split("\n"), [file.content]);
+const setTargetLine = StateEffect.define<number>();
+const targetLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setTargetLine)) {
+        if (e.value >= 1 && e.value <= tr.state.doc.lines) {
+          const line = tr.state.doc.line(e.value);
+          deco = Decoration.set([Decoration.line({ class: "cm-target-line" }).range(line.from)]);
+        } else {
+          deco = Decoration.none;
+        }
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const SYMBOL_LABEL: Record<IdeSymbol["kind"], string> = {
+  heading: "H", function: "fn", class: "cls", interface: "int", type: "type", key: "key",
+};
+
+const isPhonePointer = () => typeof matchMedia === "function" && (matchMedia("(pointer: coarse)").matches || matchMedia("(max-width: 899px)").matches);
+
+export function CodeView({
+  file, line, onLine, editable = false, saving = false, onSave, onDirtyChange, onExplainReadOnly,
+}: {
+  file: FileContent;
+  line?: number;
+  onLine?: (n: number) => void;
+  editable?: boolean;
+  saving?: boolean;
+  onSave?: (content: string) => Promise<boolean | void> | boolean | void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onExplainReadOnly?: () => void;
+}) {
   const [wrap, setWrap] = useWrap();
-  const target = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (line) target.current?.scrollIntoView({ block: "center" }); }, [line, file.path, file.content.length]);
+  const [editMode, setEditMode] = useState(() => editable && !isPhonePointer());
+  const [text, setText] = useState(file.content);
+  const [cursor, setCursor] = useState({ line: line || 1, col: 1, lines: file.content.split("\n").length });
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [symbols, setSymbols] = useState<IdeSymbol[]>([]);
+  const [gotoOpen, setGotoOpen] = useState(false);
+  const [gotoVal, setGotoVal] = useState("");
+  const [outlineFilter, setOutlineFilter] = useState("");
+
+  const mount = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const wrapComp = useRef(new Compartment());
+  const editComp = useRef(new Compartment());
+  const langComp = useRef(new Compartment());
+  const onLineRef = useRef(onLine);
+  onLineRef.current = onLine;
+  const lineRef = useRef(line);
+  lineRef.current = line;
+  const saveRef = useRef<() => void>(() => {});
+
+  const lang = useMemo(() => languageForFile(file.path), [file.path]);
+  const canEdit = editable && !file.truncated && !file.binary;
+  const activeEdit = canEdit && editMode;
+  const dirty = canEdit && text !== file.content;
+
+  useEffect(() => {
+    setEditMode(editable && !isPhonePointer());
+  }, [editable, file.path]);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty]);
+
+  const doSave = async () => {
+    if (!dirty || saving || !onSave) return;
+    await onSave(text);
+  };
+  saveRef.current = () => { void doSave(); };
+
+  // Mount CodeMirror once per file path
+  useEffect(() => {
+    if (file.binary || !mount.current) return;
+    setText(file.content);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: file.content,
+        extensions: [
+          basicSetup,
+          langComp.current.of(lang.extension),
+          EditorState.tabSize.of(2),
+          wrapComp.current.of(wrap ? EditorView.lineWrapping : []),
+          editComp.current.of([EditorState.readOnly.of(!activeEdit), EditorView.editable.of(activeEdit)]),
+          targetLineField,
+          dorokoHighlight,
+          dorokoEditorTheme,
+          keymap.of([
+            indentWithTab,
+            { key: "Mod-s", run: () => { saveRef.current(); return true; } },
+            { key: "Mod-g", run: () => { setGotoVal(""); setGotoOpen(true); return true; } },
+            { key: "Mod-Shift-o", run: () => { setOutlineFilter(""); setSymbols(extractSymbols(view.state)); setOutlineOpen(true); return true; } },
+          ]),
+          EditorView.domEventHandlers({
+            click(e, v) {
+              const target = e.target as HTMLElement | null;
+              const gutterEl = target?.closest(".cm-lineNumbers .cm-gutterElement");
+              if (!gutterEl || !onLineRef.current) return;
+              const n = Number(gutterEl.textContent?.trim());
+              if (Number.isInteger(n) && n >= 1 && n <= v.state.doc.lines) {
+                onLineRef.current(lineRef.current === n ? 0 : n);
+              }
+            },
+          }),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) setText(u.state.doc.toString());
+            if (u.selectionSet || u.docChanged) {
+              const head = u.state.selection.main.head;
+              const ln = u.state.doc.lineAt(head);
+              setCursor({ line: ln.number, col: head - ln.from + 1, lines: u.state.doc.lines });
+            }
+          }),
+        ],
+      }),
+      parent: mount.current,
+    });
+    viewRef.current = view;
+    if (line && line >= 1 && line <= view.state.doc.lines) {
+      const pos = view.state.doc.line(line).from;
+      view.dispatch({ effects: setTargetLine.of(line), selection: { anchor: pos }, scrollIntoView: true });
+      requestAnimationFrame(() => view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) }));
+    }
+    return () => {
+      view.destroy();
+      if (viewRef.current === view) viewRef.current = null;
+    };
+  }, [file.path]);
+
+  // Sync external file content reload when buffer is clean
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (current !== file.content && text === current) {
+      view.dispatch({ changes: { from: 0, to: current.length, insert: file.content } });
+      setText(file.content);
+    } else if (file.content === text && current === file.content) {
+      setCursor((c) => ({ ...c, lines: view.state.doc.lines }));
+    }
+  }, [file.content, file.mtimeMs]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: wrapComp.current.reconfigure(wrap ? EditorView.lineWrapping : []) });
+  }, [wrap]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: langComp.current.reconfigure(lang.extension) });
+  }, [lang]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: editComp.current.reconfigure([EditorState.readOnly.of(!activeEdit), EditorView.editable.of(activeEdit)]),
+    });
+  }, [activeEdit]);
+
+  // Scroll & highlight target ?line=N
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (line && line >= 1 && line <= view.state.doc.lines) {
+      const pos = view.state.doc.line(line).from;
+      view.dispatch({
+        effects: [setTargetLine.of(line), EditorView.scrollIntoView(pos, { y: "center" })],
+        selection: { anchor: pos },
+      });
+    } else {
+      view.dispatch({ effects: setTargetLine.of(0) });
+    }
+  }, [line]);
+
+  const jumpToLine = (n: number) => {
+    const view = viewRef.current;
+    if (!view || n < 1 || n > view.state.doc.lines) return;
+    const pos = view.state.doc.line(n).from;
+    view.dispatch({
+      effects: [setTargetLine.of(n), EditorView.scrollIntoView(pos, { y: "center" })],
+      selection: { anchor: pos },
+    });
+    onLine?.(n);
+    view.focus();
+  };
+
+  const openOutline = () => {
+    if (viewRef.current) setSymbols(extractSymbols(viewRef.current.state));
+    setOutlineFilter("");
+    setOutlineOpen(true);
+  };
+
+  const revert = () => {
+    const view = viewRef.current;
+    if (!view || !dirty) return;
+    if (!confirm("Discard your unsaved changes to this file?")) return;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: file.content } });
+    setText(file.content);
+  };
+
+  const shownSymbols = useMemo(() => {
+    const q = outlineFilter.trim().toLowerCase();
+    return q ? symbols.filter((s) => s.name.toLowerCase().includes(q)) : symbols;
+  }, [symbols, outlineFilter]);
+
   if (file.binary) return <p class="faint small pad">Binary file ({fmtSize(file.size)}) not shown.</p>;
-  const hl = lines.length <= 3000; // keep huge files snappy on phones
+
   return (
-    <div class={"code" + (wrap ? " wrap" : "")}>
-      <div class="codemeta row">
-        <span>{lines.length} lines · {fmtSize(file.size)}{file.truncated ? " · truncated" : ""}</span>
-        <Button sm ghost aria-pressed={wrap} class={wrap ? "btn-on" : ""} onClick={() => setWrap(!wrap)}>Wrap lines</Button>
-      </div>
-      <div class="dscroll">
-        <div class="ctable">
-          {lines.map((l, i) => (
-            <div class={"cl" + (line === i + 1 ? " target" : "")} key={i} ref={line === i + 1 ? target : undefined}>
-              {onLine ? <button type="button" class="dn dn-btn" aria-label={`Select line ${i + 1}`} onClick={() => onLine?.(line === i + 1 ? 0 : i + 1)}>{i + 1}</button> : <span class="dn">{i + 1}</span>}
-              <span class="dt">{hl ? tokenize(l).map((t, j) => (t.t ? <span class={"tk-" + t.t} key={j}>{t.v}</span> : t.v)) : l}</span>
-            </div>
-          ))}
+    <div class="ide-code">
+      <div class="ide-codetools">
+        <div class="cluster">
+          <Button sm ghost icon="search" onClick={() => { if (viewRef.current) { openSearchPanel(viewRef.current); viewRef.current.focus(); } }}>Find</Button>
+          <Button sm ghost icon="outline" onClick={openOutline}>Outline</Button>
+          <Button sm ghost aria-pressed={wrap} class={wrap ? "btn-on" : ""} onClick={() => setWrap(!wrap)}>Wrap</Button>
+        </div>
+        <div class="cluster">
+          {canEdit ? (
+            <>
+              {!activeEdit && (
+                <Button sm icon="pencil" onClick={() => { setEditMode(true); requestAnimationFrame(() => viewRef.current?.focus()); }}>Edit</Button>
+              )}
+              {activeEdit && isPhonePointer() && !dirty && (
+                <Button sm ghost onClick={() => setEditMode(false)}>Done</Button>
+              )}
+              {dirty && (
+                <>
+                  <Button sm ghost icon="undo" disabled={saving} onClick={revert}>Revert</Button>
+                  <Button sm primary icon="save" disabled={saving} onClick={() => void doSave()}>{saving ? "Saving…" : "Save"}</Button>
+                </>
+              )}
+            </>
+          ) : (
+            <button type="button" class="ide-ro-pill" onClick={onExplainReadOnly} title={file.truncated ? "Truncated files cannot be edited" : "Read-only mode"}>
+              <Badge tone="neutral">{file.truncated ? "Truncated · read-only" : "Read-only"}</Badge>
+            </button>
+          )}
         </div>
       </div>
+
+      {file.truncated && (
+        <div class="ide-trunc faint xs">Showing the first {fmtSize(file.content.length)} of {fmtSize(file.size)}. Editing is disabled for truncated files.</div>
+      )}
+
+      <div class="ide-cm-host" ref={mount} aria-label={`Editor for ${file.path}`} />
+
+      <footer class="ide-statusbar">
+        <div class="cluster">
+          <span class="ide-stat-lang">{lang.name}</span>
+          <button type="button" class="ide-stat-btn" onClick={() => { setGotoVal(String(cursor.line)); setGotoOpen(true); }} title="Go to line (Ctrl+G)">
+            Ln {cursor.line}, Col {cursor.col} <span class="faint">({cursor.lines} lines)</span>
+          </button>
+          <span>{fmtSize(file.size)}</span>
+        </div>
+        <div class="cluster">
+          {dirty && <Badge tone="warn">Modified</Badge>}
+          {activeEdit && !dirty && <span class="xs faint">Editing</span>}
+        </div>
+      </footer>
+
+      {outlineOpen && (
+        <Sheet title={`Outline · ${file.path.split("/").pop()}`} onClose={() => setOutlineOpen(false)}>
+          <input type="search" aria-label="Filter symbols" placeholder="Filter symbols…" value={outlineFilter}
+            onInput={(e) => setOutlineFilter((e.currentTarget as HTMLInputElement).value)} />
+          {shownSymbols.length === 0 ? (
+            <Empty icon="outline" title="No symbols found">{symbols.length ? "Try another filter." : "No functions, classes, headings, or keys detected."}</Empty>
+          ) : (
+            <div class="list ide-outline-list">
+              {shownSymbols.map((s, idx) => (
+                <button type="button" class="item ide-outline-row" key={`${s.line}:${s.name}:${idx}`}
+                  style={{ paddingLeft: 12 + s.depth * 14 }}
+                  onClick={() => { setOutlineOpen(false); jumpToLine(s.line); }}>
+                  <span class="item-lead">
+                    <span class="ide-sym-kind">{SYMBOL_LABEL[s.kind]}</span>
+                    <span class="mono small truncate">{s.name}</span>
+                  </span>
+                  <span class="item-end mono xs">:{s.line}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </Sheet>
+      )}
+
+      {gotoOpen && (
+        <Sheet title="Go to line" onClose={() => setGotoOpen(false)}>
+          <form class="stack" onSubmit={(e) => {
+            e.preventDefault();
+            const n = Number(gotoVal.trim());
+            if (Number.isInteger(n) && n >= 1 && n <= cursor.lines) {
+              setGotoOpen(false);
+              jumpToLine(n);
+            }
+          }}>
+            <input type="number" min={1} max={cursor.lines} aria-label="Line number" placeholder={`1 – ${cursor.lines}`}
+              value={gotoVal} onInput={(e) => setGotoVal((e.currentTarget as HTMLInputElement).value)} autoFocus />
+            <Button type="submit" primary block disabled={!gotoVal.trim() || Number(gotoVal) < 1 || Number(gotoVal) > cursor.lines}>
+              Jump to line
+            </Button>
+          </form>
+        </Sheet>
+      )}
     </div>
   );
 }

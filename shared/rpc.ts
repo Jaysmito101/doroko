@@ -252,10 +252,61 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const w = ws(); const path = relPath(p.path === undefined ? "" : p.path, true);
       return w && path !== null ? { ws: w, path } : null;
     }
+    case "fs.caps": {
+      const w = ws();
+      return w ? { ws: w } : null;
+    }
     case "fs.find": {
       const w = ws();
       if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 100 || CTRL.test(p.q) || (p.dirs !== undefined && typeof p.dirs !== "boolean")) return null;
       return { ws: w, q: p.q, ...(p.dirs ? { dirs: true } : {}) };
+    }
+    case "fs.grep": {
+      const w = ws();
+      if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 200 || CTRL.test(p.q)) return null;
+      for (const k of ["caseSensitive", "regex", "wholeWord"] as const) if (p[k] !== undefined && typeof p[k] !== "boolean") return null;
+      let include: string | undefined;
+      if (p.include !== undefined) {
+        if (typeof p.include !== "string" || p.include.length > 120 || CTRL.test(p.include) || p.include.includes("..")) return null;
+        const inc = p.include.trim();
+        if (inc) {
+          if (!/^[A-Za-z0-9_.*?,/\s!-]+$/.test(inc)) return null;
+          include = inc;
+        }
+      }
+      return {
+        ws: w, q: p.q,
+        ...(p.caseSensitive ? { caseSensitive: true } : {}),
+        ...(p.regex ? { regex: true } : {}),
+        ...(p.wholeWord ? { wholeWord: true } : {}),
+        ...(include ? { include } : {}),
+      };
+    }
+    case "fs.write.upload": {
+      const w = ws();
+      const seq = int(p.seq, 0, 239, 0), total = int(p.total, 1, 240, 1);
+      if (!w || typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
+      if (typeof p.data !== "string" || p.data.length > 12 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
+      return { ws: w, upload: p.upload, seq, total, data: p.data };
+    }
+    case "fs.write": {
+      const w = ws(); const path = relPath(p.path);
+      if (!w || !path || path !== p.path) return null;
+      if (p.expectedMtime !== undefined && (typeof p.expectedMtime !== "number" || !Number.isFinite(p.expectedMtime) || p.expectedMtime < 0)) return null;
+      if (p.force !== undefined && typeof p.force !== "boolean") return null;
+      const baseOut = { ws: w, path, ...(p.expectedMtime !== undefined ? { expectedMtime: p.expectedMtime } : {}), ...(p.force ? { force: true } : {}) };
+      if (typeof p.upload === "string" && HEX16.test(p.upload) && p.content === undefined) return { ...baseOut, upload: p.upload };
+      if (typeof p.content === "string" && p.content.length <= 8192 && p.upload === undefined) return { ...baseOut, content: p.content };
+      return null;
+    }
+    case "fs.mkdir":
+    case "fs.delete": {
+      const w = ws(); const path = relPath(p.path);
+      return w && path && path === p.path ? { ws: w, path } : null;
+    }
+    case "fs.rename": {
+      const w = ws(); const from = relPath(p.from); const to = relPath(p.to);
+      return w && from && to && from === p.from && to === p.to && from !== to ? { ws: w, from, to } : null;
     }
     case "git.stash": {
       const w = ws();

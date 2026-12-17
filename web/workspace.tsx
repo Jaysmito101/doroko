@@ -1,14 +1,14 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentPanel } from "./agent.tsx";
 import { rpc, toast, useLoad } from "./api.ts";
 import { FilesTab } from "./files.tsx";
 import { GitTab } from "./git.tsx";
 import { type Route, go, href } from "./router.ts";
 import { useWatch } from "./live.ts";
-import { usePageTitle } from "./prefs.ts";
+import { useFlag, usePageTitle } from "./prefs.ts";
 import { Viewer } from "./viewer.tsx";
 import { type Run, type Status } from "./wstypes.ts";
-import { ErrorBoundary, Header, Tabs } from "./ui.tsx";
+import { ErrorBoundary, Header, IconButton, Tabs } from "./ui.tsx";
 
 type Ws = { id: string; name: string; path: string; isGit: boolean };
 const LEGACY_GIT: Record<string, string> = { changes: "changes", history: "history", branches: "branches" };
@@ -74,15 +74,49 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
 
   const subGit = route.q.get("g");
   const wideGit = current === "git" && !view && ["branches", "stash", "remotes", "submodules", "pulls"].includes(subGit ?? "");
+  const [hideExplorer, setHideExplorer] = useFlag("hideExplorer", false);
+  const wsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (current !== "files" || !wsRef.current) return;
+    try {
+      const saved = Number(localStorage.getItem("doroko:ideSideW"));
+      if (saved >= 240 && saved <= 520) wsRef.current.style.setProperty("--ide-side", `${saved}px`);
+    } catch {}
+  }, [current]);
+
+  const startResize = (e: PointerEvent) => {
+    if (e.button !== 0 || !wsRef.current) return;
+    e.preventDefault();
+    const el = wsRef.current;
+    const rect = el.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      const w = Math.max(240, Math.min(520, Math.round(ev.clientX - rect.left)));
+      el.style.setProperty("--ide-side", `${w}px`);
+    };
+    const up = (ev: PointerEvent) => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      const w = Math.max(240, Math.min(520, Math.round(ev.clientX - rect.left)));
+      try { localStorage.setItem("doroko:ideSideW", String(w)); } catch {}
+    };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  };
 
   return (
     <>
       <div class={view ? "m-hide" : ""}>
-        <Header title={me?.name ?? "Workspace"} sub={sub} onBack={() => go(["d", devId])} />
+        <Header title={me?.name ?? "Workspace"} sub={sub} onBack={() => go(["d", devId])}>
+          {current === "files" && (
+            <IconButton class="desk-only" icon="sidebar" label={hideExplorer ? "Show Explorer" : "Hide Explorer"}
+              aria-pressed={hideExplorer} onClick={() => setHideExplorer(!hideExplorer)} />
+          )}
+        </Header>
         <Tabs items={tabs} current={current} />
       </div>
 
-      <div class={"ws" + (current === "agent" ? " single" : view ? " has-view" : wideGit ? " wide" : "")}>
+      <div ref={wsRef} class={"ws" + (current === "files" ? " ws-ide" : "") + (current === "files" && hideExplorer ? " ws-ide-collapsed" : "") + (current === "agent" ? " single" : view ? " has-view" : wideGit ? " wide" : "")}>
         <section class="pane-list">
           <ErrorBoundary reset={tab}>
             {current === "files" && <FilesTab devId={devId} wsId={wsId} base={base} route={route} status={isGit ? s : null} />}
@@ -90,10 +124,11 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
             {current === "agent" && <AgentPanel devId={devId} wsId={wsId} root={me?.path} wsName={me?.name} base={base} route={route} />}
           </ErrorBoundary>
         </section>
+        {current === "files" && <div class="ws-resizer" role="separator" aria-orientation="vertical" aria-label="Resize explorer" onPointerDown={startResize} />}
         {current !== "agent" && (
           <section class="pane-view">
             {view ? <ErrorBoundary reset={route.q.toString()}><Viewer devId={devId} wsId={wsId} base={base} tab={current} route={route} status={s} run={run} busy={busy} reload={st.reload} /></ErrorBoundary>
-              : <div class="placeholder">{current === "files" ? "Select a file to view it here." : "Select a change or commit to view it here."}</div>}
+              : <div class="placeholder">{current === "files" ? "Select a file from the Explorer or Search to view and edit it." : "Select a change or commit to view it here."}</div>}
           </section>
         )}
       </div>

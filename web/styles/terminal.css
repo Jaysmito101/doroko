@@ -64,3 +64,8 @@
   .terminal-viewport { height: 52svh; min-height: 240px; padding: 6px 4px 4px 8px; }
   .terminal-placeholder { min-height: 240px; }
 }
+
+/* phones, while typing: the terminal fills what the keyboard leaves (set from the visual viewport in terminal.tsx) */
+.terminal-panel.is-typing { position: fixed; left: 0; right: 0; top: var(--vv-top, 0px); height: var(--vv-h, 100dvh); z-index: 80; border-radius: 0; }
+.terminal-panel.is-typing .terminal-viewport { flex: 1 1 0; height: auto; min-height: 0; }
+.terminal-panel.is-typing .terminal-foot { display: none; }

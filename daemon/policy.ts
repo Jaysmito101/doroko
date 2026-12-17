@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { configDir } from "./paths.ts";
@@ -44,6 +44,12 @@ export function allowedRoots(): string[] {
 export function agentPolicy(): { enabled: boolean } {
   const a = policyFile().agents;
   return { enabled: a?.enabled === true };
+}
+
+/** Direct file editing/creation/deletion from the Files IDE is OFF unless the device owner enables it (`doroko files write on`). */
+export function filesPolicy(): { write: boolean } {
+  const f = policyFile().files;
+  return { write: f?.write === true };
 }
 
 /** Desktop capture is local-owner opt-in, and is disabled by default. */
@@ -126,6 +132,35 @@ export function resolveIn(root: string, rel: string, opts: { forRead?: boolean }
   if (opts.forRead) for (const part of rel.split("/")) if (isSecretName(part)) throw new Error("file is protected (secret)");
   if (opts.forRead && isSecretName(basename(r))) throw new Error("file is protected (secret)");
   return r;
+}
+
+/** Resolve a target path for write/mkdir/rename inside a workspace root (target may not exist yet). */
+export function resolveWriteTarget(root: string, rel: string): string {
+  const parts = rel.split("/").filter(Boolean);
+  if (!parts.length) throw new Error("invalid path");
+  for (const part of parts) if (isSecretName(part)) throw new Error("file is protected (secret)");
+  const realRoot = realpathSync(root);
+  let cur = realRoot;
+  for (let i = 0; i < parts.length; i++) {
+    cur = join(cur, parts[i]!);
+    if (!existsSync(cur)) {
+      const parentReal = realpathSync(dirnamePath(cur));
+      if (!isInside(realRoot, parentReal)) throw new Error("path escapes workspace");
+      if (inDeny(parentReal)) throw new Error("protected location");
+      return resolve(realRoot, ...parts);
+    }
+    const lst = lstatSync(cur);
+    if (lst.isSymbolicLink()) throw new Error("refusing to write through symlink");
+    const r = realpathSync(cur);
+    if (!isInside(realRoot, r)) throw new Error("path escapes workspace");
+    if (inDeny(r)) throw new Error("protected location");
+  }
+  if (isSecretName(basename(cur))) throw new Error("file is protected (secret)");
+  return realpathSync(cur);
+}
+
+function dirnamePath(p: string): string {
+  return resolve(p, "..");
 }
 
 export { existsSync, sep };

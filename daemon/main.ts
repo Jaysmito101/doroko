@@ -9,7 +9,7 @@ import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
-import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
+import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
@@ -356,6 +356,16 @@ function policyCmd(cmd: string, args: string[]) {
   } else if (cmd === "undeny") {
     if (!pathArg) throw new Error("usage: doroko undeny <folder>");
     console.log(`no longer protected: ${undenyPath(pathArg)}`);
+  } else if (cmd === "files") {
+    const words = args.filter((a) => !a.startsWith("--"));
+    const sub = words[0] === "write" ? words[1] : words[0];
+    const toggle = onoff(sub);
+    if (toggle === undefined) {
+      console.log(describePolicy().split("\n").filter((l) => /^File editing/.test(l)).join("\n") + "\n\nAllow file editing from the dashboard Files IDE:  doroko files write on");
+      return;
+    }
+    setFiles({ write: toggle });
+    console.log(describePolicy().split("\n").filter((l) => /^File editing/.test(l)).join("\n"));
   } else if (cmd === "readonly" || cmd === "network") {
     const v = onoff(args.find((a) => !a.startsWith("--")));
     if (v !== undefined) setOwner(cmd === "readonly" ? { readOnly: v } : { gitNetwork: v });
@@ -386,7 +396,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
-  doroko agents [on|off]    agent sessions with full CLI permissions on this device
+  doroko agents [on|off]       agent sessions with full CLI permissions on this device
+  doroko files write [on|off]  allow editing, creating, renaming, and deleting workspace files from the dashboard
   doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
   doroko desktop control [on|off]  also allow mouse/keyboard control while sharing (default off)
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
@@ -421,7 +432,7 @@ async function main() {
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
     case "doctor": process.exit(await runDoctor());
-    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
+    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "files": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);

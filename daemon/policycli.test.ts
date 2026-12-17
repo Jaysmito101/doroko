@@ -86,10 +86,14 @@ describe("more policy types", async () => {
   });
 
   test("policy set validates keys and values; folder lists redirect to their commands", () => {
-    m.setKey("agents.enabled", "on"); m.setKey("updates.auto", "true"); m.setKey("readOnly", "off");
+    m.setKey("agents.enabled", "on"); m.setKey("files.write", "on"); m.setKey("updates.auto", "true"); m.setKey("readOnly", "off");
     expect(m.getKey("agents.enabled")).toBe(true);
+    expect(m.getKey("files.write")).toBe(true);
+    expect(pm.filesPolicy().write).toBe(true);
     expect(m.getKey("updates.auto")).toBe(true);
     expect(m.getKey("readOnly")).toBe(false);
+    m.setFiles({ write: false });
+    expect(pm.filesPolicy().write).toBe(false);
     expect(() => m.setKey("agents.enabled", "maybe")).toThrow(/not on\/off/);
     expect(() => m.setKey("bogus.key", "on")).toThrow(/unknown policy key/);
     expect(() => m.setKey("allowedRoots", "x")).toThrow(/doroko allow/);

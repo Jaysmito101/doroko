@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import * as chat from "./agentchat.ts";
 import * as continuous from "./continuous.ts";
 import * as workspaceNotes from "./workspacenotes.ts";
@@ -11,7 +13,7 @@ import * as fsx from "./fs.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
 import { loadConfig } from "./config.ts";
-import { ownerPolicy } from "./policy.ts";
+import { filesPolicy, ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
 import { checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
 import type { Logger } from "./log.ts";
@@ -30,11 +32,14 @@ const CHANGES_THINGS = new Set([
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.import.chunk", "chat.import", "chat.handedover",
+  "fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
 ]);
+/** Direct workspace file edits/creations/deletions require `doroko files write on` (and readOnly off). */
+const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.rename", "chat.stop", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
@@ -43,6 +48,8 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown): P
   const own = ownerPolicy();
   if (own.readOnly && CHANGES_THINGS.has(method) && !(method === "git.stash" && (p.action === "count" || p.action === "list")))
     return { ok: false, error: "this device is read-only for the dashboard (the owner can change that on the device: doroko readonly off)" };
+  if (FILES_WRITE.has(method) && !filesPolicy().write)
+    return { ok: false, error: "file editing is off on this device (enable it there with: doroko files write on)" };
   if (!own.gitNetwork && NETWORK.has(method))
     return { ok: false, error: "network git operations are switched off on this device (the owner can change that there: doroko network on)" };
   if (active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
@@ -189,9 +196,24 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "workspace.notes.save": return workspaceNotes.save(p.ws as string, p.id as string | undefined, p.title as string, p.content as string);
     case "workspace.notes.delete": return workspaceNotes.remove(p.ws as string, p.id as string);
     case "fs.tree": return fsx.tree(root(), p.path as string);
+    case "fs.caps": {
+      const entry = ws.get(p.ws as string);
+      const own = ownerPolicy();
+      const fw = filesPolicy();
+      return { write: fw.write && !own.readOnly, policyWrite: fw.write, readOnly: own.readOnly, isGit: existsSync(join(entry.path, ".git")) };
+    }
     case "fs.find": return fsx.find(root(), p.q as string, p.dirs === true);
+    case "fs.grep": return fsx.grep(root(), p as any);
     case "fs.read": return fsx.read(root(), p.path as string);
     case "fs.raw": return fsx.raw(root(), p.path as string, p.offset as number | undefined);
+    case "fs.write.upload": return fsx.writeUpload(p.ws as string, p.upload as string, p.seq as number, p.total as number, p.data as string);
+    case "fs.write": {
+      const bytes = typeof p.upload === "string" ? fsx.takeWriteUpload(p.ws as string, p.upload) : Buffer.from(p.content as string, "utf8");
+      return fsx.writeFile(root(), p.path as string, bytes, { expectedMtime: p.expectedMtime as number | undefined, force: p.force === true });
+    }
+    case "fs.mkdir": return fsx.mkdir(root(), p.path as string);
+    case "fs.rename": return fsx.renamePath(root(), p.from as string, p.to as string);
+    case "fs.delete": return fsx.deletePath(root(), p.path as string);
     default: throw new Error("unknown method");
   }
 }

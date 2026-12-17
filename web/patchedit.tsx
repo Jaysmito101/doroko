@@ -1,69 +1,20 @@
 // Editing a file of a patch under review by hand. The file opens as the patch leaves it; saving sends it to the device in chunks
 // and the device turns it into a new revision of the patch (made in a private index, never in your working tree).
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, basicSetup } from "codemirror";
 import { indentWithTab } from "@codemirror/commands";
 import { keymap } from "@codemirror/view";
 import { openSearchPanel } from "@codemirror/search";
-import { javascript } from "@codemirror/lang-javascript";
-import { json } from "@codemirror/lang-json";
-import { html } from "@codemirror/lang-html";
-import { css } from "@codemirror/lang-css";
-import { markdown } from "@codemirror/lang-markdown";
-import { python } from "@codemirror/lang-python";
-import { rust } from "@codemirror/lang-rust";
-import { cpp } from "@codemirror/lang-cpp";
-import { yaml } from "@codemirror/lang-yaml";
-import { xml } from "@codemirror/lang-xml";
-import { sql } from "@codemirror/lang-sql";
-import { java } from "@codemirror/lang-java";
-import { go } from "@codemirror/lang-go";
-import { php } from "@codemirror/lang-php";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ContinuousProposal, ContinuousTaskSummary } from "../shared/continuous.ts";
 import { rpc, toast } from "./api.ts";
 import { Icon } from "./icons.tsx";
+import { dorokoEditorTheme, dorokoHighlight, languageForFile } from "./lang.ts";
 import { useFlag } from "./prefs.ts";
 import { Button, ErrorBox, Spinner } from "./ui.tsx";
 
 type Loaded = { file: string; exists: boolean; content: string; revision: number };
 const MAX = 2 * 1024 * 1024;
-
-function languageForFile(file: string): { name: string; extension: Extension } {
-  const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
-  if (["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"].includes(ext)) {
-    return { name: ext.includes("ts") ? "TypeScript" : "JavaScript", extension: javascript({ jsx: ext.endsWith("x"), typescript: ext.includes("ts") }) };
-  }
-  if (ext === "json" || ext === "jsonc") return { name: "JSON", extension: json() };
-  if (["html", "htm"].includes(ext)) return { name: "HTML", extension: html() };
-  if (ext === "css") return { name: "CSS", extension: css() };
-  if (["md", "markdown", "mdx"].includes(ext)) return { name: "Markdown", extension: markdown() };
-  if (ext === "py" || ext === "pyi") return { name: "Python", extension: python() };
-  if (ext === "rs") return { name: "Rust", extension: rust() };
-  if (["c", "h", "cc", "hh", "cpp", "hpp", "cxx", "hxx", "mm"].includes(ext)) return { name: "C / C++", extension: cpp() };
-  if (["yaml", "yml"].includes(ext)) return { name: "YAML", extension: yaml() };
-  if (["xml", "svg"].includes(ext)) return { name: "XML", extension: xml() };
-  if (["sql", "mysql", "pgsql"].includes(ext)) return { name: "SQL", extension: sql() };
-  if (ext === "java") return { name: "Java", extension: java() };
-  if (ext === "go") return { name: "Go", extension: go() };
-  if (ext === "php") return { name: "PHP", extension: php() };
-  return { name: "Plain text", extension: [] };
-}
-
-const editorTheme = EditorView.theme({
-  "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--bg)", fontSize: "13px" },
-  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.55", overflow: "auto" },
-  ".cm-content": { padding: "10px 12px", caretColor: "var(--accent)" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
-  ".cm-gutters": { backgroundColor: "var(--surface)", color: "var(--text-3)", border: "none", borderRight: "1px solid var(--border)" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--surface-2) 55%, transparent)" },
-  ".cm-activeLineGutter": { backgroundColor: "var(--surface-2)", color: "var(--text)" },
-  ".cm-selectionBackground": { backgroundColor: "var(--accent-soft) !important" },
-  "&.cm-focused .cm-selectionBackground": { backgroundColor: "var(--accent-soft) !important" },
-  ".cm-tooltip": { backgroundColor: "var(--surface)", color: "var(--text)", border: "1px solid var(--border-strong)" },
-  ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--accent-soft)", color: "var(--text)" },
-  ".cm-panels": { backgroundColor: "var(--surface)", color: "var(--text)" },
-}, { dark: true });
 
 function randomId() { const b = crypto.getRandomValues(new Uint8Array(8)); return [...b].map((x) => x.toString(16).padStart(2, "0")).join(""); }
 function toBase64(bytes: Uint8Array) { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); }
@@ -112,7 +63,8 @@ export function EditFileScreen({ devId, task, proposal, revision, file, onClose,
           EditorState.tabSize.of(2),
           wrapping.current.of(wrap ? EditorView.lineWrapping : []),
           keymap.of([indentWithTab]),
-          editorTheme,
+          dorokoHighlight,
+          dorokoEditorTheme,
           EditorView.updateListener.of((update) => { if (update.docChanged) setText(update.state.doc.toString()); }),
         ],
       }),

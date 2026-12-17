@@ -88,6 +88,8 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
   const [searchQuery, setSearchQuery] = useState("");
   const [searchPosition, setSearchPosition] = useState({ index: -1, count: 0 });
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const slot = useRef<HTMLDivElement>(null);
+  const [typing, setTyping] = useState(false);
   const sendKeys = useRef<(data: string) => void>(() => {});
   const mods = useRef({ ctrl: false, alt: false });
   const [modState, setModState] = useState({ ctrl: false, alt: false });
@@ -97,6 +99,36 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     const syncFullscreen = () => setIsFullscreen(document.fullscreenElement === card.current);
     document.addEventListener("fullscreenchange", syncFullscreen);
     return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
+
+  // On a phone, typing gives the terminal the part of the screen the keyboard leaves (visual viewport), in one step, instead of the page
+  // scrolling and resizing around it. The page keeps its height meanwhile (the slot), so nothing shifts when it steps back.
+  useEffect(() => {
+    const el = card.current, vv = window.visualViewport;
+    if (!el || !matchMedia("(pointer: coarse)").matches) return;
+    let off: ReturnType<typeof setTimeout> | undefined, raf = 0, on = false;
+    const place = () => {
+      raf = 0;
+      if (!on || !vv) return;
+      el.style.setProperty("--vv-top", `${Math.round(vv.offsetTop)}px`); el.style.setProperty("--vv-h", `${Math.round(vv.height)}px`);
+      if (scrollY || scrollX) scrollTo(0, 0);
+    };
+    const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
+    const enter = () => {
+      clearTimeout(off);
+      if (on) return;
+      if (slot.current) slot.current.style.height = `${el.offsetHeight}px`;
+      on = true; place(); setTyping(true);
+    };
+    const leave = () => { on = false; setTyping(false); if (slot.current) slot.current.style.height = ""; };
+    const out = () => { clearTimeout(off); off = setTimeout(() => { if (on && !el.contains(document.activeElement)) leave(); }, 150); };
+    el.addEventListener("focusin", enter); el.addEventListener("focusout", out);
+    vv?.addEventListener("resize", schedule); vv?.addEventListener("scroll", schedule);
+    return () => {
+      el.removeEventListener("focusin", enter); el.removeEventListener("focusout", out);
+      vv?.removeEventListener("resize", schedule); vv?.removeEventListener("scroll", schedule);
+      clearTimeout(off); cancelAnimationFrame(raf);
+    };
   }, []);
 
   useEffect(() => {
@@ -151,7 +183,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     };
     const observer = new ResizeObserver(() => {
       clearTimeout(resizeTimer.current);
-      resizeTimer.current = setTimeout(fitScreen, 80);
+      resizeTimer.current = setTimeout(fitScreen, 40);
     });
     if (host.current) observer.observe(host.current);
     requestAnimationFrame(fitScreen);
@@ -355,11 +387,12 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     } catch { toast("Could not enter fullscreen", true); }
   };
 
-  return <div class="terminal-panel" ref={card}>
+  return <div class="terminal-slot" ref={slot}><div class={"terminal-panel" + (typing ? " is-typing" : "")} ref={card}>
     <div class="terminal-toolbar">
       <div class="terminal-title"><Icon name="terminal" size={17} class="terminal-mark" /><div><b>{shellLabel}</b><span class="faint xs">{deviceName}{session ? " · session " + session.slice(0, 8) : ""}</span></div></div>
       <div class="terminal-toolbar-actions">
         <span class={"terminal-status" + (state === "open" ? " is-open" : state === "error" ? " is-error" : "")}><span class={"terminal-light" + (state === "open" ? " is-open" : state === "error" ? " is-error" : "")} />{state === "open" ? "Connected" : state === "connecting" ? "Connecting" : state === "error" ? "Connection issue" : "Ready"}</span>
+        {typing && <IconButton icon="chevron-down" label="Hide the keyboard" onClick={() => { term.current?.blur(); (document.activeElement as HTMLElement | null)?.blur(); }} />}
         <IconButton icon="search" label="Find in terminal history (Ctrl or Command + Shift + F)" aria-pressed={searchOpen} onClick={toggleSearch} />
         <IconButton icon={isFullscreen ? "minimize" : "maximize"} label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={toggleFullscreen} />
         {state === "open" ? <Button sm danger onClick={closeShell}>Close</Button> : <Button sm primary disabled={!socketOpen || state === "connecting"} onClick={openShell}><Icon name="terminal" size={14} />Open shell</Button>}
@@ -383,7 +416,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         onPointerDown={(event) => event.preventDefault() /* keep focus (and the phone keyboard) on the terminal */} onClick={() => pressKey(key)}>{key.label}</button>)}
     </div>
     <div class="terminal-foot"><span>Ctrl/⌘+Shift+F Find · Ctrl/⌘+Shift+C Copy · Ctrl/⌘+Shift+V Paste</span><span>{socketOpen ? "WebSocket live" : "Reconnecting…"}</span></div>
-  </div>;
+  </div></div>;
 }
 
 type TerminalKey = { label: string; name?: string; send?: string; arrow?: "A" | "B" | "C" | "D"; mod?: "ctrl" | "alt"; paste?: boolean; wide?: boolean };
