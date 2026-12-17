@@ -4,7 +4,8 @@ import screenshot from "screenshot-desktop";
 import { MediaStreamTrack, RTCPeerConnection, useH264 } from "werift";
 import type { Logger } from "./log.ts";
 import { remoteDesktopPolicy } from "./policy.ts";
-import { validDesktopSdp, type DesktopDeviceMsg, type DesktopServerMsg } from "../shared/protocol.ts";
+import { parseDesktopInput, validDesktopSdp, type DesktopDeviceMsg, type DesktopServerMsg } from "../shared/protocol.ts";
+import { inputSupported, startInput, type InputSink } from "./desktopinput.ts";
 
 const STUN = "stun:stun.cloudflare.com:3478";
 const FPS = 30;
@@ -12,6 +13,7 @@ const SESSION_LIMIT_MS = 15 * 60_000;
 const CAPTURE_START_MS = 10_000;
 const MAX_DIMENSION = 7680;
 const ICE_GATHER_MS = 15_000;
+const INPUT_PER_SECOND = 500; // pointer moves are throttled to a frame by the browser; this only stops a flood
 // werift only enables VP8 by default; without an explicit H.264 entry it rejects the browser's
 // H.264-only offer (port 0, inactive). Advertise exactly what FFmpeg emits: constrained baseline, mode 1.
 export const VIDEO_CODECS = { audio: [], video: [useH264({ parameters: "profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1" })] };
@@ -29,6 +31,7 @@ type DesktopRun = {
   timeout: ReturnType<typeof setTimeout>;
   policyTimer: ReturnType<typeof setInterval>;
   capture?: VideoCapture;
+  input?: InputSink;
   stopped: boolean;
 };
 
@@ -96,6 +99,7 @@ function stop(run: DesktopRun) {
   clearInterval(run.policyTimer);
   if (current === run) current = null;
   run.capture?.stop();
+  run.input?.close();
   run.track.stop();
   void run.pc.close().catch(() => {});
 }
@@ -134,12 +138,12 @@ function ffmpegArgs(target: CaptureTarget, port: number): string[] {
   return [
     "-hide_banner", "-loglevel", "error", "-nostdin",
     ...captureInputArgs(target),
-    "-an", "-vf", "scale=w='trunc(min(1280,iw)/2)*2':h='trunc(min(1280,ih)/2)*2':force_original_aspect_ratio=decrease:force_divisible_by=2",
+    "-an", "-vf", "scale=w='trunc(min(1920,iw)/2)*2':h='trunc(min(1920,ih)/2)*2':force_original_aspect_ratio=decrease:force_divisible_by=2",
     "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-    "-profile:v", "baseline", "-level:v", "3.1", "-pix_fmt", "yuv420p",
+    "-profile:v", "baseline", "-level:v", "4.1", "-pix_fmt", "yuv420p",
     "-x264-params", "repeat-headers=1",
     "-g", String(FPS), "-keyint_min", String(FPS), "-sc_threshold", "0",
-    "-b:v", "1600k", "-maxrate", "2000k", "-bufsize", "700k", "-threads", "2",
+    "-b:v", "3500k", "-maxrate", "4500k", "-bufsize", "1200k", "-threads", "3",
     "-payload_type", "96", "-flush_packets", "1", "-f", "rtp", `rtp://127.0.0.1:${port}?pkt_size=1200`,
   ];
 }
@@ -253,6 +257,28 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
     };
     current = run;
 
+    // Mouse/keyboard control: only over this session's encrypted data channel, only while the owner's local policy allows it.
+    const control = remoteDesktopPolicy().control && inputSupported();
+    pc.onDataChannel.subscribe((channel) => {
+      if (channel.label !== "input" || !control || run.input || run.stopped) { try { channel.close(); } catch {} return; }
+      run.input = startInput(display.target, logger);
+      logger.info(`remote desktop control channel opened (${display.name})`);
+      let windowStart = Date.now(), count = 0, warned = false;
+      channel.onMessage.subscribe((data) => {
+        if (run.stopped || !run.input) return;
+        const now = Date.now();
+        if (now - windowStart >= 1000) { windowStart = now; count = 0; }
+        if (++count > INPUT_PER_SECOND) return;
+        if (!remoteDesktopPolicy().control) {
+          run.input.send({ t: "release" });
+          if (!warned) { warned = true; logger.warn("remote desktop input ignored: control was turned off locally"); }
+          return;
+        }
+        const input = parseDesktopInput(typeof data === "string" ? data : null);
+        if (input) run.input.send(input);
+      });
+    });
+
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed") fail(run, "A direct WebRTC video connection could not be established. Check that both networks allow peer-to-peer traffic.");
       else if (pc.connectionState === "closed" && !run.stopped) stop(run);
@@ -276,8 +302,8 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
     if (!validDesktopSdp(sdp)) throw new Error("The WebRTC video answer was incomplete or did not negotiate H.264.");
     if (!remoteDesktopPolicy().enabled) throw new Error("Remote desktop was disabled locally.");
     if (current === run && !run.stopped) {
-      logger.info(`remote desktop video connected (${display.name}, ${FPS} fps target, H.264)`);
-      send({ t: "desktop", session: run.session, event: "answer", sdp });
+      logger.info(`remote desktop video connected (${display.name}, ${FPS} fps target, H.264${control ? ", control allowed" : ", view only"})`);
+      send({ t: "desktop", session: run.session, event: "answer", sdp, control });
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

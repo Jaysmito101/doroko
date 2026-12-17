@@ -321,10 +321,22 @@ function policyCmd(cmd: string, args: string[]) {
     setAgents({ enabled: toggle });
     console.log(describePolicy().split("\n").filter((l) => /^Agent sessions/.test(l)).join("\n"));
   } else if (cmd === "desktop") {
-    const toggle = onoff(args.find((a) => !a.startsWith("--")));
-    if (toggle === undefined) { console.log(describePolicy().split("\n").filter((l) => /^Remote desktop/.test(l)).join("\n") + "\n\nEnable view-only screen sharing for this device:  doroko desktop on"); return; }
+    const words = args.filter((a) => !a.startsWith("--"));
+    const show = () => console.log(describePolicy().split("\n").filter((l) => /^Remote (desktop|control)/.test(l)).join("\n"));
+    if (words[0] === "control") {
+      const toggle = onoff(words[1]);
+      if (toggle === undefined) { show(); console.log("\nLet the dashboard use this device's mouse and keyboard while it views the screen:  doroko desktop control on"); return; }
+      if (toggle) setKey("desktop.enabled", "on");
+      setKey("desktop.control", toggle ? "on" : "off");
+      show();
+      if (toggle) console.log("\nAnyone signed in to your dashboard account can now operate this computer while viewing it. Turn it off with: doroko desktop control off");
+      return;
+    }
+    const toggle = onoff(words[0]);
+    if (toggle === undefined) { show(); console.log("\nEnable view-only screen sharing for this device:  doroko desktop on\nAlso allow mouse and keyboard control:            doroko desktop control on"); return; }
     setKey("desktop.enabled", toggle ? "on" : "off");
-    console.log(describePolicy().split("\n").filter((l) => /^Remote desktop/.test(l)).join("\n"));
+    if (!toggle) setKey("desktop.control", "off");
+    show();
   } else if (cmd === "updates") {
     const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto"));
     if (remote !== undefined || auto !== undefined) setUpdates({ allowRemote: remote, auto });
@@ -368,6 +380,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]    agent sessions with full CLI permissions on this device
   doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
+  doroko desktop control [on|off]  also allow mouse/keyboard control while sharing (default off)
   doroko updates            show/change update policy (--remote on|off, --auto on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device

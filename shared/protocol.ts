@@ -16,7 +16,7 @@ export type TerminalDeviceMsg =
   | { t: "terminal"; session: string; event: "exit"; code: number }
   | { t: "terminal"; session: string; event: "error"; message: string };
 export type DesktopDeviceMsg =
-  | { t: "desktop"; session: string; event: "answer"; sdp: string }
+  | { t: "desktop"; session: string; event: "answer"; sdp: string; control: boolean }
   | { t: "desktop"; session: string; event: "error"; message: string };
 /** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
 export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
@@ -50,7 +50,7 @@ export type DesktopServerMsg =
 
 export const MAX_DESKTOP_SDP_BYTES = 48 * 1024;
 const validDesktopSession = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(v);
-/** Remote desktop is a single encrypted H.264 video track; reject audio, data channels, and malformed SDP. */
+/** Remote desktop is one encrypted H.264 video track plus, optionally, one SCTP data channel for input; reject audio and malformed SDP. */
 export function validDesktopSdp(v: unknown): v is string {
   if (typeof v !== "string" || v.length < 16 || v.length > MAX_DESKTOP_SDP_BYTES
     || new TextEncoder().encode(v).byteLength > MAX_DESKTOP_SDP_BYTES
@@ -58,7 +58,8 @@ export function validDesktopSdp(v: unknown): v is string {
     || !/^a=ice-ufrag:/m.test(v) || !/^a=ice-pwd:/m.test(v) || !/^a=setup:/m.test(v)
     || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v)) return false;
   const media = [...v.matchAll(/^m=([^\s]+)/gm)].map((match) => match[1]?.toLowerCase());
-  if (media.length !== 1 || media[0] !== "video") return false;
+  if (media[0] !== "video" || media.length > 2 || (media.length === 2 && media[1] !== "application")) return false;
+  if (media.length === 2 && !/^m=application[ \t]+\d+[ \t]+UDP\/DTLS\/SCTP[ \t]+webrtc-datachannel\r?$/im.test(v)) return false;
   const formats = /^m=video[ \t]+[1-9]\d*[ \t]+UDP\/TLS\/RTP\/SAVPF[ \t]+([0-9 \t]+)\r?$/im.exec(v)?.[1];
   if (!formats) return false;
   const payloads = new Set(formats.trim().split(/[ \t]+/));
@@ -136,7 +137,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
     if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
   }
   if (m.t === "desktop" && validDesktopSession(m.session)) {
-    if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp };
+    if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp, control: m.control === true };
     if (m.event === "error" && typeof m.message === "string") return { t: "desktop", session: m.session, event: "error", message: m.message.slice(0, 500) };
   }
   if (m.t === "logs" && Array.isArray(m.entries) && m.entries.length > 0 && m.entries.length <= MAX_LOG_BATCH) {
@@ -251,7 +252,7 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
       if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session: m.session, event: "error", message: m.message.slice(0, 500) };
     }
     if (m?.t === "desktop" && validDesktopSession(m.session)) {
-      if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp };
+      if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp, control: m.control === true };
       if (m.event === "error" && typeof m.message === "string") return { t: "desktop", session: m.session, event: "error", message: m.message.slice(0, 500) };
     }
     if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
@@ -262,5 +263,36 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
       && Number.isInteger(m.status) && m.status >= 100 && m.status <= 599)
       return { t: "api_res", id: m.id, status: m.status, data: m.data };
   } catch { return null; }
+  return null;
+}
+
+/**
+ * Remote desktop input, sent browser → device over the session's encrypted WebRTC data channel (the server never sees it).
+ * Coordinates are normalized to the shared display (0..1). Keys are KeyboardEvent.code names; the device maps only the ones it knows.
+ */
+export type DesktopInput =
+  | { t: "move"; x: number; y: number }
+  | { t: "button"; b: 0 | 1 | 2; down: boolean }
+  | { t: "wheel"; dx: number; dy: number }
+  | { t: "key"; code: string; down: boolean }
+  | { t: "text"; text: string }
+  | { t: "release" };
+export const MAX_DESKTOP_INPUT_BYTES = 1024;
+const unit = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+const wheel = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? Math.max(-2400, Math.min(2400, Math.round(v))) : null;
+export function parseDesktopInput(raw: unknown): DesktopInput | null {
+  if (typeof raw !== "string" || raw.length > MAX_DESKTOP_INPUT_BYTES) return null;
+  let m: any;
+  try { m = JSON.parse(raw); } catch { return null; }
+  if (!m || typeof m !== "object") return null;
+  if (m.t === "move" && unit(m.x) && unit(m.y)) return { t: "move", x: m.x, y: m.y };
+  if (m.t === "button" && (m.b === 0 || m.b === 1 || m.b === 2) && typeof m.down === "boolean") return { t: "button", b: m.b, down: m.down };
+  if (m.t === "wheel") { const dx = wheel(m.dx), dy = wheel(m.dy); if (dx !== null && dy !== null && (dx || dy)) return { t: "wheel", dx, dy }; return null; }
+  if (m.t === "key" && typeof m.code === "string" && /^[A-Za-z0-9]{1,24}$/.test(m.code) && typeof m.down === "boolean") return { t: "key", code: m.code, down: m.down };
+  if (m.t === "text" && typeof m.text === "string" && m.text.length > 0 && m.text.length <= 256) {
+    const text = m.text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+    return text ? { t: "text", text } : null;
+  }
+  if (m.t === "release") return { t: "release" };
   return null;
 }

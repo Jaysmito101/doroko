@@ -115,6 +115,7 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
+  "desktop.control": { type: "bool", help: "also let that dashboard control this device's mouse and keyboard during screen sharing (default off)" },
   "updates.allowRemote": { type: "bool", help: "the dashboard may trigger a daemon update (default on)" },
   "updates.auto": { type: "bool", help: "update automatically when the server has a newer build (default off)" },
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
@@ -131,6 +132,7 @@ export function getKey(key: string): unknown {
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
     case "desktop.enabled": return d.enabled;
+    case "desktop.control": return d.control;
     case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto;
     case "readOnly": return o.readOnly; default: return o.gitNetwork;
   }
@@ -164,11 +166,12 @@ export function describePolicy(): string {
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
-    `Remote desktop     ${d.enabled ? "ON (dashboard can request view-only screen sharing)" : "off (local opt-in required)"}`,
+    `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
+    `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,
     `Automatic updates  ${u.auto ? "on" : "off"}`,
     "",
     `Policy file: ${file()}`,
-    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, agents on|off, desktop on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
+    "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, agents on|off, desktop on|off, desktop control on|off, updates, policy set <key> <on|off>, policy keys, policy reset",
   ].join("\n");
 }

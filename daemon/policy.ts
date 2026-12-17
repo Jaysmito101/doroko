@@ -47,8 +47,10 @@ export function agentPolicy(): { enabled: boolean } {
 }
 
 /** Desktop capture is local-owner opt-in, and is disabled by default. */
-export function remoteDesktopPolicy(): { enabled: boolean } {
-  return { enabled: policyFile().desktop?.enabled === true };
+/** Screen sharing (`desktop.enabled`) and, separately, mouse/keyboard control (`desktop.control`): both off unless the owner turns them on here. */
+export function remoteDesktopPolicy(): { enabled: boolean; control: boolean } {
+  const d = policyFile().desktop;
+  return { enabled: d?.enabled === true, control: d?.enabled === true && d?.control === true };
 }
 
 /** Updates: `allowRemote` (default true) lets the dashboard/server trigger a daemon update; `auto` (default false) updates by itself. */
