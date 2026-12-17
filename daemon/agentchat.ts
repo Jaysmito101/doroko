@@ -28,7 +28,7 @@ const HEX = /^[0-9a-f]{16}$/;
 const secureDir = (d: string) => { mkdirSync(d, { recursive: true, mode: 0o700 }); try { chmodSync(d, 0o700); } catch {} };
 
 // ---------------- store ----------------
-type Live = { proc: Bun.Subprocess | null; stopped: boolean };
+type Live = { proc: Bun.Subprocess | null; stopped: boolean; steered?: boolean; done?: Promise<void> };
 const threads = new Map<string, Thread>();
 const live = new Map<string, Live>(); // thread id -> its running turn's process
 let loaded = false;
@@ -196,7 +196,32 @@ export function image(id: string): { mime: string; size: number; data: string } 
 }
 
 // ---------------- running a turn ----------------
-type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "schedule" };
+type SendArgs = { ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "schedule" | "steer" };
+
+/** What the agent is told (never shown to the person) when a new message interrupted its reply. */
+export const STEER_NOTE = "[The user interrupted your previous reply to redirect you. Whatever you already did in this conversation (including file changes) is still in place: check its state if it matters, then continue with this new instruction instead of finishing the old plan.]\n\n";
+const STEER_WAIT_MS = 8000;
+
+/**
+ * Steer: the person sends a message while the agent is still answering. The running reply is stopped (and marked as redirected), then the
+ * message starts the next reply in the same conversation, so the agent continues from where it was (Claude Code and opencode resume their own
+ * session; the others get the conversation replayed) with the new instruction. Without a running reply it is an ordinary message.
+ */
+export async function steer(logger: Logger, a: SendArgs & { thread: string }): Promise<ThreadSummary & { turn: string }> {
+  load();
+  const t = threads.get(a.thread);
+  if (!t) throw new Error("unknown thread");
+  const l = live.get(t.id);
+  if (l?.proc) {
+    l.stopped = true; l.steered = true;
+    try { l.proc.kill(); } catch {}
+    logger.info(`agent thread ${t.id} interrupted to steer`);
+    await Promise.race([l.done, Bun.sleep(STEER_WAIT_MS)]);
+    if (live.get(t.id)?.proc) throw new Error("the agent did not stop in time; try again in a moment");
+    return send(logger, { ...a, via: "steer" });
+  }
+  return send(logger, a);
+}
 
 /** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
 export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string }): string[] {
@@ -290,7 +315,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const history = RESUMES.has(a.agent) ? "" : replay(t);
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
   const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
-  const body = a.prompt + tagged + promptContext(a.ws);
+  const body = (a.via === "steer" ? STEER_NOTE : "") + a.prompt + tagged + promptContext(a.ws);
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
   const thread0 = t;
   let bump = () => {};
@@ -364,18 +389,19 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     if (buf.trim()) line(buf);
   };
-  void Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
+  lv.done = Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
     br.close(); // the token stops working; open questions become "cancelled"
     turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
     const hadError = turn.blocks.some((b) => b.k === "error");
     turn.endedAt = Date.now();
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";
+    if (lv.steered) turn.interrupted = "steer";
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
     live.delete(thread.id); thread.running = false; agentlock.release(owner); touch();
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
-  });
+  }).catch((e) => logger.error(`agent turn ${turn.id} cleanup failed: ${e instanceof Error ? e.message : e}`));
   touch();
   return { ...summary(thread), turn: turn.id };
 }

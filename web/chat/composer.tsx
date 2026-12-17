@@ -34,8 +34,10 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * sends with Enter (desktop) or the button (always), and turns into a Stop button while the agent is answering.
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ id, onSend, onStop, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, notice }: {
+export function Composer({ id, onSend, onStop, onSteer, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, notice }: {
   id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
+  /** While running: send the message as a steer (interrupt and redirect) instead of waiting. Without it, a running reply can only be stopped. */
+  onSteer?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
   placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
 }) {
   const [text, setText] = useState(() => readDraft(id));
@@ -99,12 +101,13 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
     placeCaret(next, pos);
   };
 
-  const canSend = !disabled && !sending && !running && (text.trim().length > 0) && text.length <= maxLength;
+  const steering = !!running && !!onSteer;
+  const canSend = !disabled && !sending && (!running || steering) && (text.trim().length > 0) && text.length <= maxLength;
   const send = async () => {
     if (!canSend) return;
     setSending(true);
     try {
-      const ok = await onSend({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
+      const ok = await (steering ? onSteer! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
       if (ok !== false) {
         saveHistory(remember(loadHistory(), text)); recall.current = fresh(); setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
     } finally { setSending(false); }
@@ -158,7 +161,12 @@ export function Composer({ id, onSend, onStop, running, disabled, placeholder, s
             onClick={() => { const t = box.current; if (!t) return; const p = t.selectionStart ?? text.length; const pre = text.slice(0, p), needs = pre && !/\s$/.test(pre) ? " " : ""; setText(pre + needs + "@" + text.slice(p)); const np = p + needs.length + 1; placeCaret(pre + needs + "@" + text.slice(p), np); }}><span class="at">@</span></button>}
           {tools}
         </div>
-        {running
+        {running && steering
+          ? <div class="composer-actions">
+              <button type="button" class="btn btn-ghost btn-icon composer-stop" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>
+              <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Steering" : "Steer"} title="Interrupt the agent and redirect it with this message"><Icon name="send" size={16} /><span>{sending ? "Steering…" : "Steer"}</span></button>
+            </div>
+          : running
           ? <button type="button" class="btn btn-danger composer-send" onClick={onStop} aria-label="Stop"><Icon name="stop" size={16} /><span>Stop</span></button>
           : <button type="button" class="btn btn-primary composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : "Send"}><Icon name="send" size={16} /><span>{sending ? "Sending…" : "Send"}</span></button>}
       </div>

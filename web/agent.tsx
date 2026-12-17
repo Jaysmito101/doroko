@@ -171,6 +171,13 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
     return true;
   };
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
+  const steer = async (o: Outgoing) => {
+    if (!meta) return false;
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, steer: true });
+    if (!t) return false;
+    void refresh(); onChanged();
+    return true;
+  };
   const gone = error && /unknown thread/.test(error);
   const [menu, setMenu] = useState(false);
   useFocusView(); // on a phone an open conversation gets the whole screen; Back returns to the list
@@ -213,8 +220,8 @@ function ThreadPane({ devId, wsId, base, threadId, installed, onChanged, onDelet
         <>
           {error && !gone && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
           {!meta && !error ? <Spinner /> : <Transcript turns={turns} devId={devId} wsId={wsId} threadId={threadId} onRetry={(t) => { void send({ text: t.prompt, images: [], mentions: (t.prompt.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) }); }} />}
-          <Composer id={threadId} onSend={send} onStop={stop} running={running} disabled={!meta} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
-            placeholder={running ? "The agent is answering…" : "Reply…"}
+          <Composer id={threadId} onSend={send} onStop={stop} onSteer={steer} running={running} disabled={!meta} suggestFiles={fileSuggester(devId, wsId)} allowImages={caps?.images !== false}
+            placeholder={running ? "Steer the agent: it stops and follows this message…" : "Reply…"}
             tools={<button type="button" class="btn btn-ghost btn-sm chat-model desk-only" onClick={() => setSetup(true)} title="Change the model for the next message"><Icon name="settings" size={14} /><span class="truncate">{choice.modelId ? choice.label : "default model"}</span></button>} />
         </>
       )}

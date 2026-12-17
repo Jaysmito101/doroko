@@ -74,6 +74,39 @@ describe("bridge access control", () => {
   });
 });
 
+describe("linked skills", () => {
+  test("the root skill is a short index linking one skill per topic", async () => {
+    const { s, call } = session();
+    const root = await (await call("/skill")).text();
+    for (const t of ["ask", "notify", "progress", "schedules", "tools", "skills", "context"]) expect(root).toContain(`(/skill/${t})`);
+    expect(root).not.toContain("## Use it for"); // details live in the topic skills
+    expect(s.preamble()).toContain("GET /skill/<topic>");
+    const ask = await (await call("/skill/ask")).text();
+    expect(ask).toContain("## Rules (enforced)"); expect(ask).toContain("At most 6 questions per reply"); expect(ask).toContain("doroko_ask");
+    expect(ask).toContain("(/skill/notify)"); // related topics are linked
+    const nope = await call("/skill/nope");
+    expect(nope.status).toBe(404); expect((await nope.json()).skill).toBe("/skill");
+    const cat = await (await call("/skill.json")).json();
+    expect(cat.topics.find((t: any) => t.id === "ask")).toMatchObject({ available: true, skill: "/skill/ask" });
+    s.close();
+  });
+  test("API answers link their skill, and errors name it", async () => {
+    const { s, call } = session();
+    const okR = await call("/notify", { body: { title: "x" } });
+    expect(okR.headers.get("link")).toBe('</skill/notify>; rel="describedby"');
+    const bad = await call("/notify", { body: {} });
+    expect(bad.status).toBe(400); expect(await bad.json()).toMatchObject({ skill: "/skill/notify" });
+    s.close();
+  });
+  test("outside chat the ask skill says it is unavailable", async () => {
+    const { s, call } = session("run");
+    expect(await (await call("/skill/ask")).text()).toContain("Not available in run mode");
+    expect((await (await call("/skill.json")).json()).topics.find((t: any) => t.id === "ask").available).toBe(false);
+    expect(s.preamble()).not.toContain("POST /ask");
+    s.close();
+  });
+});
+
 describe("questions, notices, progress", () => {
   test("ask waits for the answer from the dashboard", async () => {
     const { s, ev, call } = session();
@@ -137,6 +170,9 @@ describe("tools and skills", () => {
     expect((await call("/tools/greet", { body: {} })).status).toBe(400); // required input missing
     expect((await call("/tools/nope", { body: {} })).status).toBe(404);
     expect(await (await call("/skills/release")).text()).toContain("Bump the version");
+    const toolDoc = await (await call("/skill/tools/greet")).text();
+    expect(toolDoc).toContain("# Tool: greet"); expect(toolDoc).toContain("`who` (string, required)");
+    expect((await call("/tools/greet", { body: { who: "x" } })).headers.get("link")).toBe('</skill/tools/greet>; rel="describedby"');
     expect(s.preamble()).toContain("greet"); expect(s.preamble()).toContain("release");
     s.close();
     tools.remove(script.id);
@@ -158,6 +194,10 @@ describe("MCP", () => {
     expect((await rpc("notifications/initialized", {}, null)).status).toBe(202);
     const names = (await (await rpc("tools/list")).json()).result.tools.map((t: any) => t.name);
     expect(names).toContain("doroko_ask"); expect(names).toContain("doroko_schedule"); expect(names).toContain("hook");
+    const askTool = (await (await rpc("tools/list")).json()).result.tools.find((t: any) => t.name === "doroko_ask");
+    expect(askTool.description).toContain("Rules:"); expect(askTool.description).toContain(`topic "ask"`);
+    const g = await (await rpc("tools/call", { name: "doroko_guide", arguments: { topic: "schedules" } })).json();
+    expect(g.result.content[0].text).toContain("# Schedule a follow-up run");
     const called = await (await rpc("tools/call", { name: "doroko_notify", arguments: { title: "From MCP" } })).json();
     expect(called.result.isError).toBe(false); expect(ev.notices.at(-1).title).toBe("From MCP");
     const bad = await (await rpc("tools/call", { name: "doroko_notify", arguments: {} })).json();

@@ -161,6 +161,10 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
 - **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
   cannot be tagged.
 - Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the composer changes it for the next message.
+- **Stop or steer:** while the agent is answering, the composer has *Stop* and *Steer*. Steer interrupts the reply and sends your message at once as the
+  next one: the interrupted reply is kept (marked as redirected), the agent continues its own session (Claude Code, opencode; the others get the
+  conversation replayed) and is told it was redirected and that its earlier work is still in place. Steering a conversation that is not answering is
+  an ordinary message.
 
 Continuous development runs until you stop it or it reaches the configured maximum number of open patches. A run has one unified list of rich work prompts, with no separate goal field.
 Each prompt can include instructions, workspace files and images; the agent randomly selects one for each iteration.
@@ -192,9 +196,15 @@ that workspace. Notes can be edited or removed from the Agent tab.
 ### The Doroko bridge (agents talking back)
 
 Every agent Doroko starts (chat, single runs, continuous development) gets a private connection back to Doroko: a small HTTP API the daemon serves on
-`127.0.0.1` at a random port. Its address and a per-reply token are in the agent's environment (`DOROKO_BRIDGE_URL`, `DOROKO_BRIDGE_TOKEN`), and a short
-"root skill" is added to the agent's instructions; the full guide is served at `GET /skill`. Claude Code (`--mcp-config`) and opencode (`mcp` config) also
-get it as an MCP server named `doroko` (streamable HTTP, JSON responses), so the same functions appear as native tools.
+`127.0.0.1` at a random port. Its address and a per-reply token are in the agent's environment (`DOROKO_BRIDGE_URL`, `DOROKO_BRIDGE_TOKEN`), and a few
+lines are added to the agent's instructions naming what is available. Claude Code (`--mcp-config`) and opencode (`mcp` config) also get it as an MCP server
+named `doroko` (streamable HTTP, JSON responses), so the same functions appear as native tools.
+
+The documentation is split into small linked skills, so an agent reads only what it needs: `GET /skill` is the root skill (how to call the bridge and an
+index of topics, each with its endpoints and key rule), `GET /skill/<topic>` is one topic (when to use it and when not, endpoints and their MCP tool names,
+inputs, answer, the enforced rules, examples), `GET /skill/tools/<name>` documents one of your tools, and `GET /skill.json` is the same catalog for programs.
+The rules are written from the same limits the bridge enforces (`daemon/bridgedocs.ts`), every API answer carries a `Link: </skill/<topic>>; rel="describedby"`
+header, errors include `"skill": "/skill/<topic>"`, and each MCP tool's description ends with its rules and the `doroko_guide` topic to read.
 
 | Endpoint | MCP tool | What it does |
 |---|---|---|
@@ -204,6 +214,7 @@ get it as an MCP server named `doroko` (streamable HTTP, JSON responses), so the
 | `POST/GET /schedules`, `DELETE /schedules/<id>` | `doroko_schedule`, `doroko_schedules`, `doroko_schedule_cancel` | The agent books its own follow-up run (continuing the conversation, or a new one; once or every N minutes) |
 | `GET /tools`, `POST /tools/<name>` | the tool's own name | Tools the person defined (below) |
 | `GET /skills`, `GET /skills/<name>` | `doroko_skill` | Markdown skills the person wrote |
+| `GET /skill`, `GET /skill/<topic>`, `GET /skill.json` | `doroko_guide` | The bridge's own linked skills (see above) |
 | `GET /context` | `doroko_context` | Device, workspace, working folder, conversation, notes |
 
 **Tools, skills and schedules** are managed per device on *Device → Agent tools* (`#/d/<id>/tools`), or through the API (`POST /api/devices/<id>/rpc`

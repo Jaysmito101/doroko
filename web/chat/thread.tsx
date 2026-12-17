@@ -40,6 +40,7 @@ export function UserMessage({ turn, devId }: { turn: Turn; devId: string }) {
           <div class="chips">{turn.attachments.map((a) => <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>
         )}
         {turn.via === "schedule" && <div class="via"><Icon name="history" size={12} />Scheduled run</div>}
+        {turn.via === "steer" && <div class="via"><Icon name="send" size={12} />Steered</div>}
         <p>{parts.map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
       </div>
     </div>
@@ -116,7 +117,7 @@ export function AssistantMessage({ turn, devId, wsId, threadId, onRetry }: { tur
       <div class="reply">
         {out}
         {running && <div class="working" role="status" aria-live="polite"><span class="dots"><i /><i /><i /></span>{asking ? "Waiting for your answer…" : last?.k === "tool" && last.status === "running" ? `Running ${last.name}…` : "Working…"}</div>}
-        {turn.state === "stopped" && <div class="faint small">Stopped.</div>}
+        {turn.state === "stopped" && <div class="faint small">{turn.interrupted === "steer" ? "Interrupted: redirected by your next message." : "Stopped."}</div>}
         {!running && <ReplyActions turn={turn} onRetry={turn.state === "done" ? undefined : onRetry} />}
         {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <div class="faint small">No reply.</div>}
       </div>
@@ -125,15 +126,19 @@ export function AssistantMessage({ turn, devId, wsId, threadId, onRetry }: { tur
 }
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
-export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string }): Promise<ThreadSummary | null> {
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean }): Promise<ThreadSummary | null> {
   try {
     const ids: string[] = [];
     for (const im of o.images) ids.push(await uploadImage(devId, im.blob));
     return await rpc<ThreadSummary>(devId, "chat.send", {
       ws: wsId, agent: a.agent, prompt: o.text, ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
-      ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}),
+      ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}),
     });
-  } catch (e) { toast((e as Error).message, true); return null; }
+  } catch (e) {
+    const m = (e as Error).message;
+    toast(a.steer && /still answering|invalid request/.test(m) ? "This device's daemon cannot steer yet: update it, or stop the agent and send again" : m, true);
+    return null;
+  }
 }
 
 /**

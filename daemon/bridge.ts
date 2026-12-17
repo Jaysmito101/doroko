@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { BRIDGE_LIMITS, type CustomTool, type NoticeLevel, type Schedule } from "../shared/bridge.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
+import * as docs from "./bridgedocs.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import * as schedule from "./schedule.ts";
@@ -245,106 +246,42 @@ const api = {
   },
 };
 
-// ---------------- documentation for the agent ----------------
-function toolLines(s: Session) {
+// ---------------- documentation for the agent (daemon/bridgedocs.ts) ----------------
+function ctx(s: Session): docs.DocCtx {
   const all = tools.list(s.ws);
-  const t = all.filter((x) => x.kind !== "skill"), k = all.filter((x) => x.kind === "skill");
-  return {
-    tools: t.map((x) => `- ${x.name}${x.params.length ? `(${x.params.map((p) => p.name + (p.required ? "" : "?")).join(", ")})` : ""}: ${x.description || x.kind}`),
-    skills: k.map((x) => `- ${x.name}: ${x.description || "instructions"}`),
-  };
+  return { mode: s.mode, tools: all.filter((x) => x.kind !== "skill"), skills: all.filter((x) => x.kind === "skill") };
 }
-
-function preamble(s: Session): string {
-  const { tools: t, skills: k } = toolLines(s);
-  const extra = [t.length ? `Tools the person defined for you (POST /tools/<name>): ${t.map((l) => l.slice(2).split(":")[0]).join(", ")}.` : "", k.length ? `Skills you can read (GET /skills/<name>): ${k.map((l) => l.slice(2).split(":")[0]).join(", ")}.` : ""].filter(Boolean).join(" ");
-  return `Doroko bridge: a local HTTP API that connects you to Doroko and the person using it (they may be on their phone, not watching your output). ` +
-    `Base URL in env DOROKO_BRIDGE_URL; send header "Authorization: Bearer <DOROKO_BRIDGE_TOKEN>" (bash: $DOROKO_BRIDGE_TOKEN, PowerShell: $env:DOROKO_BRIDGE_TOKEN; on Windows use curl.exe or Invoke-RestMethod). ` +
-    `Read the full guide at GET /skill before first use. ` +
-    (s.mode === "chat" ? `POST /ask asks the person a question with buttons and waits for the answer; ` : "") +
-    `POST /notify sends them a notification; POST /progress shows a progress bar; POST /schedules schedules a follow-up run of you; GET /context describes where you are. ` +
-    (extra ? extra + " " : "") +
-    `If the "doroko" MCP server's tools are available to you, use them instead of HTTP. Never print the token.`;
-}
-
-export function guide(s: Session): string {
-  const { tools: t, skills: k } = toolLines(s);
-  const chat = s.mode === "chat";
-  return `# Doroko bridge
-
-You were started by Doroko, the app the person uses to run coding agents on their machines from a phone or browser. They may not be
-watching your output live. This bridge is how you reach them and use what they set up for you. It is a small HTTP API on this
-machine that works only while your current reply is running.
-
-- Base URL: environment variable DOROKO_BRIDGE_URL
-- Auth: header \`Authorization: Bearer <DOROKO_BRIDGE_TOKEN>\` on every request. Never print or log the token.
-- bash: \`curl -s -H "Authorization: Bearer $DOROKO_BRIDGE_TOKEN" "$DOROKO_BRIDGE_URL/context"\`
-- POST: \`curl -s -H "Authorization: Bearer $DOROKO_BRIDGE_TOKEN" -H "Content-Type: application/json" -d '{"title":"Done"}' "$DOROKO_BRIDGE_URL/notify"\`
-- PowerShell: \`Invoke-RestMethod -Method Post -Headers @{Authorization="Bearer $env:DOROKO_BRIDGE_TOKEN"} -ContentType application/json -Body '{"title":"Done"}' "$env:DOROKO_BRIDGE_URL/notify"\` (in Windows PowerShell, \`curl\` is not curl: use \`curl.exe\`)
-- Answers are JSON; errors are \`{"error": "..."}\` with a 4xx status.
-- MCP: the same functions are tools of the MCP server named "doroko" (doroko_ask, doroko_ask_wait, doroko_notify, doroko_progress,
-  doroko_schedule, doroko_schedules, doroko_schedule_cancel, doroko_skill, doroko_context, plus the person's tools). Prefer them when you have them.
-
-## Ask the person and wait for the answer
-${chat ? `POST /ask \`{"question": "Deploy to production now?", "options": ["Deploy", "Wait"], "allowText": true, "timeoutMinutes": 60}\`
-
-Shows a card in the conversation (buttons for the options, a text box when allowText or when there are no options) and sends the
-question to their inbox and phone. The call waits up to about 100 seconds. If the answer is not in yet you get
-\`{"id": "...", "status": "waiting"}\`: call \`GET /ask/<id>\` again (each call waits up to ~100 s) until status is "answered" (read
-"answer"), "expired" (they did not answer in time: continue with a safe default and say so) or "cancelled". Ask only for decisions
-you cannot sensibly make yourself, keep questions short, and offer options when you can. At most ${BRIDGE_LIMITS.asksPerTurn} per reply.` : `Not available in this mode (${s.mode}): nobody follows this run live. Decide sensibly and explain what you chose.`}
-
-## Notify
-POST /notify \`{"title": "Tests pass", "body": "All 120 tests pass on the new branch.", "level": "success"}\` (level: info, success, warn, error)
-
-Appears in the conversation and in the person's inbox, and as a notification on their phone or browser. Use it for milestones, for
-results of long work, and for problems that need them; not for routine chatter. At most ${BRIDGE_LIMITS.noticesPerTurn} per reply.
-
-## Progress
-POST /progress \`{"label": "Running tests", "value": 3, "max": 10}\`: one progress bar per reply, updated in place. Send \`{"done": true}\` to remove it.
-Omit value/max for an indeterminate "working on <label>" indicator.
-
-## Schedule a follow-up run of yourself
-POST /schedules \`{"prompt": "Check whether the deploy finished and report the result.", "inMinutes": 30}\`
-
-- "at": an ISO date-time instead of inMinutes. "every": repeat every N minutes (at least ${BRIDGE_LIMITS.minEveryMin}). "title": short label.
-- The run continues this conversation${chat ? "" : " (in a new conversation, since this run has none)"}; "newThread": true starts a new one instead.
-- GET /schedules lists this workspace's schedules; DELETE /schedules/<id> cancels one.
-- Prefer this over sleeping or polling for a long time: end your reply and let the schedule wake you.
-
-## Tools the person defined
-GET /tools lists them with their inputs. POST /tools/<name> with a JSON object of inputs runs one and returns
-\`{"ok": true, "output": "...", "exit": 0}\` (scripts) or \`{"ok": true, "status": 200, "output": "..."}\` (web requests).
-${t.length ? t.join("\n") : "(none defined yet)"}
-
-## Skills
-Markdown instructions the person wrote for you. GET /skills lists them; GET /skills/<name> returns one. Read a skill when its description matches your task.
-${k.length ? k.join("\n") : "(none defined yet)"}
-
-## Context
-GET /context: the device, workspace, your working folder, this conversation's id, and the titles of the workspace notes.
-`;
-}
+const preamble = (s: Session) => docs.preamble(ctx(s));
+/** The root skill (the index of topic skills). */
+export const guide = (s: Session) => docs.rootSkill(ctx(s));
 
 // ---------------- MCP (streamable HTTP, JSON responses, stateless) ----------------
 const MCP_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required });
+const d = docs.mcpDescription;
 const BUILTIN = [
-  { name: "doroko_context", description: "Where you are: device, workspace, working folder, conversation, available tools and skills.", inputSchema: obj({}) },
-  { name: "doroko_skill", description: "Read the Doroko bridge guide (no name), or a skill the person wrote (by name).", inputSchema: obj({ name: { type: "string" } }) },
-  { name: "doroko_ask", description: "Ask the person a question (shown with buttons in the conversation and sent to their phone) and wait up to ~100 s for the answer. If still waiting, call doroko_ask_wait with the returned id.", inputSchema: obj({ question: { type: "string" }, options: { type: "array", items: { type: "string" }, maxItems: BRIDGE_LIMITS.options }, allow_text: { type: "boolean" }, timeout_minutes: { type: "number" } }, ["question"]) },
-  { name: "doroko_ask_wait", description: "Keep waiting (up to ~100 s) for the answer to an earlier doroko_ask.", inputSchema: obj({ id: { type: "string" } }, ["id"]) },
-  { name: "doroko_notify", description: "Send the person a notification (conversation, inbox, phone/browser). For milestones, results and problems; not chatter.", inputSchema: obj({ title: { type: "string" }, body: { type: "string" }, level: { type: "string", enum: ["info", "success", "warn", "error"] } }, ["title"]) },
-  { name: "doroko_progress", description: "Show or update this reply's progress bar; done=true removes it.", inputSchema: obj({ label: { type: "string" }, value: { type: "number" }, max: { type: "number" }, done: { type: "boolean" } }) },
-  { name: "doroko_schedule", description: "Schedule a follow-up run of yourself (continues this conversation unless new_thread). Give in_minutes or at (ISO time); every_minutes repeats.", inputSchema: obj({ prompt: { type: "string" }, in_minutes: { type: "number" }, at: { type: "string" }, every_minutes: { type: "number" }, title: { type: "string" }, new_thread: { type: "boolean" } }, ["prompt"]) },
-  { name: "doroko_schedules", description: "List the schedules in this workspace.", inputSchema: obj({}) },
-  { name: "doroko_schedule_cancel", description: "Cancel a schedule by id.", inputSchema: obj({ id: { type: "string" } }, ["id"]) },
+  { name: "doroko_guide", description: `Read the Doroko bridge skills: no topic gives the index; topics: ${docs.TOPICS.map((t) => t.id).join(", ")}.`, inputSchema: obj({ topic: { type: "string", enum: docs.TOPICS.map((t) => t.id) } }) },
+  { name: "doroko_context", description: d("context", "Where you are: device, workspace, working folder, conversation, available tools and skills."), inputSchema: obj({}) },
+  { name: "doroko_skill", description: d("skills", "Read a skill the person wrote, by name (no name lists them)."), inputSchema: obj({ name: { type: "string" } }) },
+  { name: "doroko_ask", description: d("ask", "Ask the person a question (buttons in the conversation, sent to their phone) and wait up to ~100 s for the answer; if still waiting, call doroko_ask_wait with the id."), inputSchema: obj({ question: { type: "string" }, options: { type: "array", items: { type: "string" }, maxItems: BRIDGE_LIMITS.options }, allow_text: { type: "boolean" }, timeout_minutes: { type: "number" } }, ["question"]) },
+  { name: "doroko_ask_wait", description: d("ask", "Keep waiting (up to ~100 s) for the answer to an earlier doroko_ask."), inputSchema: obj({ id: { type: "string" } }, ["id"]) },
+  { name: "doroko_notify", description: d("notify", "Send the person a notification (conversation, inbox, phone/browser) for milestones, results and problems."), inputSchema: obj({ title: { type: "string" }, body: { type: "string" }, level: { type: "string", enum: ["info", "success", "warn", "error"] } }, ["title"]) },
+  { name: "doroko_progress", description: d("progress", "Show or update this reply's progress bar; done=true removes it."), inputSchema: obj({ label: { type: "string" }, value: { type: "number" }, max: { type: "number" }, done: { type: "boolean" } }) },
+  { name: "doroko_schedule", description: d("schedules", "Schedule a follow-up run of yourself (continues this conversation unless new_thread). Give in_minutes or at (ISO time); every_minutes repeats."), inputSchema: obj({ prompt: { type: "string" }, in_minutes: { type: "number" }, at: { type: "string" }, every_minutes: { type: "number" }, title: { type: "string" }, new_thread: { type: "boolean" } }, ["prompt"]) },
+  { name: "doroko_schedules", description: d("schedules", "List the schedules in this workspace."), inputSchema: obj({}) },
+  { name: "doroko_schedule_cancel", description: d("schedules", "Cancel a schedule by id."), inputSchema: obj({ id: { type: "string" } }, ["id"]) },
 ];
 
 async function mcpCall(s: Session, name: string, args: Record<string, unknown>): Promise<unknown> {
   switch (name) {
     case "doroko_context": return api.context(s);
-    case "doroko_skill": return typeof args.name === "string" && args.name ? api.skill(s, args.name) : guide(s);
+    case "doroko_guide": {
+      if (typeof args.topic !== "string" || !args.topic) return guide(s);
+      const t = docs.topicSkill(args.topic, ctx(s));
+      if (!t) throw new ApiError(404, `no topic "${args.topic}" (topics: ${docs.TOPICS.map((x) => x.id).join(", ")})`);
+      return t;
+    }
+    case "doroko_skill": return typeof args.name === "string" && args.name ? api.skill(s, args.name) : api.skills(s);
     case "doroko_ask": return api.ask(s, args);
     case "doroko_ask_wait": return api.askWait(s, String(args.id ?? ""));
     case "doroko_notify": return api.notify(s, args);
@@ -369,7 +306,7 @@ async function mcp(s: Session, msg: unknown): Promise<unknown | null> {
     }
     case "ping": return ok({});
     case "tools/list": {
-      const custom = tools.list(s.ws).filter((t: CustomTool) => t.kind !== "skill").map((t) => ({ name: t.name, description: t.description || `${t.kind} tool defined in Doroko`, inputSchema: tools.inputSchema(t) }));
+      const custom = tools.list(s.ws).filter((t: CustomTool) => t.kind !== "skill").map((t) => ({ name: t.name, description: d("tools", t.description || `${t.kind} tool defined in Doroko.`), inputSchema: tools.inputSchema(t) }));
       return ok({ tools: [...BUILTIN.filter((b) => s.mode === "chat" || !b.name.startsWith("doroko_ask")), ...custom] });
     }
     case "tools/call": {
@@ -387,7 +324,8 @@ async function mcp(s: Session, msg: unknown): Promise<unknown | null> {
 }
 
 // ---------------- HTTP ----------------
-const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+const json = (v: unknown, status = 200, extra: Record<string, string> = {}) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra } });
+const markdown = (text: string, extra: Record<string, string> = {}) => new Response(text, { headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store", ...extra } });
 
 async function handle(req: Request): Promise<Response> {
   const port = server?.port;
@@ -422,31 +360,49 @@ async function handle(req: Request): Promise<Response> {
       body = parsed;
     }
   }
+  // every API answer links its skill, and errors name it, so an agent that hits a rule can read it
+  const topic = docs.topicForPath(path);
+  const link: Record<string, string> = topic ? { link: `<${docs.skillUrl(topic)}>; rel="describedby"` } : { link: `</skill>; rel="describedby"` };
   try {
     const wait = num(u.searchParams.get("wait") ?? undefined, "wait", 0, MAX_WAIT_S);
-    if (method === "GET" && (path === "/" || path === "/skill" || path === "/guide")) return new Response(guide(s), { headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "no-store" } });
-    if (method === "GET" && path === "/context") return json(api.context(s));
-    if (method === "GET" && path === "/tools") return json(api.tools(s));
+    if (method === "GET" && (path === "/" || path === "/skill" || path === "/guide")) return markdown(guide(s));
+    if (method === "GET" && path === "/skill.json") return json(docs.catalog(ctx(s)));
+    const ts = /^\/skill\/tools\/([a-z][a-z0-9_-]{0,39})$/.exec(path);
+    if (method === "GET" && ts) {
+      const t = tools.find(ts[1]!, s.ws);
+      if (!t || t.kind === "skill") throw new ApiError(404, `no tool named "${ts[1]}" here`);
+      return markdown(docs.toolSkill(t));
+    }
+    const tp = /^\/skill\/([a-z]{1,20})$/.exec(path);
+    if (method === "GET" && tp) {
+      const text = docs.topicSkill(tp[1]!, ctx(s));
+      if (!text) throw new ApiError(404, `no skill topic "${tp[1]}" (GET /skill lists them)`);
+      return markdown(text);
+    }
+    const ok = (v: unknown) => json(v, 200, link);
+    if (method === "GET" && path === "/context") return ok(api.context(s));
+    if (method === "GET" && path === "/tools") return ok(api.tools(s));
     const tool = /^\/tools\/([a-z][a-z0-9_-]{0,39})$/.exec(path);
-    if (method === "POST" && tool) return json(await api.runTool(s, tool[1]!, body));
-    if (method === "GET" && path === "/skills") return json(api.skills(s));
+    if (method === "POST" && tool) return json(await api.runTool(s, tool[1]!, body), 200, { link: `</skill/tools/${tool[1]}>; rel="describedby"` });
+    if (method === "GET" && path === "/skills") return ok(api.skills(s));
     const sk = /^\/skills\/([a-z][a-z0-9_-]{0,39})$/.exec(path);
-    if (method === "GET" && sk) return new Response(api.skill(s, sk[1]!), { headers: { "content-type": "text/markdown; charset=utf-8" } });
-    if (method === "POST" && path === "/ask") return json(await api.ask(s, body, wait));
+    if (method === "GET" && sk) return markdown(api.skill(s, sk[1]!), link);
+    if (method === "POST" && path === "/ask") return ok(await api.ask(s, body, wait));
     const ak = /^\/ask\/([0-9a-f]{16})$/.exec(path);
-    if (method === "GET" && ak) return json(await api.askWait(s, ak[1]!, wait));
-    if (method === "POST" && path === "/notify") return json(api.notify(s, body));
-    if (method === "POST" && path === "/progress") return json(api.progress(s, body));
-    if (method === "GET" && path === "/schedules") return json(api.schedules(s));
-    if (method === "POST" && path === "/schedules") return json(api.scheduleCreate(s, body));
+    if (method === "GET" && ak) return ok(await api.askWait(s, ak[1]!, wait));
+    if (method === "POST" && path === "/notify") return ok(api.notify(s, body));
+    if (method === "POST" && path === "/progress") return ok(api.progress(s, body));
+    if (method === "GET" && path === "/schedules") return ok(api.schedules(s));
+    if (method === "POST" && path === "/schedules") return ok(api.scheduleCreate(s, body));
     const sc = /^\/schedules\/([0-9a-f]{16})$/.exec(path);
-    if (method === "DELETE" && sc) return json(api.scheduleCancel(s, sc[1]!));
+    if (method === "DELETE" && sc) return ok(api.scheduleCancel(s, sc[1]!));
     if (path === "/mcp") return json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "use POST" } }, 405);
-    return json({ error: "not found (GET /skill describes the API)" }, 404);
+    return json({ error: "not found", skill: "/skill" }, 404, link);
   } catch (e) {
-    if (e instanceof ApiError) return json({ error: e.message }, e.status);
+    const skill = topic ? docs.skillUrl(topic) : "/skill";
+    if (e instanceof ApiError) return json({ error: e.message, skill }, e.status, link);
     s.logger?.warn(`bridge: ${method} ${path} failed: ${(e as Error).message.slice(0, 200)}`);
-    return json({ error: (e as Error).message.slice(0, 300) }, 500);
+    return json({ error: (e as Error).message.slice(0, 300), skill }, 500, link);
   }
 }
 

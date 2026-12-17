@@ -391,6 +391,24 @@ try {
   for (const t of (await rpc("tools.list")).data.result as any[]) await rpc("tools.delete", { id: t.id });
   ok(((await rpc("tools.list")).data.result as any[]).length === 0, "tools can be deleted");
   ok((await call("/api/inbox", "DELETE")).status === 200 && (await call("/api/inbox")).data.items.length === 0, "the inbox can be cleared");
+
+  // ---- steering: a message sent while the agent is answering stops that reply and redirects the agent ----
+  ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "x", steer: true })).status === 400, "steering needs the conversation it redirects");
+  const stC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "SLOW then steer" });
+  const stT = stC.data.result.id as string;
+  await waitC(stT, (r) => r.turns.length > 0 && lastTurnC(r).blocks.some((b: any) => b.k === "tool"));
+  const t0 = Date.now();
+  const stR = await rpc("chat.send", { ws, agent: "claude-code", prompt: "go left instead", thread: stT, steer: true });
+  ok(stR.status === 200 && stR.data.result.running === true && Date.now() - t0 < 9000, "a steer is accepted while the agent is answering, without waiting for it to finish", JSON.stringify(stR.data));
+  const stDone = await waitC(stT, (r) => r.turns.length === 2 && lastTurnC(r).state !== "running", 20000);
+  const [oldT, newT] = stDone.turns;
+  ok(oldT.state === "stopped" && oldT.interrupted === "steer" && oldT.blocks.some((b: any) => b.k === "tool"), "the interrupted reply is kept, marked as redirected");
+  const newTxt = newT.blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("");
+  ok(newT.via === "steer" && newT.prompt === "go left instead" && newT.state === "done", "the steering message starts the next reply and shows as typed");
+  ok(/resumed:fa4e0000/.test(newTxt) && /prompt:\[The user interrupted your previous reply/.test(newTxt), "the agent resumes its own session and is told it was redirected", newTxt.slice(0, 300));
+  const plain = await rpc("chat.send", { ws, agent: "claude-code", prompt: "after", thread: stT, steer: true });
+  const plainDone = await waitC(stT, (r) => r.turns.length === 3 && lastTurnC(r).state !== "running");
+  ok(plain.status === 200 && !lastTurnC(plainDone).via && !/interrupted/.test(JSON.stringify(lastTurnC(plainDone).blocks)), "steering a conversation that is not answering is an ordinary message");
   // rename
   ok((await rpc("chat.rename", { thread: thC, title: "A better name" })).data.result.title === "A better name" && ((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === thC).title === "A better name", "a conversation can be renamed");
   ok((await rpc("chat.rename", { thread: thC, title: "   " })).status === 400 && (await rpc("chat.rename", { thread: thC, title: "x".repeat(81) })).status === 400 && (await rpc("chat.rename", { thread: thC, title: "bad\u0007title" })).status === 400, "empty, over-long and control-character titles are refused");

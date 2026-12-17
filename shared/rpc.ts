@@ -297,7 +297,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         if (!Array.isArray(p.mentions) || p.mentions.length > 20) return null;
         for (const m of p.mentions) { const r = relPath(typeof m === "string" ? m.replace(/^@/, "") : m); if (!r) return null; mentions.push(r); }
       }
-      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
+      if (p.steer !== undefined && (typeof p.steer !== "boolean" || (p.steer && !p.thread))) return null; // steering needs the conversation it redirects
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
     }
     case "chat.upload": {
       const seq = int(p.seq, 0, 199, 0), total = int(p.total, 1, 200, 1);

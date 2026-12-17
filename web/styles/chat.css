@@ -101,6 +101,8 @@
 .composer-tools { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .composer-tools .at { font-weight: 600; font-size: 1.05rem; }
 .composer-send { flex: none; gap: 6px; }
+.composer-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.composer-stop { color: var(--danger); }
 .chat-model { max-width: 180px; }
 .composer-imgs { display: flex; gap: 8px; flex-wrap: wrap; }
 /* phones: one row, tools | message | send, so the conversation keeps the screen */
@@ -113,6 +115,8 @@
   .composer-tools .btn-icon { width: 36px; min-width: 36px; height: 40px; }
   .composer-send { order: 3; width: 44px; height: 40px; padding: 0; justify-content: center; }
   .composer-send > span { display: none; }
+  .composer > .composer-bar > .composer-actions { order: 3; flex: none; }
+  .composer-stop { width: 36px; min-width: 36px; height: 40px; }
 }
 /* phones: an open conversation or patch takes the whole screen (html.focus-view, see useFocusView); its own Back link returns to the list, where the app and workspace bars are */
 @media (max-width: 899px) {

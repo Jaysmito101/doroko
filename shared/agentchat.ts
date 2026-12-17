@@ -28,8 +28,10 @@ export type Turn = {
   blocks: Block[];
   /** What the agent reported using for this reply (not every agent reports every number). */
   usage?: { input: number; output: number; cost?: number };
-  /** Started by a schedule rather than typed by the person. */
-  via?: "schedule";
+  /** Started by a schedule, or by the person steering (a message sent while the previous reply was still running). */
+  via?: "schedule" | "steer";
+  /** This reply was stopped because the person steered the agent with a new message. */
+  interrupted?: "steer";
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };
