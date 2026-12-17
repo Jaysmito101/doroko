@@ -83,6 +83,27 @@ export function answer(id: string, ask: string, text: string) {
   return bridge.answer(id, ask, text);
 }
 
+const widgetTurns = new Map<string, number>(); // widget id -> when it last started a message
+const WIDGET_TURN_GAP_MS = 10_000;
+/**
+ * Something the person did in a widget. While the reply that showed it runs, the agent reads it (bridge widget.events). After that, it starts the
+ * next message in the conversation, so a widget can keep the conversation going; at most one such message per widget every 10 seconds.
+ */
+export function widgetEvent(logger: Logger, id: string, widget: string, data: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const b = t.turnList.flatMap((x) => x.blocks).find((x): x is Extract<Block, { k: "widget" }> => x.k === "widget" && x.id === widget);
+  if (!b) throw new Error("unknown widget");
+  if (bridge.deliverWidgetEvent(id, widget, data)) return { to: "agent" as const };
+  if (t.running) throw new Error("the agent is answering something else; try again when it is done");
+  const now = Date.now();
+  if (now - (widgetTurns.get(widget) ?? 0) < WIDGET_TURN_GAP_MS) throw new Error("this widget just sent something; wait a moment");
+  widgetTurns.set(widget, now);
+  const r = send(logger, { ws: t.ws, agent: t.agent, thread: id, prompt: `[The widget "${b.title}" (id ${widget}) sent: ${data}]`, via: "widget" });
+  return { to: "message" as const, turn: r.turn };
+}
+
 export function list(wsId?: string): ThreadSummary[] {
   load();
   return [...threads.values()].filter((t) => !wsId || t.ws === wsId).sort((a, b) => b.updatedAt - a.updatedAt).map(summary);
@@ -208,7 +229,7 @@ export function image(id: string): { mime: string; size: number; data: string } 
 
 // ---------------- running a turn ----------------
 type SendArgs = {
-  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer";
+  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
@@ -372,6 +393,11 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
         bump();
       },
       scheduled: (s) => { turn.blocks.push({ k: "scheduled", id: s.id, title: s.title, at: s.at, ...(s.every ? { every: s.every } : {}) }); bump(); },
+      widget: (w) => {
+        const b = blockOf("widget", (x) => x.id === w.id);
+        if (b) Object.assign(b, w); else turn.blocks.push({ k: "widget", title: "", html: "", ...w });
+        bump();
+      },
     },
   });
   const system = br.preamble();

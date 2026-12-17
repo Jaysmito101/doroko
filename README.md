@@ -226,6 +226,7 @@ Every answer carries `Link: </skill/<capability>>; rel="describedby"`, errors in
 | `ask` (chat only) | `POST /ask`, `GET /ask/<id>` | A question card with buttons and/or a text box in the conversation (and the inbox). Long-polls ~100 s per call until answered, expired or cancelled. |
 | `notify` | `POST /notify` | A notice in the reply, the inbox, and a browser notification |
 | `progress` | `POST /progress` | One live progress bar per reply |
+| `widget` (chat only) | `POST /widget`, `POST /widget/<id>`, `GET /widget/<id>/events` | An interactive page the agent writes (HTML, CSS, JS: charts, tables, forms, previews) shown in its reply. It runs in a sandboxed frame (`/widget-frame`: opaque origin, no network, no access to Doroko); `doroko.send()` sends events back, which the agent reads while it runs or which start the next message after, and the agent can push new data (`doroko.onData`). |
 | `calendar` | `POST/GET /calendar`, `GET /calendar/queue`, `DELETE /calendar/<id>` | Plans a follow-up for itself, or work for another agent or workspace on the same device (see *The calendar and agent queues*) |
 | `tools` | `GET /tools[?group=]`, `POST /tools/<name>` | The person's scripts and web requests |
 | `skills` | `GET /skills[?group=]`, `GET /skills/<name>` | The person's markdown skills |

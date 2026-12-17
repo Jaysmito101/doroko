@@ -28,7 +28,7 @@ import type { BridgeHooks, BridgeMode, Session } from "./types.ts";
  * capability that can bother the person has a per-reply budget.
  */
 export type { BridgeHooks, BridgeMode, AskBlock } from "./types.ts";
-export { answer, waiting } from "./capabilities/index.ts";
+export { answer, waiting, deliverWidgetEvent } from "./capabilities/index.ts";
 
 const sessions = new Map<string, Session>(); // sha256(token) -> session
 const MAX_SESSIONS = 16, SESSION_MAX_MS = 24 * 3600_000;
@@ -40,7 +40,7 @@ const bridgeDir = () => join(configDir(), "bridge");
 function ensureServer() {
   if (server) return server;
   try { for (const f of readdirSync(bridgeDir())) rmSync(join(bridgeDir(), f), { force: true }); } catch { /* none left over */ }
-  server = Bun.serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: 64 * 1024, idleTimeout: 0, fetch: (req) => handle(req, server!.port!, (t) => sessions.get(sha(t))) });
+  server = Bun.serve({ hostname: "127.0.0.1", port: 0, maxRequestBodySize: 128 * 1024, idleTimeout: 0, fetch: (req) => handle(req, server!.port!, (t) => sessions.get(sha(t))) });
   return server;
 }
 export const url = () => `http://127.0.0.1:${ensureServer().port}`;

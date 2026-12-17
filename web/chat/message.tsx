@@ -11,6 +11,7 @@ import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { useSmoothText } from "./smooth.ts";
 import { Steps } from "./steps.tsx";
+import { WidgetCard } from "./widget.tsx";
 
 /** Where a conversation lives: what its messages need to fetch images, answer questions and link to files. `root` is the workspace's folder. */
 export type Place = { devId: string; wsId: string; threadId: string; root?: string };
@@ -40,7 +41,7 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
   </>;
 }
 
-const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"] };
+const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {
@@ -120,6 +121,7 @@ export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at
       case "ask": return <AskCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "notice": return <NoticeCard key={p.key} b={b} />;
       case "scheduled": return <ScheduledCard key={p.key} b={b} />;
+      case "widget": return <WidgetCard key={p.key} b={b} threadId={at.threadId} devId={at.devId} />;
       case "progress": return running && !b.done ? <ProgressBar key={p.key} b={b} /> : null;
     }
   };

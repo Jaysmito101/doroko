@@ -71,7 +71,7 @@ describe("capability modules (the contract every module under capabilities/ must
       for (const r of c.related) expect(CAPABILITIES.some((x) => x.id === r)).toBe(true);
       if (c.example) expect(c.actions.some((a) => `${c.id}.${a.name}` === c.example!.action)).toBe(true);
     }
-    expect(mcp.size).toBeLessThanOrEqual(6); // pinned tools stay few: everything else goes through doroko_call
+    expect(mcp.size).toBeLessThanOrEqual(8); // pinned tools stay few: everything else goes through doroko_call
   });
   test("one input declaration validates, documents and gives the MCP schema", () => {
     const fields = [{ name: "allowText", type: "boolean", desc: "x" }, { name: "options", type: "string[]", maxItems: 2, max: 3, desc: "x" }, { name: "level", type: "enum", values: ["a", "b"], desc: "x" }, { name: "n", type: "integer", min: 1, maxValue: 5, required: true, desc: "x" }] as any;

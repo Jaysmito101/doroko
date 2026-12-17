@@ -274,3 +274,14 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
   .focus-view .toasts { bottom: calc(var(--sab) + 72px); }
   .chat-head .btn-icon { width: 40px; min-height: 40px; }
 }
+
+/* ---- widgets (chat/widget.tsx): a page the agent wrote, in a sandboxed frame ---- */
+.widget { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-4); background: var(--surface); overflow: hidden; }
+.widget-head { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 4px 0 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: var(--fs-sm); }
+.widget-head > svg { flex: none; color: var(--text-3); }
+.widget-head b { flex: 1; font-weight: 600; }
+.widget-head .btn { min-height: 30px; width: 30px; border-color: transparent; background: transparent; color: var(--text-2); }
+.widget .md-code { border: 0; border-radius: 0; }
+.widget-frame { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
+.widget-frame.full { flex: 1; height: 100%; min-height: 60dvh; }
+.widget-status { margin: 0; padding: 4px 12px 8px; }

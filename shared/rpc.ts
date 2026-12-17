@@ -4,6 +4,7 @@
 
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
+import { validWidgetEvent } from "./widget.ts";
 
 export type RpcParams = Record<string, unknown>;
 
@@ -465,6 +466,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!isObj(input) || JSON.stringify(input).length > 16_000) return null;
       return { ws: w, id: p.id, input };
     }
+    case "chat.widget": return validWidgetEvent(p);
     case "chat.answer": {
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.ask !== "string" || !HEX16.test(p.ask) || typeof p.answer !== "string") return null;
       const answer = p.answer.trim();

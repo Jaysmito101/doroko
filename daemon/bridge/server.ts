@@ -7,7 +7,7 @@ import { ApiError, type Session } from "./types.ts";
  * The HTTP side. Security first, then routing:
  *   - loopback only (the listener binds 127.0.0.1) and only our own Host header (no DNS rebinding);
  *   - no browsers (an Origin or Sec-Fetch-Site header is refused), so no web page can drive it;
- *   - a live session's bearer token on every request; a rate limit per session; bodies capped by the listener (64 KB).
+ *   - a live session's bearer token on every request; a rate limit per session; bodies capped by the listener (128 KB: a widget is a small page).
  * Every answer links its skill (`Link: </skill/<capability>>; rel="describedby"`), and errors name it.
  */
 const RATE = 300;

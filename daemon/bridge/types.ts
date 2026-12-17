@@ -23,6 +23,8 @@ export type BridgeHooks = {
   notice?(n: { level: NoticeLevel; title: string; body: string }): void;
   progress?(p: { label: string; value?: number; max?: number; done: boolean }): void;
   scheduled?(s: { id: string; title: string; at: number; every?: number }): void;
+  /** Show a widget, or change one shown in this reply (only the fields given). */
+  widget?(w: { id: string; title?: string; html?: string; data?: string; height?: number }): void;
 };
 
 /** One agent process's connection. Created by open(), ended by close() when the process exits. */

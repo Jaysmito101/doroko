@@ -14,7 +14,9 @@ export type Block =
   /** One progress indicator per reply, updated in place. */
   | { k: "progress"; label: string; value?: number; max?: number; done: boolean }
   /** The agent scheduled a follow-up run. */
-  | { k: "scheduled"; id: string; title: string; at: number; every?: number };
+  | { k: "scheduled"; id: string; title: string; at: number; every?: number }
+  /** A small interactive page the agent wrote (shared/widget.ts), run in a sandboxed frame. `data` is JSON text the agent can replace. */
+  | { k: "widget"; id: string; title: string; html: string; data?: string; height?: number };
 
 export type Attachment = { name: string; mime: string; size: number; id: string };
 
@@ -29,7 +31,7 @@ export type Turn = {
   /** What the agent reported using for this reply (not every agent reports every number). */
   usage?: { input: number; output: number; cost?: number };
   /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
-  via?: "schedule" | "steer" | "queue" | "handover";
+  via?: "schedule" | "steer" | "queue" | "handover" | "widget";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -96,5 +98,6 @@ export function blockBytes(b: Block): number {
     case "notice": return b.title.length + b.body.length;
     case "progress": return b.label.length;
     case "scheduled": return b.title.length;
+    case "widget": return b.html.length + (b.data?.length ?? 0);
   }
 }
