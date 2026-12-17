@@ -78,16 +78,20 @@ function syncFiles(store: Store = read()) {
 }
 const ID_WS = /^[A-Za-z0-9_-]{1,64}$/;
 let synced = false;
+const INLINE_MAX = 1500;
 
 /**
- * What an agent's prompt carries about the notes: their titles and where to look, never their content (it would be paid for on every
- * message of a conversation). The agent searches or reads only the parts it needs. Empty when the workspace has no notes.
+ * What an agent's prompt carries about the notes (once per agent session; see agentchat): small notes whole, otherwise their titles and where
+ * to look, so the agent searches or reads only the parts it needs. Empty when the workspace has no notes.
  */
 export function promptContext(wsId: string): string {
   let notes: WorkspaceNote[];
   try { notes = list(wsId); } catch { return ""; }
   if (!notes.length) return "";
   if (!synced) { syncFiles(); synced = true; }
+  // Small notes cost about as much as a pointer to them, and rules the person always wants followed must not depend on the agent looking.
+  const full = notes.map((n) => `### ${n.title}\n${n.content}`).join("\n\n");
+  if (full.length <= INLINE_MAX) return `\n\n[Workspace notes from the user; apply them when relevant:\n${full}]`;
   let titles = "";
   let shown = 0;
   for (const n of notes) {

@@ -16,6 +16,10 @@ import { Transcript, sendMessage, useThread } from "./thread.tsx";
 import { AgentMark } from "./threadlist.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
 
+/** Past this much active context, every message gets expensive: the header says so in warning colour. */
+const CONTEXT_WARN = 150_000;
+const tokens = (n: number) => (n >= 1_000_000 ? (n / 1_000_000).toFixed(1) + "M" : n >= 1000 ? Math.round(n / 1000) + "k" : String(n));
+
 /** Put a marker in the browser tab's title until the person comes back to the page. */
 function markTitle() {
   if (!/^● /.test(document.title)) document.title = "● " + document.title;
@@ -71,6 +75,11 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
   const retry = (text: string) => void post({ text, images: [], mentions: (text.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) });
+  const compact = async () => {
+    try { await rpc(devId, "chat.compact", { thread: threadId }); void refresh(); onChanged(); }
+    catch (e) { toast(/invalid request/.test((e as Error).message) ? "Update this device's daemon to compact conversations" : (e as Error).message, true); }
+  };
+  const ctx = meta?.context, big = (ctx ?? 0) >= CONTEXT_WARN;
   const copyAll = async () => {
     try { await navigator.clipboard.writeText(conversationMarkdown(meta!.title, name, turns, toolSummary)); toast("Conversation copied"); } catch { toast("Could not copy", true); }
   };
@@ -83,13 +92,14 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {meta && <AgentMark agent={meta.agent} name={name} />}
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
-          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}</>}</span>
+          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
         {meta && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
         {meta && !moved && turns.length > 0 && <IconButton icon="share" class="desk-only" label="Hand over to another agent" onClick={() => setSheet("handover")} />}
         {meta && <Menu label="Conversation options" title="Conversation" items={[
           !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
           !moved && turns.length > 0 && { icon: "share", label: "Hand over to another agent", onClick: () => setSheet("handover") },
+          !moved && !running && turns.length > 0 && { icon: "minimize", label: "Compact conversation", hint: ctx ? `${tokens(ctx)} context` : undefined, onClick: () => void compact() },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },

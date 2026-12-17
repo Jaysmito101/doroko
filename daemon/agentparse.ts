@@ -13,6 +13,8 @@ export type AgentEvent =
   | { t: "session"; id: string }
   | { t: "step"; name: string; state: "running" | "ok" | "error"; detail?: string; stepIndex?: number }
   | { t: "usage"; input: number; output: number; cost?: number; cached?: number }
+  /** Tokens one model call read (prompt + history): the active context size. */
+  | { t: "context"; tokens: number }
   | { t: "error"; text: string }
   | { t: "done" };
 
@@ -72,7 +74,11 @@ export function claudeParser(): LineParser {
     if (m.type === "system" && m.subtype === "init" && sid(m.session_id)) out.push({ t: "session", id: m.session_id });
     else if (m.type === "stream_event") {
       const e = m.event;
-      if (e?.type === "message_start") current = str(e.message?.id);
+      if (e?.type === "message_start") {
+        current = str(e.message?.id);
+        const u = e.message?.usage;
+        if (u && typeof u === "object") { const n = count(u.input_tokens) + count(u.cache_creation_input_tokens) + count(u.cache_read_input_tokens); if (n) out.push({ t: "context", tokens: n }); }
+      }
       else if (e?.type === "content_block_start" && e.content_block?.type === "text") { out.push({ t: "textstart" }); if (current) streamed.add(current); }
       else if (e?.type === "content_block_delta" && e.delta?.type === "text_delta" && typeof e.delta.text === "string") { out.push({ t: "text", delta: clean(e.delta.text) }); any = true; }
     } else if (m.type === "assistant" && Array.isArray(m.message?.content)) {
@@ -145,6 +151,7 @@ export function opencodeParser(): LineParser {
       }
     } else if (m.type === "step_finish" && p && typeof p === "object") {
       const tk = p.tokens;
+      if (tk && typeof tk === "object") { const n = count(tk.input) + count(tk.cache?.read) + count(tk.cache?.write); if (n) out.push({ t: "context", tokens: n }); }
       if (tk && typeof tk === "object") out.push(...usage(count(tk.input) + count(tk.cache?.write), count(tk.output), money(p.cost), count(tk.cache?.read)));
       if (p.reason === "stop") out.push({ t: "done" });
     } else if (m.type === "error") out.push({ t: "error", text: cut(clean(str(m.error?.data?.message) || str(m.error?.message) || str(m.message) || "the agent reported an error"), 500) });

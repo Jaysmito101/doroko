@@ -32,7 +32,7 @@ export type Turn = {
   /** cached: tokens read from the prompt cache (cheap), counted apart from input. */
   usage?: { input: number; output: number; cost?: number; cached?: number };
   /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
-  via?: "schedule" | "steer" | "queue" | "handover" | "widget";
+  via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -56,6 +56,8 @@ export type ThreadSummary = {
   handedOver?: HandedOver;
   /** This conversation was taken over from another agent. */
   from?: HandoverFrom;
+  /** Tokens the agent's latest model call read: how big the conversation's active context is (what every next message re-reads). */
+  context?: number;
 };
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string };
@@ -65,6 +67,10 @@ export type Thread = ThreadSummary & {
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */
   notesKey?: string;
+  /** Claude Code's running total cost for this thread's session, as last reported (its turns show the difference). */
+  sessionCost?: number;
+  /** After "compact": the agent's summary of everything before turn `compactedAt`, which starts the next session instead of the history. */
+  summary?: string; compactedAt?: number;
 };
 
 /** A poll answer: the thread's meta plus only the turns that changed since the caller's revision. */

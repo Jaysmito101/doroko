@@ -121,6 +121,10 @@ describe("usage reported by the agents (real samples)", () => {
     const ev = run(claudeParser(), [{ type: "result", is_error: false, result: "ok", total_cost_usd: 0.0123, usage: { input_tokens: 2, cache_creation_input_tokens: 9188, cache_read_input_tokens: 11585, output_tokens: 8 } }]);
     expect(ev).toContainEqual({ t: "usage", input: 9190, output: 8, cost: 0.0123, cached: 11585 });
   });
+  test("claude: each model call's prompt size is the active context", () => {
+    const ev = run(claudeParser(), [{ type: "stream_event", event: { type: "message_start", message: { id: "m1", usage: { input_tokens: 3, cache_creation_input_tokens: 500, cache_read_input_tokens: 90_000, output_tokens: 1 } } } }]);
+    expect(ev).toEqual([{ t: "context", tokens: 90_503 }]);
+  });
   test("codex: turn.completed usage", () => {
     const ev = run(codexParser(), [{ type: "turn.completed", usage: { input_tokens: 18565, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0 } }]);
     expect(ev.filter((e) => e.t === "usage")).toEqual([{ t: "usage", input: 18565, output: 5, cost: undefined }]);

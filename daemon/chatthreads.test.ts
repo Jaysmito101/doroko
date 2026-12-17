@@ -91,3 +91,10 @@ describe("deleting", () => {
     expect(existsSync(join(threadsDir, RUNNING + ".json"))).toBe(true);
   });
 });
+
+test("old threads: Claude's running session total becomes each turn's own cost", () => {
+  const t: any = { agent: "claude-code", turnList: [{ usage: { input: 1, output: 1, cost: 35 } }, { usage: { input: 1, output: 1 } }, { usage: { input: 1, output: 1, cost: 48.6 } }, { usage: { input: 1, output: 1, cost: 49.05 } }, { usage: { input: 1, output: 1, cost: 2 } }] };
+  chat.perTurnCosts(t);
+  expect(t.turnList.map((x: any) => x.usage.cost === undefined ? undefined : Math.round(x.usage.cost * 100) / 100)).toEqual([35, undefined, 13.6, 0.45, 2]);
+  expect(t.sessionCost).toBe(2);
+});

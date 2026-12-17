@@ -26,7 +26,7 @@ const MAX_ACTIVE = 4;
 const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
-  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.upload", "daemon.uninstall",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.compact", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.import.chunk", "chat.import", "chat.handedover",
@@ -142,6 +142,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.image": return chat.image(p.id as string);
     case "chat.rename": return chat.rename(p.thread as string, p.title as string);
     case "chat.stop": return chat.stop(logger, p.thread as string);
+    case "chat.compact": return chat.compact(logger, p.thread as string);
     case "chat.delete": return chat.del(logger, p.thread as string);
     case "chat.widget": return chat.widgetEvent(logger, p.thread as string, p.widget as string, p.data as string);
     case "chat.answer": return chat.answer(p.thread as string, p.ask as string, p.answer as string);

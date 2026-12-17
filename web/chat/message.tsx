@@ -41,7 +41,7 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
   </>;
 }
 
-const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"] };
+const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {

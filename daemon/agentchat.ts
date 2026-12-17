@@ -49,10 +49,22 @@ function load() {
         if (!t || t.id !== f.slice(0, 16) || !Array.isArray(t.turnList)) continue;
         for (const turn of t.turnList) if (turn.state === "running") { turn.state = "error"; turn.endedAt ||= Date.now(); turn.blocks.push({ k: "error", text: "The device restarted while this was running." }); }
         t.running = false;
+        if (t.agent === "claude-code" && t.sessionCost === undefined) perTurnCosts(t);
         threads.set(t.id, t);
       } catch { /* a corrupt file is skipped, never fatal */ }
     }
   } catch { /* no directory yet */ }
+}
+/** Threads from before per-turn costs stored Claude's running session total on each turn: turn those into what each turn added. */
+export function perTurnCosts(t: Thread) {
+  let total = 0;
+  for (const turn of t.turnList) {
+    const c = turn.usage?.cost;
+    if (c === undefined) continue;
+    turn.usage!.cost = c >= total ? c - total : c; // lower: the session started over
+    total = c;
+  }
+  t.sessionCost = total;
 }
 function save(t: Thread) {
   try {
@@ -71,7 +83,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}) });
 
 /** Whether a conversation still exists (a schedule continues it, or starts a new one when it was deleted). */
 export function exists(id: string) { load(); return threads.has(id); }
@@ -229,7 +241,7 @@ export function image(id: string): { mime: string; size: number; data: string } 
 
 // ---------------- running a turn ----------------
 type SendArgs = {
-  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget";
+  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget" | "compact";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
@@ -237,6 +249,24 @@ type SendArgs = {
 };
 
 /** What the agent is told (never shown to the person) when a new message interrupted its reply. */
+const COMPACT_PROMPT = "[Compact this conversation. Write a summary that lets a fresh session continue the work without the earlier messages: the goal; " +
+  "decisions made and why; what is done and what is in progress; files changed; open problems and next steps; anything the user asked you to remember " +
+  "or always do. Short bullet points, no preamble. Do not do any other work.]";
+const RECAP_MAX = 24_000;
+
+/**
+ * Compact: the agent summarises the conversation, and the next message starts a fresh session from that summary instead of the whole history,
+ * so every later message re-reads a few thousand tokens rather than everything said so far. The summary is shown as the reply.
+ */
+export function compact(logger: Logger, id: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (t.running) throw new Error("wait for the current reply to finish");
+  if (!t.turnList.slice(t.compactedAt ?? 0).length) throw new Error("nothing new to compact");
+  return send(logger, { ws: t.ws, agent: t.agent, thread: id, prompt: "Compact the conversation", via: "compact" });
+}
+
 export const STEER_NOTE = "[The user interrupted your previous reply to redirect you. Whatever you already did in this conversation (including file changes) is still in place: check its state if it matters, then continue with this new instruction instead of finishing the old plan.]\n\n";
 const STEER_WAIT_MS = 8000;
 
@@ -294,7 +324,7 @@ const RESUMES = new Set(["claude-code", "opencode"]); // the others get the earl
 
 function replay(t: Thread): string {
   const parts: string[] = [];
-  for (const turn of t.turnList.slice(-4)) {
+  for (const turn of t.turnList.slice(t.compactedAt ?? 0).filter((x) => x.via !== "compact").slice(-4)) {
     const reply = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
     parts.push(`User: ${turn.prompt}\nAssistant: ${reply || "(no text reply)"}`);
   }
@@ -376,9 +406,13 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     brief += `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
   }
   // The notes pointer: a resumed session already has it from an earlier message, so it is sent again only when the notes changed.
+  // Claude Code reports the session's running total cost, which carries over on --resume: a turn's own cost is what it added to that total.
+  const costBase = a.agent !== "claude-code" ? undefined : !resume ? 0 : t.sessionCost ?? 0;
   const nKey = notesKey(a.ws);
   const notes = resume && t.notesKey === nKey ? "" : promptContext(a.ws);
-  const body = (via === "steer" ? STEER_NOTE : "") + brief + a.prompt + tagged + notes;
+  // After a compaction the next session starts from the summary (agents without a session get it with every message, in place of the history).
+  const recap = !resume && t.summary ? `[Earlier in this conversation (summarised when it was compacted):\n${t.summary}]\n\n` : "";
+  const body = via === "compact" ? COMPACT_PROMPT : recap + (via === "steer" ? STEER_NOTE : "") + brief + a.prompt + tagged + notes;
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
   const thread0 = t;
   let bump = () => {};
@@ -404,13 +438,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     },
   });
   const system = br.preamble();
-  const needsPreamble = a.agent !== "claude-code"; // claude gets it as a system prompt
+  // claude gets the preamble as a system prompt (and the bridge's part as MCP server instructions); a resumed opencode session already has it
+  const needsPreamble = a.agent !== "claude-code" && !resume;
   const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
   try {
-    args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig(), system } : {}) });
+    args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
     env = { ...agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...JSON.parse(OPENCODE_FULL_ACCESS), mcp: br.opencodeMcp() }) } : {}, root), ...br.env };
   } catch (e) { br.close(); if (created) threads.delete(thread0.id); throw e; }
 
@@ -442,7 +477,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
     else if (e.t === "error") turn.blocks.push({ k: "error", text: e.text });
     else if (e.t === "session") thread.session = e.id;
-    else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cached) u.cached = (u.cached ?? 0) + e.cached; if (e.cost !== undefined) u.cost = (u.cost ?? 0) + e.cost; }
+    else if (e.t === "context") thread.context = e.tokens;
+    else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cached) u.cached = (u.cached ?? 0) + e.cached;
+      if (e.cost !== undefined) {
+        let c = e.cost;
+        if (costBase !== undefined) { thread.sessionCost = e.cost; c = e.cost >= costBase ? e.cost - costBase : e.cost; } // lower: a fresh session
+        u.cost = (u.cost ?? 0) + c;
+      }
+    }
     else return;
     trim(turn); touch();
   };
@@ -466,6 +508,13 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     turn.endedAt = Date.now();
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";
     if (lv.steered) turn.interrupted = "steer";
+    if (via === "compact" && turn.state === "done") {
+      const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
+      if (text) { // the next message starts a fresh session from this summary
+        thread.summary = text.slice(0, RECAP_MAX); thread.compactedAt = thread.turnList.length;
+        delete thread.session; delete thread.notesKey; delete thread.sessionCost; delete thread.context;
+      }
+    }
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
     live.delete(thread.id); thread.running = false; agentlock.release(owner); touch();

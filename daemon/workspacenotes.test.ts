@@ -21,12 +21,15 @@ const deploy = notes.save("w1", undefined, "Deploy", "Run the tests first.\nThen
 const style = notes.save("w1", undefined, "Style", "Tabs, not spaces.");
 const keys = notes.save("w2", undefined, "Keys", "The deploy key lives in the vault.");
 
-test("the prompt names the notes and where to look, never their content", () => {
+test("small notes go in whole; big ones only by title and where to look", () => {
+  expect(notes.promptContext("w1")).toContain("Never on Fridays.");
+  notes.save("w1", undefined, "Big", "x".repeat(1600));
   const p = notes.promptContext("w1");
   expect(p).toContain('"Deploy", "Style"');
   expect(p).not.toContain("Fridays");
   expect(p).toContain("notes.search");
-  expect(notes.promptContext("w2")).toContain('"Keys"');
+  expect(notes.promptContext("w2")).toContain("The deploy key lives in the vault.");
+  notes.remove("w1", notes.list("w1").find((n) => n.title === "Big")!.id);
 });
 
 test("notes are mirrored as files an agent can rg, and removed with the note", () => {

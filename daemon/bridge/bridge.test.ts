@@ -123,7 +123,7 @@ describe("the skill tree", () => {
     const root = await (await call("/skill")).text();
     for (const c of CAPABILITIES) expect(root).toContain(`(/skill/${c.id})`);
     expect(root).not.toContain("## Use it for"); // details live one level down
-    expect(s.preamble()).toContain("GET /skill/<capability>");
+    expect(s.preamble()).toContain("GET /skill for the index"); expect(s.preamble().length).toBeLessThan(700);
     const ask = await (await call("/skill/ask")).text();
     expect(ask).toContain("## Rules (enforced)"); expect(ask).toContain("At most 6 questions per reply");
     expect(ask).toContain("address `ask.create`"); expect(ask).toContain("MCP `doroko_ask`");
@@ -213,21 +213,18 @@ describe("the person's tools and skills", () => {
     const toolDoc = await (await call("/skill/tools/greet")).text();
     expect(toolDoc).toContain("# Tool: greet"); expect(toolDoc).toContain("`who` (string, required)");
     expect((await call("/tools/greet", { body: { who: "x" } })).headers.get("link")).toBe('</skill/tools/greet>; rel="describedby"');
-    // few tools: each is directly usable (own MCP tool, named in the preamble)
-    expect((await mcpTools()).map((t) => t.name)).toContain("greet");
+    // few tools: named in the preamble, run through the one MCP tool
+    expect((await mcpTools()).map((t) => t.name)).toEqual(["doroko"]);
     expect(s.preamble()).toContain("tools/greet");
-    expect(JSON.parse((await mcpCall("greet", { who: "Bo" })).content[0]!.text).output.trim()).toBe("hi Bo Bo");
+    expect(JSON.parse((await mcpCall("doroko", { action: "tools/greet", input: { who: "Bo" } })).content[0]!.text).output.trim()).toBe("hi Bo Bo");
     s.close();
     for (const id of [script.id, skill.id, http.id]) tools.remove(id);
   });
-  test("many tools: grouped pages, only pinned ones up front, everything reachable through doroko_call", async () => {
+  test("many tools: grouped pages, only pinned ones up front, everything reachable through the one tool", async () => {
     const made: string[] = [];
     for (let i = 0; i < LIST_MAX + 5; i++) made.push(tools.save({ kind: "script", name: `t${i}`, description: `tool ${i}`, group: i % 2 ? "ops" : "db", command: [process.execPath, "-e", "console.log('ran')"], ...(i === 3 ? { pinned: true } : {}) }).id);
     const { s, call, mcpCall, mcpTools } = session();
-    const names = (await mcpTools()).map((t) => t.name);
-    expect(names).toContain("t3"); expect(names).not.toContain("t4"); // past AUTO_DIRECT_MAX only pinned ones
-    expect(names).toContain("doroko_guide"); expect(names).toContain("doroko_call");
-    expect(names.length).toBeLessThan(12);
+    expect((await mcpTools()).map((t) => t.name)).toEqual(["doroko"]);
     expect(s.preamble()).toContain(`tools (${LIST_MAX + 5} tools in 2 groups)`); expect(s.preamble()).not.toContain("t4");
     const page = await (await call("/skill/tools")).text();
     expect(page).toContain("open a group"); expect(page).toContain("(/skill/tools?group=ops)"); expect(page).not.toContain("[t4]");
@@ -252,16 +249,19 @@ describe("the person's tools and skills", () => {
 });
 
 describe("MCP", () => {
-  test("initialize, a small tool list, pinned tools, doroko_guide and doroko_call", async () => {
+  test("initialize, one tool that discovers and runs everything, and the older names still work", async () => {
     const { s, ev, mcp, mcpCall, mcpTools } = session();
     const init = await (await mcp("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } })).json();
     expect(init.result.protocolVersion).toBe("2025-03-26"); expect(init.result.serverInfo.name).toBe("doroko");
+    expect(init.result.instructions).toContain('MCP tool "doroko"');
     expect((await mcp("notifications/initialized", {}, null)).status).toBe(202);
     const list = await mcpTools();
-    expect(list.map((t) => t.name).sort()).toEqual(["doroko_ask", "doroko_ask_wait", "doroko_call", "doroko_context", "doroko_guide", "doroko_notify", "doroko_schedule"]);
-    const askTool = list.find((t) => t.name === "doroko_ask");
-    expect(askTool.description).toContain("Rules:"); expect(askTool.description).toContain(`doroko_guide path "ask"`);
-    expect(askTool.inputSchema.required).toEqual(["question"]);
+    expect(list.map((t) => t.name)).toEqual(["doroko"]);
+    expect(JSON.stringify(list).length).toBeLessThan(600); // re-sent with every model call
+    expect((await mcpCall("doroko", {})).content[0]!.text).toContain("# Doroko bridge");
+    expect((await mcpCall("doroko", { path: "notes" })).content[0]!.text).toContain("# Notes");
+    expect((await mcpCall("doroko", { action: "notify.send", input: { title: "Via one tool" } })).isError).toBe(false); expect(ev.notices.at(-1).title).toBe("Via one tool");
+    expect((await mcpCall("doroko", { action: "nope.x" })).content[0]!.text).toContain("unknown action");
     expect((await mcpCall("doroko_guide", { path: "calendar" })).content[0]!.text).toContain("# Schedule work on the calendar");
     expect((await mcpCall("doroko_guide", {})).content[0]!.text).toContain("# Doroko bridge");
     expect((await mcpCall("doroko_notify", { title: "From MCP" })).isError).toBe(false); expect(ev.notices.at(-1).title).toBe("From MCP");

@@ -11,7 +11,7 @@ function asChild(t: CustomTool): Child {
     doc: () => [
       `# Tool: ${t.name}`, "", t.description || `A ${t.kind} tool the person defined.`, "",
       `Group: ${groupOf(t)}. Kind: ${t.kind === "script" ? `script (runs in your working folder, time limit ${t.timeoutSec ?? 60} s)` : `web request (${t.method ?? "POST"}; saved headers are added for you)`}.`, "",
-      "## Call", `\`POST /tools/${t.name}\` with a JSON object of inputs; MCP: \`doroko_call\` with action \`tools/${t.name}\`${t.pinned ? ` (or its own tool \`${t.name}\`)` : ""}.`, "",
+      "## Call", `\`POST /tools/${t.name}\` with a JSON object of inputs; MCP: \`doroko\` with action \`tools/${t.name}\`.`, "",
       "## Inputs", ...(t.params.length ? t.params.map((p) => `- \`${p.name}\` (${p.type}${p.required ? ", required" : ""})${p.description ? `: ${p.description}` : ""}`) : ["(none: send {})"]), "",
       `Answer and rules: [tools](/skill/tools)`,
     ].join("\n") + "\n",

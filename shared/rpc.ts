@@ -370,6 +370,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { thread: p.thread, to: { dev: to.dev, device: to.device, ws: to.ws, thread: to.thread, agent: to.agent }, remove: p.remove === true };
     }
     case "chat.stop":
+    case "chat.compact":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
     case "continuous.list": { const w = ws(); return w ? { ws: w } : null; }
     case "continuous.patch": {

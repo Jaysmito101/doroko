@@ -33,9 +33,9 @@ export function resolve(addr: string, s: Session): Target {
   if (slash) {
     const cap = byId.get(slash[1]!), child = cap?.children?.list(s).find((c) => c.name === slash[2]);
     if (cap && child) return { cap, child };
-    if (cap?.children) throw new ApiError(404, `no ${cap.children.noun} named "${slash[2]}" here (doroko_guide path "${cap.id}" lists them)`);
+    if (cap?.children) throw new ApiError(404, `no ${cap.children.noun} named "${slash[2]}" here (doroko {path: "${cap.id}"} lists them)`);
   }
-  throw new ApiError(404, `unknown action "${addr}": use "<capability>.<action>" (e.g. calendar.create) or "<capability>/<name>" (e.g. tools/deploy); doroko_guide lists them`);
+  throw new ApiError(404, `unknown action "${addr}": use "<capability>.<action>" (e.g. calendar.create) or "<capability>/<name>" (e.g. tools/deploy); doroko with no arguments lists them`);
 }
 
 /** Run an action or child with raw input (already merged from path, query and body). */
