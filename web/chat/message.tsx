@@ -6,7 +6,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { href } from "../router.ts";
 import { IconButton, Notice } from "../ui.tsx";
 import { type Part, changedFiles, describe, duration, foldWork, partsOf } from "./activity.ts";
-import { AskCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
+import { AskCard, MediaCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
 import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { useSmoothText } from "./smooth.ts";
@@ -121,6 +121,7 @@ export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at
       case "ask": return <AskCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "notice": return <NoticeCard key={p.key} b={b} />;
       case "scheduled": return <ScheduledCard key={p.key} b={b} />;
+      case "media": return <MediaCard key={p.key} b={b} devId={at.devId} />;
       case "widget": return <WidgetCard key={p.key} b={b} threadId={at.threadId} devId={at.devId} />;
       case "progress": return running && !b.done ? <ProgressBar key={p.key} b={b} /> : null;
     }

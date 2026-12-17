@@ -16,7 +16,8 @@ export type Block =
   /** The agent scheduled a follow-up run. */
   | { k: "scheduled"; id: string; title: string; at: number; every?: number }
   /** A small interactive page the agent wrote (shared/widget.ts), run in a sandboxed frame. `data` is JSON text the agent can replace. */
-  | { k: "widget"; id: string; title: string; html: string; data?: string; height?: number };
+  | { k: "widget"; id: string; title: string; html: string; data?: string; height?: number }
+  | { k: "media"; id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string };
 
 export type Attachment = { name: string; mime: string; size: number; id: string };
 
@@ -108,5 +109,6 @@ export function blockBytes(b: Block): number {
     case "progress": return b.label.length;
     case "scheduled": return b.title.length;
     case "widget": return b.html.length + (b.data?.length ?? 0);
+    case "media": return b.name.length + (b.caption?.length ?? 0) + 64;
   }
 }

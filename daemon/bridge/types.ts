@@ -25,6 +25,8 @@ export type BridgeHooks = {
   scheduled?(s: { id: string; title: string; at: number; every?: number }): void;
   /** Show a widget, or change one shown in this reply (only the fields given). */
   widget?(w: { id: string; title?: string; html?: string; data?: string; height?: number }): void;
+  /** Attach an image or video directly to the current reply (captured screen/window, recorded video, or workspace media). */
+  media?(m: { id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string }): void;
 };
 
 /** One agent process's connection. Created by open(), ended by close() when the process exits. */
@@ -118,3 +120,12 @@ export type Capability = {
   /** The reply ended: release anything held for this session. */
   onClose?(s: Session): void;
 };
+
+export type McpContentItem = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+export const MCP_CONTENT = Symbol("doroko.mcpContent");
+
+/** Attach multimodal MCP content (e.g. captured image) to a tool result without polluting JSON HTTP responses. */
+export function withMcpContent<T extends Record<string, unknown>>(result: T, content: McpContentItem[]): T {
+  Object.defineProperty(result, MCP_CONTENT, { value: content, enumerable: false, configurable: true });
+  return result;
+}

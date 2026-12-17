@@ -147,6 +147,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.threads": return chat.list(p.ws as string | undefined);
     case "chat.thread": return chat.poll(p.thread as string, p.rev as number);
     case "chat.image": return chat.image(p.id as string);
+    case "chat.media": return chat.media(p.id as string, p.offset as number | undefined);
     case "chat.rename": return chat.rename(p.thread as string, p.title as string);
     case "chat.stop": return chat.stop(logger, p.thread as string);
     case "chat.compact": return chat.compact(logger, p.thread as string);

@@ -1,15 +1,18 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
-import { rpc, toast } from "../api.ts";
+import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { everyText } from "../calendar/model.ts";
+import { loadChatMedia, type ChatMedia } from "../rawimage.ts";
 import { href } from "../router.ts";
 import { Badge } from "../ui.tsx";
+import { Lightbox } from "./image.tsx";
 
 type Ask = Extract<Block, { k: "ask" }>;
 type NoticeB = Extract<Block, { k: "notice" }>;
 type Progress = Extract<Block, { k: "progress" }>;
 type Scheduled = Extract<Block, { k: "scheduled" }>;
+type MediaB = Extract<Block, { k: "media" }>;
 
 const when = (at: number) => {
   const d = new Date(at), today = new Date().toDateString() === d.toDateString();
@@ -77,5 +80,61 @@ export function ScheduledCard({ b }: { b: Scheduled }) {
       <Icon name="calendar" size={14} />
       <span class="truncate">Scheduled <b>{b.title}</b> · {when(b.at)}{b.every ? ` · ${everyText(b.every)}` : ""}</span>
     </a>
+  );
+}
+
+/** An image or video captured or sent directly to Doroko by the agent. */
+export function MediaCard({ b, devId }: { b: MediaB; devId: string }) {
+  const [media, setMedia] = useState<ChatMedia | null>(null);
+  const [err, setErr] = useState("");
+  const [big, setBig] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    let revoke: (() => void) | undefined;
+    setMedia(null);
+    setErr("");
+    loadChatMedia(devId, b.id).then((res) => {
+      if (!alive) { res.revoke(); return; }
+      revoke = res.revoke;
+      setMedia(res);
+    }).catch((e) => { if (alive) setErr((e as Error).message); });
+    return () => { alive = false; revoke?.(); };
+  }, [devId, b.id]);
+
+  return (
+    <figure class="bmedia">
+      <div class="bmedia-head">
+        <span class="bmedia-meta truncate">
+          <Icon name={b.kind === "video" ? "video" : "image"} size={14} />
+          <span class="truncate">{b.name}</span>
+          <span class="faint xs">· {fmtSize(b.size)}</span>
+        </span>
+        {media && !media.tooLarge && media.url && (
+          <a class="btn btn-sm bmedia-dl" href={media.url} download={b.name} aria-label={`Download ${b.name}`}>
+            <Icon name="download" size={13} />
+          </a>
+        )}
+      </div>
+      {err ? (
+        <div class="bmedia-state"><Icon name="alert" size={14} /><span>Could not load {b.name}: {err}</span></div>
+      ) : !media ? (
+        <div class="bmedia-state">Loading {b.kind} ({fmtSize(b.size)})…</div>
+      ) : media.tooLarge || !media.url ? (
+        <div class="bmedia-state"><Icon name="alert" size={14} /><span>Too large to preview ({fmtSize(b.size)})</span></div>
+      ) : media.kind === "video" ? (
+        <div class="bmedia-body">
+          <video controls playsInline preload="metadata" src={media.url} />
+        </div>
+      ) : (
+        <div class="bmedia-body">
+          <button type="button" class="bmedia-imgbtn" onClick={() => setBig(true)} aria-label={`Enlarge ${b.caption || b.name}`}>
+            <img src={media.url} alt={b.caption || b.name} />
+          </button>
+          {big && <Lightbox src={media.url} alt={b.caption || b.name} onClose={() => setBig(false)} />}
+        </div>
+      )}
+      {b.caption && <figcaption class="bmedia-cap">{b.caption}</figcaption>}
+    </figure>
   );
 }

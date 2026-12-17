@@ -1,7 +1,7 @@
 import { DAEMON_VERSION } from "../../shared/version.ts";
 import * as docs from "./docs.ts";
 import { capabilities, directChildren, invoke, resolve, type Target } from "./registry.ts";
-import { ApiError, type Session } from "./types.ts";
+import { ApiError, MCP_CONTENT, type McpContentItem, type Session } from "./types.ts";
 
 /**
  * MCP over streamable HTTP (JSON responses, stateless), mirroring the HTTP tree with ONE tool, so the bridge costs an agent almost nothing
@@ -16,7 +16,7 @@ const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "obj
 
 const TOOL = {
   name: "doroko",
-  description: "Doroko bridge (reach the person, notes, calendar, their tools). No arguments: the index. {path}: read a capability's docs. {action, input}: run it.",
+  description: "Doroko bridge (reach the person, screen/window screenshots, video recording, send images/videos to Doroko, notes, calendar, their tools). No arguments: the index. {path}: read a capability's docs. {action, input}: run it.",
   inputSchema: { type: "object", properties: { action: { type: "string" }, input: { type: "object" }, path: { type: "string" }, group: { type: "string" } }, required: [] },
 };
 
@@ -61,7 +61,8 @@ export async function handle(s: Session, msg: unknown): Promise<unknown | null> 
     case "tools/call": {
       try {
         const r = await call(s, typeof p.name === "string" ? p.name : "", isObj(p.arguments) ? p.arguments : {});
-        return ok({ content: [{ type: "text", text: typeof r === "string" ? r : JSON.stringify(r) }], isError: isObj(r) && r.ok === false });
+        const extra = isObj(r) && Array.isArray((r as Record<symbol, unknown>)[MCP_CONTENT]) ? ((r as Record<symbol, unknown>)[MCP_CONTENT] as McpContentItem[]) : [];
+        return ok({ content: [{ type: "text", text: typeof r === "string" ? r : JSON.stringify(r) }, ...extra], isError: isObj(r) && r.ok === false });
       } catch (e) {
         const c = e instanceof ApiError && typeof p.name === "string" ? capabilities().find((x) => x.actions.some((a) => a.mcp === p.name)) : undefined;
         return ok({ content: [{ type: "text", text: (e as Error).message + (c ? ` (rules: doroko {path: "${c.id}"})` : "") }], isError: true });

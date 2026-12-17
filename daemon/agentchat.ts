@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
@@ -13,7 +13,7 @@ import { agentEnv } from "./agentenv.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
-import { agentPolicy, resolveIn } from "./policy.ts";
+import { IMAGE_CHUNK, MAX_IMAGE, MAX_IMAGE_TOTAL } from "./fs.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
@@ -129,7 +129,13 @@ export function poll(id: string, rev: number): ThreadPoll {
 }
 
 function removeFiles(t: Thread) {
-  for (const turn of t.turnList) for (const a of turn.attachments) { try { for (const f of readdirSync(updir())) if (f.startsWith(a.id + ".")) rmSync(join(updir(), f), { force: true }); } catch {} }
+  for (const turn of t.turnList) {
+    const ids = [
+      ...turn.attachments.map((a) => a.id),
+      ...turn.blocks.filter((b): b is Extract<Block, { k: "media" }> => b.k === "media").map((b) => b.id),
+    ];
+    for (const id of ids) { try { for (const f of readdirSync(updir())) if (f.startsWith(id + ".")) rmSync(join(updir(), f), { force: true }); } catch {} }
+  }
 }
 export function del(logger: Logger, id: string) {
   load();
@@ -172,6 +178,11 @@ const MAGIC: [string, string, (b: Buffer) => boolean][] = [
   ["image/gif", "gif", (b) => b.length > 6 && b.subarray(0, 4).toString("latin1") === "GIF8"],
   ["image/webp", "webp", (b) => b.length > 12 && b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP"],
 ];
+const MEDIA_MAGIC: [string, string, (b: Buffer) => boolean][] = [
+  ...MAGIC,
+  ["video/mp4", "mp4", (b) => b.length >= 12 && b.subarray(4, 8).toString("latin1") === "ftyp"],
+  ["video/webm", "webm", (b) => b.length >= 4 && b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3],
+];
 const MAX_PENDING = 8, MAX_PENDING_CHARS = 8 * 1024 * 1024;
 const ORPHAN_AFTER_MS = 60 * 60_000;
 
@@ -180,9 +191,14 @@ export function pruneUploads(now = Date.now()): number {
   let removed = 0;
   try {
     const used = new Set<string>();
-    for (const t of threads.values()) for (const x of t.turnList) for (const a of x.attachments) used.add(a.id);
+    for (const t of threads.values()) {
+      for (const x of t.turnList) {
+        for (const a of x.attachments) used.add(a.id);
+        for (const b of x.blocks) if (b.k === "media") used.add(b.id);
+      }
+    }
     for (const f of readdirSync(updir())) {
-      const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp)$/.exec(f);
+      const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp|mp4|webm)$/.exec(f);
       if (!m || used.has(m[1]!)) continue;
       try { if (now - statSync(join(updir(), f)).mtimeMs > ORPHAN_AFTER_MS) { rmSync(join(updir(), f), { force: true }); removed++; } } catch { /* already gone */ }
     }
@@ -229,14 +245,57 @@ function uploadPath(id: string): { file: string; mime: string; ext: string } {
 /** Resolve a validated image upload so another device-local feature can copy it into its own private store. */
 export function uploadedImage(id: string) { return uploadPath(id); }
 
+/** Store an image or video generated or sent by an agent for inline display in Doroko chat. */
+export function saveMedia(buf: Buffer, name: string, caption?: string): { id: string; kind: "image" | "video"; name: string; mime: string; size: number; ext: string; caption?: string } {
+  if (!buf.length || buf.length > MAX_IMAGE_TOTAL) throw new Error("media file is empty or exceeds 24 MiB");
+  const hit = MEDIA_MAGIC.find(([, , ok]) => ok(buf));
+  if (!hit) throw new Error("unsupported media format (expected png, jpg, gif, webp, mp4 or webm)");
+  const [mime, ext] = hit;
+  const kind: "image" | "video" = mime.startsWith("video/") ? "video" : "image";
+  const id = randomBytes(8).toString("hex");
+  secureDir(updir());
+  const f = join(updir(), `${id}.${ext}`);
+  writeFileSync(f, buf, { mode: 0o600 });
+  return { id, kind, name, mime, size: buf.length, ext, ...(caption ? { caption } : {}) };
+}
+
 /** An image attached to a message in a saved thread, for showing it again. Only ids that belong to a thread are served. */
 export function image(id: string): { mime: string; size: number; data: string } {
   load();
   if (!HEX.test(id)) throw new Error("bad image id");
-  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id)))) throw new Error("unknown image");
+  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => b.k === "media" && b.id === id)))) throw new Error("unknown image");
   const { file, mime } = uploadPath(id);
   const buf = readFileSync(file);
   return { mime, size: buf.length, data: buf.toString("base64") };
+}
+
+/** Fetch an image or video block saved to a chat thread, in chunks when larger than MAX_IMAGE. */
+export function media(id: string, offset?: number): { kind: "image" | "video"; mime: string; size: number; tooLarge: boolean; data: string } {
+  load();
+  if (!HEX.test(id)) throw new Error("bad media id");
+  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => b.k === "media" && b.id === id)))) throw new Error("unknown media");
+  let found: { file: string; mime: string } | null = null;
+  for (const [mime, ext] of MEDIA_MAGIC) {
+    const file = join(updir(), `${id}.${ext}`);
+    if (existsSync(file)) { found = { file, mime }; break; }
+  }
+  if (!found) throw new Error("media file is no longer on this device");
+  const st = statSync(found.file);
+  const kind: "image" | "video" = found.mime.startsWith("video/") ? "video" : "image";
+  if (offset !== undefined) {
+    if (st.size > MAX_IMAGE_TOTAL) return { kind, mime: found.mime, size: st.size, tooLarge: true, data: "" };
+    const want = Math.max(0, Math.min(IMAGE_CHUNK, st.size - offset));
+    const buf = Buffer.alloc(want);
+    const fd = openSync(found.file, "r");
+    try {
+      const n = want ? readSync(fd, buf, 0, want, offset) : 0;
+      return { kind, mime: found.mime, size: st.size, tooLarge: false, data: buf.subarray(0, n).toString("base64") };
+    } finally {
+      closeSync(fd);
+    }
+  }
+  if (st.size > MAX_IMAGE) return { kind, mime: found.mime, size: st.size, tooLarge: true, data: "" };
+  return { kind, mime: found.mime, size: st.size, tooLarge: false, data: readFileSync(found.file).toString("base64") };
 }
 
 // ---------------- running a turn ----------------
@@ -435,6 +494,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
         if (b) Object.assign(b, w); else turn.blocks.push({ k: "widget", title: "", html: "", ...w });
         bump();
       },
+      media: (m) => { turn.blocks.push({ k: "media", ...m }); bump(); },
     },
   });
   const system = br.preamble();

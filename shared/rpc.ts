@@ -390,6 +390,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return title && title.length <= 80 && !/[\x00-\x1f\x7f]/.test(title) ? { thread: p.thread, title } : null;
     }
     case "chat.image": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
+    case "chat.media": {
+      if (typeof p.id !== "string" || !HEX16.test(p.id)) return null;
+      if (p.offset !== undefined) {
+        if (typeof p.offset !== "number" || !Number.isInteger(p.offset) || p.offset < 0 || p.offset > 1024 * 1024 * 1024) return null;
+        return { id: p.id, offset: p.offset };
+      }
+      return { id: p.id };
+    }
     // ---- sharing and moving conversations (shared/calendar.ts): a transcript for context, the full history for a handover ----
     case "chat.transcript": {
       const max = int(p.max, 1000, CAL_LIMITS.context, CAL_LIMITS.context);
