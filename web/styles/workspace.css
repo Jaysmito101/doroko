@@ -126,9 +126,13 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
   .fdiscard:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); }
 }
 .fdiscard:focus-visible { color: var(--danger); }
+.fdirrow { background: color-mix(in srgb, var(--surface-2) 48%, transparent); }
 .fdirrow .fmain { font-weight: 600; font-size: var(--fs-sm); }
-.fchev { transition: transform .12s; flex: none; color: var(--text-3); }
-.fchev.open { transform: rotate(90deg); }
+.git-tree-count {
+  min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-2); font-size: 11px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
 
 /* ---- Commit composer card ---- */
 .commitbar {
@@ -302,26 +306,44 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
   overflow: hidden; min-width: 0;
 }
 .ide-tree { padding: 4px 0; }
-.ide-trow {
-  display: flex; align-items: center; min-height: 34px; padding-right: 4px;
-  transition: background .1s;
+
+/* Shared Tree component (used by both Files IDE Explorer and Git Changes Tree) */
+.tree-row {
+  display: flex; align-items: stretch; min-height: 34px; transition: background .1s;
 }
-.ide-trow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-.ide-trow.active-dir > .ide-tbtn { color: var(--text); font-weight: 500; }
-@media (hover: hover) { .ide-trow:hover:not(.sel) { background: var(--surface-2); } }
-.ide-tbtn {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px;
-  min-height: 34px; padding: 4px 6px; font-size: var(--fs-sm); color: var(--text-2); text-align: left;
+.tree-row.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.tree-row.active-dir > .tree-main { color: var(--text); font-weight: 600; }
+@media (hover: hover) { .tree-row:hover:not(.sel) { background: var(--surface-2); } }
+.tree-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  min-height: 34px; padding: 5px 8px; font-size: var(--fs-sm); color: var(--text-2); text-align: left;
+  text-decoration: none;
 }
-.ide-trow.sel .ide-tbtn { color: var(--text); font-weight: 500; }
-.ide-tdir .ide-tbtn { font-weight: 500; color: var(--text); }
-.ide-folder-ico { color: var(--accent); }
-.ide-tend { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.tree-row.sel .tree-main, .tree-dir .tree-main { color: var(--text); }
+.tree-dir .tree-main { font-weight: 500; }
+.tree-guides {
+  display: inline-flex; align-self: stretch; flex-shrink: 0;
+  margin: -5px -6px -5px 0;
+}
+.tree-guides i { position: relative; width: 20px; flex-shrink: 0; }
+.tree-guides i::before {
+  content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 1px; background: var(--border);
+}
+.tree-spacer { width: 14px; flex-shrink: 0; }
+.tree-chev { transition: transform .12s; color: var(--text-3); }
+.tree-chev.open { transform: rotate(90deg); }
+.tree-folder-ico { color: var(--accent); }
+.tree-label { flex: 1; min-width: 0; display: flex; align-items: center; overflow-wrap: anywhere; }
+.tree-end { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.ide-tmenu { display: inline-flex; align-items: center; padding-right: 4px; }
 .ide-tmenu .btn-icon { width: 30px; min-height: 30px; color: var(--text-3); opacity: .75; }
-.ide-trow:hover .ide-tmenu .btn-icon { opacity: 1; }
+.tree-row:hover .ide-tmenu .btn-icon { opacity: 1; }
 .ide-tree-note { padding: 6px 10px; }
+.frow.tree-row { min-height: 46px; }
+.frow.tree-row .tree-main { min-height: 46px; padding: 6px 8px; }
+.frow.tree-row .tree-guides { margin-top: -6px; margin-bottom: -6px; }
 @media (pointer: coarse), (max-width: 700px) {
-  .ide-trow, .ide-tbtn { min-height: 42px; }
+  .tree-row, .tree-main { min-height: 42px; }
   .ide-tmenu .btn-icon { width: 38px; min-height: 38px; opacity: 1; }
 }
 

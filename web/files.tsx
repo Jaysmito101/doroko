@@ -7,6 +7,7 @@ import { Menu } from "./menu.tsx";
 import { useFlag } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { loadRawImage } from "./rawimage.ts";
+import { TreeFileRow, TreeFolderRow } from "./tree.tsx";
 import { Badge, Button, Card, Empty, ErrorBox, Field, FilePath, Header, IconButton, Notice, Segmented, Sheet, Spinner, type Tone } from "./ui.tsx";
 import { type Entry, type Status, dirOf, isImage, letterOf } from "./wstypes.ts";
 import { WorkspaceImage } from "./chat/image.tsx";
@@ -81,7 +82,7 @@ function useOpenTabs(devId: string, wsId: string) {
   return { tabs, ensureTab, closeTab, renameTab, closeOthers };
 }
 
-function fileIconName(name: string): IconName {
+export function fileIconName(name: string): IconName {
   if (isImage(name)) return "image";
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "java", "php", "c", "cpp", "h", "hpp", "html", "css", "scss", "sql", "json", "yaml", "yml", "xml"].includes(ext)) return "code";
@@ -416,21 +417,23 @@ export function FileExplorerPanel({
             const isOpen = expanded.has(path);
             return (
               <div key={"d:" + path}>
-                <div class={"ide-trow ide-tdir" + (urlDir === path ? " active-dir" : "")}>
-                  <button type="button" class="ide-tbtn" style={{ paddingLeft: 8 + depth * 14 }} aria-expanded={isOpen} onClick={() => toggleDir(path)}>
-                    <Icon name={isOpen ? "chevron-down" : "chevron-right"} size={14} class="faint shrink-0" />
-                    <Icon name={isOpen ? "folder-open" : "folder"} size={15} class="ide-folder-ico shrink-0" />
-                    <span class="truncate">{e.name}</span>
-                    {dirtyDir(path) && <span class="dirty-dot" title="Contains changes" />}
-                  </button>
-                  <Menu label={`Folder actions for ${path}`} title={e.name} class="ide-tmenu" items={[
-                    writable && { icon: "file-plus", label: "New file inside", onClick: () => openNew("file", path) },
-                    writable && { icon: "folder-plus", label: "New folder inside", onClick: () => openNew("dir", path) },
-                    writable && { icon: "pencil", label: "Rename", onClick: () => { setRenameFrom(path); setRenameTo(path); } },
-                    { icon: "copy", label: "Copy path", onClick: async () => { try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch {} } },
-                    writable && { icon: "trash", label: "Delete folder", danger: true, onClick: () => void deleteItem(path, true) },
-                  ]} />
-                </div>
+                <TreeFolderRow
+                  depth={depth}
+                  open={isOpen}
+                  active={urlDir === path}
+                  onToggle={() => toggleDir(path)}
+                  label={<span class="truncate">{e.name}</span>}
+                  end={dirtyDir(path) ? <span class="dirty-dot" title="Contains changes" /> : undefined}
+                  trailing={
+                    <Menu label={`Folder actions for ${path}`} title={e.name} class="ide-tmenu" items={[
+                      writable && { icon: "file-plus", label: "New file inside", onClick: () => openNew("file", path) },
+                      writable && { icon: "folder-plus", label: "New folder inside", onClick: () => openNew("dir", path) },
+                      writable && { icon: "pencil", label: "Rename", onClick: () => { setRenameFrom(path); setRenameTo(path); } },
+                      { icon: "copy", label: "Copy path", onClick: async () => { try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch {} } },
+                      writable && { icon: "trash", label: "Delete folder", danger: true, onClick: () => void deleteItem(path, true) },
+                    ]} />
+                  }
+                />
                 {isOpen && renderTree(path, depth + 1)}
               </div>
             );
@@ -438,25 +441,26 @@ export function FileExplorerPanel({
           const letter = changed.get(path);
           const sel = activePath === path;
           return (
-            <div class={"ide-trow" + (sel ? " sel" : "")} key={"f:" + path}>
-              <a class="ide-tbtn" style={{ paddingLeft: 24 + depth * 14 }}
-                href={href([...base, "files"], { dir: dirOf(path), view: "file", path })}
-                onClick={(ev) => { ev.preventDefault(); openFile(path); }}>
-                <Icon name={fileIconName(e.name)} size={15} class="faint shrink-0" />
-                <span class="truncate">{e.name}</span>
-                <span class="ide-tend">
-                  {letter && <StatusBadge letter={letter} />}
-                </span>
-              </a>
-              <Menu label={`File actions for ${path}`} title={e.name} class="ide-tmenu" items={[
-                { icon: "code", label: "Open file", onClick: () => openFile(path) },
-                !!letter && letter !== "?" && { icon: "changes", label: "Git diff", onClick: () => go([...base, "git"], { g: "changes", view: "diff", mode: "working", path }) },
-                caps.data?.isGit && { icon: "history", label: "Git history", onClick: () => go([...base, "git"], { g: "history", path }) },
-                { icon: "copy", label: "Copy path", onClick: async () => { try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch {} } },
-                writable && { icon: "pencil", label: "Rename", onClick: () => { setRenameFrom(path); setRenameTo(path); } },
-                writable && { icon: "trash", label: "Delete file", danger: true, onClick: () => void deleteItem(path, false) },
-              ]} />
-            </div>
+            <TreeFileRow
+              key={"f:" + path}
+              depth={depth}
+              icon={fileIconName(e.name)}
+              selected={sel}
+              href={href([...base, "files"], { dir: dirOf(path), view: "file", path })}
+              onClick={(ev) => { ev.preventDefault(); openFile(path); }}
+              label={<span class="truncate">{e.name}</span>}
+              end={letter ? <StatusBadge letter={letter} /> : undefined}
+              trailing={
+                <Menu label={`File actions for ${path}`} title={e.name} class="ide-tmenu" items={[
+                  { icon: "code", label: "Open file", onClick: () => openFile(path) },
+                  !!letter && letter !== "?" && { icon: "changes", label: "Git diff", onClick: () => go([...base, "git"], { g: "changes", view: "diff", mode: "working", path }) },
+                  caps.data?.isGit && { icon: "history", label: "Git history", onClick: () => go([...base, "git"], { g: "history", path }) },
+                  { icon: "copy", label: "Copy path", onClick: async () => { try { await navigator.clipboard.writeText(path); toast("Path copied"); } catch {} } },
+                  writable && { icon: "pencil", label: "Rename", onClick: () => { setRenameFrom(path); setRenameTo(path); } },
+                  writable && { icon: "trash", label: "Delete file", danger: true, onClick: () => void deleteItem(path, false) },
+                ]} />
+              }
+            />
           );
         })}
         {t.total !== undefined && t.total > t.entries.length && (
@@ -776,6 +780,7 @@ export function FileViewer({
 
   const pathParts = path.split("/");
   const fallbackRoute: Route = route ?? { parts: [], q: new URLSearchParams({ view: "file", path, ...(dirOf(path) ? { dir: dirOf(path)! } : {}) }) };
+  const fileData = text.data?.path === path ? text.data : null;
 
   return (
     <div class="viewer ide-viewer">
@@ -837,7 +842,7 @@ export function FileViewer({
         <span class="ide-crumb-badge faint xs">{lang.badge}</span>
       </div>
 
-      {isMd && text.data && !text.data.binary && (
+      {isMd && fileData && !fileData.binary && (
         <div class="ide-mdbar">
           <Segmented label="View as" value={showPreview ? "preview" : "source"}
             onChange={(v) => { setPreview(v === "preview"); if (line) selectLine(0); }}
@@ -848,21 +853,22 @@ export function FileViewer({
       <div class="viewbody ide-viewbody">
         {img && <ImageView devId={devId} wsId={wsId} path={path} />}
         {!img && text.error && <ErrorBox msg={text.error} />}
-        {!img && text.loading && !text.data && <Spinner />}
-        {!img && text.data && (text.data.binary
-          ? <div class="pad"><Notice>Binary file ({fmtSize(text.data.size)}). There is no preview for this type.</Notice></div>
+        {!img && !fileData && text.loading && <Spinner />}
+        {!img && fileData && (fileData.binary
+          ? <div class="pad"><Notice>Binary file ({fmtSize(fileData.size)}). There is no preview for this type.</Notice></div>
           : showPreview
             ? (
               <div class="pad">
                 <Markdown
-                  text={localizeLinks(localizeImages(text.data.content, dirOf(path) ?? ""), dirOf(path) ?? "")}
+                  text={localizeLinks(localizeImages(fileData.content, dirOf(path) ?? ""), dirOf(path) ?? "")}
                   img={(p, alt) => <WorkspaceImage devId={devId} wsId={wsId} path={p} alt={alt} />}
                   fileHref={(p) => href([...base, "files"], { view: "file", path: p, dir: dirOf(p) })} />
-                {text.data.truncated && <p class="faint small">The file is long; only the first part is shown.</p>}
+                {fileData.truncated && <p class="faint small">The file is long; only the first part is shown.</p>}
               </div>
             ) : (
               <CodeView
-                file={text.data}
+                key={path}
+                file={fileData}
                 line={line}
                 onLine={selectLine}
                 editable={writable}

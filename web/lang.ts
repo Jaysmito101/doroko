@@ -1,7 +1,6 @@
-import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import type { EditorState, Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
-import { tags } from "@lezer/highlight";
+import { classHighlighter } from "@lezer/highlight";
 import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
 import { html } from "@codemirror/lang-html";
@@ -45,48 +44,8 @@ export function languageForFile(file: string): { name: string; badge: string; ex
   return { name: "Plain text", badge: ext ? ext.slice(0, 4).toUpperCase() : "TXT", extension: [] };
 }
 
-/** Theme-agnostic syntax highlighting wired to Doroko CSS tokens (adapts automatically to light and dark themes). */
-export const dorokoHighlight = syntaxHighlighting(HighlightStyle.define([
-  { tag: [tags.keyword, tags.operatorKeyword, tags.controlKeyword, tags.moduleKeyword, tags.definitionKeyword], color: "var(--tk-keyword)" },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment, tags.docComment], color: "var(--tk-comment)", fontStyle: "italic" },
-  { tag: [tags.string, tags.special(tags.string), tags.regexp], color: "var(--tk-string)" },
-  { tag: [tags.number, tags.integer, tags.float, tags.bool, tags.null, tags.atom], color: "var(--tk-number)" },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.definition(tags.function(tags.variableName))], color: "var(--accent)" },
-  { tag: [tags.typeName, tags.className, tags.namespace, tags.tagName], color: "var(--warn)" },
-  { tag: [tags.propertyName, tags.attributeName], color: "var(--text)" },
-  { tag: [tags.heading], color: "var(--accent)", fontWeight: "700" },
-  { tag: [tags.strong], fontWeight: "700" },
-  { tag: [tags.emphasis], fontStyle: "italic" },
-  { tag: [tags.link, tags.url], color: "var(--accent)", textDecoration: "underline" },
-  { tag: [tags.invalid], color: "var(--danger)" },
-]));
-
-export const dorokoEditorTheme = EditorView.theme({
-  "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--bg)", fontSize: "13px" },
-  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.55", overflow: "auto" },
-  ".cm-content": { padding: "10px 12px 24px", caretColor: "var(--accent)" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
-  ".cm-gutters": { backgroundColor: "var(--surface)", color: "var(--text-3)", border: "none", borderRight: "1px solid var(--border)", userSelect: "none" },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 10px", minWidth: "3.2em", cursor: "pointer" },
-  ".cm-lineNumbers .cm-gutterElement:hover": { color: "var(--accent)" },
-  ".cm-foldGutter .cm-gutterElement": { padding: "0 4px", cursor: "pointer", color: "var(--text-3)" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--surface-2) 60%, transparent)" },
-  ".cm-activeLineGutter": { backgroundColor: "var(--surface-2)", color: "var(--text)" },
-  ".cm-selectionBackground": { backgroundColor: "var(--accent-soft) !important" },
-  "&.cm-focused .cm-selectionBackground": { backgroundColor: "var(--accent-soft) !important" },
-  ".cm-matchingBracket": { backgroundColor: "var(--accent-soft)", outline: "1px solid color-mix(in srgb, var(--accent) 45%, transparent)" },
-  ".cm-searchMatch": { backgroundColor: "var(--warn-soft)", outline: "1px solid color-mix(in srgb, var(--warn) 45%, transparent)" },
-  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--accent-soft)", outline: "1px solid var(--accent)" },
-  ".cm-tooltip": { backgroundColor: "var(--surface)", color: "var(--text)", border: "1px solid var(--border-strong)" },
-  ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--accent-soft)", color: "var(--text)" },
-  ".cm-panels": { backgroundColor: "var(--surface)", color: "var(--text)", borderColor: "var(--border)" },
-  ".cm-panel.cm-search": { padding: "8px 12px", display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" },
-  ".cm-panel.cm-search input, .cm-panel.cm-search button": { fontSize: "var(--fs-sm)", minHeight: "30px" },
-  ".cm-panel.cm-search input": { backgroundColor: "var(--bg)", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "var(--r-2)", padding: "2px 8px" },
-  ".cm-panel.cm-search button": { backgroundImage: "none", backgroundColor: "var(--surface-2)", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: "var(--r-2)", padding: "0 8px", cursor: "pointer" },
-  ".cm-panel.cm-search label": { display: "inline-flex", alignItems: "center", gap: "4px", margin: 0, fontSize: "var(--fs-xs)", color: "var(--text-2)" },
-  ".cm-panel.cm-search input[type=checkbox]": { width: "14px", height: "14px", minHeight: 0 },
-});
+/** Static class-based syntax highlighting (.tok-* in styles/codemirror.css); avoids CSP-blocked runtime <style> tags. */
+export const dorokoHighlight = syntaxHighlighting(classHighlighter);
 
 export type IdeSymbol = { kind: "heading" | "function" | "class" | "interface" | "type" | "key"; name: string; line: number; depth: number };
 

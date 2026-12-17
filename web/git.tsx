@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { ago, rpc, toast, useLoad } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Route, go, href } from "./router.ts";
-import { StatusBadge } from "./files.tsx";
+import { fileIconName, StatusBadge } from "./files.tsx";
+import { TreeFileRow, TreeFolderRow } from "./tree.tsx";
 import { type Branch, type Commit, type Entry, type GitRemote, type Run, type Stash, type Status, type Submodule, type Tag } from "./wstypes.ts";
 import { treeRows } from "./filetree.ts";
 import { useFlag } from "./prefs.ts";
@@ -333,11 +334,17 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
   const [amend, setAmend] = useState(false);
   const [tree, setTree] = useFlag("gittree", false); // optional folder hierarchy (remembered on this browser)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [filterQ, setFilterQ] = useState("");
   if (!status) return loading ? <Spinner /> : null;
-  const staged = status.entries.filter((e) => !e.untracked && !e.conflict && e.index !== ".");
-  const unstaged = status.entries.filter((e) => !e.untracked && !e.conflict && e.worktree !== ".");
-  const untracked = status.entries.filter((e) => e.untracked);
-  const conflicts = status.entries.filter((e) => e.conflict);
+  const fq = filterQ.trim().toLowerCase();
+  const visibleEntries = fq ? status.entries.filter((e) => e.path.toLowerCase().includes(fq)) : status.entries;
+  const staged = visibleEntries.filter((e) => !e.untracked && !e.conflict && e.index !== ".");
+  const unstaged = visibleEntries.filter((e) => !e.untracked && !e.conflict && e.worktree !== ".");
+  const untracked = visibleEntries.filter((e) => e.untracked);
+  const conflicts = visibleEntries.filter((e) => e.conflict);
+  const allStagedCount = status.entries.filter((e) => !e.untracked && !e.conflict && e.index !== ".").length;
+  const allConflictsCount = status.entries.filter((e) => e.conflict).length;
+  const allUnstagedCount = status.entries.filter((e) => e.untracked || (!e.conflict && e.worktree !== ".")).length;
   const cur = route.q.get("path"), curMode = route.q.get("mode");
   const q = (extra: Record<string, string>) => ({ g: "changes", ...extra });
   const open = (e: Entry, mode: "staged" | "working") => go([...base, "git"], q({ view: "diff", mode, path: e.path }));
@@ -345,18 +352,44 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
     if (!confirm(`Discard unstaged changes to ${what}? This cannot be undone.`)) return;
     await run("Discard", "git.discard", { paths: paths.slice(0, 200) });
   };
-  const row = (e: Entry, mode: "staged" | "working", letter: string, isStaged: boolean, key: string, depth = -1, name = "") => (
-    <div class={"frow" + (cur === e.path && curMode === mode ? " sel" : "")} key={key}>
+  const row = (e: Entry, mode: "staged" | "working", letter: string, isStaged: boolean, key: string, depth = -1, name = "") => {
+    const check = (
       <button type="button" class="check" aria-pressed={isStaged} aria-label={isStaged ? `Unstage ${e.path}` : `Stage ${e.path}`} disabled={!!busy}
         onClick={() => run(isStaged ? "Unstage" : "Stage", isStaged ? "git.unstage" : "git.stage", { paths: [e.path] })}>
         <span class="check-box">{isStaged && <Icon name="check" size={14} />}</span>
       </button>
-      <button type="button" class="fmain" style={depth >= 0 ? { paddingLeft: 10 + depth * 16 } : undefined} onClick={() => open(e, mode)}>
-        <StatusBadge letter={letter} />{depth >= 0 ? <span class="fpath"><span class="fname">{name}</span></span> : <FilePath path={e.path} />}
-      </button>
-      {mode === "working" && letter !== "?" && <button type="button" class="fdiscard" aria-label={`Discard changes to ${e.path}`} title="Discard changes" disabled={!!busy} onClick={() => discard([e.path], e.path)}><Icon name="undo" size={16} /></button>}
-    </div>
-  );
+    );
+    const discardBtn = mode === "working" && letter !== "?"
+      ? <button type="button" class="fdiscard" aria-label={`Discard changes to ${e.path}`} title="Discard changes" disabled={!!busy} onClick={() => discard([e.path], e.path)}><Icon name="undo" size={16} /></button>
+      : null;
+    if (depth >= 0) {
+      return (
+        <TreeFileRow
+          key={key}
+          depth={depth}
+          icon={fileIconName(name)}
+          selected={cur === e.path && curMode === mode}
+          rowClass="frow ftreerow"
+          mainClass="fmain"
+          lead={check}
+          badge={<StatusBadge letter={letter} />}
+          label={<span class="fname">{name}</span>}
+          onClick={() => open(e, mode)}
+          trailing={discardBtn}
+        />
+      );
+    }
+    return (
+      <div class={"frow" + (cur === e.path && curMode === mode ? " sel" : "")} key={key}>
+        {check}
+        <button type="button" class="fmain" onClick={() => open(e, mode)}>
+          <StatusBadge letter={letter} />
+          <FilePath path={e.path} />
+        </button>
+        {discardBtn}
+      </div>
+    );
+  };
   /** One group of files, as a flat list or (optionally) as a folder tree where a folder row stages, unstages or discards everything inside it. */
   const files = (list: Entry[], mode: "staged" | "working", scope: string, letterOf: (e: Entry) => string, isStaged: boolean) => {
     if (!tree) return list.map((e) => row(e, mode, letterOf(e), isStaged, scope + e.path));
@@ -365,25 +398,79 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
       const paths = r.files.map((e) => e.path);
       const tracked = mode === "working" && scope !== "?" ? r.files.filter((e) => !e.untracked).map((e) => e.path) : [];
       return (
-        <div class="frow fdirrow" key={"d" + r.key}>
-          <button type="button" class="check" aria-pressed={isStaged} aria-label={`${isStaged ? "Unstage" : "Stage"} everything in ${r.name}`} disabled={!!busy}
-            onClick={() => run(isStaged ? "Unstage" : "Stage", isStaged ? "git.unstage" : "git.stage", { paths: paths.slice(0, 200) })}>
-            <span class="check-box">{isStaged && <Icon name="check" size={14} />}</span>
-          </button>
-          <button type="button" class="fmain" style={{ paddingLeft: 10 + r.depth * 16 }} aria-expanded={r.open}
-            onClick={() => setCollapsed((cur) => { const n = new Set(cur); if (n.has(r.key)) n.delete(r.key); else n.add(r.key); return n; })}>
-            <Icon name="chevron-right" size={14} class={"fchev" + (r.open ? " open" : "")} /><Icon name="folder" size={16} class="faint" />
-            <span class="fpath"><span class="fname">{r.name}</span></span><span class="faint small">{r.files.length}</span>
-          </button>
-          {tracked.length > 0 && <button type="button" class="fdiscard" aria-label={`Discard changes to ${tracked.length} files in ${r.name}`} title="Discard changes in this folder" disabled={!!busy} onClick={() => discard(tracked, `${tracked.length} file${tracked.length === 1 ? "" : "s"} in ${r.name}`)}><Icon name="undo" size={16} /></button>}
-        </div>
+        <TreeFolderRow
+          key={"d" + r.key}
+          depth={r.depth}
+          open={r.open}
+          rowClass="frow fdirrow"
+          mainClass="fmain"
+          onToggle={() => setCollapsed((cur) => { const n = new Set(cur); if (n.has(r.key)) n.delete(r.key); else n.add(r.key); return n; })}
+          lead={
+            <button type="button" class="check" aria-pressed={isStaged} aria-label={`${isStaged ? "Unstage" : "Stage"} everything in ${r.name}`} disabled={!!busy}
+              onClick={() => run(isStaged ? "Unstage" : "Stage", isStaged ? "git.unstage" : "git.stage", { paths: paths.slice(0, 200) })}>
+              <span class="check-box">{isStaged && <Icon name="check" size={14} />}</span>
+            </button>
+          }
+          label={<span class="fname mono">{r.name}</span>}
+          end={<span class="git-tree-count">{r.files.length}</span>}
+          trailing={tracked.length > 0 ? <button type="button" class="fdiscard" aria-label={`Discard changes to ${tracked.length} files in ${r.name}`} title="Discard changes in this folder" disabled={!!busy} onClick={() => discard(tracked, `${tracked.length} file${tracked.length === 1 ? "" : "s"} in ${r.name}`)}><Icon name="undo" size={16} /></button> : null}
+        />
       );
     });
+  };
+  const conflictRows = () => {
+    if (!tree) return conflicts.map((e) => (
+      <div class={"frow fconflict" + (cur === e.path && route.q.get("view") === "conflict" ? " sel" : "")} key={e.path}>
+        <button type="button" class="fmain" onClick={() => go([...base, "git"], q({ view: "conflict", path: e.path }))}>
+          <StatusBadge letter="U" />
+          <FilePath path={e.path} />
+          <Badge tone="danger">Resolve</Badge>
+        </button>
+      </div>
+    ));
+    return treeRows(conflicts, (e) => e.path, collapsed, "c").map((r) => {
+      if (r.kind === "dir") return (
+        <TreeFolderRow
+          key={"dc" + r.key}
+          depth={r.depth}
+          open={r.open}
+          rowClass="frow fdirrow fconflict"
+          mainClass="fmain"
+          onToggle={() => setCollapsed((cur) => { const n = new Set(cur); if (n.has(r.key)) n.delete(r.key); else n.add(r.key); return n; })}
+          label={<span class="fname mono">{r.name}</span>}
+          end={<span class="git-tree-count">{r.files.length}</span>}
+        />
+      );
+      const e = r.item;
+      return (
+        <TreeFileRow
+          key={"c" + e.path}
+          depth={r.depth}
+          icon={fileIconName(r.name)}
+          selected={cur === e.path && route.q.get("view") === "conflict"}
+          rowClass="frow fconflict ftreerow"
+          mainClass="fmain"
+          badge={<StatusBadge letter="U" />}
+          label={<span class="fname">{r.name}</span>}
+          end={<Badge tone="danger">Resolve</Badge>}
+          onClick={() => go([...base, "git"], q({ view: "conflict", path: e.path }))}
+        />
+      );
+    });
+  };
+  const toggleAllDirs = () => {
+    const keys = [
+      ...treeRows(conflicts, (e) => e.path, new Set(), "c"),
+      ...treeRows(staged, (e) => e.path, new Set(), "s"),
+      ...treeRows(unstaged, (e) => e.path, new Set(), "u"),
+      ...treeRows(untracked, (e) => e.path, new Set(), "?"),
+    ].filter((r) => r.kind === "dir").map((r) => r.key);
+    setCollapsed((cur) => (cur.size > 0 ? new Set() : new Set(keys)));
   };
   const group = (title: string, count: number, rows: any, action?: any) => (
     <Section title={`${title} · ${count}`} action={action}><List>{rows}</List></Section>
   );
-  const canCommit = !busy && (amend ? true : staged.length > 0 && !!msg.trim()) && !conflicts.length;
+  const canCommit = !busy && (amend ? true : allStagedCount > 0 && !!msg.trim()) && !allConflictsCount;
   const doCommit = async () => {
     const r = await run(amend ? "Amend" : "Commit", "git.commit", { message: msg, ...(amend ? { amend: true } : {}) });
     if (r) { setMsg(""); setAmend(false); }
@@ -400,9 +487,9 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canCommit) { e.preventDefault(); void doCommit(); }
   };
   const summaryParts = [
-    conflicts.length && `${conflicts.length} conflict${conflicts.length === 1 ? "" : "s"}`,
-    staged.length && `${staged.length} staged`,
-    (unstaged.length + untracked.length) && `${unstaged.length + untracked.length} unstaged`,
+    allConflictsCount && `${allConflictsCount} conflict${allConflictsCount === 1 ? "" : "s"}`,
+    allStagedCount && `${allStagedCount} staged`,
+    allUnstagedCount && `${allUnstagedCount} unstaged`,
   ].filter(Boolean);
   void devId; void wsId;
 
@@ -411,9 +498,23 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
       {status.entries.length > 0 && (
         <div class="git-changes-bar">
           <span class="small faint">{summaryParts.join(" · ")}</span>
-          <div class="cluster fview">
-            <Segmented label="How files are listed" value={tree ? "tree" : "list"} options={[["list", "List"], ["tree", "Tree"]]} onChange={(v) => setTree(v === "tree")} />
+          <div class="cluster">
+            {tree && (
+              <IconButton icon="fold-all" label={collapsed.size > 0 ? "Expand all folders" : "Collapse all folders"} onClick={toggleAllDirs} />
+            )}
+            <div class="cluster fview">
+              <Segmented label="How files are listed" value={tree ? "tree" : "list"} options={[["list", "List"], ["tree", "Tree"]]} onChange={(v) => setTree(v === "tree")} />
+            </div>
           </div>
+        </div>
+      )}
+      {(status.entries.length > 6 || filterQ) && (
+        <div class="git-search">
+          <Icon name="search" size={16} />
+          <input type="search" aria-label="Filter changed files" placeholder="Filter changed files…" value={filterQ}
+            autocapitalize="none" autocorrect="off" spellcheck={false}
+            onInput={(e) => setFilterQ((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e) => { if (e.key === "Escape" && filterQ) { e.preventDefault(); setFilterQ(""); } }} />
         </div>
       )}
       {!status.entries.length && (
@@ -421,14 +522,14 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
           <Empty icon="check" title="Working tree clean">No uncommitted changes to review.</Empty>
         </Card>
       )}
-      {conflicts.length > 0 && group("Conflicts", conflicts.length, conflicts.map((e) => (
-        <div class={"frow fconflict" + (cur === e.path && route.q.get("view") === "conflict" ? " sel" : "")} key={e.path}>
-          <button type="button" class="fmain" onClick={() => go([...base, "git"], q({ view: "conflict", path: e.path }))}>
-            <StatusBadge letter="U" />
-            <FilePath path={e.path} />
-            <Badge tone="danger">Resolve</Badge>
-          </button>
-        </div>)))}
+      {status.entries.length > 0 && visibleEntries.length === 0 && (
+        <Card>
+          <Empty icon="search" title="No matching files">
+            <Button sm onClick={() => setFilterQ("")}>Clear filter</Button>
+          </Empty>
+        </Card>
+      )}
+      {conflicts.length > 0 && group("Conflicts", conflicts.length, conflictRows())}
       {staged.length > 0 && group("Staged", staged.length, files(staged, "staged", "s", (e) => e.index, true),
         <Button sm ghost disabled={!!busy} onClick={() => run("Unstage all", "git.unstage", { paths: staged.map((e) => e.path).slice(0, 200) })}>Unstage all</Button>)}
       {unstaged.length > 0 && group("Changes", unstaged.length, files(unstaged, "working", "u", (e) => e.worktree, false),
@@ -439,17 +540,17 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
       <div class="commitbar">
         <div class="git-commit-head">
           <span class="eyebrow">Commit</span>
-          {staged.length > 0
-            ? <Badge tone="ok">{staged.length} staged</Badge>
+          {allStagedCount > 0
+            ? <Badge tone="ok">{allStagedCount} staged</Badge>
             : <span class="xs faint">{amend ? "Amending HEAD" : "Stage files to commit"}</span>}
         </div>
         <textarea rows={2} aria-label="Commit message" value={msg} maxLength={4000} onInput={(e) => setMsg((e.target as HTMLTextAreaElement).value)} onKeyDown={onMsgKey}
-          placeholder={amend ? "New message (leave empty to keep the old one)" : staged.length ? `Commit message (${staged.length} staged)` : "Stage changes above, then write a commit message"} />
+          placeholder={amend ? "New message (leave empty to keep the old one)" : allStagedCount ? `Commit message (${allStagedCount} staged)` : "Stage changes above, then write a commit message"} />
         <div class="git-commit-opts">
           <label class="inline-check"><input type="checkbox" checked={amend} onChange={(e) => setAmend((e.target as HTMLInputElement).checked)} /> Amend last commit</label>
           <Button sm ghost icon="undo" disabled={!!busy} onClick={() => { if (confirm("Undo the last commit? Its changes stay staged so nothing is lost.")) void run("Undo commit", "git.undo"); }}>Undo last commit</Button>
         </div>
-        {conflicts.length > 0 && <p class="faint xs">Resolve all conflicts before committing.</p>}
+        {allConflictsCount > 0 && <p class="faint xs">Resolve all conflicts before committing.</p>}
         <div class="commitbtns">
           <Button primary disabled={!canCommit} onClick={doCommit}>{amend ? "Amend" : "Commit"}</Button>
           {canPush && <Button disabled={!canCommit} onClick={doCommitPush} title={`Commit, then push to ${status.upstream}`}>Commit &amp; push</Button>}

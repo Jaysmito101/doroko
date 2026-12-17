@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { ContinuousProposal, ContinuousTaskSummary } from "../shared/continuous.ts";
 import { rpc, toast } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { dorokoEditorTheme, dorokoHighlight, languageForFile } from "./lang.ts";
+import { dorokoHighlight, languageForFile } from "./lang.ts";
 import { useFlag } from "./prefs.ts";
 import { Button, ErrorBox, Spinner } from "./ui.tsx";
 
@@ -64,7 +64,6 @@ export function EditFileScreen({ devId, task, proposal, revision, file, onClose,
           wrapping.current.of(wrap ? EditorView.lineWrapping : []),
           keymap.of([indentWithTab]),
           dorokoHighlight,
-          dorokoEditorTheme,
           EditorView.updateListener.of((update) => { if (update.docChanged) setText(update.state.doc.toString()); }),
         ],
       }),

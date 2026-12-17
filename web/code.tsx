@@ -6,7 +6,7 @@ import { basicSetup } from "codemirror";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtSize } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { dorokoEditorTheme, dorokoHighlight, extractSymbols, languageForFile, type IdeSymbol } from "./lang.ts";
+import { dorokoHighlight, extractSymbols, languageForFile, type IdeSymbol } from "./lang.ts";
 import { useWrap } from "./prefs.ts";
 import { Badge, Button, Empty, Sheet } from "./ui.tsx";
 
@@ -128,7 +128,6 @@ export function CodeView({
           editComp.current.of([EditorState.readOnly.of(!activeEdit), EditorView.editable.of(activeEdit)]),
           targetLineField,
           dorokoHighlight,
-          dorokoEditorTheme,
           keymap.of([
             indentWithTab,
             { key: "Mod-s", run: () => { saveRef.current(); return true; } },
@@ -246,7 +245,7 @@ export function CodeView({
   if (file.binary) return <p class="faint small pad">Binary file ({fmtSize(file.size)}) not shown.</p>;
 
   return (
-    <div class="ide-code">
+    <div class="ide-code" data-editable={activeEdit ? "true" : undefined}>
       <div class="ide-codetools">
         <div class="cluster">
           <Button sm ghost icon="search" onClick={() => { if (viewRef.current) { openSearchPanel(viewRef.current); viewRef.current.focus(); } }}>Find</Button>
