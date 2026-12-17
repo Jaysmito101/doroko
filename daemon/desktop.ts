@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
 import screenshot from "screenshot-desktop";
-import { MediaStreamTrack, RTCPeerConnection } from "werift";
+import { MediaStreamTrack, RTCPeerConnection, useH264 } from "werift";
 import type { Logger } from "./log.ts";
 import { remoteDesktopPolicy } from "./policy.ts";
 import { validDesktopSdp, type DesktopDeviceMsg, type DesktopServerMsg } from "../shared/protocol.ts";
@@ -11,6 +11,10 @@ const FPS = 30;
 const SESSION_LIMIT_MS = 15 * 60_000;
 const CAPTURE_START_MS = 10_000;
 const MAX_DIMENSION = 7680;
+const ICE_GATHER_MS = 15_000;
+// werift only enables VP8 by default; without an explicit H.264 entry it rejects the browser's
+// H.264-only offer (port 0, inactive). Advertise exactly what FFmpeg emits: constrained baseline, mode 1.
+export const VIDEO_CODECS = { audio: [], video: [useH264({ parameters: "profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1" })] };
 
 type Monitor = { id: string; name: string; primary: boolean; width?: number; height?: number };
 type CaptureTarget = { index: number; width: number; height: number; left: number; top: number; offsetX: number; offsetY: number };
@@ -67,6 +71,19 @@ export async function listMonitors(): Promise<Monitor[]> {
 
 function sendError(send: DesktopRun["send"] | ((message: DesktopDeviceMsg) => void), session: string, message: string) {
   send({ t: "desktop", session, event: "error", message: message.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500) });
+}
+
+function waitForIceGathering(pc: RTCPeerConnection) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => { subscription.unSubscribe(); resolve(); }, ICE_GATHER_MS);
+    const subscription = pc.iceGatheringStateChange.subscribe((state) => {
+      if (state !== "complete") return;
+      clearTimeout(timer);
+      subscription.unSubscribe();
+      resolve();
+    });
+  });
 }
 
 function stop(run: DesktopRun) {
@@ -216,7 +233,7 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
     const display = displays.find((item) => item.id === message.monitor);
     if (!display) return sendError(send, message.session, "That monitor is no longer available. Refresh the monitor list and try again.");
 
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }] });
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }], codecs: VIDEO_CODECS });
     const track = new MediaStreamTrack({ kind: "video" });
     const run: DesktopRun = {
       session: message.session,
@@ -239,10 +256,14 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
     };
 
     await pc.setRemoteDescription({ type: "offer", sdp: message.sdp });
-    if (cancelled.has(message.session)) return;
+    if (cancelled.has(message.session)) return stop(run);
     pc.addTrack(track);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
+    // The answer is signalled once (no trickle ICE), so it must carry the gathered candidates.
+    await waitForIceGathering(pc);
+    if (cancelled.has(message.session)) return stop(run);
+    if (current !== run || run.stopped) return;
     const sdp = pc.localDescription?.sdp;
     if (!validDesktopSdp(sdp)) throw new Error("The WebRTC video answer was incomplete or did not negotiate H.264.");
     if (!remoteDesktopPolicy().enabled) throw new Error("Remote desktop was disabled locally.");
