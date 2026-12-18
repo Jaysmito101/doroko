@@ -202,8 +202,7 @@ try {
     const env = { ...dEnv, HOME: h, USERPROFILE: h, LOCALAPPDATA: join(h, "AppData", "Local"), XDG_CONFIG_HOME: join(h, ".config") };
     const t = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
     Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...env, DOROKO_TOKEN: t } });
-    const list = (await call("/api/devices")).data as { id: string }[];
-    return { env, id: list.at(-1)!.id };
+    return { env, id: JSON.parse(readFileSync(cfgOf(env), "utf8")).deviceId as string }; // its own config says which device it is
   };
   const waitExit = async (p: Bun.Subprocess, ms: number) => { const t0 = Date.now(); while (p.exitCode === null && Date.now() - t0 < ms) await Bun.sleep(200); return p.exitCode; };
   const cliAs = (env: Record<string, string | undefined>, ...a: string[]) => Bun.spawnSync([process.execPath, "daemon/main.ts", ...a], { cwd: root, env: env as any });

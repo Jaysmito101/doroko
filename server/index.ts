@@ -506,7 +506,8 @@ async function handleApi(c: Ctx): Promise<Response> {
       const t = db.query<{ user_id: number }, [string]>("SELECT user_id FROM enroll_tokens WHERE hash = ?").get(th)!;
       const mine = current ? db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(current) : null;
       if (current && mine?.owner_id === t.user_id) {
-        db.query("UPDATE devices SET name = ?, os = ?, arch = ?, hw = CASE WHEN ? = '' THEN hw ELSE ? END WHERE id = ?").run(b.name, b.os, b.arch, hw, hw, current);
+        // the name stays: it may have been renamed in the dashboard
+        db.query("UPDATE devices SET os = ?, arch = ?, hw = CASE WHEN ? = '' THEN hw ELSE ? END WHERE id = ?").run(b.os, b.arch, hw, hw, current);
         return { userId: t.user_id, deviceId: current, how: "kept" };
       }
       const secret = token(32);
@@ -514,7 +515,7 @@ async function handleApi(c: Ctx): Promise<Response> {
         const same = db.query<{ id: string }, [number, string]>("SELECT id FROM devices WHERE owner_id = ? AND hw = ? ORDER BY last_seen DESC, created_at DESC").all(t.user_id, hw)
           .find((d) => !conns.has(d.id));
         if (same) {
-          db.query("UPDATE devices SET secret_hash = ?, name = ?, os = ?, arch = ? WHERE id = ?").run(sha256(secret), b.name, b.os, b.arch, same.id);
+          db.query("UPDATE devices SET secret_hash = ?, os = ?, arch = ? WHERE id = ?").run(sha256(secret), b.os, b.arch, same.id);
           return { userId: t.user_id, deviceId: same.id, secret, how: "renewed" };
         }
       }
@@ -615,7 +616,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [number]>(
-      "SELECT id, name, os, arch, version, protocol, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name").all(s.userId);
+      "SELECT id, name, os, arch, version, protocol, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
     const since = Date.now() - 86_400_000;
     const errs = new Map(db.query<{ device_id: string; n: number }, [number, number]>(
       `SELECT l.device_id, COUNT(*) AS n FROM device_logs l JOIN devices d ON d.id = l.device_id
