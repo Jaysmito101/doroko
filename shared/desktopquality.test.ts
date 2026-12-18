@@ -34,6 +34,15 @@ describe("desktop quality controller", () => {
     expect(low.feed({ loss: 50, fps: 1, kbps: 1 }, 100_000)).toBeNull();
     let t = 100_000; for (let i = 0; i < 40; i++) expect(high.feed(GOOD, t += 2000)).toBeNull();
   });
+  test("the ladder reaches very low presets, and a slow one is judged by loss, not by a few frames", () => {
+    expect(TIERS.at(-1)!.kbps).toBeLessThanOrEqual(40);
+    expect(TIERS.every((t, i) => i === 0 || (t.kbps < TIERS[i - 1]!.kbps && t.maxWidth <= TIERS[i - 1]!.maxWidth && t.fps <= TIERS[i - 1]!.fps))).toBe(true);
+    const crawl = new QualityController(TIERS.length - 1); let t = 100_000;
+    for (let i = 0; i < 6; i++) expect(crawl.feed({ loss: 0, fps: 1, kbps: 30 }, t += 2000)).toBeNull(); // 1 fps measured over 2 s is normal at 2 fps
+    const ultra = new QualityController(TIERS.length - 2);
+    ultra.feed({ loss: 9, fps: 5, kbps: 60 }, 100_000);
+    expect(ultra.feed({ loss: 9, fps: 5, kbps: 60 }, 102_000)).toBe(TIERS.length - 1);
+  });
   test("a pinned preset ignores measurements until auto is chosen again", () => {
     const q = new QualityController(1);
     expect(q.set(4)).toBe(4);

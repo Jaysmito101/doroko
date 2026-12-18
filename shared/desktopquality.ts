@@ -14,6 +14,9 @@ export const TIERS: readonly Tier[] = [
   { name: "Medium", maxWidth: 1280, fps: 24, kbps: 1500 },
   { name: "Low", maxWidth: 960, fps: 15, kbps: 700 },
   { name: "Minimum", maxWidth: 640, fps: 10, kbps: 300 },
+  { name: "Very low", maxWidth: 480, fps: 8, kbps: 150 },
+  { name: "Ultra low", maxWidth: 360, fps: 5, kbps: 80 },
+  { name: "Crawl", maxWidth: 320, fps: 2, kbps: 40 },   // a screen you can still follow over a very poor mobile link
 ];
 
 /** What the browser measured over the last few seconds. */
@@ -75,8 +78,10 @@ export class QualityController {
   feed(s: Sample, now = Date.now()): number | null {
     if (this.manual !== null) return null;
     const t = TIERS[this.tier]!;
-    const struggling = s.loss >= 4 || s.fps < t.fps * 0.55;
-    const clean = s.loss < 1 && s.fps >= t.fps * 0.85;
+    // at a handful of frames per second a 2 s measurement is only a few frames: judge those presets by loss alone
+    const judgeFps = t.fps >= 10;
+    const struggling = s.loss >= 4 || (judgeFps && s.fps < t.fps * 0.55);
+    const clean = s.loss < 1 && (!judgeFps || s.fps >= t.fps * 0.85);
     if (struggling) { this.bad++; this.good = 0; } else if (clean) { this.good++; this.bad = 0; } else { this.bad = 0; }
     if (now - this.lastSwitch < MIN_HOLD_MS) return null;
 
