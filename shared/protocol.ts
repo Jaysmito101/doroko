@@ -252,6 +252,8 @@ export type DashEvent =
   | { t: "rpc_res"; id: string; ok: false; error: string }
   | { t: "api_res"; id: string; status: number; data: unknown }
   | { t: "notice"; item: InboxItem }
+  // inbox items were marked read (on any of this user's dashboards): "all", or these ids
+  | { t: "inbox_read"; ids: number[] | "all" }
   // the account calendar or a queue changed: reload it
   | { t: "cal" };
 
@@ -348,6 +350,8 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
       if (n && typeof m.item.device === "string" && Number.isFinite(m.item.ts))
         return { t: "notice", item: { id: m.item.id, dev: m.item.dev, device: m.item.device.slice(0, 64), ws: n.ws, thread: n.thread ?? "", kind: n.kind, level: n.level, title: n.title, body: n.body, ts: m.item.ts, read: m.item.read === true } };
     }
+    if (m?.t === "inbox_read" && (m.ids === "all" || (Array.isArray(m.ids) && m.ids.length <= 100 && m.ids.every((x: unknown) => Number.isSafeInteger(x)))))
+      return { t: "inbox_read", ids: m.ids === "all" ? "all" : [...m.ids] };
     if (m?.t === "api_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
       && Number.isInteger(m.status) && m.status >= 100 && m.status <= 599)
       return { t: "api_res", id: m.id, status: m.status, data: m.data };

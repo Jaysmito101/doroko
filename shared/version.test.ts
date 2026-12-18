@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseDeviceMsg, parseServerMsg } from "./protocol.ts";
+import { parseDashEvent, parseDeviceMsg, parseServerMsg } from "./protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_FIRST_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, protocolOk } from "./version.ts";
 
 describe("cmpVersion", () => {
@@ -48,6 +48,12 @@ describe("freshness / protocolOk / platformKey", () => {
 });
 
 describe("protocol messages stay compatible", () => {
+  test("inbox_read carries \"all\" or a short list of integer ids, nothing else", () => {
+    const p = (ids: unknown) => parseDashEvent(JSON.stringify({ t: "inbox_read", ids }));
+    expect(p("all")).toEqual({ t: "inbox_read", ids: "all" });
+    expect(p([1, 2])).toEqual({ t: "inbox_read", ids: [1, 2] });
+    for (const bad of [undefined, "some", [1.5], ["1"], Array.from({ length: 101 }, (_, i) => i)]) expect(p(bad)).toBeNull();
+  });
   test("daemon requests may name methods with digits (remote.p2p) but nothing else odd", () => {
     const req = (method: string) => parseDeviceMsg(JSON.stringify({ t: "req", id: "abc", method, params: {} }));
     expect(req("remote.p2p")).toMatchObject({ t: "req", method: "remote.p2p" });

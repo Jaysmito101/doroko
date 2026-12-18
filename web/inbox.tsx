@@ -25,6 +25,31 @@ async function markRead(ids?: number[]) {
   unread = items ? items.filter((i) => !i.read).length : 0; emit();
   await api("/api/inbox/read", "POST", ids ? { ids } : {});
 }
+/** The conversation open in a visible tab: its notices count as seen (you are looking at the question). */
+let viewing: { dev: string; thread: string } | null = null;
+const seenHere = (i: InboxItem) => !!viewing && !document.hidden && !!i.thread && i.dev === viewing.dev && i.thread === viewing.thread;
+
+/** Mark this conversation's unread notices read: you have it open, so you have seen (and can answer) what they announce. */
+export function markThreadSeen(dev: string, thread: string) {
+  const ids = (items ?? []).filter((i) => !i.read && i.dev === dev && i.thread === thread).map((i) => i.id);
+  if (ids.length) void markRead(ids);
+}
+
+/** While a conversation is open: mark its notices read now, again whenever the tab comes back into view, and as new ones arrive. */
+export function useSeenThread(dev: string, thread: string) {
+  useEffect(() => {
+    if (!thread) return;
+    const me = { dev, thread };
+    viewing = me;
+    const look = () => { if (!document.hidden) markThreadSeen(dev, thread); };
+    look();
+    const unsub = () => { subs.delete(look); };
+    subs.add(look); // the inbox (re)loaded: this conversation's items may be in it now
+    document.addEventListener("visibilitychange", look);
+    return () => { if (viewing === me) viewing = null; unsub(); document.removeEventListener("visibilitychange", look); };
+  }, [dev, thread]);
+}
+
 function useInbox() {
   const [, set] = useState(0);
   useEffect(() => { const f = () => set((n) => n + 1); subs.add(f); return () => { subs.delete(f); }; }, []);
@@ -40,9 +65,16 @@ export const useInboxCount = () => useInbox().unread;
 export function useInboxFeed() {
   useEffect(() => { void loadInbox(); const t = setInterval(() => { if (!document.hidden) void loadInbox(); }, 120_000); return () => clearInterval(t); }, []);
   useLiveEvents((e) => {
+    if (e.t === "inbox_read") { // read on this or another of your dashboards
+      if (items) for (const i of items) if (e.ids === "all" || e.ids.includes(i.id)) i.read = true;
+      unread = e.ids === "all" ? 0 : items ? items.filter((i) => !i.read).length : unread; emit();
+      return;
+    }
     if (e.t !== "notice") return;
     const i = e.item;
-    items = [i, ...(items ?? []).filter((x) => x.id !== i.id)].slice(0, 100); unread++; emit();
+    items = [i, ...(items ?? []).filter((x) => x.id !== i.id)].slice(0, 100);
+    if (seenHere(i)) { emit(); return; } // the question is on screen in its conversation: no toast, no badge (the subscriber marks it read)
+    unread++; emit();
     toast(i.kind === "ask" ? `Agent question: ${i.body.split("\n")[0]!.slice(0, 90)}` : i.title, i.level === "error");
     if (document.hidden && notificationsOn()) {
       // Deliberately generic: nothing an agent wrote appears on a lock screen.

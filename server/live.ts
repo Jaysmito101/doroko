@@ -74,6 +74,11 @@ export function broadcastNotice(userId: number, item: InboxItem) {
   for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "notice", item });
 }
 
+/** Inbox items were marked read: tell all of this user's open dashboards, so the badge clears everywhere. */
+export function broadcastInboxRead(userId: number, ids: number[] | "all") {
+  for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "inbox_read", ids });
+}
+
 /** The account calendar or an agent queue changed: tell this user's dashboards to reload it (coalesced). */
 const calTimers = new Map<number, ReturnType<typeof setTimeout>>();
 export function broadcastCal(userId: number) {

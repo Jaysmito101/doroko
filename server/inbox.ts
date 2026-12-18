@@ -2,6 +2,7 @@ import type { DeviceNotice, InboxItem } from "../shared/bridge.ts";
 import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import type { Session } from "./auth.ts";
+import { broadcastInboxRead } from "./live.ts";
 
 /**
  * The inbox: notices devices send for their owner (an agent asked a question, sent a notification, a schedule could not run).
@@ -39,10 +40,12 @@ export async function handleInbox(req: Request, s: Session, path: string): Promi
   }
   if (path === "/api/inbox/read" && req.method === "POST") {
     const b = await readJson(req);
-    if (b?.ids === undefined) { db.query("UPDATE inbox SET read = 1 WHERE user_id = ?").run(s.userId); return json({ ok: true }); }
+    if (b?.ids === undefined) { db.query("UPDATE inbox SET read = 1 WHERE user_id = ?").run(s.userId); broadcastInboxRead(s.userId, "all"); return json({ ok: true }); }
     if (!Array.isArray(b.ids) || b.ids.length > 100 || !b.ids.every((x: unknown) => Number.isSafeInteger(x))) return err(400, "invalid ids");
-    const mark = db.query("UPDATE inbox SET read = 1 WHERE user_id = ? AND id = ?");
-    db.transaction(() => { for (const id of b.ids) mark.run(s.userId, id); })();
+    const mark = db.query("UPDATE inbox SET read = 1 WHERE user_id = ? AND id = ? AND read = 0");
+    const changed: number[] = [];
+    db.transaction(() => { for (const id of b.ids as number[]) if (mark.run(s.userId, id).changes) changed.push(id); })();
+    if (changed.length) broadcastInboxRead(s.userId, changed);
     return json({ ok: true });
   }
   if (path === "/api/inbox" && req.method === "DELETE") {

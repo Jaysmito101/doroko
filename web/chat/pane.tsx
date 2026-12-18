@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
+import { useSeenThread } from "../inbox.tsx";
 import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
 import { go } from "../router.ts";
@@ -56,6 +57,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
   useFocusView();
+  useSeenThread(devId, threadId); // its questions and notifications are on screen here: they leave the unread inbox
 
   const was = useRef(running);
   useEffect(() => { if (meta) onChanged(); }, [!!meta?.waiting]); // the list says who is waiting for you

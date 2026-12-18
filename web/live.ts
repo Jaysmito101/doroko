@@ -5,7 +5,7 @@ import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { pqE2eOn } from "./prefs.ts";
 
 /** Events pages use to reload device and workspace data. */
-export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "cal" }>;
+export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "inbox_read" | "cal" }>;
 
 let sock: WebSocket | null = null;
 let open = false;
