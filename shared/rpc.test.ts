@@ -30,6 +30,12 @@ describe("validateRpc", () => {
   test("unknown keys are dropped, not forwarded", () => {
     expect(validateRpc("git.status", { ws, extra: "--exec=calc" })).toEqual({ ws });
   });
+  test("agent usage accepts an optional CLI and refresh flag", () => {
+    expect(validateRpc("agents.usage", {})).toEqual({});
+    expect(validateRpc("agents.usage", { agent: "codex", refresh: true })).toEqual({ agent: "codex", refresh: true });
+    expect(validateRpc("agents.usage", { agent: "unknown" })).toBeNull();
+    expect(validateRpc("agents.usage", { refresh: "true" })).toBeNull();
+  });
   test("git.diff requires hex hash for commit mode and safe paths", () => {
     expect(validateRpc("git.diff", { ws, mode: "commit", commit: "abc1234" })).not.toBeNull();
     expect(validateRpc("git.diff", { ws, mode: "commit", commit: "--output=x" })).toBeNull();

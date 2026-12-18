@@ -85,7 +85,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   const root = () => ws.get(p.ws as string).path;
   switch (m) {
     case "agents.detect": return detectAgents();
-    case "agents.usage": return getAgentUsage();
+    case "agents.usage": return getAgentUsage(p.agent as string | undefined, p.refresh === true);
     case "terminal.shells": return terminal.listShells();
     case "tunnel.status": return dashboardStatus(tunnelPolicy().ports);
     case "tunnel.kill": return killTunnel(p.local as number);

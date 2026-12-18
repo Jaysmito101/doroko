@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
+import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { usePageTitle } from "./prefs.ts";
@@ -89,48 +90,6 @@ export function DevicesPage() {
 // ---------------- device detail ----------------
 type Agent = { id: string; name: string; installed: boolean; path: string; version: string; hasConfig: boolean; sessions?: boolean; note?: string };
 type Ws = { id: string; name: string; path: string; isGit: boolean; state?: string };
-
-function UsageDetails({ usage, loading }: { usage?: AgentUsageInfo; loading: boolean }) {
-  if (!usage && loading) return <p class="faint small">Reading CLI usage…</p>;
-  if (!usage) return <p class="faint small">Usage has not been loaded.</p>;
-  const tone = usage.kind === "error" ? "warn" : usage.kind === "quota" ? "accent" : usage.kind === "usage" ? "ok" : "neutral";
-  const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
-  const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
-  return (
-    <div class="usage-panel">
-      <div class="usage-heading"><Badge tone={tone}>{usage.summary}</Badge><span class="faint xs">Updated {ago(usage.checkedAt)}</span></div>
-      {usage.windows.length > 0 && <div class="usage-windows">
-        {usage.windows.map((w) => {
-          const left = Math.max(0, 100 - w.usedPercent);
-          const reset = w.resetText || (w.resetsAt !== undefined ? new Date(w.resetsAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "");
-          const level = w.usedPercent >= 90 ? "usage-meter-high" : w.usedPercent >= 70 ? "usage-meter-mid" : "";
-          return (
-            <article class={`usage-card ${level}`} key={`${w.label}:${w.usedPercent}`}>
-              <div class="usage-card-heading"><span class="usage-label">{w.label}</span><span class="usage-number"><b>{w.usedPercent}%</b><span>{left}% left</span></span></div>
-              <progress class="usage-meter" max={100} value={w.usedPercent} aria-label={`${w.label} quota used`} />
-              {reset && <span class="usage-reset">Resets {reset}</span>}
-            </article>
-          );
-        })}
-      </div>}
-      {!!usage.models?.length && <div class="usage-models">
-        {usage.models.map((model) => (
-          <article class="usage-model" key={model.name}>
-            <b class="usage-model-name">{model.name}</b>
-            <div class="usage-model-stats">
-              {model.requests !== undefined && <span>{compact.format(model.requests)} requests</span>}
-              {model.inputTokens !== undefined && <span>{compact.format(model.inputTokens)} input</span>}
-              {model.outputTokens !== undefined && <span>{compact.format(model.outputTokens)} output</span>}
-              {model.totalTokens !== undefined && <span>{compact.format(model.totalTokens)} tokens</span>}
-              {model.costUsd !== undefined && <span>{usd.format(model.costUsd)}</span>}
-            </div>
-          </article>
-        ))}
-      </div>}
-      {usage.note && <p class="usage-note">{usage.note}</p>}
-    </div>
-  );
-}
 
 function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () => void; onAdded: () => void }) {
   const [mode, setMode] = useState<"browse" | "clone">("browse");

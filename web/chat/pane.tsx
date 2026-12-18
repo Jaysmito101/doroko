@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../../shared/agentchat.ts";
+import { UsageSheet } from "../agentusage.tsx";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { useSeenThread } from "../inbox.tsx";
@@ -52,7 +53,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "usage">("");
   const [prefill, setPrefill] = useState<Prefill>(), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -110,6 +111,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           toWorkspace && { icon: "folder-open", label: "Open workspace", hint: "files", onClick: () => go([...wsBase, "files"]) },
           toWorkspace && { icon: "branch", label: "Open workspace · Git", onClick: () => go([...wsBase, "git"]) },
           toWorkspace && { icon: "message", label: "Open in the workspace's Agent tab", onClick: () => go([...wsBase, "agent", "chat"], { t: threadId }) },
+          { icon: "list", label: "Usage limits", onClick: () => setSheet("usage") },
           !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
           !moved && turns.length > 0 && { icon: "share", label: "Hand over to another agent", onClick: () => setSheet("handover") },
           !moved && !running && turns.length > 0 && { icon: "minimize", label: compacting ? "Compacting…" : "Compact conversation", hint: ctx ? `${tokens(ctx)} context` : undefined, onClick: () => void compact() },
@@ -126,6 +128,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           tools={model.chip} more={[model.item]} />}
       </>}
       {model.sheet}
+      {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
       {meta && sheet === "handover" && <HandoverSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
     </div>
@@ -156,7 +159,10 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
   open?: (t: ThreadSummary) => void;
 }) {
   const [prefill, setPrefill] = useState<Prefill>();
+  const [usageOpen, setUsageOpen] = useState(false);
   const model = useModelPicker(choice, installed);
+  const agent = installed.find((a) => a.id === choice.sel);
+  const usage: MenuItem = { icon: "list", label: "Usage limits", onClick: () => setUsageOpen(true) };
   const off = installed.every((a) => a.enabled === false);
   const send = async (o: Outgoing) => {
     const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
@@ -176,10 +182,12 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
           <div class="starters">{STARTERS.map(([icon, label, text]) => <button type="button" class="starter" key={label} onClick={() => setPrefill({ text, n: Date.now() })}><Icon name={icon} size={16} />{label}</button>)}</div>
         </>}
       </div>
-      <Composer id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={installed.find((a) => a.id === choice.sel)?.images !== false}
-        placeholder={`Ask ${installed.find((a) => a.id === choice.sel)?.name ?? "an agent"}…`} tools={model.chip} more={[model.item]}
+      <Composer id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={agent?.images !== false}
+        placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}</>}
+        more={agent ? [model.item, usage] : [model.item]}
         foot="The agent can edit files and run commands here with full access." />
       {model.sheet}
+      {agent && usageOpen && <UsageSheet key={`${devId}:${agent.id}`} devId={devId} agent={agent.id} name={agent.name} onClose={() => setUsageOpen(false)} />}
     </div>
   );
 }

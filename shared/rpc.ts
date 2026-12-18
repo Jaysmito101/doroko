@@ -108,11 +108,15 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "tunnel.status":
     case "tunnel.killAll":
     case "agents.detect":
-    case "agents.usage":
     case "terminal.shells":
     case "desktop.monitors":
     case "ws.list":
       return {};
+    case "agents.usage": {
+      if (p.agent !== undefined && !(AGENT_IDS as readonly string[]).includes(p.agent as string)) return null;
+      if (p.refresh !== undefined && typeof p.refresh !== "boolean") return null;
+      return { ...(p.agent !== undefined && { agent: p.agent }), ...(p.refresh !== undefined && { refresh: p.refresh }) };
+    }
     case "agent.models":
       return ["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string) ? { agent: p.agent } : null;
     case "ws.browse": {

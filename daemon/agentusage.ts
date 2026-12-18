@@ -486,21 +486,28 @@ async function readOne(c: typeof CONNECTORS[number], bin: string): Promise<Agent
   return make(c, true, "unavailable", "No usage reader is configured for this CLI");
 }
 
-let usageCache: { at: number; data: AgentUsage[] } | null = null;
-let usageInFlight: Promise<AgentUsage[]> | null = null;
+const usageCache = new Map<string, AgentUsage>();
+const usageInFlight = new Map<string, Promise<AgentUsage>>();
 
-export function getAgentUsage(): Promise<AgentUsage[]> {
-  if (usageCache && Date.now() - usageCache.at < 15_000) return Promise.resolve(usageCache.data);
-  if (usageInFlight) return usageInFlight;
-  const pending = Promise.all(CONNECTORS.map(async (c) => {
+function getConnectorUsage(c: typeof CONNECTORS[number], refresh: boolean): Promise<AgentUsage> {
+  const inFlight = usageInFlight.get(c.id);
+  if (inFlight) return inFlight;
+  const cached = usageCache.get(c.id);
+  if (!refresh && cached && Date.now() - cached.checkedAt < 15_000) return Promise.resolve(cached);
+  const pending = (async () => {
     const bin = findBinary(c);
     if (!bin) return make(c, false, "unavailable", "CLI not found");
     try { return await readOne(c, bin); }
     catch (e) { return make(c, true, "error", e instanceof Error ? e.message.slice(0, 180) : "Could not read usage"); }
-  })).then((data) => {
-    usageCache = { at: Date.now(), data };
+  })().then((data) => {
+    usageCache.set(c.id, data);
     return data;
-  }).finally(() => { usageInFlight = null; });
-  usageInFlight = pending;
+  }).finally(() => { usageInFlight.delete(c.id); });
+  usageInFlight.set(c.id, pending);
   return pending;
+}
+
+export function getAgentUsage(agent?: string, refresh = false): Promise<AgentUsage[]> {
+  const connectors = agent === undefined ? CONNECTORS : CONNECTORS.filter((c) => c.id === agent);
+  return Promise.all(connectors.map((c) => getConnectorUsage(c, refresh)));
 }
