@@ -420,6 +420,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]       agent sessions with full CLI permissions on this device
+  doroko terminal [on|off]     allow/block interactive remote shell sessions from the dashboard
   doroko files write [on|off]  allow editing, creating, renaming, and deleting workspace files from the dashboard
   doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
   doroko desktop control [on|off]  also allow mouse/keyboard control while sharing (default off)
