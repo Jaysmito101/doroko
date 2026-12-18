@@ -29,7 +29,7 @@ const HIGH_WATER_BYTES = 512 * 1024;
 const MAX_HOST_PEERS = 8;
 const IDLE_MS = 120_000;
 const ICE_WAIT_MS = 8_000;
-const CONNECT_TIMEOUT_MS = 8_000;
+const CONNECT_TIMEOUT_MS = 20_000; // ICE connectivity checks, counted from when the peer's answer is applied (not from candidate gathering or signaling)
 const OP_TIMEOUT_MS = 20_000;
 const STALL_MS = 60_000;
 const STUN = "stun:stun.cloudflare.com:3478";
@@ -364,9 +364,10 @@ async function openClient(device: string, signal: SignalFn, logger?: Logger): Pr
 
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     let stateSub: { unSubscribe(): void } | undefined;
+    let startOpenTimer = () => {};
     const opened = new Promise<void>((resolve, reject) => {
       if (dc.readyState === "open") return resolve();
-      openTimer = setTimeout(() => reject(new Error("WebRTC DataChannel open timed out")), CONNECT_TIMEOUT_MS);
+      startOpenTimer = () => { openTimer = setTimeout(() => reject(new Error("WebRTC DataChannel open timed out")), CONNECT_TIMEOUT_MS); };
       stateSub = dc.stateChanged.subscribe((st) => {
         if (st === "open") { clearTimeout(openTimer); stateSub?.unSubscribe(); resolve(); }
         else if (st === "closed" || st === "closing") { clearTimeout(openTimer); stateSub?.unSubscribe(); reject(new Error("DataChannel closed during setup")); }
@@ -417,7 +418,9 @@ async function openClient(device: string, signal: SignalFn, logger?: Logger): Pr
       const ans = await signal(device, sdp);
       if (!validDataChannelSdp(ans?.sdp)) throw new Error("peer returned invalid WebRTC SDP answer");
       await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
+      startOpenTimer();
       await opened;
+      clearTimeout(openTimer);
       client.openedAt = Date.now();
       clients.set(key, client);
       touchClient(client);
