@@ -70,7 +70,7 @@ export const remote: Capability = {
   rules: [
     "Strictly scoped to registered workspaces on the remote peer and read-only on that peer.",
     "Secret files (.env, *.pem, *.key, credentials, etc.), `.git`, symlinks, and paths outside the workspace are always blocked.",
-    `At most ${MAX_REMOTE_CALLS_PER_TURN} remote workspace requests per reply; P2P transfers support up to ${Math.round(p2p.MAX_P2P_FILE / (1024 * 1024))} MB per file (relay fallback up to ${Math.round(p2p.MAX_RELAY_FILE / (1024 * 1024))} MB).`,
+    `At most ${MAX_REMOTE_CALLS_PER_TURN} remote workspace requests per reply; P2P transfers have no file size limit (relay fallback up to ${Math.round(p2p.MAX_RELAY_FILE / (1024 * 1024))} MB).`,
     "The person approves once per target device per reply (only in chat mode).",
   ],
   related: ["devices", "notes", "conversations"],

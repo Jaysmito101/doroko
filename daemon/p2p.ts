@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RTCPeerConnection, type RTCDataChannel } from "werift";
 import { validDataChannelSdp } from "../shared/protocol.ts";
@@ -19,11 +19,10 @@ import * as workspaces from "./workspaces.ts";
  *   - Every remote operation resolves a registered workspace id/name on the target device (`resolveWorkspace`)
  *     and re-validates every file path with `relPath` + `resolveIn(..., { forRead: true })` (no secrets, no `.git`, no symlinks).
  *   - Strictly read-only on the peer device.
- *   - Streams binary chunks to disk via a hash-verified temporary file (up to 100 MiB P2P, 20 MiB relay fallback).
+ *   - Streams binary chunks to disk via a hash-verified temporary file (no size limit over P2P, 20 MiB relay fallback).
  */
 
-export const MAX_P2P_FILE = 100 * 1024 * 1024;
-export const MAX_RELAY_FILE = 20 * 1024 * 1024;
+export const MAX_RELAY_FILE = 100 * 1024 * 1024;
 const P2P_CHUNK = 48 * 1024; // well under werift SCTP 64 KiB maxMessageSize
 const RELAY_CHUNK = 3 * 512 * 1024; // 1.5 MiB (multiple of 3 for clean base64)
 const HIGH_WATER_BYTES = 512 * 1024;
@@ -32,6 +31,7 @@ const IDLE_MS = 120_000;
 const ICE_WAIT_MS = 8_000;
 const CONNECT_TIMEOUT_MS = 8_000;
 const OP_TIMEOUT_MS = 20_000;
+const STALL_MS = 60_000;
 const STUN = "stun:stun.cloudflare.com:3478";
 const HEX16 = /^[0-9a-f]{16}$/;
 const MAX_READ_BYTES = 64 * 1024;
@@ -193,7 +193,7 @@ function touchHostPeer(h: HostPeer) {
   h.idle = setTimeout(() => closeHostPeer(h), IDLE_MS);
 }
 
-async function handleHostMessage(dc: RTCDataChannel, raw: unknown, logger?: Logger) {
+async function handleHostMessage(dc: RTCDataChannel, raw: unknown, logger?: Logger, touch: () => void = () => {}) {
   if (typeof raw !== "string") return;
   let req: any;
   try { req = JSON.parse(raw); } catch { return; }
@@ -212,7 +212,6 @@ async function handleHostMessage(dc: RTCDataChannel, raw: unknown, logger?: Logg
       const full = resolveIn(w.path, rel, { forRead: true });
       const st = statSync(full);
       if (!st.isFile()) throw new Error("not a file");
-      if (st.size > MAX_P2P_FILE) throw new Error(`file exceeds ${Math.round(MAX_P2P_FILE / (1024 * 1024))} MiB P2P limit`);
 
       sendJson({ t: "meta", path: rel, size: st.size, mtimeMs: st.mtimeMs });
       const hash = createHash("sha256");
@@ -227,7 +226,9 @@ async function handleHostMessage(dc: RTCDataChannel, raw: unknown, logger?: Logg
           if (n <= 0) break;
           const slice = buf.subarray(0, n);
           hash.update(slice);
-          await waitBufferedLow(dc);
+          // never queue more than the high-water mark, however slow the link (a big file must not pile up in memory)
+          while (dc.readyState === "open" && dc.bufferedAmount > HIGH_WATER_BYTES) await waitBufferedLow(dc);
+          touch(); // a long send is not an idle tunnel
           const frame = Buffer.allocUnsafe(16 + n);
           idBuf.copy(frame, 0);
           slice.copy(frame, 16);
@@ -273,7 +274,7 @@ export async function handleOffer(logger: Logger | undefined, offerSdp: string):
     dc.bufferedAmountLowThreshold = HIGH_WATER_BYTES / 2;
     dc.onMessage.subscribe((msg) => {
       touchHostPeer(peer);
-      void handleHostMessage(dc, msg, logger);
+      void handleHostMessage(dc, msg, logger, () => touchHostPeer(peer));
     });
   });
 
@@ -464,7 +465,9 @@ async function pullViaPeer(
   const startedAt = Date.now();
   mkdirSync(dirname(destAbs), { recursive: true });
   const tmp = join(dirname(destAbs), `.doroko-p2p-${reqId}.tmp`);
-  const stream = createWriteStream(tmp, { mode: 0o644 });
+  const fd = openSync(tmp, "w", 0o644); // written synchronously, so a fast peer cannot pile chunks up in memory
+  let open = true;
+  const shut = () => { if (open) { open = false; closeSync(fd); } };
   const hash = createHash("sha256");
   let expectedSize = -1;
   let received = 0;
@@ -476,17 +479,19 @@ async function pullViaPeer(
         client.pending.delete(reqId);
         reject(err);
       };
-      const timer = setTimeout(() => fail(new Error("P2P file transfer timed out")), 90_000);
-      stream.on("error", (e) => fail(e));
+      // no size or duration limit: only silence ends a transfer
+      const timer = setTimeout(() => fail(new Error("P2P file transfer stalled")), STALL_MS);
       client.pending.set(reqId, {
         kind: "pull",
         onMeta: (m) => {
           expectedSize = m.size;
         },
         onChunk: (chunk) => {
+          timer.refresh();
           received += chunk.length;
+          if (expectedSize < 0 || received > expectedSize) return fail(new Error("peer sent more data than it announced"));
           hash.update(chunk);
-          stream.write(chunk);
+          try { for (let at = 0; at < chunk.length; ) at += writeSync(fd, chunk, at); } catch (e) { fail(e as Error); }
         },
         resolve: (d) => resolve({ bytes: d.bytes, sha256: d.sha256 }),
         reject,
@@ -496,10 +501,7 @@ async function pullViaPeer(
       client.dc.send(JSON.stringify({ t: "req", reqId, op: "pull", ws, path: remotePath }));
     });
 
-    await new Promise<void>((res, rej) => {
-      stream.end(() => res());
-      stream.on("error", rej);
-    });
+    shut();
 
     const localHash = hash.digest("hex");
     if (localHash !== done.sha256 || received !== done.bytes || (expectedSize >= 0 && received !== expectedSize)) {
@@ -510,7 +512,7 @@ async function pullViaPeer(
     const throughputMBps = Number(((received / (1024 * 1024)) / (durationMs / 1000)).toFixed(2));
     return { path: remotePath, bytes: received, sha256: localHash, durationMs, throughputMBps };
   } catch (e) {
-    try { stream.destroy(); } catch {}
+    try { shut(); } catch {}
     try { if (existsSync(tmp)) unlinkSync(tmp); } catch {}
     throw e;
   }
