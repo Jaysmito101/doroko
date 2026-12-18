@@ -438,7 +438,7 @@ try {
   const peerBox = await enrollHome("home-peerbox");
   await call(`/api/devices/${peerBox.id}`, "PATCH", { name: "peer-box" });
   const peerCfgDir = dirname(cfgOf(peerBox.env));
-  writeFileSync(join(peerCfgDir, "policy.json"), JSON.stringify({ agents: { remote: true } })); // that device's owner says yes, locally
+  writeFileSync(join(peerCfgDir, "policy.json"), JSON.stringify({ agents: { remoteShell: true } })); // that device's owner says yes to commands (and only commands), locally
   const startPeer = async () => {
     const proc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: peerBox.env as any, stdout: "ignore", stderr: "ignore" });
     procs.push(proc);

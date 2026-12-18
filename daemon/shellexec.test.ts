@@ -28,15 +28,21 @@ test("requests are validated strictly (the receiving device does it, after decry
 
 test("nothing runs unless this device's owner allowed it, and the remote shell is on and the device is not read-only", async () => {
   await setPolicy({});
-  await expect(run(log, { command: "echo hello", timeout: 10 })).rejects.toThrow(/doroko policy set agents.remote on/);
-  await setPolicy({ agents: { remote: true }, terminal: { enabled: false } });
+  const refusal = await run(log, { command: "echo hello", timeout: 10 }).catch((e) => (e as Error).message);
+  expect(refusal).toMatch(/doroko policy set agents.remoteShell on/);
+  expect(refusal).toContain(`"${(await import("node:os")).hostname()}"`);            // it names the device that must change it
+  expect(refusal).toMatch(/ITSELF[\s\S]*not on the device the agent works on/);       // and says it is not the one the agent is on
+  expect(refusal).toMatch(/do not change any setting yourself/);
+  await setPolicy({ agents: { remoteMessages: true } });                               // allowing MESSAGES does not allow COMMANDS
+  await expect(run(log, { command: "echo hello", timeout: 10 })).rejects.toThrow(/agents.remoteShell on/);
+  await setPolicy({ agents: { remoteShell: true }, terminal: { enabled: false } });
   await expect(run(log, { command: "echo hello", timeout: 10 })).rejects.toThrow(/remote shell is turned off/);
-  await setPolicy({ agents: { remote: true }, readOnly: true });
+  await setPolicy({ agents: { remoteShell: true }, readOnly: true });
   await expect(run(log, { command: "echo hello", timeout: 10 })).rejects.toThrow(/read-only/);
 });
 
 test("when allowed: a dry run reports where it would run and runs nothing; a real run returns exit code and output; failures and unknown places are reported", async () => {
-  await setPolicy({ agents: { remote: true } });
+  await setPolicy({ agents: { remoteShell: true } });
   const dry: any = await run(log, { command: "echo SHOULD_NOT_RUN", timeout: 10, dry: true });
   expect(dry).toMatchObject({ ok: true, cwd: "the home folder" });
   expect(dry.stdout).toBeUndefined();
@@ -50,7 +56,7 @@ test("when allowed: a dry run reports where it would run and runs nothing; a rea
 });
 
 test("it does not hand the daemon's own settings to a command, and a command that outlives its timeout is stopped", async () => {
-  await setPolicy({ agents: { remote: true } });
+  await setPolicy({ agents: { remoteShell: true } });
   process.env.DOROKO_SECRET_TEST = "leak";
   const win = process.platform === "win32";
   const env: any = await run(log, { command: win ? "echo [$env:DOROKO_SECRET_TEST]" : 'echo "[$DOROKO_SECRET_TEST]"', timeout: 20 });

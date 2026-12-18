@@ -5,7 +5,7 @@ import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion } from "../shared/version.
 import { detectAgents } from "./agents.ts";
 import { checkServer, enrolled, loadConfig } from "./config.ts";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, ownerPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, ownerPolicy, policyStatus, updatePolicy } from "./policy.ts";
 import { installedExe, isDev, isInstalledBinary, serviceInstalled } from "./service.ts";
 import { readStatus, runningDaemon } from "./status.ts";
 import { fetchRelease } from "./update.ts";
@@ -92,6 +92,9 @@ export async function runDoctor(): Promise<number> {
 
   // 6. the owner's policy, so surprises are visible
   const o = ownerPolicy(), a = agentPolicy(), u = updatePolicy(), roots = allowedRoots();
+  const ps = policyStatus();
+  if (ps.error) add("warn", `the policy file ${ps.file} cannot be read (${ps.error}): every setting is at its default until it is fixed`, "Fix or delete the file, then `doroko policy` shows what applies.");
+  add("info", `other devices' agents here: commands ${a.remoteShell ? "ALLOWED" : "off"}, messages ${a.remoteMessages ? "ALLOWED" : "off"} (policy file: ${ps.file}${ps.exists ? "" : ", not created yet"})`, "Change with `doroko policy set agents.remoteShell on` / `agents.remoteMessages on`, on THIS device.");
   add("info", `policy: ${roots.length} allowed folder${roots.length === 1 ? "" : "s"}, agents ${a.enabled ? "on" : "off"}, remote updates ${u.allowRemote ? "allowed" : "blocked"}${o.readOnly ? ", READ-ONLY" : ""}${o.gitNetwork ? "" : ", git network BLOCKED"}`, "Details: `doroko policy`.");
 
   out();

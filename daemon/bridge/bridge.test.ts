@@ -533,10 +533,10 @@ describe("conversations.send to another device (end-to-end encrypted)", () => {
     expect((await denied).status).toBe(403);
     expect(p.sent.every((o) => o.dry === true)).toBe(true);
     expect(p.committed()).toBe(false);
-    fakePeer(() => new PeerError("agents on your other devices may not message agents here. To allow it, run on THIS device: doroko policy set agents.remote on"));
+    fakePeer(() => new PeerError('"work001" does not let agents on your other devices send messages to agents here. The person must allow it on "work001" ITSELF: doroko policy set agents.remoteMessages on. Tell the person; do not change any setting yourself.'));
     const off = await call("/conversations/send", { body: { device: "work001", id: "b".repeat(16), message: "ping" } });
     expect(off.status).toBe(403);
-    expect(JSON.stringify(await off.json())).toContain("agents.remote on");
+    expect(JSON.stringify(await off.json())).toContain("agents.remoteMessages on");
     peerruntime._setNode({ connect: async () => { throw new Error("work001 is offline"); } } as any);
     expect((await call("/conversations/send", { body: { device: "work001", id: "c".repeat(16), message: "ping" } })).status).toBe(503);
     peerruntime._setNode({ connect: async () => { throw new Error("unknown request"); } } as any);
@@ -580,10 +580,10 @@ describe("shell.run on another device (end-to-end encrypted)", () => {
     expect(p.sent.every((o) => o.dry === true)).toBe(true);
     expect((await call("/shell/run", { body: { device: "work001", command: "Remove-Item C:\\\\x -Recurse" } })).status).toBe(403); // the refusal stands for the rest of this reply
     expect(ev.asks.length).toBe(1);
-    fakePeer(() => new PeerError("agents on your other devices may not run commands here. To allow it, run on THIS device: doroko policy set agents.remote on"));
+    fakePeer(() => new PeerError('"work001" does not let agents on your other devices run commands here. The person must allow it on "work001" ITSELF: doroko policy set agents.remoteShell on. Tell the person; do not change any setting yourself.'));
     const off = await call("/shell/run", { body: { device: "work001", command: "hostname" } });
     expect(off.status).toBe(403);
-    expect(JSON.stringify(await off.json())).toContain("agents.remote on");
+    expect(JSON.stringify(await off.json())).toContain("agents.remoteShell on");
     expect(ev.asks.length).toBe(1); // the person was not asked about a command the device would never run
     s.close(); peerruntime._setNode(null);
   });

@@ -6,13 +6,14 @@ import { homedir, platform } from "node:os";
 import * as workspaces from "./workspaces.ts";
 import type { Logger } from "./log.ts";
 import { agentPolicy, ownerPolicy, terminalPolicy } from "./policy.ts";
+import { notAllowed } from "./peerpolicy.ts";
 import { shellsAvailable } from "./terminal.ts";
 
 /**
  * One command, run on this device for an agent on another of the person's devices (the person approved it THERE, seeing the exact command).
  * It is only reachable through the end-to-end encrypted peer channel (daemon/peer.ts), never from the dashboard or as a plain request, and nothing runs
  * unless the owner of THIS device has said yes locally:
- *   doroko policy set agents.remote on     (default off)
+ *   doroko policy set agents.remoteShell on     (default off; messages to agents are a separate switch: agents.remoteMessages)
  * The remote shell must also be on (`doroko terminal on`) and the device must not be read-only: it is the same capability as the dashboard's shell.
  * No input is given to the command, its output is capped, it is killed after `timeout` seconds, and one runs at a time.
  */
@@ -77,7 +78,7 @@ async function collect(stream: ReadableStream<Uint8Array> | undefined, state: { 
 }
 
 export async function run(logger: Logger, p: ShellParams): Promise<ShellResult | { ok: true; shell: string; cwd: string; workspace?: string }> {
-  if (!agentPolicy().remote) throw new Error("agents on your other devices may not run commands here. To allow it, run on THIS device: doroko policy set agents.remote on");
+  if (!agentPolicy().remoteShell) throw new Error(notAllowed("run commands", "agents.remoteShell"));
   if (!terminalPolicy().enabled) throw new Error("the remote shell is turned off on this device (turn it on there with: doroko terminal on)");
   if (ownerPolicy().readOnly) throw new Error("this device is read-only, so commands cannot be run on it (the owner can change that there: doroko readonly off)");
   const shell = pickShell(p.shell);

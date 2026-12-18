@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import * as chat from "./agentchat.ts";
 import { agentPolicy, ownerPolicy } from "./policy.ts";
+import { notAllowed } from "./peerpolicy.ts";
 import { startOrQueue } from "./peerinbox.ts";
 import * as shellexec from "./shellexec.ts";
 import * as workspaces from "./workspaces.ts";
@@ -9,19 +10,18 @@ import type { PeerHandlers } from "./peer.ts";
 
 /**
  * What this device does for another of the person's devices, after the encrypted channel delivered a validated request.
- * Everything is off unless the owner of THIS device said yes locally: `doroko policy set agents.remote on` (default off).
+ * Everything is off unless the owner of THIS device said yes locally, separately for commands (`agents.remoteShell`) and for messages
+ * (`agents.remoteMessages`); both default off.
  */
-const OFF = (what: string) => `agents on your other devices may not ${what} here. To allow it, run on THIS device: doroko policy set agents.remote on`;
 const clean = (s: string) => s.replace(/[\r\n"\x00-\x1f\x7f]+/g, " ").trim().slice(0, 60);
 
 export function makeHandlers(logger: () => Logger): PeerHandlers {
   return {
     async shell(peer, op) {
-      if (!agentPolicy().remote) throw new Error(OFF("run commands"));
       return shellexec.run(logger(), { command: op.command, timeout: op.timeout, ...(op.shell ? { shell: op.shell } : {}), ...(op.ws ? { ws: op.ws } : {}), ...(op.dry ? { dry: true } : {}), from: clean(peer.name) });
     },
     async send(peer, op) {
-      if (!agentPolicy().remote) throw new Error(OFF("message agents"));
+      if (!agentPolicy().remoteMessages) throw new Error(notAllowed("send messages to agents", "agents.remoteMessages"));
       if (!agentPolicy().enabled) throw new Error("agent sessions are turned off on this device (enable them there with: doroko agents on)");
       if (ownerPolicy().readOnly) throw new Error("this device is read-only, so agents here cannot be messaged (the owner can change that there: doroko readonly off)");
       let ws = op.ws ?? "", agent = op.agent ?? "", title = "";

@@ -22,17 +22,30 @@ const real = (p: string) => { try { return realpathSync(p); } catch { return res
  * a stat() per call detects changes (so edits apply immediately, no restart) and a 500ms TTL bounds staleness regardless.
  */
 type PolicyFile = Record<string, any>;
-let cache: { sig: string; at: number; data: PolicyFile; deny?: string[] } | null = null;
+let cache: { sig: string; at: number; data: PolicyFile; error?: string; deny?: string[] } | null = null;
 function policyFile(): PolicyFile {
   const f = join(configDir(), "policy.json");
   let sig = "none";
   try { const st = statSync(f); sig = `${f}:${st.mtimeMs}:${st.size}`; } catch {}
   const now = Date.now();
   if (cache && cache.sig === sig && now - cache.at < 500) return cache.data;
-  let data: PolicyFile = {};
-  if (sig !== "none") { try { const j = JSON.parse(readFileSync(f, "utf8")); if (j && typeof j === "object" && !Array.isArray(j)) data = j; } catch {} }
-  cache = { sig, at: now, data };
+  let data: PolicyFile = {}, error: string | undefined;
+  if (sig !== "none") {
+    try {
+      // Windows PowerShell saves UTF-8 files with a byte-order mark, which JSON.parse rejects: that would silently turn EVERY setting back to its default
+      const j = JSON.parse(readFileSync(f, "utf8").replace(/^\uFEFF/, ""));
+      if (j && typeof j === "object" && !Array.isArray(j)) data = j; else error = "it is not a JSON object";
+    } catch (e) { error = e instanceof Error ? e.message.slice(0, 120) : "it is not valid JSON"; }
+  }
+  cache = { sig, at: now, data, ...(error ? { error } : {}) };
   return data;
+}
+
+/** Where the policy is read from and in what state: shown in refusals and by `doroko doctor`, so a setting that "does nothing" can be traced. */
+export function policyStatus(): { file: string; exists: boolean; error?: string } {
+  const file = join(configDir(), "policy.json");
+  policyFile();
+  return { file, exists: cache?.sig !== "none", ...(cache?.error ? { error: cache.error } : {}) };
 }
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
@@ -41,10 +54,11 @@ export function allowedRoots(): string[] {
 }
 
 /** Agent sessions are OFF unless the device owner enables them (`doroko agents on`). */
-export function agentPolicy(): { enabled: boolean; max: number; remote: boolean } {
+export function agentPolicy(): { enabled: boolean; max: number; remoteShell: boolean; remoteMessages: boolean } {
   const a = policyFile().agents;
   const max = Number.isInteger(a?.max) && a.max >= 1 && a.max <= 8 ? a.max : 3; // agents running at once, in different workspaces
-  return { enabled: a?.enabled === true, max, remote: a?.remote === true }; // remote: agents on the owner's OTHER devices may message agents here and run (approved) commands here, over the end-to-end encrypted channel
+  // remoteShell / remoteMessages: agents on the owner's OTHER devices may run (approved) commands here / send (approved) messages to agents here, each over the end-to-end encrypted channel. Separate, both off by default.
+  return { enabled: a?.enabled === true, max, remoteShell: a?.remoteShell === true, remoteMessages: a?.remoteMessages === true };
 }
 
 /** The dashboard's remote shell (a terminal on this device) is ON unless the device owner turns it off (`doroko terminal off`). */
