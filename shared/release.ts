@@ -40,8 +40,8 @@ const VER = /^[0-9A-Za-z.+-]{1,32}$/;
  * Replace these defaults with your own offline/CI public keys before cutting production releases (see SECURITY.md).
  */
 export const DEFAULT_RELEASE_KEYS: ReleasePublicKey[] = [
-  { id: "doroko-2026-primary", pubHex: "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29" },
-  { id: "doroko-2026-backup", pubHex: "7f4e91c2a30d84b15e6f72c90418a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3" },
+  { id: "doroko-2026-primary", pubHex: "40246009febbab94850edcdfdbbd5918805e9624a81e1950f6d2f627b9826edf" },
+  { id: "doroko-2026-backup", pubHex: "452211e26f93797364d782384c44df98bf5cc21e6908345f528e0401b9723a30" },
 ];
 
 export function parsePublicKeys(raw: unknown): ReleasePublicKey[] {
