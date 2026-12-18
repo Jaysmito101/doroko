@@ -40,10 +40,30 @@ const DAEMON_FILE: Record<string, string> = { "windows-x64": "doroko-daemon-wind
 const tmpDist = join(tmp, "dist");
 mkdirSync(join(tmpDist, "daemon"), { recursive: true });
 cpSync(join(root, "dist", "web"), join(tmpDist, "web"), { recursive: true });
+const { ed25519 } = await import("@noble/curves/ed25519.js");
+const { signManifest } = await import("../shared/release.ts");
+const { PROTOCOL_VERSION: E2E_PROTO } = await import("../shared/version.ts");
+const e2eSk = ed25519.utils.randomSecretKey();
+const e2ePkHex = Buffer.from(ed25519.getPublicKey(e2eSk)).toString("hex");
+const e2eKeysJson = JSON.stringify([{ id: "e2e-key", pubHex: e2ePkHex }]);
 const compile = (out: string, version?: string) => Bun.spawnSync([process.execPath, "build", "daemon/main.ts", "--compile", "--minify", "--outfile", out,
+  "--define", `process.env.DOROKO_RELEASE_PUBKEYS=${JSON.stringify(e2eKeysJson)}`,
   ...(version ? ["--define", `process.env.DOROKO_BUILD_VERSION=${JSON.stringify(version)}`] : [])], { cwd: root, stdout: "ignore", stderr: "pipe" }).exitCode === 0;
-const haveBuilds = !!DAEMON_FILE[HOST_KEY] && compile(join(tmpDist, "daemon", DAEMON_FILE[HOST_KEY]!)) && compile(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), "0.0.1");
+const curOut = join(tmpDist, "daemon", DAEMON_FILE[HOST_KEY]!);
+const haveBuilds = !!DAEMON_FILE[HOST_KEY] && compile(curOut) && compile(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), "0.0.1");
+if (haveBuilds) {
+  const pkgV = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version as string;
+  const buf = readFileSync(curOut);
+  const sha = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
+  const signed = signManifest({
+    version: pkgV, protocol: E2E_PROTO, minDaemonProtocol: E2E_PROTO, releaseSeq: 1,
+    issuedAt: Date.now(), expiresAt: Date.now() + 3600_000,
+    platforms: { [HOST_KEY]: { sha256: sha, size: buf.length } },
+  }, "e2e-key", Buffer.from(e2eSk).toString("hex"));
+  writeFileSync(join(tmpDist, "daemon", "manifest.sig.json"), JSON.stringify(signed));
+}
 process.env.DOROKO_DIST = tmpDist;
+process.env.DOROKO_RELEASE_PUBKEYS = e2eKeysJson;
 
 const procs: Bun.Subprocess[] = [];
 const srv = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "pipe", stderr: "inherit" });

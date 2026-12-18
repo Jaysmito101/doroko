@@ -25,6 +25,7 @@ import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessag
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
+import { keyFingerprint, trustedReleaseKeys, verifySignedRelease, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
@@ -348,21 +349,54 @@ const PLATFORMS = {
   "darwin-arm64": "doroko-daemon-darwin-arm64",
 } as const;
 type Platform = keyof typeof PLATFORMS;
-// Binaries are hashed once at startup (restart the server after rebuilding the daemon).
+// Binaries are hashed and signature-checked once at startup (restart the server after rebuilding/signing the daemon).
 const hashes = new Map<Platform, string>();
 const sizes = new Map<Platform, number>();
 for (const [p, f] of Object.entries(PLATFORMS) as [Platform, string][]) {
   const file = join(config.distDir, "daemon", f);
   if (existsSync(file)) { const buf = readFileSync(file); hashes.set(p, new Bun.CryptoHasher("sha256").update(buf).digest("hex")); sizes.set(p, buf.length); }
 }
+const allowUnsigned = process.env.DOROKO_ALLOW_UNSIGNED_RELEASES === "1";
+let signedRelease: SignedRelease | null = null;
+const sigFile = join(config.distDir, "daemon", "manifest.sig.json");
+if (hashes.size > 0 && existsSync(sigFile)) {
+  try {
+    const rawSig = JSON.parse(readFileSync(sigFile, "utf8")) as SignedRelease;
+    const m = verifySignedRelease(rawSig);
+    for (const [p, asset] of Object.entries(m.platforms)) {
+      if (hashes.get(p as Platform) !== asset.sha256 || sizes.get(p as Platform) !== asset.size) {
+        throw new Error(`signed manifest disagrees with binary ${p}`);
+      }
+    }
+    signedRelease = rawSig;
+  } catch (e) {
+    console.error(`ERROR: release signature verification failed: ${e instanceof Error ? e.message : e}`);
+    slog("release_signature_invalid", { error: e instanceof Error ? e.message : String(e) });
+  }
+}
+const releaseAllowed = () => Boolean(signedRelease) || (allowUnsigned && hashes.size > 0);
 if (hashes.size === 0) console.warn("warning: no daemon builds in dist/daemon - run `bun run build:daemon`");
+else if (!signedRelease && !allowUnsigned) console.error("warning: daemon binaries lack a valid manifest.sig.json — /dl downloads are disabled until signed");
+
+const pubKeys = trustedReleaseKeys();
+const pubKeyLines = pubKeys.filter((k) => !k.revoked).map((k) => `${k.id} ${k.pubHex}`).join("\n");
+const primaryFp = pubKeys[0] ? await keyFingerprint(pubKeys[0].pubHex) : "";
 const tpl = (n: string) => readFileSync(join(import.meta.dir, "..", "scripts", n), "utf8");
 const scripts = {
-  "install.ps1": () => hashes.has("windows-x64")
-    ? tpl("install.ps1").replace("{{SERVER}}", config.origin).replace("{{SHA256}}", hashes.get("windows-x64")!) : null,
-  "install.sh": () => hashes.size
-    ? tpl("install.sh").replace("{{SERVER}}", config.origin)
-        .replace("{{HASHES}}", [...hashes].map(([p, h]) => `${p} ${h}`).join("\n")) : null,
+  "install.ps1": () => releaseAllowed() && hashes.has("windows-x64")
+    ? tpl("install.ps1")
+        .replace("{{SERVER}}", config.origin)
+        .replace("{{SHA256}}", hashes.get("windows-x64")!)
+        .replace("{{PUBKEYS}}", pubKeys.filter((k) => !k.revoked).map((k) => `${k.id}:${k.pubHex}`).join(";"))
+        .replace("{{RELEASE_FINGERPRINT}}", primaryFp)
+    : null,
+  "install.sh": () => releaseAllowed() && hashes.size
+    ? tpl("install.sh")
+        .replace("{{SERVER}}", config.origin)
+        .replace("{{HASHES}}", [...hashes].map(([p, h]) => `${p} ${h}`).join("\n"))
+        .replace("{{PUBKEYS}}", pubKeyLines)
+        .replace("{{RELEASE_FINGERPRINT}}", primaryFp)
+    : null,
 } as const;
 
 // ---------- routes ----------
@@ -453,10 +487,12 @@ async function handleApi(c: Ctx): Promise<Response> {
   // an old daemon must always be able to read this to find its way forward.
   if (path === "/api/device/release" && method === "GET") {
     if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
-    if (!authDevice(req)) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unauthorized"); }
+    const devId = authDevice(req);
+    if (!devId) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unauthorized"); }
+    if (!releaseAllowed()) return err(503, "no signed release is currently available on this server");
     const platforms: Record<string, { sha256: string; size: number }> = {};
     for (const [p, h] of hashes) platforms[p] = { sha256: h, size: sizes.get(p) ?? 0 };
-    return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms });
+    return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms, ...(signedRelease ? { signed: signedRelease } : {}) });
   }
 
   // A device removing itself (`doroko uninstall`). Authenticated by its own bearer secret, never by a browser cookie.
@@ -644,14 +680,21 @@ const server = Bun.serve<WsData>({
       if (path.startsWith("/s/")) return serveShare(req, path, ip) ?? respond("not found", 404); // public links to images you shared
       if (path.startsWith("/r/")) return serveTrackedOpen(req, path, ip) ?? respond("not found", 404); // direct report opens bypass image proxies
 
+      if (path === "/release.sig.json") {
+        if (!hit(`relsig:${ip}`, 30, 60_000)) return respond("slow down", 429);
+        if (!signedRelease) return respond("no signed release available", 404);
+        return json(signedRelease);
+      }
       if (path === "/install.ps1" || path === "/install.sh") {
         if (!hit(`install:${ip}`, 30, 60_000)) return respond("slow down", 429);
         const s = scripts[path.slice(1) as keyof typeof scripts]();
         return s ? respond(s, 200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
-                 : respond("daemon build not available", 503);
+                 : respond("signed daemon build not available", 503);
       }
       const dl = /^\/dl\/([a-z0-9-]+)$/.exec(path);
       if (dl && Object.hasOwn(PLATFORMS, dl[1]!)) {
+        if (!hit(`dl:${ip}`, 20, 60_000)) return respond("slow down", 429);
+        if (!releaseAllowed()) return respond("signed daemon build not available", 503);
         const f = join(config.distDir, "daemon", PLATFORMS[dl[1]! as keyof typeof PLATFORMS]);
         if (!existsSync(f) || !statSync(f).isFile()) return respond("not found", 404);
         return respond(Bun.file(f), 200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });

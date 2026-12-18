@@ -12,7 +12,7 @@ import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
-import { applyUpdate, checkUpdate, cleanupOldBinary, updateAndRestart } from "./update.ts";
+import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, rollbackUpdate, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import * as continuous from "./continuous.ts";
 import * as terminal from "./terminal.ts";
@@ -57,6 +57,7 @@ function run() {
   const cfg = loadConfig();
   const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
   const logger = new Logger(configDir());
+  assertSafeExecution(logger);
   continuous.recover(logger);
   let attempt = 0;
   let ws: WebSocket | null = null;
@@ -287,6 +288,16 @@ async function logs(args: string[]) {
 }
 
 async function updateCmd(args: string[]): Promise<number> {
+  if (args.includes("--rollback")) {
+    const wasRunning = !!runningDaemon();
+    const r = rollbackUpdate();
+    console.log(`Rolled back using ${r.restoredFrom}`);
+    if (wasRunning) {
+      await stopDaemon();
+      console.log(startDaemon());
+    }
+    return 0;
+  }
   const cfg = loadConfig();
   const chk = await checkUpdate(cfg);
   console.log(`  Installed  v${chk.current}  (protocol ${chk.protocol})`);
@@ -357,10 +368,10 @@ function policyCmd(cmd: string, args: string[]) {
     if (!toggle) setKey("desktop.control", "off");
     show();
   } else if (cmd === "updates") {
-    const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto"));
-    if (remote !== undefined || auto !== undefined) setUpdates({ allowRemote: remote, auto });
-    console.log(describePolicy().split("\n").filter((l) => /^(Remote|Automatic) updates/.test(l)).join("\n"));
-    if (remote === undefined && auto === undefined) console.log("\nChange:  doroko updates --remote on|off --auto on|off");
+    const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto")), signed = onoff(after(args, "--signed"));
+    if (remote !== undefined || auto !== undefined || signed !== undefined) setUpdates({ allowRemote: remote, auto, requireSignature: signed });
+    console.log(describePolicy().split("\n").filter((l) => /^(Remote|Automatic|Signed) updates/.test(l)).join("\n"));
+    if (remote === undefined && auto === undefined && signed === undefined) console.log("\nChange:  doroko updates --remote on|off --auto on|off --signed on|off");
   } else if (cmd === "deny") {
     if (!pathArg) throw new Error("usage: doroko deny <folder>   (hides it from the dashboard even if it is inside an allowed folder)");
     console.log(`protected: ${denyPath(pathArg)}\nThe dashboard can no longer see or open it (effective immediately).`);
@@ -404,14 +415,14 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko start | stop | restart
   doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
   doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
-  doroko update [--check]   install the server's newer daemon (--check only reports; --force reinstalls)
+  doroko update [--check]   install the server's newer signed daemon (--check reports; --force reinstalls; --rollback reverts)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]       agent sessions with full CLI permissions on this device
   doroko files write [on|off]  allow editing, creating, renaming, and deleting workspace files from the dashboard
   doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
   doroko desktop control [on|off]  also allow mouse/keyboard control while sharing (default off)
-  doroko updates            show/change update policy (--remote on|off, --auto on|off)
+  doroko updates            show/change update policy (--remote on|off, --auto on|off, --signed on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device
   doroko network [on|off]   allow/block git fetch, pull, push, clone and network-backed submodules from the dashboard
@@ -462,6 +473,8 @@ async function main() {
 }
 
 if (import.meta.main) {
-  try { await main(); }
-  catch (e) { console.error("error:", e instanceof Error ? e.message : e); process.exit(1); }
+  main().catch((e) => {
+    console.error("error:", e instanceof Error ? e.message : e);
+    process.exit(1);
+  });
 }

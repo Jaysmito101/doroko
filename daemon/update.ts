@@ -1,22 +1,108 @@
-import { chmodSync, closeSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { arch, platform } from "node:os";
+import { arch, platform, userInfo } from "node:os";
+import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, type Freshness } from "../shared/version.ts";
 import type { Config } from "./config.ts";
 import type { Logger } from "./log.ts";
+import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { installedExe, isDev, isInstalledBinary, restartProcess } from "./service.ts";
 import { patchStatus } from "./status.ts";
+import { request, sendNotice } from "./uplink.ts";
 
 /**
- * Self-update. The daemon asks the server what it offers, downloads the binary for its own platform, verifies the
- * SHA-256 the server published, runs the new binary once (`version`) to prove it is intact and is the advertised
- * release, then swaps it in and restarts. Triggered by `doroko update`, by the dashboard (daemon.update RPC, unless
- * the device owner disabled remote updates) or automatically when the server says the daemon is too old.
- * Trust model: same as the installer, i.e. you trust your own server; the hash protects against corruption and
- * a tampered download, not against a compromised server. (Code signing is a future hardening step.)
+ * Signed self-update and runtime integrity verification.
+ *
+ * Order of checks during an update (never runs an unverified download, even for a moment):
+ *   1. Verify the Ed25519 signature, expiry, and monotonic `releaseSeq` (anti-rollback / anti-replay) when signature verification is required or present.
+ *   2. Download binary to `.new[.exe]`.
+ *   3. Verify downloaded file's SHA-256 hash against signed manifest.
+ *   4. Verify downloaded file's exact byte size against signed manifest.
+ *   5. Run self-check (`<new> version`), back up the previous binary (`.prev[.exe]`) for rollback, and swap atomically.
  */
-export type Release = { version: string; protocol: number; minDaemonProtocol: number; platforms: Record<string, { sha256: string; size: number }> };
+export type Release = {
+  version: string;
+  protocol: number;
+  minDaemonProtocol: number;
+  platforms: Record<string, { sha256: string; size: number }>;
+  signed?: SignedRelease;
+};
+
+type ReleaseState = { version: string; releaseSeq: number; sha256: string; size: number; keyId?: string; keys?: ReleasePublicKey[] };
+const stateFile = () => join(configDir(), "release-state.json");
+
+export function readReleaseState(): ReleaseState | null {
+  try {
+    const j = JSON.parse(readFileSync(stateFile(), "utf8"));
+    return j && typeof j === "object" && typeof j.version === "string" && Number.isSafeInteger(j.releaseSeq) ? (j as ReleaseState) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeReleaseState(s: ReleaseState) {
+  const f = stateFile(), tmp = f + ".tmp";
+  writeFileSync(tmp, JSON.stringify(s, null, 2) + "\n", { mode: 0o600 });
+  renameSync(tmp, f);
+  try { chmodSync(f, 0o600); } catch {}
+}
+
+function reportUpdateEvent(logger: Logger | undefined, event: string, title: string, body: string, level: "info" | "warn" | "error") {
+  try {
+    sendNotice({ ws: "system", kind: "notify", level, title, body });
+  } catch {}
+  void request("device.audit", { event, detail: body.slice(0, 200) }).catch(() => {});
+  if (level === "error") logger?.error(body);
+  else if (level === "warn") logger?.warn(body);
+  else logger?.info(body);
+}
+
+/**
+ * Execution safety checks at daemon start:
+ *   - Refuses running as root (uid 0) or Windows SYSTEM.
+ *   - Refuses starting if the install folder or binary is group/world-writable on POSIX.
+ *   - Hygiene check: compares the running installed binary's hash/size against `release-state.json` if recorded.
+ */
+export function assertSafeExecution(logger?: Logger): void {
+  if (platform() !== "win32" && process.getuid?.() === 0) {
+    throw new Error("refusing to run daemon as root (uid 0); run as your normal user account.");
+  }
+  if (platform() === "win32") {
+    try {
+      if (userInfo().username.toUpperCase() === "SYSTEM") {
+        throw new Error("refusing to run daemon as NT AUTHORITY\\SYSTEM; run as your normal user account.");
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("SYSTEM")) throw e;
+    }
+  }
+  if (isInstalledBinary()) {
+    const exe = exePath();
+    if (platform() !== "win32") {
+      try {
+        const dirMode = statSync(dirname(exe)).mode & 0o777;
+        const binMode = statSync(exe).mode & 0o777;
+        if ((dirMode & 0o022) !== 0) throw new Error(`unsafe install folder permissions (${dirMode.toString(8)}); run chmod 700 "${dirname(exe)}"`);
+        if ((binMode & 0o022) !== 0) throw new Error(`unsafe binary permissions (${binMode.toString(8)}); run chmod 700 "${exe}"`);
+      } catch (e) {
+        if (e instanceof Error && e.message.includes("unsafe ")) throw e;
+      }
+    }
+    const st = readReleaseState();
+    if (st && st.version === DAEMON_VERSION && st.sha256 && existsSync(exe)) {
+      try {
+        const buf = readFileSync(exe);
+        const got = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
+        if (buf.length !== st.size || got !== st.sha256) {
+          const msg = `startup integrity mismatch on ${exe} (expected v${st.version} ${st.sha256.slice(0, 12)}…, got ${got.slice(0, 12)}…); update may be corrupt or tampered with`;
+          logger?.error(msg);
+          patchStatus({ lastError: msg });
+        }
+      } catch {}
+    }
+  }
+}
 
 export async function fetchRelease(cfg: Config): Promise<Release> {
   const r = await fetch(`${cfg.server}/api/device/release`, {
@@ -38,6 +124,10 @@ export async function checkUpdate(cfg: Config): Promise<UpdateCheck & { release:
 }
 
 const exePath = () => installedExe();
+const backupExePath = () => {
+  const exe = exePath();
+  return platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".prev.exe" : exe + ".prev";
+};
 
 /**
  * Streams `url` to `dest`. Gives up if no data arrives for `stallMs` (a dead connection must not wedge the updater),
@@ -70,30 +160,75 @@ export async function downloadTo(url: string, dest: string, opts: { size?: numbe
   } finally { clearTimeout(stall); clearTimeout(total); }
 }
 
-/** Download, verify and install the server's release. Returns null when already current (and !force). Does NOT restart. */
-export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m: string) => void } = {}): Promise<{ from: string; to: string } | null> {
+/** Verify release signature before downloading any executable. */
+export function verifyReleaseManifest(release: Release, requireSig = updatePolicy().requireSignature): { seq: number; keyId?: string; keys?: ReleasePublicKey[]; platforms: Release["platforms"] } {
+  const state = readReleaseState();
+  if (!release.signed) {
+    if (requireSig) throw new Error("server release lacks an Ed25519 signature (refused by updates.requireSignature policy)");
+    return { seq: state?.releaseSeq ?? 0, platforms: release.platforms };
+  }
+  const m = verifySignedRelease(release.signed, {
+    keys: trustedReleaseKeys(state?.keys),
+    minSeq: state?.releaseSeq,
+  });
+  if (m.version !== release.version || m.protocol !== release.protocol) {
+    throw new Error("signed manifest version/protocol disagrees with server release metadata");
+  }
+  return { seq: m.releaseSeq, keyId: release.signed.keyId, keys: m.keys, platforms: m.platforms };
+}
+
+/** Download, verify (signature -> hash -> size -> self-check), back up current binary, and swap. Does NOT restart. */
+export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m: string) => void; logger?: Logger } = {}): Promise<{ from: string; to: string } | null> {
   const log = opts.log ?? (() => {});
   if (isDev) throw new Error("running from source; update with git instead");
   if (!isInstalledBinary()) throw new Error("this is not the installed copy of doroko, so it cannot replace itself");
   const chk = await checkUpdate(cfg);
   if (!chk.platform || !chk.release.platforms[chk.platform]) throw new Error(`the server has no build for ${platform()}/${arch()}`);
   if (!opts.force && cmpVersion(chk.latest, DAEMON_VERSION) <= 0) return null;
-  const asset = chk.release.platforms[chk.platform]!;
 
-  const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new", old = `${exe}.old-${Date.now()}`; // Windows only runs files that end in .exe
+  // Step 1: verify Ed25519 signature, expiry & anti-rollback releaseSeq before downloading bytes
+  let verified: ReturnType<typeof verifyReleaseManifest>;
+  try {
+    verified = verifyReleaseManifest(chk.release);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    reportUpdateEvent(opts.logger, "update_signature_failed", "Daemon update signature failed", msg, "error");
+    throw e;
+  }
+  const asset = verified.platforms[chk.platform]!;
+  if (verified.keyId) log(`signature verified (${verified.keyId}, seq ${verified.seq})`);
+
+  const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new";
+  const old = `${exe}.old-${Date.now()}`, prev = backupExePath();
   rmSync(next, { force: true });
   log(`downloading ${chk.latest} for ${chk.platform} (${(asset.size / 1048576).toFixed(0)} MB)`);
   await downloadTo(`${cfg.server}/dl/${chk.platform}`, next, { size: asset.size, log });
 
-  const got = new Bun.CryptoHasher("sha256").update(readFileSync(next)).digest("hex");
-  if (got !== asset.sha256) { rmSync(next, { force: true }); throw new Error("checksum mismatch: the download is corrupt or was tampered with; not installing"); }
+  // Step 2: verify SHA-256 hash
+  const buf = readFileSync(next);
+  const got = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
+  if (got !== asset.sha256) {
+    rmSync(next, { force: true });
+    const msg = "checksum mismatch: the download is corrupt or was tampered with; not installing";
+    reportUpdateEvent(opts.logger, "update_signature_failed", "Daemon update checksum failed", msg, "error");
+    throw new Error(msg);
+  }
   log("checksum verified");
+
+  // Step 3: verify exact byte size
+  if (buf.length !== asset.size) {
+    rmSync(next, { force: true });
+    const msg = `size mismatch (expected ${asset.size} bytes, got ${buf.length}); not installing`;
+    reportUpdateEvent(opts.logger, "update_signature_failed", "Daemon update size failed", msg, "error");
+    throw new Error(msg);
+  }
+  log("size verified");
+
   try { chmodSync(next, 0o700); } catch {}
   if (platform() === "darwin") Bun.spawnSync(["xattr", "-d", "com.apple.quarantine", next], { stdout: "ignore", stderr: "ignore" });
 
+  // Step 4: prove the new binary runs and reports the advertised version
   log("running a self-check on the new binary");
-  // prove the new binary runs and is the release the server advertised
-  // Retry briefly: antivirus often holds a freshly written executable for a moment (EBUSY/EACCES on Windows).
   let probe: ReturnType<typeof Bun.spawnSync> | null = null, probeErr: unknown = null;
   for (let i = 0; i < 12 && !probe; i++) {
     try { probe = Bun.spawnSync([next, "version"], { stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true, timeout: 20_000 }); }
@@ -101,22 +236,68 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
   }
   if (!probe) { rmSync(next, { force: true }); throw new Error(`could not run the downloaded binary: ${probeErr instanceof Error ? probeErr.message : probeErr}`); }
   const reported = probe.stdout?.toString().trim() ?? "";
-  if (probe.exitCode !== 0 || reported !== chk.latest) { rmSync(next, { force: true }); throw new Error(`the downloaded binary failed its self-check (reported "${reported.slice(0, 40)}", expected ${chk.latest}); not installing`); }
+  if (probe.exitCode !== 0 || reported !== chk.latest) {
+    rmSync(next, { force: true });
+    throw new Error(`the downloaded binary failed its self-check (reported "${reported.slice(0, 40)}", expected ${chk.latest}); not installing`);
+  }
+
+  // Keep last good binary for recovery / manual rollback
+  try {
+    if (existsSync(exe)) {
+      const prevTmp = prev + ".tmp";
+      copyFileSync(exe, prevTmp);
+      try { chmodSync(prevTmp, 0o700); } catch {}
+      renameSync(prevTmp, prev);
+    }
+  } catch {}
 
   log("self-check passed; swapping the binary");
-  // swap. Unix: atomic rename over the running file. Windows: a running exe can be renamed but not overwritten.
   if (platform() === "win32") {
-    renameSync(exe, old); // unique name: an earlier leftover may still be locked
-    try { renameSync(next, exe); } catch (e) { renameSync(old, exe); throw e; } // roll back
-  } else renameSync(next, exe);
+    renameSync(exe, old);
+    try { renameSync(next, exe); } catch (e) { renameSync(old, exe); throw e; }
+  } else {
+    try { renameSync(next, exe); } catch (e) { if (existsSync(prev)) try { copyFileSync(prev, exe); } catch {} throw e; }
+  }
+
+  const prevState = readReleaseState();
+  if (verified.keys && JSON.stringify(prevState?.keys ?? []) !== JSON.stringify(verified.keys)) {
+    reportUpdateEvent(opts.logger, "release_key_changed", "Release signing keys updated", `Accepted new release keyring via signed v${chk.latest}`, "warn");
+  }
+  writeReleaseState({
+    version: chk.latest,
+    releaseSeq: verified.seq,
+    sha256: asset.sha256,
+    size: asset.size,
+    ...(verified.keyId ? { keyId: verified.keyId } : {}),
+    ...(verified.keys ? { keys: verified.keys } : {}),
+  });
+  reportUpdateEvent(opts.logger, "update_success", "Daemon updated", `Updated to v${chk.latest} (was ${DAEMON_VERSION})`, "info");
   log(`installed ${chk.latest} (was ${DAEMON_VERSION})`);
   return { from: DAEMON_VERSION, to: chk.latest };
 }
 
-/** Removes the previous binary left behind by a Windows update. Call at daemon start. */
+/** Roll back to the last good binary (`.prev[.exe]`) kept by the previous update. */
+export function rollbackUpdate(logger?: Logger): { restoredFrom: string } {
+  if (isDev) throw new Error("running from source");
+  const exe = exePath(), prev = backupExePath();
+  if (!existsSync(prev)) throw new Error("no previous backup binary (.prev) is available to roll back to");
+  if (platform() === "win32") {
+    const old = `${exe}.old-${Date.now()}`;
+    if (existsSync(exe)) renameSync(exe, old);
+    try { copyFileSync(prev, exe); } catch (e) { if (existsSync(old)) try { renameSync(old, exe); } catch {} throw e; }
+  } else {
+    const tmp = prev + ".swap";
+    copyFileSync(prev, tmp);
+    chmodSync(tmp, 0o700);
+    renameSync(tmp, exe);
+  }
+  rmSync(stateFile(), { force: true });
+  reportUpdateEvent(logger, "update_rollback", "Daemon rolled back", `Restored previous binary from ${basename(prev)}`, "warn");
+  return { restoredFrom: prev };
+}
+
+/** Removes leftover `.old-*` binaries cleaned after a Windows swap. Keeps `.prev` rollback binary intact. */
 export function cleanupOldBinary() {
-  // Best effort: right after an update the previous binary can still be locked by the process that is exiting (Windows).
-  // This must never throw: it runs at startup, before the crash handlers are installed. Leftovers go on a later start.
   try {
     if (!isInstalledBinary()) return;
     const exe = exePath(), dir = dirname(exe), prefix = basename(exe) + ".old";
@@ -133,7 +314,7 @@ export async function updateAndRestart(logger: Logger, cfg: Config, reason: stri
   try {
     logger.info(`update: starting (${reason})`);
     patchStatus({ state: "updating", lastError: "" });
-    const r = await applyUpdate(cfg, { force, log: (m) => logger.info("update: " + m) });
+    const r = await applyUpdate(cfg, { force, logger, log: (m) => logger.info("update: " + m) });
     if (!r) { logger.info("update: already up to date"); patchStatus({ state: "connected" }); busy = false; return; }
     logger.info(`update: restarting into ${r.to}`);
     restartProcess();

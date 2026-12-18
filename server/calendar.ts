@@ -371,6 +371,13 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       if (!r.ok) throw new Error(r.error === "invalid request" ? `${name} runs an older Doroko without remote file access` : r.error ?? "failed");
       return r.result;
     }
+    case "device.audit": { // update / integrity events reported by a device (allowlisted event names only)
+      const ALLOWED = new Set(["update_signature_failed", "update_success", "update_rollback", "release_key_changed"]);
+      if (typeof p.event !== "string" || !ALLOWED.has(p.event)) throw new Error("invalid audit event");
+      const detail = typeof p.detail === "string" ? p.detail.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 180) : "";
+      audit(dev.owner_id, p.event, `${dev.name}: ${detail}`.slice(0, 200));
+      return { ok: true };
+    }
     case "devices.remote": { // the owner's devices and their workspaces, for an agent the person approved on its own device
       if (!hit(`devices-remote:${deviceId}`, 30, 60_000)) throw new Error("slow down");
       if (!deps) throw new Error("the server is starting; try again shortly");

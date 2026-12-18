@@ -42,6 +42,8 @@ CLI: `bun run cli user <add|passwd|reset-password|admin|unadmin|remove|totp-rese
 
 Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). Re-running the same command without a token updates the daemon.
 
+See [SECURITY.md](SECURITY.md) for Ed25519 release signing keys, out-of-band fingerprints, key rotation/revocation, and hardening details.
+
 ## The device daemon and the `doroko` command
 
 The install command shows each step as it runs, installs a single `doroko` binary, puts it on your PATH, registers a

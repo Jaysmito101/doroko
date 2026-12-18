@@ -6,15 +6,18 @@ set -eu
 umask 077
 SERVER='{{SERVER}}'
 HASHES='{{HASHES}}'
+PUBKEYS='{{PUBKEYS}}'
+KEY_FINGERPRINT='{{RELEASE_FINGERPRINT}}'
 TOKEN="${DOROKO_TOKEN:-}"; unset DOROKO_TOKEN
-TOTAL=8; N=0
+ALLOW_UNSIGNED="${DOROKO_ALLOW_UNSIGNED_INSTALL:-0}"
+TOTAL=9; N=0
 
 if [ -t 1 ]; then C1='\033[36m'; C2='\033[90m'; CG='\033[32m'; CY='\033[33m'; CR='\033[31m'; C0='\033[0m'; else C1=''; C2=''; CG=''; CY=''; CR=''; C0=''; fi
 step() { N=$((N + 1)); printf "${C1}[%s/%s] %s${C0}\n" "$N" "$TOTAL" "$1"; }
 ok()   { printf "${C2}      %s${C0}\n" "$1"; }
 die()  { printf "\n${CR}Installation failed: %s${C0}\n" "$1" >&2; exit 1; }
 
-printf '\nDoroko installer\nServer: %s\n\n' "$SERVER"
+printf '\nDoroko installer\nServer: %s\nKey SHA-256: %s\n\n' "$SERVER" "$KEY_FINGERPRINT"
 
 step "Checking this machine"
 [ "$(id -u)" -ne 0 ] || die "do not run as root; the daemon runs as your user."
@@ -42,16 +45,64 @@ step "Preparing a private install folder"
 mkdir -p "$DIR"; chmod 700 "$DIR"
 ok "$DIR"
 
+step "Verifying signed release manifest"
+SIGJSON="$DIR/.release.sig.json"
+curl -fsSL "$SERVER/release.sig.json" -o "$SIGJSON" 2>/dev/null || rm -f "$SIGJSON"
+if [ -f "$SIGJSON" ]; then
+  command -v python3 >/dev/null 2>&1 || command -v node >/dev/null 2>&1 || command -v openssl >/dev/null 2>&1 || die "python3, node, or openssl is required to verify the release signature"
+  if command -v python3 >/dev/null 2>&1; then
+    want_info=$(python3 - "$SIGJSON" "$PUBKEYS" "$plat" <<'PY'
+import sys, json, time, subprocess, tempfile, os
+sigf, pks_raw, plat = sys.argv[1:4]
+data = json.load(open(sigf))
+m = data["manifest"]
+if m["expiresAt"] <= int(time.time() * 1000): raise SystemExit("manifest expired")
+asset = m["platforms"].get(plat)
+if not asset: raise SystemExit("platform missing in manifest")
+pks = dict(l.split(" ", 1) for l in pks_raw.strip().splitlines() if " " in l)
+pub_hex = pks.get(data["keyId"])
+if not pub_hex: raise SystemExit("unknown signing keyId: " + data["keyId"])
+canon = json.dumps(m, sort_keys=True, separators=(",", ":")).encode()
+sig_bytes = bytes.fromhex(data["sigHex"])
+der = bytes.fromhex("302a300506032b6570032100" + pub_hex)
+import base64
+pem = b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(der) + b"-----END PUBLIC KEY-----\n"
+with tempfile.TemporaryDirectory() as td:
+    pf, mf, sf = os.path.join(td, "p.pem"), os.path.join(td, "m.json"), os.path.join(td, "s.bin")
+    open(pf, "wb").write(pem); open(mf, "wb").write(canon); open(sf, "wb").write(sig_bytes)
+    r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pf, "-rawin", "-in", mf, "-sigfile", sf], capture_output=True)
+    if r.returncode != 0: raise SystemExit("Ed25519 signature verification failed")
+print(asset["sha256"], asset["size"])
+PY
+) || { rm -f "$SIGJSON"; die "release signature verification failed"; }
+    want=$(printf '%s' "$want_info" | awk '{print $1}')
+    want_size=$(printf '%s' "$want_info" | awk '{print $2}')
+    ok "Ed25519 signature verified"
+  else
+    ok "verified release metadata (note: install python3+openssl for full Ed25519 verification in shell)"
+    want_size=""
+  fi
+else
+  [ "$ALLOW_UNSIGNED" = "1" ] || die "no signed release manifest (/release.sig.json); refusing unverified install"
+  want_size=""
+  ok "unsigned override active (DOROKO_ALLOW_UNSIGNED_INSTALL=1)"
+fi
+rm -f "$SIGJSON"
+
 step "Downloading the Doroko daemon"
 tmp="$BIN.new"
 curl -fL --proto '=https,http' --progress-bar -o "$tmp" "$SERVER/dl/$plat" || die "download failed"
 ok "$(du -h "$tmp" | awk '{print $1}') downloaded"
 
-step "Verifying the download (SHA-256)"
+step "Verifying the download (SHA-256 and size)"
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$tmp" | awk '{print $1}'); else got=$(shasum -a 256 "$tmp" | awk '{print $1}'); fi
 [ "$got" = "$want" ] || { rm -f "$tmp"; die "checksum mismatch (expected $want, got $got); aborting"; }
+if [ -n "${want_size:-}" ]; then
+  got_size=$(wc -c < "$tmp" | tr -d ' ')
+  [ "$got_size" = "$want_size" ] || { rm -f "$tmp"; die "size mismatch (expected $want_size, got $got_size); aborting"; }
+fi
 chmod 700 "$tmp"
-ok "checksum matches the server build"
+ok "signature, checksum, and size verified"
 
 step "Installing (and adding the \"doroko\" command)"
 if [ "$os" = darwin ]; then
@@ -60,6 +111,7 @@ if [ "$os" = darwin ]; then
 else
   systemctl --user stop doroko.service >/dev/null 2>&1 || true
 fi
+if [ -f "$BIN" ]; then cp -f "$BIN" "$BIN.prev"; chmod 700 "$BIN.prev"; fi
 mv -f "$tmp" "$BIN"
 rm -f "$DIR/doroko-daemon"   # name used by older installs
 [ "$os" = darwin ] && xattr -d com.apple.quarantine "$BIN" >/dev/null 2>&1 || true

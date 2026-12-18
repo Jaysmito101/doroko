@@ -64,10 +64,10 @@ export function remoteDesktopPolicy(): { enabled: boolean; control: boolean } {
   return { enabled: d?.enabled === true, control: d?.enabled === true && d?.control === true };
 }
 
-/** Updates: `allowRemote` (default true) lets the dashboard/server trigger a daemon update; `auto` (default false) updates by itself. */
-export function updatePolicy(): { allowRemote: boolean; auto: boolean } {
+/** Updates: `allowRemote` (default true) lets the dashboard/server trigger an update; `auto` (default false) updates by itself; `requireSignature` (default true, local-only) requires valid Ed25519 signed releases. */
+export function updatePolicy(): { allowRemote: boolean; auto: boolean; requireSignature: boolean } {
   const u = policyFile().updates;
-  return { allowRemote: u?.allowRemote !== false, auto: u?.auto === true };
+  return { allowRemote: u?.allowRemote !== false, auto: u?.auto === true, requireSignature: u?.requireSignature !== false };
 }
 
 /**

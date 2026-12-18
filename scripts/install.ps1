@@ -5,29 +5,157 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
 
-$Server   = '{{SERVER}}'
-$Sha256   = '{{SHA256}}'
-$TaskName = if ($env:DOROKO_TASK) { $env:DOROKO_TASK } else { 'DorokoDaemon' }   # override is for tests
-$Dir      = Join-Path $env:LOCALAPPDATA 'Doroko'
-$Exe      = Join-Path $Dir 'doroko.exe'
-$New      = Join-Path $Dir 'doroko.exe.new'
-$Launcher = Join-Path $Dir 'launch.vbs'
-$Token    = $env:DOROKO_TOKEN
+$Server         = '{{SERVER}}'
+$Sha256         = '{{SHA256}}'
+$PubKeysRaw     = '{{PUBKEYS}}'
+$KeyFingerprint = '{{RELEASE_FINGERPRINT}}'
+$TaskName       = if ($env:DOROKO_TASK) { $env:DOROKO_TASK } else { 'DorokoDaemon' }   # override is for tests
+$Dir            = Join-Path $env:LOCALAPPDATA 'Doroko'
+$Exe            = Join-Path $Dir 'doroko.exe'
+$Prev           = Join-Path $Dir 'doroko.prev.exe'
+$New            = Join-Path $Dir 'doroko.exe.new'
+$Launcher       = Join-Path $Dir 'launch.vbs'
+$Token          = $env:DOROKO_TOKEN
 $env:DOROKO_TOKEN = $null   # don't leak into child processes
-$Total    = 8
-$n        = 0
+$Total          = 9
+$n              = 0
 
 function Step($msg) { $script:n++; Write-Host ("[{0}/{1}] {2}" -f $script:n, $Total, $msg) -ForegroundColor Cyan }
 function Ok($msg)   { Write-Host "      $msg" -ForegroundColor DarkGray }
+
+function Test-Ed25519([byte[]]$Pub, [byte[]]$Msg, [byte[]]$Sig) {
+  # Pure RFC 8032 Ed25519 signature verifier using built-in .NET BigInteger + SHA512 (zero external binaries)
+  Add-Type -AssemblyName System.Numerics
+  $cs = @'
+using System;
+using System.Numerics;
+using System.Security.Cryptography;
+
+public static class DorokoEd25519 {
+  static readonly BigInteger P = BigInteger.Pow(2, 255) - 19;
+  static readonly BigInteger L = BigInteger.Pow(2, 252) + BigInteger.Parse("27742317777372353535851937790883648493");
+  static readonly BigInteger D = BigInteger.Parse("37095705934669439343138083508754565189542113879843219016388785533085940283555");
+  static readonly BigInteger I = BigInteger.ModPow(2, (P - 1) / 4, P);
+
+  static BigInteger Mod(BigInteger x) { var r = x % P; return r < 0 ? r + P : r; }
+  static BigInteger Inv(BigInteger x) => BigInteger.ModPow(Mod(x), P - 2, P);
+
+  static BigInteger DecodeLE(byte[] b, int off, int len) {
+    var tmp = new byte[len + 1];
+    Array.Copy(b, off, tmp, 0, len);
+    return new BigInteger(tmp);
+  }
+
+  static BigInteger[] DecodePoint(byte[] enc) {
+    BigInteger y = DecodeLE(enc, 0, 32) & ((BigInteger.One << 255) - 1);
+    if (y >= P) return null;
+    int sign = (enc[31] >> 7) & 1;
+    BigInteger y2 = Mod(y * y);
+    BigInteger u = Mod(y2 - 1);
+    BigInteger v = Mod(D * y2 + 1);
+    BigInteger xx = Mod(u * Inv(v));
+    BigInteger x = BigInteger.ModPow(xx, (P + 3) / 8, P);
+    if (Mod(v * x * x - u) != 0) {
+      x = Mod(x * I);
+      if (Mod(v * x * x - u) != 0) return null;
+    }
+    if ((int)(x & 1) != sign) x = Mod(P - x);
+    return new[] { x, y, BigInteger.One, Mod(x * y) };
+  }
+
+  static BigInteger[] Add(BigInteger[] p, BigInteger[] q) {
+    BigInteger a = Mod((p[1] - p[0]) * (q[1] - q[0]));
+    BigInteger b = Mod((p[1] + p[0]) * (q[1] + q[0]));
+    BigInteger c = Mod(p[3] * 2 * D * q[3]);
+    BigInteger d = Mod(p[2] * 2 * q[2]);
+    BigInteger e = b - a, f = d - c, g = d + c, h = b + a;
+    return new[] { Mod(e * f), Mod(g * h), Mod(f * g), Mod(e * h) };
+  }
+
+  static BigInteger[] Mul(BigInteger[] pt, BigInteger s) {
+    BigInteger[] res = new[] { BigInteger.Zero, BigInteger.One, BigInteger.One, BigInteger.Zero };
+    BigInteger[] cur = pt;
+    while (s > 0) {
+      if ((s & 1) == 1) res = Add(res, cur);
+      cur = Add(cur, cur);
+      s >>= 1;
+    }
+    return res;
+  }
+
+  static byte[] EncodePoint(BigInteger[] p) {
+    BigInteger inv = Inv(p[2]);
+    BigInteger x = Mod(p[0] * inv), y = Mod(p[1] * inv);
+    byte[] raw = y.ToByteArray();
+    var res = new byte[32];
+    Array.Copy(raw, 0, res, 0, Math.Min(raw.Length, 32));
+    if ((x & 1) == 1) res[31] |= 0x80;
+    return res;
+  }
+
+  public static bool Verify(byte[] pub, byte[] msg, byte[] sig) {
+    if (pub.Length != 32 || sig.Length != 64) return false;
+    var A = DecodePoint(pub); if (A == null) return false;
+    var Rraw = new byte[32]; Array.Copy(sig, 0, Rraw, 0, 32);
+    var R = DecodePoint(Rraw); if (R == null) return false;
+    BigInteger s = DecodeLE(sig, 32, 32);
+    if (s >= L) return false;
+    byte[] kInput = new byte[64 + msg.Length];
+    Array.Copy(Rraw, 0, kInput, 0, 32); Array.Copy(pub, 0, kInput, 32, 32); Array.Copy(msg, 0, kInput, 64, msg.Length);
+    byte[] kh;
+    using (var sha = SHA512.Create()) kh = sha.ComputeHash(kInput);
+    BigInteger k = DecodeLE(kh, 0, 64) % L;
+    BigInteger gx = BigInteger.Parse("15112221349535400772501151409588531511454012693041857206046113283949847762202");
+    BigInteger gy = BigInteger.Parse("46316835694926478169428394003475163141307993866256225615783033603165251855960");
+    var B = new[] { gx, gy, BigInteger.One, Mod(gx * gy) };
+    var lhs = EncodePoint(Mul(B, s));
+    var rhs = EncodePoint(Add(R, Mul(A, k)));
+    for (int i = 0; i < 32; i++) if (lhs[i] != rhs[i]) return false;
+    return true;
+  }
+}
+'@
+  if (-not ('DorokoEd25519' -as [type])) { Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Numerics | Out-Null }
+  return [DorokoEd25519]::Verify($Pub, $Msg, $Sig)
+}
+
+function ConvertFrom-Hex([string]$Hex) {
+  $b = New-Object byte[] ($Hex.Length / 2)
+  for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = [Convert]::ToByte($Hex.Substring($i * 2, 2), 16) }
+  return $b
+}
+
+function ConvertTo-CanonicalManifest($m) {
+  $plats = New-Object System.Collections.Generic.List[string]
+  foreach ($p in ($m.platforms.PSObject.Properties | Sort-Object Name)) {
+    $v = $p.Value
+    $plats.Add(('"{0}":{{"sha256":"{1}","size":{2}}}' -f $p.Name, $v.sha256.ToLower(), [long]$v.size))
+  }
+  $keysPart = ''
+  if ($null -ne $m.keys) {
+    $ks = New-Object System.Collections.Generic.List[string]
+    foreach ($k in ($m.keys | Sort-Object id)) {
+      $rev = if ($k.revoked -eq $true) { ',"revoked":true' } else { '' }
+      $ks.Add(('{"id":"' + $k.id + '","pubHex":"' + $k.pubHex.ToLower() + '"' + $rev + '}'))
+    }
+    $keysPart = ',"keys":[' + ($ks -join ',') + ']'
+  }
+  return ('{"expiresAt":' + [long]$m.expiresAt + ',"issuedAt":' + [long]$m.issuedAt + $keysPart +
+    ',"minDaemonProtocol":' + [long]$m.minDaemonProtocol + ',"platforms":{' + ($plats -join ',') +
+    '},"protocol":' + [long]$m.protocol + ',"releaseSeq":' + [long]$m.releaseSeq + ',"version":"' + $m.version + '"}')
+}
 
 function Install-Doroko {
   Write-Host ''
   Write-Host 'Doroko installer' -ForegroundColor White
   Write-Host "Server: $Server"
+  Write-Host "Key SHA-256: $KeyFingerprint" -ForegroundColor DarkGray
   Write-Host ''
 
   Step 'Checking this machine'
   if (-not [Environment]::Is64BitOperatingSystem) { throw 'Only 64-bit Windows is supported.' }
+  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+  if ($me.IsSystem) { throw 'Do not run Doroko as SYSTEM; run as your normal user account.' }
   $enrolled = Test-Path (Join-Path $Dir 'config.json')
   if (-not $enrolled -and -not $Token) {
     throw 'Not enrolled yet: generate an install command from the dashboard (it includes a one-time token).'
@@ -36,24 +164,54 @@ function Install-Doroko {
 
   Step 'Preparing a private install folder'
   New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-  & icacls $Dir /inheritance:r /grant:r "${me}:(OI)(CI)F" | Out-Null
+  $meName = $me.Name
+  & icacls $Dir /inheritance:r /grant:r "${meName}:(OI)(CI)F" | Out-Null
   Ok $Dir
+
+  Step 'Verifying signed release manifest'
+  $wantSha = $Sha256.ToLower()
+  [long]$wantSize = 0
+  $sigResp = $null
+  try { $sigResp = Invoke-RestMethod -UseBasicParsing -Uri "$Server/release.sig.json" } catch {}
+  if ($null -ne $sigResp) {
+    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ([long]$sigResp.manifest.expiresAt -le $nowMs) { throw 'Signed release manifest has expired.' }
+    $keyMap = @{}
+    foreach ($pair in ($PubKeysRaw -split ';')) {
+      $kv = $pair -split ':', 2
+      if ($kv.Length -eq 2) { $keyMap[$kv[0]] = $kv[1] }
+    }
+    $pubHex = $keyMap[$sigResp.keyId]
+    if (-not $pubHex) { throw "Unknown or untrusted release signing key: $($sigResp.keyId)" }
+    $canon = ConvertTo-CanonicalManifest $sigResp.manifest
+    $sigOk = Test-Ed25519 (ConvertFrom-Hex $pubHex) ([Text.Encoding]::UTF8.GetBytes($canon)) (ConvertFrom-Hex $sigResp.sigHex)
+    if (-not $sigOk) { throw 'Ed25519 signature verification FAILED on release manifest.' }
+    $platAsset = $sigResp.manifest.platforms.'windows-x64'
+    if (-not $platAsset) { throw 'Signed release has no windows-x64 build.' }
+    $wantSha = $platAsset.sha256.ToLower()
+    $wantSize = [long]$platAsset.size
+    Ok "Ed25519 signature verified ($($sigResp.keyId))"
+  } else {
+    if ($env:DOROKO_ALLOW_UNSIGNED_INSTALL -ne '1') { throw 'No signed release manifest (/release.sig.json); refusing unverified install.' }
+    Ok 'unsigned override active (DOROKO_ALLOW_UNSIGNED_INSTALL=1)'
+  }
 
   Step 'Downloading the Doroko daemon'
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Invoke-WebRequest -UseBasicParsing -Uri "$Server/dl/windows-x64" -OutFile $New
   Ok ('{0:N1} MB in {1:N1}s' -f ((Get-Item $New).Length / 1MB), $sw.Elapsed.TotalSeconds)
 
-  Step 'Verifying the download (SHA-256)'
+  Step 'Verifying the download (SHA-256 and size)'
   $actual = (Get-FileHash -Algorithm SHA256 -Path $New).Hash.ToLower()
-  if ($actual -ne $Sha256.ToLower()) { Remove-Item -Force $New; throw "Checksum mismatch - aborting. expected $Sha256 got $actual" }
-  Ok 'checksum matches the server build'
+  if ($actual -ne $wantSha) { Remove-Item -Force $New; throw "Checksum mismatch - aborting. expected $wantSha got $actual" }
+  if ($wantSize -gt 0 -and (Get-Item $New).Length -ne $wantSize) { Remove-Item -Force $New; throw "Size mismatch - aborting." }
+  Ok 'signature, checksum, and size verified'
 
   Step 'Installing (and adding "doroko" to your PATH)'
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   Get-Process -Name 'doroko', 'doroko-daemon' -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Milliseconds 700
+  if (Test-Path $Exe) { Copy-Item -Force $Exe $Prev }
   Move-Item -Force $New $Exe
   Remove-Item -Force (Join-Path $Dir 'doroko-daemon.exe') -ErrorAction SilentlyContinue   # name used by older installs
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -93,11 +251,11 @@ Loop
   $vbs = $vbs.Replace('__EXE__', $Exe)
   Set-Content -Path $Launcher -Value $vbs -Encoding Unicode
   $action   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //Nologo `"$Launcher`"" -WorkingDirectory $Dir
-  $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $me
+  $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $meName
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -MultipleInstances IgnoreNew -StartWhenAvailable
-  $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+  $principal = New-ScheduledTaskPrincipal -UserId $meName -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
   Ok "scheduled task '$TaskName' registered"
 

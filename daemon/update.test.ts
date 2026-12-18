@@ -1,43 +1,70 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { downloadTo } from "./update.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { signManifest } from "../shared/release.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "doroko-dl-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const tmp = mkdtempSync(join(tmpdir(), "doroko-upd-"));
+const saved = {
+  LOCALAPPDATA: process.env.LOCALAPPDATA,
+  XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+  HOME: process.env.HOME,
+  USERPROFILE: process.env.USERPROFILE,
+  DOROKO_RELEASE_PUBKEYS: process.env.DOROKO_RELEASE_PUBKEYS,
+};
+process.env.LOCALAPPDATA = tmp;
+process.env.XDG_CONFIG_HOME = tmp;
+process.env.HOME = tmp;
+process.env.USERPROFILE = tmp;
 
-describe("downloadTo", () => {
-  test("streams a file and reports progress", async () => {
-    const body = "x".repeat(200_000);
-    const srv = Bun.serve({ port: 0, fetch: () => new Response(body) });
-    const logs: string[] = [];
-    try {
-      const n = await downloadTo(`http://localhost:${srv.port}/f`, join(dir, "ok.bin"), { size: body.length, log: (m) => logs.push(m) });
-      expect(n).toBe(body.length);
-      expect(readFileSync(join(dir, "ok.bin"), "utf8")).toBe(body);
-    } finally { srv.stop(true); }
-  });
+const sk = ed25519.utils.randomSecretKey();
+const pkHex = Buffer.from(ed25519.getPublicKey(sk)).toString("hex");
+process.env.DOROKO_RELEASE_PUBKEYS = JSON.stringify([{ id: "test-key", pubHex: pkHex }]);
 
-  test("a stalled download is aborted quickly and leaves no partial file", async () => {
-    // sends some bytes, then goes silent forever
-    const srv = Bun.serve({
-      port: 0,
-      fetch: () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode("partial")); /* never closes */ } })),
+const { configDir } = await import("./paths.ts");
+const { getKey, setKey, setUpdates } = await import("./policycli.ts");
+const { assertSafeExecution, verifyReleaseManifest } = await import("./update.ts");
+
+mkdirSync(configDir(), { recursive: true });
+
+afterAll(() => {
+  for (const [k, v] of Object.entries(saved)) {
+    if (v === undefined) delete (process.env as any)[k];
+    else (process.env as any)[k] = v;
+  }
+  try { rmSync(tmp, { recursive: true, force: true }); } catch {}
+});
+
+describe("signed update policy & safety verification", () => {
+  test("updates.requireSignature defaults on, is controllable locally, and rejects unsigned manifests", () => {
+    expect(getKey("updates.requireSignature")).toBe(true);
+    expect(() => verifyReleaseManifest({
+      version: "1.0.0", protocol: 20, minDaemonProtocol: 20, platforms: { "linux-x64": { sha256: "a".repeat(64), size: 100 } },
+    })).toThrow(/lacks an Ed25519 signature/);
+
+    const signed = signManifest({
+      version: "1.0.0", protocol: 20, minDaemonProtocol: 20, releaseSeq: 5,
+      issuedAt: Date.now() - 1000, expiresAt: Date.now() + 60_000,
+      platforms: { "linux-x64": { sha256: "a".repeat(64), size: 100 } },
+    }, "test-key", Buffer.from(sk).toString("hex"));
+
+    const ok = verifyReleaseManifest({
+      version: "1.0.0", protocol: 20, minDaemonProtocol: 20,
+      platforms: signed.manifest.platforms,
+      signed,
     });
-    try {
-      const t0 = Date.now();
-      await expect(downloadTo(`http://localhost:${srv.port}/f`, join(dir, "stall.bin"), { stallMs: 400 })).rejects.toThrow(/stalled/);
-      expect(Date.now() - t0).toBeLessThan(3000);
-      expect(existsSync(join(dir, "stall.bin"))).toBe(false);
-    } finally { srv.stop(true); }
+    expect(ok.seq).toBe(5);
+    expect(ok.keyId).toBe("test-key");
+
+    // Local override allows unsigned builds for self-hosted dev when toggled explicitly
+    setUpdates({ requireSignature: false });
+    expect(getKey("updates.requireSignature")).toBe(false);
+    setKey("updates.requireSignature", "on");
+    expect(getKey("updates.requireSignature")).toBe(true);
   });
 
-  test("an HTTP error is reported and nothing is written", async () => {
-    const srv = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 404 }) });
-    try {
-      await expect(downloadTo(`http://localhost:${srv.port}/f`, join(dir, "nf.bin"))).rejects.toThrow(/404/);
-      expect(existsSync(join(dir, "nf.bin"))).toBe(false);
-    } finally { srv.stop(true); }
+  test("assertSafeExecution succeeds for normal user context", () => {
+    expect(() => assertSafeExecution()).not.toThrow();
   });
 });
