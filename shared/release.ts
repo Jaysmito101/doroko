@@ -1,5 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { platformKey } from "./version.ts";
+import { platformKey } from "./platform.ts";
 
 /**
  * Ed25519 signed release manifests for Doroko daemon binaries & installers.

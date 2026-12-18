@@ -7,6 +7,7 @@
 //    is the current protocol, so a protocol bump forces every older daemon (and an older server, as seen by a daemon) to update before it connects.
 //    Bumping it also needs a package.json version bump: PROTOCOL_FIRST_VERSION records which release introduced each protocol (a test enforces it).
 import pkg from "../package.json" with { type: "json" };
+export { platformKey } from "./platform.ts";
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
 export const PROTOCOL_VERSION = 20; // 20: widgets (sandboxed agent-written UI with events back); 19: account calendar, agent queues and handovers; 18: steering a running agent reply, per-topic bridge skills; 17: agent bridge notices (inbox); 16: remote desktop mouse/keyboard control over a WebRTC data channel; 15: direct WebRTC H.264 live desktop video; 14: direct WebRTC remote desktop signaling; 13: lossless binary terminal input for xterm mouse protocols; 12: Git remote management and submodule lifecycle; 11: interactive remote shell; 10: GitHub-aware remote publishing for approved patches; 9: editing continuous patches by hand; 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
@@ -38,10 +39,3 @@ export const freshness = (mine: string, latest: string, myProtocol?: number, lat
 
 /** Can a peer speaking `peer` talk to us (we need `min` or newer)? A missing/legacy value means protocol 1. */
 export const protocolOk = (peer: number | undefined, min: number) => (peer ?? 1) >= min;
-
-/** Platform key used for downloads ("windows-x64", "linux-arm64", ...). */
-export function platformKey(platform: string, arch: string): string | null {
-  const os = platform === "win32" ? "windows" : platform === "darwin" ? "darwin" : platform === "linux" ? "linux" : null;
-  const a = arch === "x64" ? "x64" : arch === "arm64" ? "arm64" : null;
-  return os && a ? `${os}-${a}` : null;
-}
