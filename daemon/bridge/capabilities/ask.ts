@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { BRIDGE_LIMITS as L } from "../../../shared/bridge.ts";
 import { sendNotice } from "../../uplink.ts";
 import { ApiError, spend, type AskBlock, type Capability, type Session } from "../types.ts";
@@ -46,6 +46,20 @@ export async function approve(s: Session, key: string, question: string): Promis
   await waitFor(a, DEFAULT_WAIT_S);
   return a.state === "answered" ? (a.answer === ALLOW ? "yes" : "no") : a.state === "waiting" ? "waiting" : "no";
 }
+
+/**
+ * approve(), turned into what an action needs: return when the person said yes, otherwise throw the refusal the agent should see.
+ * `key` should name the exact thing approved (include a digest of any message), so a different message asks again.
+ */
+export async function requireApproval(s: Session, key: string, question: string, refused: string): Promise<void> {
+  const ok = await approve(s, key, question.slice(0, L.question));
+  if (ok === "waiting") throw new ApiError(409, "Waiting for the person to approve: repeat the same call to keep waiting.");
+  if (ok === "no") throw new ApiError(403, refused);
+}
+/** A short stable digest, for approval keys. */
+export const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+/** One line of agent-written text, cut for showing to the person. */
+export const preview = (text: string, n = 300) => { const t = text.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
 
 /** The person answered in the dashboard (rpc chat.answer). */
 export function answer(thread: string, id: string, text: string) {

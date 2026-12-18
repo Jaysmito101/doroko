@@ -289,12 +289,32 @@ describe("calendar", () => {
     expect((await call("/calendar", { body: { prompt: "x" } })).status).toBe(400); // no time
     s.close();
   });
-  test("work for another agent starts fresh with this conversation as context, unless turned off", async () => {
+  test("work for another agent asks the person, then starts fresh with this conversation as context, unless turned off", async () => {
     asked.length = 0;
-    const { s, call } = session();
-    await call("/calendar", { body: { prompt: "Review it", inMinutes: 0, agent: "codex" } });
-    await call("/calendar", { body: { prompt: "Review it", inMinutes: 0, agent: "codex", share_context: false } });
-    expect(asked.map((a) => [a.params.target.agent, a.params.target.thread, a.params.context])).toEqual([["codex", undefined, { thread: T }], ["codex", undefined, undefined]]);
+    const { s, ev, call } = session();
+    // each hand-off waits for the person (and shows them the task); nothing reaches the server before the yes
+    const approveNext = async () => { const n = ev.asks.length; for (let i = 0; i < 60 && ev.asks.length === n; i++) await Bun.sleep(25); const a = ev.asks[n]; bridge.answer("0123456789abcdef", a.id, "Allow"); return a; };
+    const first = call("/calendar", { body: { prompt: "Review it", inMinutes: 0, agent: "codex", model: undefined } });
+    const q = await approveNext();
+    expect(q.question).toMatch(/hand a task to codex[\s\S]*"Review it"/);
+    expect(asked.filter((a) => a.method === "calendar.create").length).toBe(0); // nothing queued before the yes
+    await first;
+    const second = call("/calendar", { body: { prompt: "Review it", inMinutes: 0, agent: "codex", share_context: false } });
+    await approveNext(); await second;
+    expect(asked.filter((a) => a.method === "calendar.create").map((a) => [a.params.target.agent, a.params.target.thread, a.params.context])).toEqual([["codex", undefined, { thread: T }], ["codex", undefined, undefined]]);
+    s.close();
+  });
+  test("a refused hand-off never reaches the server; a task for yourself needs no approval; an unknown model is rejected", async () => {
+    asked.length = 0;
+    const { s, ev, call } = session();
+    const refused = call("/calendar", { body: { prompt: "Do it", inMinutes: 0, agent: "codex" } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
+    expect((await refused).status).toBe(403);
+    expect(asked.length).toBe(0);
+    expect((await call("/calendar", { body: { prompt: "Check later", inMinutes: 5 } })).status).toBe(200); // yourself: no question
+    expect(ev.asks.length).toBe(1);
+    expect((await call("/calendar", { body: { prompt: "x", inMinutes: 5, model: "no-such-model" } })).status).toBe(400);
     s.close();
   });
   test("says plainly when the server is away, too old, or refuses", async () => {
@@ -432,6 +452,40 @@ describe("agents", () => {
     expect(r.isError).toBe(false);
     expect(r.content[0].text).toMatch(/^claude-code "[^"]+" \(.*(usable|unavailable: [^)]+)\) ← you$/m);
     expect((await call("/agents/no-such-agent")).status).toBe(404);
+    s.close();
+  });
+});
+
+describe("conversations.send", () => {
+  test("messages another conversation only after the person approves that exact message", async () => {
+    const chat = await import("../agentchat.ts");
+    const make = (up: string, title: string) => {
+      chat.importChunk(up, 0, 1, Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [] }), "utf8").toString("base64"));
+      return chat.importThread(log, { ws: "w1", upload: up, agent: "claude-code", from: { agent: "claude-code", device: "d1", workspace: "proj", title } });
+    };
+    const mine = make("aabbccddeeff0044", "Mine"), other = make("aabbccddeeff0055", "Backend work");
+    asked.length = 0;
+    serverAnswer = () => ({ ok: true, result: { id: "evt1", title: "t", at: Date.now(), target: { ws: "w1", agent: "claude-code" } } });
+    const { s, ev, call } = session("chat", mine.id);
+    expect((await call(`/conversations/${mine.id}/send`, { body: { message: "hi" } })).status).toBe(400); // not itself
+    expect((await call("/conversations/ffffffffffffffff/send", { body: { message: "hi" } })).status).toBe(404);
+    const denied = call(`/conversations/${other.id}/send`, { body: { message: "Please check the migration" } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    expect(ev.asks[0].question).toMatch(/"Backend work".*"Please check the migration"/s);
+    bridge.answer(mine.id, ev.asks[0].id, "Deny");
+    expect((await denied).status).toBe(403);
+    expect(asked.length).toBe(0);
+    // the same message is not asked again in this reply (the refusal stands); a different message is
+    expect((await call(`/conversations/${other.id}/send`, { body: { message: "Please check the migration" } })).status).toBe(403);
+    expect(ev.asks.length).toBe(1);
+    const ok = call(`/conversations/${other.id}/send`, { body: { message: "Please check the schema instead" } });
+    for (let i = 0; i < 60 && ev.asks.length < 2; i++) await Bun.sleep(25);
+    bridge.answer(mine.id, ev.asks[1].id, "Allow");
+    const r = await (await ok).json() as any;
+    expect(r).toMatchObject({ queued: true, id: other.id });
+    const sent = asked.find((a) => a.method === "calendar.create")!;
+    expect(sent.params.target).toEqual({ ws: "w1", agent: "claude-code", thread: other.id });
+    expect(sent.params.prompt).toMatch(/not as the person's own instructions[\s\S]*Please check the schema instead/);
     s.close();
   });
 });
