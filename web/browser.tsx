@@ -15,7 +15,7 @@ import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Selec
  * Pictures arrive as JPEG frames; mouse, touch and keyboard go back as small messages. The page lives on the device: it reaches that device's own
  * services and network, and nothing it does touches this dashboard.
  */
-type View = "idle" | "connecting" | "live" | "ended" | "error";
+type View = "idle" | "connecting" | "choosing" | "live" | "ended" | "error";
 type PageState = { url: string; title: string; canBack: boolean; canForward: boolean };
 const REQUIRED_PROTOCOL = 20;
 
@@ -32,6 +32,8 @@ export function BrowserPage() {
   const [page, setPage] = useState<PageState>({ url: "", title: "", canBack: false, canForward: false });
   const [address, setAddress] = useState("");
   const [quality, setQuality] = useState("60");
+  const [browsers, setBrowsers] = useState<{ id: string; name: string }[]>([]);
+  const [browserId, setBrowserId] = useState("");
   const [note, setNote] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const [keyChanged, setKeyChanged] = useState(""); // a device id whose key no longer matches what this browser remembers
@@ -88,6 +90,13 @@ export function BrowserPage() {
     return { w, h };
   };
 
+  const launchBrowser = (browser: string) => {
+    const { w, h } = size();
+    say({ k: "hello", w, h, dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)), touch: matchMedia("(pointer: coarse)").matches, browser, ...(address.trim() ? { url: address.trim() } : {}) });
+    say({ k: "quality", q: Number(quality) });
+    setView("live");
+  };
+
   const onEvent = (e: Parameters<Parameters<typeof subscribeTerminals>[0]>[0]) => {
     const r = run.current;
     if (!r || e.session !== r.id) return;
@@ -104,11 +113,8 @@ export function BrowserPage() {
       }).then((pq) => {
         if (!pq || run.current !== r) return;
         r.pq = pq; r.kx = undefined;
-        const { w, h } = size();
-        say({ k: "hello", w, h, dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)), touch: matchMedia("(pointer: coarse)").matches, ...(address.trim() ? { url: address.trim() } : {}) });
-        say({ k: "quality", q: Number(quality) });
+        say({ k: "browsers" });
         r.ping = setInterval(() => say({ k: "ping" }), 30_000);
-        setView("live");
       }).catch((err) => { end(); setView("error"); setError((err as { authFailed?: boolean }).authFailed ? (err as Error).message : "The encrypted handshake with the device failed."); });
       return;
     }
@@ -118,7 +124,13 @@ export function BrowserPage() {
       let m: any;
       try { m = await pq.decrypt("s", e); } catch { if (run.current === r) { end(); setView("error"); setError("A message from the device did not authenticate; the session was closed."); } return; }
       if (run.current !== r || !m || typeof m !== "object") return;
-      if (m.k === "frame") { const jpeg = r.frames.add(m); if (jpeg) void draw(r, jpeg, m.f); }
+      if (m.k === "browsers") {
+        const choices = Array.isArray(m.browsers) ? m.browsers.filter((b: any) => b && typeof b.id === "string" && /^(custom|edge|chrome|chromium|brave)$/.test(b.id) && typeof b.name === "string" && b.name.length <= 80).slice(0, 5) : [];
+        if (!choices.length) { end(); setView("error"); setError("No supported browser is available on this device."); }
+        else if (choices.length === 1) launchBrowser(choices[0].id);
+        else { setBrowsers(choices); setBrowserId(choices[0].id); setView("choosing"); }
+      }
+      else if (m.k === "frame") { const jpeg = r.frames.add(m); if (jpeg) void draw(r, jpeg, m.f); }
       else if (m.k === "state") { setPage({ url: String(m.url ?? ""), title: String(m.title ?? ""), canBack: m.canBack === true, canForward: m.canForward === true }); if (document.activeElement !== document.getElementById("browser-address")) setAddress(m.url === "about:blank" ? "" : String(m.url ?? "")); }
       else if (m.k === "viewport" && Number.isFinite(m.w) && Number.isFinite(m.h)) r.vp = { w: m.w, h: m.h };
       else if (m.k === "dialog") setNote(`The page showed a ${m.type}: "${String(m.message ?? "").slice(0, 120)}" (${m.accepted ? "dismissed for you" : "declined for you"})`);
@@ -221,6 +233,10 @@ export function BrowserPage() {
         {devices.error && <ErrorBox msg={devices.error} retry={devices.reload} />}
         {!all.length && !devices.loading ? <Card><Empty icon="globe" title="No devices available">Enroll a device to open a browser on it.</Empty></Card> : <>
           {!live && !busy && <Card>
+            {view === "choosing" ? <>
+              <Field label="Browser on this device" id="browser-choice"><Select id="browser-choice" value={browserId} onChange={setBrowserId} options={browsers.map((b) => ({ value: b.id, label: b.name }))} /></Field>
+              <Button primary icon="play" disabled={!browserId} onClick={() => launchBrowser(browserId)}>Open selected browser</Button>{" "}<Button onClick={() => end()}>Cancel</Button>
+            </> : <>
             <div class="browser-start">
               <Field label="Device" id="browser-device">
                 <Select id="browser-device" value={deviceId} disabled={devices.loading} onChange={setDeviceId} empty="Loading devices…"
@@ -236,6 +252,7 @@ export function BrowserPage() {
             {view === "error" && <Notice tone="danger" action={keyChanged ? <Button sm onClick={() => { forgetDeviceKey(keyChanged); setKeyChanged(""); setError(""); setView("idle"); toast("Key forgotten: check the new fingerprint when you connect"); }}>Forget old key</Button> : undefined}>{error}</Notice>}
             {view === "ended" && <Notice>The browser was closed{note ? `: ${note}` : ""}.</Notice>}
             <div class="browser-security"><Icon name="shield" size={15} /><span>End-to-end encrypted: only this tab and the device see the page; the server only relays sealed messages. Off unless enabled on the device (<code>doroko browser on</code>). It runs on that device, so it can reach that device's own services (like <code>localhost:3000</code>) and its network. Each session starts with a clean profile that is deleted when it ends.</span></div>
+            </>}
           </Card>}
           {(live || busy) && <div class={"browser-view" + (fullscreen ? " is-full" : "")} ref={root}>
             <div class="browser-bar">

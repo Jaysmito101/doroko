@@ -72,6 +72,11 @@ try {
   ok(await until(`!!document.querySelector('.browser-canvas')`, 15_000), "opening it shows the browser view");
   ok(await until(`true`) && (await (async () => { for (let i = 0; i < 100 && !dialogs.length; i++) await Bun.sleep(150); return dialogs.length === 1; })()), "the first time with this device the page asks the person to compare its key");
   ok(dialogs[0]?.includes(deviceFp) && /doroko fingerprint/.test(dialogs[0] ?? ""), "and shows exactly the fingerprint that `doroko fingerprint` prints on the device", dialogs[0]);
+  const chooseBrowser = async () => {
+    await until(`!!document.querySelector('#browser-choice') || !document.querySelector('.browser-wait')`, 15_000);
+    await ev(`[...document.querySelectorAll('button')].find((b) => /open selected browser/i.test(b.textContent))?.click()`);
+  };
+  await chooseBrowser();
   // what the canvas shows: sample its centre
   const px = `(() => { const c = document.querySelector('.browser-canvas'); if (!c || !c.width) return null; const d = c.getContext('2d').getImageData(c.width - 20, c.height - 20, 1, 1).data; return [d[0], d[1], d[2]]; })()`;
   const isCol = (v: any, r: number, g: number, b: number) => Array.isArray(v) && Math.abs(v[0] - r) < 30 && Math.abs(v[1] - g) < 30 && Math.abs(v[2] - b) < 30;
@@ -108,6 +113,7 @@ try {
   ok(await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`), "the page is ready for a second session");
   const askedBefore = dialogs.length;
   await openAgain();
+  await chooseBrowser();
   ok(await until(`!!document.querySelector('.browser-canvas')`, 15_000) && dialogs.length === askedBefore, "a device whose key is remembered is not asked about again");
   for (let i = 0; i < 100; i++) { const c = await ev(px).catch(() => null); if (isCol(c, 255, 0, 0)) break; await Bun.sleep(150); }
   await ev(`[...document.querySelectorAll('button')].find((b) => /^close$/i.test(b.textContent.trim())).click()`); await until(`!document.querySelector('.browser-canvas')`, 10_000);
@@ -130,6 +136,7 @@ try {
   acceptDialogs = true;
   await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`);
   await openAgain();
+  await chooseBrowser();
   ok(await until(`!!document.querySelector('.browser-canvas')`, 15_000), "after forgetting and agreeing, it works again");
   for (let i = 0; i < 100; i++) { const c = await ev(px).catch(() => null); if (isCol(c, 255, 0, 0)) break; await Bun.sleep(150); }
   ok(Object.keys(await pins()).length === 1, "and the key is remembered again");

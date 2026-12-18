@@ -8,7 +8,7 @@ const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, XDG_CONFIG_HOME: process
 process.env.LOCALAPPDATA = tmp; process.env.XDG_CONFIG_HOME = tmp; process.env.HOME = tmp; // (USERPROFILE stays: the browser itself needs the real one to start)
 const { configDir } = await import("./paths.ts");
 const { handleBrowserMessage, keyParams, normalizeUrl, openBrowser, parseViewer, closeAllBrowsers } = await import("./browser.ts");
-const { findBrowser } = await import("./browsercdp.ts");
+const { findBrowser, findBrowsers, launch } = await import("./browsercdp.ts");
 const { initiateKeyExchange } = await import("../shared/pqc.ts");
 const log = { info() {}, warn() {}, error() {} } as any;
 const setPolicy = async (p: object) => { mkdirSync(configDir(), { recursive: true }); writeFileSync(join(configDir(), "policy.json"), JSON.stringify(p)); await Bun.sleep(600); };
@@ -30,12 +30,21 @@ test("addresses: only http and https, with sensible completion; everything else 
 
 test("what the viewer may send is strictly validated", () => {
   expect(parseViewer({ k: "hello", w: 1024, h: 700, dpr: 2, touch: true, url: "localhost:3000" })).toEqual({ k: "hello", w: 1024, h: 700, dpr: 2, touch: true, url: "localhost:3000" });
+  expect(parseViewer({ k: "browsers" })).toEqual({ k: "browsers" });
+  expect(parseViewer({ k: "hello", w: 1024, h: 700, browser: "edge" })).toMatchObject({ browser: "edge" });
+  expect(parseViewer({ k: "hello", w: 1024, h: 700, browser: "../../arbitrary.exe" })).toBeNull();
   expect(parseViewer({ k: "mouse", t: "down", x: 10, y: 20, b: 2, bs: 2, c: 2, m: 8 })).toMatchObject({ k: "mouse", t: "down", b: 2, c: 2, m: 8 });
   expect(parseViewer({ k: "key", t: "down", key: "a", code: "KeyA", m: 0 })).toMatchObject({ key: "a" });
   expect(parseViewer({ k: "nav", to: "back" })).toEqual({ k: "nav", to: "back" });
   for (const bad of [null, 5, {}, { k: "hello", w: 10, h: 700 }, { k: "hello", w: 1024, h: 700, dpr: 9 }, { k: "mouse", t: "down", x: "1", y: 2 }, { k: "mouse", t: "fling", x: 1, y: 2 }, { k: "mouse", t: "move", x: 1, y: 2, b: 7 },
     { k: "key", t: "down", key: "", code: "KeyA" }, { k: "key", t: "down", key: "a", code: "Key A" }, { k: "text", s: "" }, { k: "text", s: "x".repeat(2001) }, { k: "text", s: "a\u0000" },
     { k: "nav", to: "teleport" }, { k: "nav", to: "url" }, { k: "ack", f: -1 }, { k: "quality", q: 5 }, { k: "eval", js: "alert(1)" }]) expect(parseViewer(bad as any)).toBeNull();
+});
+
+test("browser choices have unique identifiers and do not allow arbitrary executables", async () => {
+  const choices = findBrowsers();
+  expect(new Set(choices.map((b) => b.id)).size).toBe(choices.length);
+  await expect(launch({ width: 800, height: 600, browser: "../../arbitrary.exe" })).rejects.toThrow("no longer available");
 });
 
 test("keys become what the browser's keyboard input wants", () => {
@@ -58,7 +67,7 @@ async function viewer() {
   const kx = initiateKeyExchange();
   let pq: Awaited<ReturnType<typeof kx.finish>> | undefined;
   const frames: Buffer[] = []; const parts = new Map<number, Buffer[]>();
-  const state = { url: "", title: "", canBack: false, canForward: false, viewport: null as any, errors: [] as string[], dialogs: [] as any[], exit: false };
+  const state = { url: "", title: "", canBack: false, canForward: false, viewport: null as any, browsers: [] as { id: string; name: string }[], errors: [] as string[], dialogs: [] as any[], exit: false };
   let ready!: () => void; const readyP = new Promise<void>((r) => (ready = r));
   const send = (m: any) => {
     events.push(m);
@@ -69,6 +78,7 @@ async function viewer() {
       if (p.k === "frame") { const a = parts.get(p.f) ?? []; a[p.i] = Buffer.from(p.d, "base64"); parts.set(p.f, a); if (a.filter(Boolean).length === p.n) { frames.push(Buffer.concat(a)); parts.delete(p.f); void say({ k: "ack", f: p.f }); } }
       else if (p.k === "state") Object.assign(state, { url: p.url, title: p.title, canBack: p.canBack, canForward: p.canForward });
       else if (p.k === "viewport") state.viewport = p;
+      else if (p.k === "browsers") state.browsers = p.browsers;
       else if (p.k === "error") state.errors.push(p.message);
       else if (p.k === "dialog") state.dialogs.push(p);
     });
@@ -105,7 +115,10 @@ live("refused unless the owner turned it on; then a real browser shows a real pa
   expect(v.events.find((e) => e.event === "ready")).toMatchObject({ shell: "browser" });
   const second = await viewer(); await second.open();
   expect(second.state.errors.join()).toMatch(/already has a remote browser open/);
-  await v.say({ k: "hello", w: 800, h: 500, dpr: 1, touch: false, url: `127.0.0.1:${web.port}/` });
+  await v.say({ k: "browsers" });
+  expect(await v.waitFor(() => v.state.browsers.length > 0)).toBe(true);
+  expect(v.state.browsers).toEqual(findBrowsers().map(({ id, name }) => ({ id, name })));
+  await v.say({ k: "hello", w: 800, h: 500, dpr: 1, touch: false, browser: v.state.browsers[0]!.id, url: `127.0.0.1:${web.port}/` });
   await v.waitFor(() => v.frames.length > 0 || v.state.errors.length > 0, 20_000);
   expect(v.state.errors).toEqual([]);                                                                   // (shows why, if it did not start)
   expect(v.frames.length).toBeGreaterThan(0);

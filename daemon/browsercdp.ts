@@ -9,9 +9,12 @@ import { configDir } from "./paths.ts";
  * Every session gets a fresh, throw-away profile (no cookies, no history, no extensions) that is deleted when it ends. The debugging port is
  * on 127.0.0.1 with an unguessable path; the browser is killed (with its children) when the session ends or the daemon exits.
  */
-export function findBrowser(): string | null {
+export type BrowserChoice = { id: string; name: string; path: string };
+export function findBrowsers(): BrowserChoice[] {
+  const found: BrowserChoice[] = [];
+  const add = (id: string, name: string, path: string | undefined) => { if (path && existsSync(path) && !found.some((b) => b.id === id)) found.push({ id, name, path }); };
   const env = process.env.DOROKO_BROWSER_PATH;
-  if (env && existsSync(env)) return env;
+  add("custom", "Custom browser", env);
   const pf = process.env["ProgramFiles"] ?? "C:\\Program Files", pf86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", local = process.env.LOCALAPPDATA ?? "";
   const files = platform() === "win32" ? [
     join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"), join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -21,10 +24,12 @@ export function findBrowser(): string | null {
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
     "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
   ] : [];
-  for (const f of files) if (existsSync(f)) return f;
-  if (platform() !== "win32" && platform() !== "darwin") for (const n of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "brave-browser"]) { const p = Bun.which(n); if (p) return p; }
-  return null;
+  const identify = (p: string): [string, string] => /edge/i.test(p) ? ["edge", "Microsoft Edge"] : /brave/i.test(p) ? ["brave", "Brave"] : /chromium/i.test(p) ? ["chromium", "Chromium"] : ["chrome", "Google Chrome"];
+  for (const f of files) { const [id, name] = identify(f); add(id, name, f); }
+  if (platform() !== "win32" && platform() !== "darwin") for (const n of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable", "brave-browser"]) { const [id, name] = identify(n); add(id, name, Bun.which(n) ?? undefined); }
+  return found;
 }
+export function findBrowser(): string | null { return findBrowsers()[0]?.path ?? null; }
 
 type Pending = { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 
@@ -91,8 +96,10 @@ export function sweepLeftovers() {
   } catch { /* unreadable temp folder */ }
 }
 
-export async function launch(opts: { width: number; height: number }): Promise<Launched> {
-  const exe = findBrowser();
+export async function launch(opts: { width: number; height: number; browser?: string }): Promise<Launched> {
+  const choices = findBrowsers();
+  const exe = opts.browser ? choices.find((b) => b.id === opts.browser)?.path : choices[0]?.path;
+  if (opts.browser && !exe) throw new Error("The selected browser is no longer available on this device.");
   if (!exe) throw new Error("no Chromium-based browser was found on this device (install Microsoft Edge, Google Chrome or Chromium, or set DOROKO_BROWSER_PATH)");
   const dir = mkdtempSync(join(tmpdir(), PROFILE_PREFIX));
   const args = [

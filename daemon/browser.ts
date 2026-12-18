@@ -1,7 +1,7 @@
 import { authFor } from "./dashauth.ts";
 import { acceptKeyExchange, type PqSession, type PqAnswer, type PqEnvelope } from "../shared/pqc.ts";
 import type { TerminalDeviceMsg, TerminalServerMsg } from "../shared/protocol.ts";
-import { Cdp, findBrowser, launch, type Launched } from "./browsercdp.ts";
+import { Cdp, findBrowser, findBrowsers, launch, type Launched } from "./browsercdp.ts";
 import type { Logger } from "./log.ts";
 import { browserPolicy, ownerPolicy } from "./policy.ts";
 
@@ -47,7 +47,8 @@ export function normalizeUrl(input: unknown): string {
 
 // ---------------- what the viewer may send ----------------
 export type Viewer =
-  | { k: "hello"; w: number; h: number; dpr: number; touch: boolean; url?: string }
+  | { k: "hello"; w: number; h: number; dpr: number; touch: boolean; url?: string; browser?: string }
+  | { k: "browsers" }
   | { k: "resize"; w: number; h: number }
   | { k: "mouse"; t: "move" | "down" | "up" | "wheel"; x: number; y: number; b: 0 | 1 | 2; bs: number; c: number; dx: number; dy: number; m: number }
   | { k: "key"; t: "down" | "up"; key: string; code: string; m: number }
@@ -67,8 +68,10 @@ export function parseViewer(v: unknown): Viewer | null {
     case "hello": {
       const w = int(m.w, 200, 4000), h = int(m.h, 200, 4000), dpr = num(m.dpr ?? 1, 1, 3);
       const url = m.url === undefined ? undefined : typeof m.url === "string" ? m.url : null;
-      return w && h && dpr && url !== null && (m.touch === undefined || typeof m.touch === "boolean") ? { k: "hello", w, h, dpr, touch: m.touch === true, ...(url ? { url } : {}) } : null;
+      const browser = m.browser === undefined ? undefined : typeof m.browser === "string" && /^(custom|edge|chrome|chromium|brave)$/.test(m.browser) ? m.browser : null;
+      return w && h && dpr && url !== null && browser !== null && (m.touch === undefined || typeof m.touch === "boolean") ? { k: "hello", w, h, dpr, touch: m.touch === true, ...(url ? { url } : {}), ...(browser ? { browser } : {}) } : null;
     }
+    case "browsers": return { k: "browsers" };
     case "resize": { const w = int(m.w, 200, 4000), h = int(m.h, 200, 4000); return w && h ? { k: "resize", w, h } : null; }
     case "mouse": {
       const x = num(m.x, -10, 10_000), y = num(m.y, -10, 10_000), b = m.b === undefined ? 0 : int(m.b, 0, 2), bs = m.bs === undefined ? 0 : int(m.bs, 0, 31), c = m.c === undefined ? 1 : int(m.c, 1, 3);
@@ -143,7 +146,7 @@ class BrowserSession {
   private dialogNotes = 0;
   started_ = false;
 
-  constructor(readonly id: string, private pq: PqSession, private emit: Emit, private logger: Logger) {}
+  constructor(readonly id: string, private pq: PqSession, private emit: Emit, private logger: Logger) { this.watchdog = setInterval(() => this.tick(), 5000); }
 
   /** Seal and send a message to the viewer, in order. */
   private out(m: unknown) {
@@ -169,6 +172,7 @@ class BrowserSession {
   private async handle(m: Viewer) {
     if (m.k !== "ping" && m.k !== "ack") this.lastInput = Date.now();
     switch (m.k) {
+      case "browsers": { await this.out({ k: "browsers", browsers: findBrowsers().map(({ id, name }) => ({ id, name })) }); return; }
       case "hello": return this.start(m);
       case "ping": return;
       case "ack": { this.inflight = Math.max(0, this.inflight - 1); this.lastAck = Date.now(); this.pump(); return; }
@@ -208,7 +212,7 @@ class BrowserSession {
     this.viewport = { w: m.w, h: m.h, dpr: m.dpr, touch: m.touch };
     const url = m.url ? normalizeUrl(m.url) : "about:blank";
     let l: Launched;
-    try { l = await launch({ width: m.w, height: m.h }); } catch (e) { void this.out({ k: "error", message: (e as Error).message }); return this.end("the browser could not start"); }
+    try { l = await launch({ width: m.w, height: m.h, browser: m.browser }); } catch (e) { await this.out({ k: "error", message: (e as Error).message }); return this.end("the browser could not start"); }
     if (this.closed) { l.stop(); return; }
     this.launched = l; this.cdp = l.cdp;
     l.cdp.onClose = () => this.end("the browser closed");
@@ -224,7 +228,6 @@ class BrowserSession {
     await cdp.send("Page.setInterceptFileChooserDialog", { enabled: true }, this.page).catch(() => {});
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.open = function(u){ if (u) { try { location.href = u; } catch (e) {} } return null; };" }, this.page).catch(() => {});
     await this.applyViewport();
-    this.watchdog = setInterval(() => this.tick(), 5000);
     this.statePoll = setInterval(() => this.scheduleState(), 1000); // a page changing its own title is not always announced
     if (url !== "about:blank") await cdp.send("Page.navigate", { url }, this.page);
     this.logger.info(`remote browser started (${l.exe.split(/[\\/]/).pop()})`); // the pages visited are never logged
