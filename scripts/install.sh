@@ -112,11 +112,31 @@ if [ "$os" = darwin ]; then
 else
   systemctl --user stop doroko.service >/dev/null 2>&1 || true
 fi
-if [ -f "$BIN" ]; then cp -f "$BIN" "$BIN.prev"; chmod 700 "$BIN.prev"; fi
+HAD_BIN=0
+if [ -f "$BIN" ]; then cp -f "$BIN" "$BIN.prev"; chmod 700 "$BIN.prev"; HAD_BIN=1; fi
 mv -f "$tmp" "$BIN"
 if [ -f "$SIGJSON" ]; then mv -f "$SIGJSON" "$DIR/release.sig.json"; chmod 600 "$DIR/release.sig.json"; fi
 rm -f "$DIR/doroko-daemon"   # name used by older installs
 [ "$os" = darwin ] && xattr -d com.apple.quarantine "$BIN" >/dev/null 2>&1 || true
+# Make sure the program can run here at all, and say why if not (a bare "not found" from the shell means its loader is missing)
+if ! run_err=$("$BIN" version 2>&1); then
+  if [ "$HAD_BIN" = 1 ]; then mv -f "$BIN.prev" "$BIN"; else rm -f "$BIN"; fi  # an update must not leave a program that cannot start
+  why="the downloaded program cannot start on this system (${run_err:-no output})."
+  if [ "$os" = linux ]; then
+    if ls /lib/ld-musl-* /usr/lib/ld-musl-* >/dev/null 2>&1 && ! ls /lib64/ld-linux-* /lib/ld-linux-* /lib/*/ld-linux-* >/dev/null 2>&1; then
+      why="this is a musl-based system (such as Alpine Linux). Doroko's Linux build needs glibc: use Debian, Ubuntu, Fedora, Arch, or install glibc compatibility (on Alpine: apk add gcompat libstdc++)."
+    elif [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 32 ]; then
+      why="this is a 32-bit system; Doroko needs 64-bit Linux."
+    else
+      case "$run_err" in
+        *"not found"*) why="the system's program loader is missing (is this a minimal container without glibc?). Install glibc (apt install libc6 / dnf install glibc)." ;;
+        *"Permission denied"*) why="running programs from $DIR is blocked (is that folder on a noexec mount?)." ;;
+        *GLIBC*|*glibc*) why="this system's glibc is too old for Doroko's Linux build (${run_err})." ;;
+      esac
+    fi
+  fi
+  die "$why"
+fi
 mkdir -p "$LINKDIR"
 ln -sf "$BIN" "$LINK"
 ok "linked $LINK"
