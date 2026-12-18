@@ -24,6 +24,8 @@ export const PLATFORMS: Record<string, string> = {
   "windows-x64": "doroko-daemon-windows-x64.exe",
   "linux-x64": "doroko-daemon-linux-x64",
   "linux-arm64": "doroko-daemon-linux-arm64",
+  "linux-x64-musl": "doroko-daemon-linux-x64-musl",
+  "linux-arm64-musl": "doroko-daemon-linux-arm64-musl",
   "darwin-x64": "doroko-daemon-darwin-x64",
   "darwin-arm64": "doroko-daemon-darwin-arm64",
 };

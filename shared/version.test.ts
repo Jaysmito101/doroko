@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { parseDashEvent, parseDashMsg, parseDeviceMsg, parseServerMsg } from "./protocol.ts";
+import { platformKeys } from "./platform.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_FIRST_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, protocolOk } from "./version.ts";
 
 describe("cmpVersion", () => {
@@ -44,6 +45,16 @@ describe("freshness / protocolOk / platformKey", () => {
     expect(platformKey("darwin", "x64")).toBe("darwin-x64");
     expect(platformKey("freebsd", "x64")).toBeNull();
     expect(platformKey("linux", "ia32")).toBeNull();
+  });
+  test("Linux has a separate musl flavour (Alpine); no other OS does", () => {
+    expect(platformKey("linux", "x64", "musl")).toBe("linux-x64-musl");
+    expect(platformKey("linux", "arm64", "musl")).toBe("linux-arm64-musl");
+    expect(platformKey("linux", "x64", "glibc")).toBe("linux-x64");
+    expect(platformKey("win32", "x64", "musl")).toBe("windows-x64");
+    expect(platformKey("darwin", "arm64", "musl")).toBe("darwin-arm64");
+    expect(platformKeys("linux", "x64")).toEqual(["linux-x64", "linux-x64-musl"]);
+    expect(platformKeys("win32", "x64")).toEqual(["windows-x64"]);
+    expect(platformKeys("freebsd", "x64")).toEqual([]);
   });
 });
 

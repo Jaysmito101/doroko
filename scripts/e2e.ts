@@ -37,7 +37,7 @@ db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("
 // The server serves daemon builds from DOROKO_DIST. Build a throwaway dist holding the CURRENT daemon for this platform
 // (and an "old" 0.0.1 build to update from), so the self-update path is tested with real compiled binaries.
 const HOST_KEY = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
-const DAEMON_FILE: Record<string, string> = { "windows-x64": "doroko-daemon-windows-x64.exe", "linux-x64": "doroko-daemon-linux-x64", "linux-arm64": "doroko-daemon-linux-arm64", "darwin-x64": "doroko-daemon-darwin-x64", "darwin-arm64": "doroko-daemon-darwin-arm64" };
+const DAEMON_FILE: Record<string, string> = { "windows-x64": "doroko-daemon-windows-x64.exe", "linux-x64": "doroko-daemon-linux-x64", "linux-arm64": "doroko-daemon-linux-arm64", "linux-x64-musl": "doroko-daemon-linux-x64-musl", "linux-arm64-musl": "doroko-daemon-linux-arm64-musl", "darwin-x64": "doroko-daemon-darwin-x64", "darwin-arm64": "doroko-daemon-darwin-arm64" };
 const tmpDist = join(tmp, "dist");
 mkdirSync(join(tmpDist, "daemon"), { recursive: true });
 cpSync(join(root, "dist", "web"), join(tmpDist, "web"), { recursive: true });

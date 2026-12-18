@@ -8,6 +8,8 @@ const TARGETS = [
   ["windows-x64", "bun-windows-x64", "doroko-daemon-windows-x64.exe"],
   ["linux-x64", "bun-linux-x64", "doroko-daemon-linux-x64"],
   ["linux-arm64", "bun-linux-arm64", "doroko-daemon-linux-arm64"],
+  ["linux-x64-musl", "bun-linux-x64-musl", "doroko-daemon-linux-x64-musl"],     // Alpine and other musl systems
+  ["linux-arm64-musl", "bun-linux-arm64-musl", "doroko-daemon-linux-arm64-musl"],
   ["darwin-x64", "bun-darwin-x64", "doroko-daemon-darwin-x64"],
   ["darwin-arm64", "bun-darwin-arm64", "doroko-daemon-darwin-arm64"],
 ] as const;
@@ -40,6 +42,7 @@ if (import.meta.main) {
         "--bytecode",
         "--sourcemap=none",
         ...pubDefine,
+        ...(name.endsWith("-musl") ? ["--define", `process.env.DOROKO_LIBC=${JSON.stringify("musl")}`] : []), // the program knows which flavour it is (updates fetch the matching build)
         `--target=${target}`,
         "--outfile",
         join(outDir, out),

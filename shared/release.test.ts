@@ -98,4 +98,15 @@ describe("Ed25519 signed release manifests", () => {
     expect(verifyConnectingDaemon({ version: "0.3.8", protocol: 20, os: "linux", arch: "x64", exeSha256: "c".repeat(64), signed: oldSigned, serverRelease: srvSigned, keys, now }))
       .toMatch(/disagrees/);
   });
+
+  test("an Alpine (musl) daemon is recognised by its own checksum, and a glibc checksum is not accepted for it or the reverse", () => {
+    const now = 1_700_000_010_000;
+    const srv = signManifest(baseManifest({ platforms: { "linux-x64": { sha256: "a".repeat(64), size: 1 }, "linux-x64-musl": { sha256: "d".repeat(64), size: 2 }, "windows-x64": { sha256: "b".repeat(64), size: 3 } } }), k1.id, k1.secHex);
+    const call = (os: string, sha: string) => verifyConnectingDaemon({ version: "0.4.0", protocol: 20, os, arch: "x64", exeSha256: sha, serverRelease: srv, keys, now });
+    expect(call("linux", "a".repeat(64))).toBeNull();                 // glibc build
+    expect(call("linux", "d".repeat(64))).toBeNull();                 // musl build (the daemon reports os "linux" either way)
+    expect(call("linux", "e".repeat(64))).toMatch(/not signed/i);     // some other binary
+    expect(call("win32", "d".repeat(64))).toMatch(/not signed/i);   // a Linux musl checksum does not pass as a Windows build
+    expect(call("freebsd", "d".repeat(64))).toMatch(/unsupported/i);
+  });
 });

@@ -25,8 +25,20 @@ os=$(uname -s | tr 'A-Z' 'a-z'); m=$(uname -m)
 case "$os" in linux) ;; darwin) ;; *) die "unsupported OS: $os";; esac
 case "$m" in x86_64|amd64) a=x64;; aarch64|arm64) a=arm64;; *) die "unsupported architecture: $m";; esac
 plat="$os-$a"
+# Alpine and other musl systems need their own build (the glibc one cannot run there, not even with gcompat). ldd names the C library;
+# a compatibility layer can make glibc paths exist on a musl system, so it is asked what is really installed.
+libc=glibc
+if [ "$os" = linux ]; then
+  if ldd --version 2>&1 | grep -qi musl; then libc=musl
+  elif [ -f /etc/alpine-release ]; then libc=musl
+  elif ls /lib/ld-musl-* /usr/lib/ld-musl-* >/dev/null 2>&1 && ! ls /lib64/ld-linux-* /lib/ld-linux-* /lib/*/ld-linux-* >/dev/null 2>&1; then libc=musl; fi
+fi
+[ "$libc" = musl ] && plat="$plat-musl"
 want=$(printf '%s\n' "$HASHES" | awk -v p="$plat" '$1==p {print $2}')
-[ -n "$want" ] || die "the server has no build for $plat"
+if [ -z "$want" ]; then
+  [ "$libc" = musl ] && die "the server has no build for $plat (Alpine / musl). Ask the server admin to update the server and rebuild the daemons."
+  die "the server has no build for $plat"
+fi
 command -v curl >/dev/null 2>&1 || die "curl is required"
 ok "$plat"
 
@@ -123,15 +135,19 @@ if ! run_err=$("$BIN" version 2>&1); then
   if [ "$HAD_BIN" = 1 ]; then mv -f "$BIN.prev" "$BIN"; else rm -f "$BIN"; fi  # an update must not leave a program that cannot start
   why="the downloaded program cannot start on this system (${run_err:-no output})."
   if [ "$os" = linux ]; then
-    if ls /lib/ld-musl-* /usr/lib/ld-musl-* >/dev/null 2>&1 && ! ls /lib64/ld-linux-* /lib/ld-linux-* /lib/*/ld-linux-* >/dev/null 2>&1; then
-      why="this is a musl-based system (such as Alpine Linux). Doroko's Linux build needs glibc: use Debian, Ubuntu, Fedora, Arch, or install glibc compatibility (on Alpine: apk add gcompat libstdc++)."
+    if [ "$libc" = musl ]; then
+      case "$run_err" in
+        *libstdc++*|*libgcc*|*"Error loading shared library"*) why="this build needs two small libraries Alpine does not install by default. Run: apk add libstdc++ libgcc  (then run this install command again, with a new token if you used one). (${run_err})" ;;
+        *) why="the Alpine (musl) build could not start (${run_err:-no output}). If it mentions a missing library, run: apk add libstdc++ libgcc" ;;
+      esac
     elif [ "$(getconf LONG_BIT 2>/dev/null || echo 64)" = 32 ]; then
       why="this is a 32-bit system; Doroko needs 64-bit Linux."
     else
       case "$run_err" in
-        *"not found"*) why="the system's program loader is missing (is this a minimal container without glibc?). Install glibc (apt install libc6 / dnf install glibc)." ;;
         *"Permission denied"*) why="running programs from $DIR is blocked (is that folder on a noexec mount?)." ;;
+        *"Error relocating"*|*"symbol not found"*) why="this system's C library lacks functions Doroko's Linux build needs (${run_err}). Use a standard glibc distro (Debian, Ubuntu, Fedora, Arch)." ;;
         *GLIBC*|*glibc*) why="this system's glibc is too old for Doroko's Linux build (${run_err})." ;;
+        *"not found"*) why="the system's program loader is missing (a minimal container without glibc?). Install glibc (apt install libc6 / dnf install glibc)." ;;
       esac
     fi
   fi

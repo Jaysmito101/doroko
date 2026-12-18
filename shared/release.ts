@@ -1,5 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { platformKey } from "./platform.ts";
+import { platformKeys } from "./platform.ts";
 
 /**
  * Ed25519 signed release manifests for Doroko daemon binaries & installers.
@@ -189,22 +189,21 @@ export function verifyConnectingDaemon(opts: {
   now?: number;
 }): string | null {
   if (!opts.serverRelease) return "server has no signed release manifest; daemon signature verification unavailable";
-  const plat = platformKey(opts.os, opts.arch);
-  if (!plat) return "unsupported daemon platform";
+  const plats = platformKeys(opts.os, opts.arch);
+  if (!plats.length) return "unsupported daemon platform";
   const sha = opts.exeSha256?.trim().toLowerCase();
   if (!sha || !HEX64.test(sha)) return "unsigned daemon binary (missing binary checksum); run doroko update or reinstall";
 
   const cur = opts.serverRelease.manifest;
-  const curAsset = cur.platforms[plat];
-  if (curAsset && curAsset.sha256.toLowerCase() === sha && cur.version === opts.version && cur.protocol === opts.protocol) {
+  const matches = (m: ReleaseManifest) => plats.some((p) => m.platforms[p]?.sha256.toLowerCase() === sha); // the binary's own checksum says which flavour it is
+  if (matches(cur) && cur.version === opts.version && cur.protocol === opts.protocol) {
     return null;
   }
 
   if (opts.signed) {
     try {
       const m = verifySignedRelease(opts.signed, { keys: opts.keys, now: opts.now });
-      const asset = m.platforms[plat];
-      if (!asset || asset.sha256.toLowerCase() !== sha) return "daemon binary checksum does not match its signed manifest";
+      if (!matches(m)) return "daemon binary checksum does not match its signed manifest";
       if (m.version !== opts.version || m.protocol !== opts.protocol) return "daemon version/protocol disagrees with its signed manifest";
       return null;
     } catch (e) {

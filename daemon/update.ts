@@ -2,7 +2,8 @@ import { chmodSync, closeSync, copyFileSync, existsSync, openSync, readdirSync, 
 import { basename, dirname, join } from "node:path";
 import { arch, platform, userInfo } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
-import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, type Freshness } from "../shared/version.ts";
+import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
+import { builtLibc, platformKey } from "../shared/platform.ts";
 import type { Config } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
@@ -146,7 +147,7 @@ export async function fetchRelease(cfg: Config): Promise<Release> {
 export type UpdateCheck = { current: string; latest: string; protocol: number; serverProtocol: number; state: Freshness; platform: string | null; available: boolean };
 export async function checkUpdate(cfg: Config): Promise<UpdateCheck & { release: Release }> {
   const release = await fetchRelease(cfg);
-  const key = platformKey(platform(), arch());
+  const key = platformKey(platform(), arch(), builtLibc());
   const state = freshness(DAEMON_VERSION, release.version, PROTOCOL_VERSION, release.protocol);
   return { current: DAEMON_VERSION, latest: release.version, protocol: PROTOCOL_VERSION, serverProtocol: release.protocol, state, platform: key, available: state === "outdated" && !!key && !!release.platforms[key], release };
 }
