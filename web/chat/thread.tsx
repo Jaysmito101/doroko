@@ -3,7 +3,7 @@ import type { HandoverFrom, ThreadPoll, ThreadSummary, Turn } from "../../shared
 import { rpc, toast } from "../api.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
 import { Icon } from "../icons.tsx";
-import { liveActive, useLiveEvents } from "../live.ts";
+import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
 import { uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
@@ -26,6 +26,7 @@ export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: {
 
 /** Follows one thread: loads it, then refetches only what changed, whenever the device says it did (live) or on a timer if the live connection is down. */
 export function useThread(devId: string, wsId: string, threadId: string) {
+  useWatch(devId, wsId); // Thread views outside a workspace page still need the device's chat change hints.
   const [turns, setTurns] = useState<Turn[]>([]);
   const [meta, setMeta] = useState<ThreadSummary | null>(null);
   const [error, setError] = useState("");

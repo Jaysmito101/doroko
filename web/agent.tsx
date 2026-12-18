@@ -33,7 +33,8 @@ function BusyLink({ devId, wsId, active }: { devId: string; wsId: string; active
  */
 export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: string; wsId: string; root?: string; wsName?: string; base: string[]; route: Route }) {
   const agents = useLoad(() => rpc<AgentInfo[]>(devId, "agents.detect"), [devId]);
-  const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000); // a thread starting or finishing is reported by its own pane (onChanged), not per chat hint
+  const threads = useLoad(() => rpc<ThreadSummary[]>(devId, "chat.threads", { ws: wsId }), [devId, wsId], 4000,
+    (e) => e.t === "changed" && e.dev === devId && e.ws === wsId && e.ev === "chat");
   const [deleting, setDeleting] = useState("");
   const mode = route.parts[5] === "continuous" ? "continuous" : "chat";
   const reviewingPatch = mode === "continuous" && route.parts[6] === "patch";

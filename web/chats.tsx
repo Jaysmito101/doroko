@@ -9,6 +9,7 @@ import { useAgentChoice } from "./chat/picker.tsx";
 import { groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
+import { useLiveEvents } from "./live.ts";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { Button, Card, Disclosure, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
@@ -39,6 +40,11 @@ function useAllChats(dir: Directory) {
     const t = setInterval(() => { if (!document.hidden) void run(); }, 10_000);
     return () => { alive = false; clearInterval(t); };
   }, [key, dir.loading]);
+  useLiveEvents((e) => {
+    if (e.t !== "changed" || e.ev !== "chat" || !key.split(",").includes(e.dev)) return;
+    void rpc<ThreadSummary[]>(e.dev, "chat.threads")
+      .then((items) => setLive((p) => ({ ...p, [e.dev]: items })), () => setLive((p) => ({ ...p, [e.dev]: null })));
+  }, [key]);
   const known = new Set(dir.devices.map((d) => d.id)), answered = new Set(Object.entries(live).filter(([, l]) => l).map(([id]) => id));
   const rows: Row[] = [];
   for (const id of answered) for (const t of live[id]!) rows.push({ ...t, dev: id });
