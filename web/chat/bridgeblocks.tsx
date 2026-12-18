@@ -68,7 +68,7 @@ export function ProgressBar({ b }: { b: Progress }) {
   const pct = b.max && b.value !== undefined ? Math.max(0, Math.min(100, (b.value / b.max) * 100)) : null;
   return (
     <div class="bprogress" role="progressbar" aria-label={b.label} {...(pct !== null ? { "aria-valuenow": Math.round(pct), "aria-valuemin": 0, "aria-valuemax": 100 } : {})}>
-      <div class="bprogress-row"><span class="truncate">{b.label}</span>{pct !== null && <span class="faint xs">{b.value}/{b.max}</span>}</div>
+      <div class="bprogress-row"><span class="truncate">{b.label}</span>{pct !== null && <span class="faint xs">{b.max === 100 ? `${b.value}%` : `${b.value}/${b.max}`}</span>}</div>
       <div class="bprogress-track"><i class={pct === null ? "indet" : ""} style={pct !== null ? { width: pct + "%" } : undefined} /></div>
     </div>
   );

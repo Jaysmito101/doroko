@@ -168,8 +168,22 @@ export const remote: Capability = {
         } catch (e) {
           throw bad((e as Error).message);
         }
+        // a bar under the reply while the file comes in (at most ~4 updates a second), removed when it is done
+        const label = `Pulling ${remoteRel.split("/").pop()} from ${dev}`;
+        const mib = (n: number) => (n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0);
+        const t0 = Date.now(); let lastShown = 0;
+        const show = (got: number, total: number, done = false) => {
+          const now = Date.now();
+          if (!done && now - lastShown < 250) return;
+          lastShown = now;
+          const rate = got / Math.max(0.5, (now - t0) / 1000);
+          s.hooks.progress?.(total > 0
+            ? { label: `${label} · ${mib(got)} of ${mib(total)} MB · ${mib(rate)} MB/s`, value: Math.min(100, Math.floor((got / total) * 100)), max: 100, done }
+            : { label, done });
+        };
         try {
-          const r = await p2p.remotePullFile(dev, i.ws, remoteRel, destAbs, { logger: s.logger });
+          const r = await p2p.remotePullFile(dev, i.ws, remoteRel, destAbs, { logger: s.logger, onProgress: (got, total) => show(got, total) });
+          show(r.bytes, r.bytes, true);
           s.logger?.info(`bridge: pulled ${dev}:${i.ws}/${remoteRel} -> ${localRel} (${r.bytes}B via ${r.transport} in ${r.durationMs}ms)`);
           return {
             ok: true,
@@ -181,7 +195,7 @@ export const remote: Capability = {
             throughputMBps: r.throughputMBps,
             ...(r.fallbackReason ? { fallbackReason: r.fallbackReason } : {}),
           };
-        } catch (e) { mapPeerError(e); }
+        } catch (e) { s.hooks.progress?.({ label, done: true }); mapPeerError(e); }
       },
     },
     {

@@ -334,6 +334,9 @@ function touchClient(c: PeerClient) {
   c.idle = setTimeout(() => closeClient(c, "idle P2P tunnel closed"), IDLE_MS);
 }
 
+/** Bytes received so far and the file's total size (-1 until known). */
+export type Progress = (received: number, total: number) => void;
+
 export type SignalFn = (device: string, offerSdp: string) => Promise<{ sdp: string }>;
 
 const defaultSignal: SignalFn = (device, sdp) => request<{ sdp: string }>("remote.p2p", { device, sdp }, 15_000);
@@ -462,6 +465,7 @@ async function pullViaPeer(
   ws: string,
   remotePath: string,
   destAbs: string,
+  onProgress?: Progress,
 ): Promise<{ path: string; bytes: number; sha256: string; durationMs: number; throughputMBps: number }> {
   if (client.closed || client.dc.readyState !== "open") throw new Error("P2P channel is not open");
   const reqId = randomBytes(8).toString("hex");
@@ -494,6 +498,7 @@ async function pullViaPeer(
           received += chunk.length;
           if (expectedSize < 0 || received > expectedSize) return fail(new Error("peer sent more data than it announced"));
           hash.update(chunk);
+          onProgress?.(received, expectedSize);
           try { for (let at = 0; at < chunk.length; ) at += writeSync(fd, chunk, at); } catch (e) { fail(e as Error); }
         },
         resolve: (d) => resolve({ bytes: d.bytes, sha256: d.sha256 }),
@@ -526,6 +531,7 @@ async function pullViaRelay(
   ws: string,
   remotePath: string,
   destAbs: string,
+  onProgress?: Progress,
 ): Promise<{ path: string; bytes: number; sha256: string; durationMs: number; throughputMBps: number }> {
   const startedAt = Date.now();
   mkdirSync(dirname(destAbs), { recursive: true });
@@ -541,6 +547,7 @@ async function pullViaRelay(
         { device, op: "chunk", ws, path: remotePath, offset },
         30_000,
       );
+      onProgress?.(offset, part.size);
       if (part.data) {
         const buf = Buffer.from(part.data, "base64");
         hash.update(buf);
@@ -590,12 +597,12 @@ export async function remotePullFile(
   ws: string,
   remotePath: string,
   destAbs: string,
-  opts: { logger?: Logger; signal?: SignalFn; relayFallback?: boolean } = {},
+  opts: { logger?: Logger; signal?: SignalFn; relayFallback?: boolean; onProgress?: Progress } = {},
 ): Promise<{ transport: "p2p" | "relay"; path: string; bytes: number; sha256: string; durationMs: number; throughputMBps: number; fallbackReason?: string }> {
   let fallbackReason: string | undefined;
   try {
     const client = await openClient(device, opts.signal ?? defaultSignal, opts.logger);
-    const res = await pullViaPeer(client, ws, remotePath, destAbs);
+    const res = await pullViaPeer(client, ws, remotePath, destAbs, opts.onProgress);
     return { transport: "p2p", ...res };
   } catch (e) {
     fallbackReason = (e as Error).message;
@@ -604,7 +611,8 @@ export async function remotePullFile(
       throw e;
     }
     opts.logger?.info(`p2p: falling back to server relay for ${device}:${ws}/${remotePath} (${fallbackReason})`);
-    const res = await pullViaRelay(device, ws, remotePath, destAbs);
+    opts.onProgress?.(0, -1); // restart the bar: the relay begins again from zero
+    const res = await pullViaRelay(device, ws, remotePath, destAbs, opts.onProgress);
     return { transport: "relay", fallbackReason, ...res };
   }
 }
