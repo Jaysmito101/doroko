@@ -170,7 +170,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
   if (m.t === "notice") return parseNotice(m);
-  if (m.t === "req" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && /^[a-z][a-z.]{0,40}$/.test(m.method))
+  if (m.t === "req" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && /^[a-z][a-z0-9.]{0,40}$/.test(m.method))
     return { t: "req", id: m.id, method: m.method, params: m.params };
   if (m.t === "job" && typeof m.job === "string" && /^[0-9a-f]{16}$/.test(m.job) && typeof m.thread === "string" && /^[0-9a-f]{16}$/.test(m.thread) && (m.state === "done" || m.state === "error" || m.state === "stopped"))
     return { t: "job", job: m.job, state: m.state, thread: m.thread };

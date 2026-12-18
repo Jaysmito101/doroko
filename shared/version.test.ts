@@ -48,6 +48,12 @@ describe("freshness / protocolOk / platformKey", () => {
 });
 
 describe("protocol messages stay compatible", () => {
+  test("daemon requests may name methods with digits (remote.p2p) but nothing else odd", () => {
+    const req = (method: string) => parseDeviceMsg(JSON.stringify({ t: "req", id: "abc", method, params: {} }));
+    expect(req("remote.p2p")).toMatchObject({ t: "req", method: "remote.p2p" });
+    expect(req("remote.fs")).toMatchObject({ t: "req", method: "remote.fs" });
+    for (const bad of ["2fa.x", "Remote.fs", "remote/fs", "remote_fs", "remote.fs ", ""]) expect(req(bad)).toBeNull();
+  });
   test("a legacy hello (no protocol) is accepted as protocol 1", () => {
     const m = parseDeviceMsg(JSON.stringify({ t: "hello", version: "0.2.0", hostname: "h", os: "linux", arch: "x64" }));
     expect(m).toMatchObject({ t: "hello", protocol: 1 });
