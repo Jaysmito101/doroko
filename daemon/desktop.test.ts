@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { MediaStreamTrack, RTCPeerConnection } from "werift";
 import { parseDesktopInput, validDesktopSdp } from "../shared/protocol.ts";
-import { VIDEO_CODECS } from "./desktop.ts";
+import { VIDEO_CODECS } from "./video.ts";
 
 // A Chrome-style recvonly offer, narrowed to H.264 by the web client's setCodecPreferences.
 const offer = [

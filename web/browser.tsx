@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { validDesktopSdp } from "../shared/protocol.ts";
+import { parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
+import { chooseVideoQuality, createVideoReceiver, makeVideoOffer, reportVideoStats, videoQualityOptions } from "./video.ts";
 import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
 import { api, toast, useLoad } from "./api.ts";
 import { authenticate, forgetDeviceKey } from "./devicekeys.ts";
-import { FrameAssembler, isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
+import { isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
 import type { Device } from "./devices.tsx";
 import { Icon } from "./icons.tsx";
 import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
@@ -12,7 +15,7 @@ import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Selec
 /**
  * The remote browser: a headless browser on one of your devices, shown here and driven from here.
  * It always runs end-to-end encrypted (the server only relays sealed messages; the key exchange is made in this tab and on that device).
- * Pictures arrive as JPEG frames; mouse, touch and keyboard go back as small messages. The page lives on the device: it reaches that device's own
+ * The page streams over WebRTC video, and input goes back as small messages. The page lives on the device: it reaches that device's own
  * services and network, and nothing it does touches this dashboard.
  */
 type View = "idle" | "connecting" | "choosing" | "live" | "ended" | "error";
@@ -31,7 +34,6 @@ export function BrowserPage() {
   const [error, setError] = useState("");
   const [page, setPage] = useState<PageState>({ url: "", title: "", canBack: false, canForward: false });
   const [address, setAddress] = useState("");
-  const [quality, setQuality] = useState("60");
   const [browsers, setBrowsers] = useState<{ id: string; name: string }[]>([]);
   const [browserId, setBrowserId] = useState("");
   const [note, setNote] = useState("");
@@ -40,9 +42,11 @@ export function BrowserPage() {
 
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const canvas = useRef<HTMLCanvasElement>(null);
   const kbd = useRef<HTMLTextAreaElement>(null);
-  const run = useRef<{ id: string; dev: string; kx?: ReturnType<typeof initiateKeyExchange>; pq?: PqSession; tx: Promise<void>; rx: Promise<void>; vp: { w: number; h: number }; frames: FrameAssembler; drawing: boolean; ping?: ReturnType<typeof setInterval> } | null>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const [quality, setQuality] = useState<CtlReply | null>(null);
+  const run = useRef<{ id: string; dev: string; kx?: ReturnType<typeof initiateKeyExchange>; pq?: PqSession; tx: Promise<void>; rx: Promise<void>; vp: { w: number; h: number }; pc?: RTCPeerConnection; ctl?: RTCDataChannel; videoTimer?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval> } | null>(null);
   const touch = useRef({ x: 0, y: 0, t: 0, px: 0, py: 0, down: false, moved: false });
   const [socketOpen, setSocketOpen] = useState(liveActive());
 
@@ -50,7 +54,7 @@ export function BrowserPage() {
   const device = all.find((d) => d.id === deviceId);
   useEffect(() => { if (!deviceId && all.length) setDeviceId(all.find((d) => d.online)?.id ?? all[0]!.id); }, [all.map((d) => d.id).join(",")]);
   const handler = useRef<(e: Parameters<Parameters<typeof subscribeTerminals>[0]>[0]) => void>(() => {});
-  useEffect(() => subscribeTerminals((e) => handler.current(e)), []); // always the newest handler: it reads the address and quality as they are now
+  useEffect(() => subscribeTerminals((e) => handler.current(e)), []); // always the newest handler reads the current address
   useEffect(() => { const t = setInterval(() => setSocketOpen(liveActive()), 500); return () => clearInterval(t); }, []);
   useEffect(() => () => end(true), []); // leaving the page ends the session (and the browser on the device)
   useEffect(() => { const f = () => setFullscreen(document.fullscreenElement === root.current); document.addEventListener("fullscreenchange", f); return () => document.removeEventListener("fullscreenchange", f); }, []);
@@ -64,13 +68,30 @@ export function BrowserPage() {
     r.tx = r.tx.then(step, step);
   };
 
-  const end = (leaving = false) => {
+  const release = () => {
     const r = run.current;
     if (!r) return;
-    clearInterval(r.ping);
-    sendTerminal({ t: "terminal", dev: r.dev, session: r.id, action: "close" });
     run.current = null;
+    clearInterval(r.ping);
+    clearTimeout(r.videoTimer);
+    r.pc?.close();
+    if (video.current) video.current.srcObject = null;
+    setVideoReady(false);
+    setQuality(null);
+    return r;
+  };
+
+  const end = (leaving = false) => {
+    const r = release();
+    if (!r) return;
+    sendTerminal({ t: "terminal", dev: r.dev, session: r.id, action: "close" });
     if (!leaving) setView("ended");
+  };
+
+  const fail = (message: string) => {
+    end();
+    setView("error");
+    setError(message);
   };
 
   const start = () => {
@@ -78,7 +99,7 @@ export function BrowserPage() {
     setError(""); setNote(""); setPage({ url: "", title: "", canBack: false, canForward: false }); setView("connecting");
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     const kx = initiateKeyExchange();
-    run.current = { id, dev: device.id, kx, tx: Promise.resolve(), rx: Promise.resolve(), vp: { w: 1024, h: 700 }, frames: new FrameAssembler(), drawing: false };
+    run.current = { id, dev: device.id, kx, tx: Promise.resolve(), rx: Promise.resolve(), vp: { w: 1024, h: 700 } };
     if (!sendTerminal({ t: "terminal", dev: device.id, session: id, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer })) {
       run.current = null; setView("error"); setError("The dashboard connection is reconnecting. Try again in a moment.");
     }
@@ -91,17 +112,53 @@ export function BrowserPage() {
   };
 
   const launchBrowser = (browser: string) => {
+    const r = run.current;
+    if (!r) return;
     const { w, h } = size();
+    r.vp = { w, h };
     say({ k: "hello", w, h, dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)), touch: matchMedia("(pointer: coarse)").matches, browser, ...(address.trim() ? { url: address.trim() } : {}) });
-    say({ k: "quality", q: Number(quality) });
     setView("live");
+    void startVideo();
+  };
+
+  const startVideo = async () => {
+    const r = run.current;
+    if (!r) return;
+    const videoFailed = (message: string) => { if (run.current === r) fail(message); };
+    try {
+      const { pc, ctl } = createVideoReceiver();
+      r.pc = pc;
+      r.ctl = ctl;
+      ctl.onmessage = (event) => {
+        const state = parseCtlReply(event.data);
+        if (state && run.current === r) setQuality(state);
+      };
+      pc.ontrack = (event) => {
+        if (run.current !== r || r.pc !== pc || event.track.kind !== "video") return;
+        const el = video.current;
+        if (!el) return videoFailed("The remote video player could not start.");
+        el.onloadeddata = () => { if (run.current === r) { clearTimeout(r.videoTimer); setVideoReady(true); } };
+        el.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+        void el.play().catch(() => videoFailed("The remote video could not play."));
+        event.track.onended = () => videoFailed("The remote video stream ended.");
+      };
+      pc.onconnectionstatechange = () => { if (pc.connectionState === "failed") videoFailed("A direct WebRTC video connection could not be established."); };
+      r.videoTimer = setTimeout(() => videoFailed("Timed out waiting for remote browser video."), 30_000);
+      const sdp = await makeVideoOffer(pc);
+      if (run.current !== r || r.pc !== pc) return;
+      say({ k: "videoOffer", sdp });
+    } catch (error) { videoFailed(error instanceof Error ? error.message : "The remote video connection could not start."); }
   };
 
   const onEvent = (e: Parameters<Parameters<typeof subscribeTerminals>[0]>[0]) => {
     const r = run.current;
     if (!r || e.session !== r.id) return;
-    if (e.event === "error") { clearInterval(r.ping); run.current = null; setView("error"); setError(/no longer available|unknown shell/i.test(e.message) ? "That device's Doroko is too old for the remote browser. Update it, then try again." : e.message); return; }
-    if (e.event === "exit") { clearInterval(r.ping); run.current = null; setView((v) => (v === "error" ? v : "ended")); return; }
+    if (e.event === "error") { release(); setView("error"); setError(/no longer available|unknown shell/i.test(e.message) ? "That device's Doroko is too old for the remote browser. Update it, then try again." : e.message); return; }
+    if (e.event === "exit") {
+      const finish = () => { if (run.current === r) { release(); setView("ended"); } };
+      r.rx = r.rx.then(finish, finish);
+      return;
+    }
     if (e.event === "ready") {
       if (!e.e2e || !r.kx) { end(); setView("error"); setError("The device did not offer an encrypted session."); return; }
       const answer = e.e2e, kx = r.kx, dev = all.find((d) => d.id === r.dev);
@@ -125,12 +182,18 @@ export function BrowserPage() {
       try { m = await pq.decrypt("s", e); } catch { if (run.current === r) { end(); setView("error"); setError("A message from the device did not authenticate; the session was closed."); } return; }
       if (run.current !== r || !m || typeof m !== "object") return;
       if (m.k === "browsers") {
+        if (m.video !== true) return fail("Update Doroko on this device to stream the remote browser.");
         const choices = Array.isArray(m.browsers) ? m.browsers.filter((b: any) => b && typeof b.id === "string" && /^(custom|edge|chrome|chromium|brave)$/.test(b.id) && typeof b.name === "string" && b.name.length <= 80).slice(0, 5) : [];
-        if (!choices.length) { end(); setView("error"); setError("No supported browser is available on this device."); }
+        if (!choices.length) fail("No supported browser is available on this device.");
         else if (choices.length === 1) launchBrowser(choices[0].id);
         else { setBrowsers(choices); setBrowserId(choices[0].id); setView("choosing"); }
       }
-      else if (m.k === "frame") { const jpeg = r.frames.add(m); if (jpeg) void draw(r, jpeg, m.f); }
+      else if (m.k === "videoAnswer") {
+        if (!r.pc || !validDesktopSdp(m.sdp)) return fail("The device sent an invalid WebRTC video answer.");
+        try { await r.pc.setRemoteDescription({ type: "answer", sdp: m.sdp }); }
+        catch { if (run.current === r) fail("The device's WebRTC video answer could not be applied."); }
+      }
+      else if (m.k === "videoError") fail(String(m.message ?? "The remote video stream failed.").slice(0, 300));
       else if (m.k === "state") { setPage({ url: String(m.url ?? ""), title: String(m.title ?? ""), canBack: m.canBack === true, canForward: m.canForward === true }); if (document.activeElement !== document.getElementById("browser-address")) setAddress(m.url === "about:blank" ? "" : String(m.url ?? "")); }
       else if (m.k === "viewport" && Number.isFinite(m.w) && Number.isFinite(m.h)) r.vp = { w: m.w, h: m.h };
       else if (m.k === "dialog") setNote(`The page showed a ${m.type}: "${String(m.message ?? "").slice(0, 120)}" (${m.accepted ? "dismissed for you" : "declined for you"})`);
@@ -142,20 +205,10 @@ export function BrowserPage() {
 
   handler.current = onEvent;
 
-  const draw = async (r: NonNullable<typeof run.current>, jpeg: Uint8Array, f: number) => {
-    const c = canvas.current;
-    try {
-      if (c && !r.drawing) {
-        r.drawing = true;
-        const bmp = await createImageBitmap(new Blob([jpeg as BlobPart], { type: "image/jpeg" }));
-        if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
-        c.getContext("2d")?.drawImage(bmp, 0, 0);
-        bmp.close();
-        r.drawing = false;
-      }
-    } catch { r.drawing = false; }
-    if (run.current === r) say({ k: "ack", f });
-  };
+  useEffect(() => {
+    const r = run.current;
+    if (videoReady && r?.pc && r.ctl) return reportVideoStats(r.pc, r.ctl);
+  }, [videoReady]);
 
   // the page is as big as the stage: tell the device when that changes
   useEffect(() => {
@@ -166,11 +219,10 @@ export function BrowserPage() {
     ro.observe(el);
     return () => { ro.disconnect(); clearTimeout(timer); };
   }, [view]);
-  useEffect(() => { if (view === "live") say({ k: "quality", q: Number(quality) }); }, [quality]);
 
   // ---------- input ----------
   const point = (ev: { clientX: number; clientY: number }) => {
-    const c = canvas.current, r = run.current;
+    const c = video.current, r = run.current;
     if (!c || !r) return null;
     const b = c.getBoundingClientRect();
     return toPage(ev.clientX - b.left, ev.clientY - b.top, { w: b.width, h: b.height }, r.vp);
@@ -262,15 +314,19 @@ export function BrowserPage() {
               <form class="browser-address" onSubmit={go}>
                 <input id="browser-address" class="input" value={address} disabled={!live} placeholder={busy ? "Starting the browser…" : "Address"} autocapitalize="off" autocorrect="off" spellcheck={false} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} onFocus={(e) => (e.target as HTMLInputElement).select()} aria-label="Address" />
               </form>
-              <Select sm inline value={quality} onChange={setQuality} options={[{ value: "35", label: "Low", hint: "less data" }, { value: "60", label: "Medium" }, { value: "85", label: "High" }]} />
               {document.fullscreenEnabled && <IconButton icon={fullscreen ? "minimize" : "maximize"} label={fullscreen ? "Exit full screen" : "Full screen"} onClick={toggleFull} />}
               <Button sm danger icon="stop" onClick={() => end()}>Close</Button>
             </div>
-            <div class="browser-sub"><span class="browser-lock" title="End-to-end encrypted"><Icon name="shield" size={13} /> {device?.name ?? "device"}</span><span class="truncate">{page.title || (busy ? "Connecting…" : "")}</span></div>
+            <div class="browser-sub">
+              <span class="browser-lock" title="End-to-end encrypted"><Icon name="shield" size={13} /> {device?.name ?? "device"}</span>
+              <span class="truncate">{page.title || (busy ? "Connecting…" : "")}</span>
+              {live && quality && <Select sm inline id="browser-quality" label="Video quality" value={quality.auto ? "auto" : String(quality.tier)}
+                onChange={(value) => chooseVideoQuality(run.current?.ctl, value)} options={videoQualityOptions(quality.tier)} />}
+            </div>
             <div class="browser-stage" ref={stage} onClick={() => kbd.current?.focus({ preventScroll: true })}>
-              <canvas ref={canvas} class="browser-canvas" aria-label="Remote browser" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onWheel={onWheel} onContextMenu={(e) => e.preventDefault()} />
+              <video ref={video} class="browser-video" muted playsInline aria-label="Remote browser" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onWheel={onWheel} onContextMenu={(e) => e.preventDefault()} />
               <textarea ref={kbd} class="browser-kbd" aria-label="Keyboard input for the remote browser (Shift+Esc leaves it)" autocapitalize="off" autocorrect="off" spellcheck={false} onKeyDown={onKey(true)} onKeyUp={onKey(false)} onInput={onText} onPaste={onPaste} />
-              {busy && <div class="browser-wait">Starting a browser on {device?.name}…</div>}
+              {!videoReady && <div class="browser-wait" role="status">{busy ? `Connecting to ${device?.name ?? "the device"}…` : "Starting browser video…"}</div>}
             </div>
             {note && <div class="browser-note"><Icon name="info" size={14} /><span>{note}</span><button type="button" class="link" onClick={() => setNote("")}>dismiss</button></div>}
           </div>}

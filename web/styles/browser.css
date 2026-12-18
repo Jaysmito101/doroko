@@ -12,7 +12,7 @@
 .browser-lock { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); flex: none; }
 .browser-stage { position: relative; flex: 1; min-height: 260px; height: min(76svh, 1000px); background: #fff; border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; }
 .browser-view.is-full .browser-stage { height: auto; }
-.browser-canvas { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; cursor: default; outline: none; }
+.browser-video { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: fill; touch-action: none; user-select: none; }
 .browser-kbd { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; pointer-events: none; }
 .browser-wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); background: var(--surface); font-size: var(--fs-sm); }
 .browser-note { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2) var(--s-3); border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface); font-size: var(--fs-xs); color: var(--text-2); }

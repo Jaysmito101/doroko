@@ -1,25 +1,5 @@
 import { expect, test } from "bun:test";
-import { FrameAssembler, isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
-
-const b64 = (s: string) => btoa(s);
-
-test("a frame is put back together from its chunks, in any order, and a newer frame drops an unfinished older one", () => {
-  const a = new FrameAssembler();
-  expect(a.add({ f: 1, i: 1, n: 2, d: b64("world") })).toBeNull();
-  const done = a.add({ f: 1, i: 0, n: 2, d: b64("hello ") });
-  expect(new TextDecoder().decode(done!)).toBe("hello world");
-  expect(a.add({ f: 2, i: 0, n: 3, d: b64("a") })).toBeNull();
-  expect(a.add({ f: 3, i: 0, n: 1, d: b64("new") })!.length).toBe(3);           // frame 2 never finished: frame 3 wins
-  expect(a.add({ f: 2, i: 1, n: 3, d: b64("b") })).toBeNull();                    // a late chunk of the dropped frame is ignored
-});
-
-test("malformed or repeated chunks are ignored, never trusted", () => {
-  const a = new FrameAssembler();
-  for (const bad of [{ f: 1, i: 0, n: 0, d: "AA==" }, { f: 1, i: 5, n: 2, d: "AA==" }, { f: 1, i: -1, n: 2, d: "AA==" }, { f: 1, i: 0, n: 9999, d: "AA==" }, { f: 1.5, i: 0, n: 1, d: "AA==" }, { f: 1, i: 0, n: 1, d: "!!!" }, { f: 1, i: 0, n: 1, d: 5 as any }]) expect(a.add(bad)).toBeNull();
-  expect(a.add({ f: 7, i: 0, n: 2, d: b64("x") })).toBeNull();
-  expect(a.add({ f: 7, i: 0, n: 2, d: b64("x") })).toBeNull();                    // the same chunk twice does not finish the frame
-  expect(a.add({ f: 7, i: 0, n: 3, d: b64("y") })).toBeNull();                    // a different chunk count for the same frame is refused
-});
+import { isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
 
 test("pointer positions map onto the remote page, clamped to it", () => {
   expect(toPage(200, 100, { w: 400, h: 200 }, { w: 1000, h: 500 })).toEqual({ x: 500, y: 250 });

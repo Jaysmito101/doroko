@@ -1,28 +1,5 @@
 /** Pure helpers for the remote browser viewer (web/browser.tsx): kept apart so they can be tested without a browser. */
 
-export type FrameChunk = { f: number; i: number; n: number; d: string };
-
-/** Puts the chunks of a frame back together. Only the newest frame matters: an older incomplete one is dropped when a newer one starts. */
-export class FrameAssembler {
-  private cur = -1;
-  private parts: (Uint8Array | undefined)[] = [];
-  private have = 0;
-  add(c: FrameChunk): Uint8Array | null {
-    if (!Number.isInteger(c.f) || !Number.isInteger(c.i) || !Number.isInteger(c.n) || c.n < 1 || c.n > 200 || c.i < 0 || c.i >= c.n || typeof c.d !== "string") return null;
-    if (c.f < this.cur) return null;                                   // late chunk of a frame we have already moved past
-    if (c.f > this.cur) { this.cur = c.f; this.parts = new Array(c.n); this.have = 0; }
-    if (this.parts.length !== c.n || this.parts[c.i]) return null;
-    let bytes: Uint8Array;
-    try { bytes = Uint8Array.from(atob(c.d), (ch) => ch.charCodeAt(0)); } catch { return null; }
-    this.parts[c.i] = bytes; this.have++;
-    if (this.have < c.n) return null;
-    const out = new Uint8Array(this.parts.reduce((n, p) => n + p!.length, 0));
-    let at = 0; for (const p of this.parts) { out.set(p!, at); at += p!.length; }
-    this.parts = []; this.have = 0;
-    return out;
-  }
-}
-
 /** A point on the shown picture (CSS pixels from its top-left, and its size) -> a point on the remote page (its viewport is `vp` CSS pixels). */
 export function toPage(x: number, y: number, shown: { w: number; h: number }, vp: { w: number; h: number }): { x: number; y: number } | null {
   if (shown.w <= 0 || shown.h <= 0 || vp.w <= 0 || vp.h <= 0) return null;

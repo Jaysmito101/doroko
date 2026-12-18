@@ -7,9 +7,9 @@ import type { Device } from "./devices.tsx";
 import { liveActive, sendDesktop, subscribeDesktop } from "./live.ts";
 import type { DashEvent, DesktopInput } from "../shared/protocol.ts";
 import { validDesktopSdp } from "../shared/protocol.ts";
-import { TIERS, parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
+import { parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
+import { chooseVideoQuality, createVideoReceiver, makeVideoOffer, reportVideoStats, videoQualityOptions, type VideoStats } from "./video.ts";
 
-const STUN = "stun:stun.cloudflare.com:3478";
 const REQUIRED_PROTOCOL = 16;
 const MAX_ZOOM = 5;
 
@@ -23,35 +23,6 @@ type Point = { x: number; y: number };
 
 function sessionId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/** Waits for ICE candidates (the offer is sent once, no trickle). Stops early once a public (srflx) candidate is in, or
- *  2.5s after the first candidate, instead of waiting out slow interfaces and STUN retries. */
-function waitForIce(pc: RTCPeerConnection) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    let early: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
-      clearTimeout(timer); clearTimeout(early);
-      pc.removeEventListener("icegatheringstatechange", onState);
-      pc.removeEventListener("icecandidate", onCandidate);
-      resolve();
-    };
-    const onState = () => { if (pc.iceGatheringState === "complete") finish(); };
-    const onCandidate = (event: RTCPeerConnectionIceEvent) => {
-      if (!event.candidate) return;
-      if (/ typ srflx /.test(event.candidate.candidate)) { clearTimeout(early); early = setTimeout(finish, 250); }
-      else early ??= setTimeout(finish, 2500);
-    };
-    const timer = setTimeout(() => {
-      clearTimeout(early);
-      pc.removeEventListener("icegatheringstatechange", onState);
-      pc.removeEventListener("icecandidate", onCandidate);
-      reject(new Error("The browser could not finish WebRTC network setup. Check that STUN traffic is allowed, then retry."));
-    }, 20_000);
-    pc.addEventListener("icegatheringstatechange", onState);
-    pc.addEventListener("icecandidate", onCandidate);
-  });
 }
 
 const coarsePointer = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
@@ -92,7 +63,7 @@ export function RemoteDesktopPage() {
   const [zoomed, setZoomed] = useState(false);
   const [touch] = useState(coarsePointer);
   const [quality, setQuality] = useState<CtlReply | null>(null); // what the device is encoding now
-  const [rx, setRx] = useState<{ fps: number; kbps: number; loss: number; w: number; h: number } | null>(null); // what this browser is receiving
+  const [rx, setRx] = useState<VideoStats | null>(null); // what this browser is receiving
   const selectedDevice = devices.data?.find((device) => device.id === deviceId);
   const availableDevices = devices.data ?? [];
   const desktopSupported = (selectedDevice?.protocol ?? 1) >= REQUIRED_PROTOCOL;
@@ -289,69 +260,28 @@ export function RemoteDesktopPage() {
 
   useEffect(() => { if (!controlling) { releaseMods(); setKeysOpen(false); } else if (!touch) stage.current?.focus(); }, [controlling]);
 
-  // Every 2 s: measure what is really arriving and tell the device, which lowers or raises the picture quality to suit the connection.
   useEffect(() => {
-    if (viewState !== "connected") return;
-    let last: { t: number; rcv: number; lost: number; frames: number; bytes: number } | null = null;
-    const timer = setInterval(async () => {
-      const run = active.current;
-      if (!run || run.pc.connectionState !== "connected") return;
-      try {
-        const report = await run.pc.getStats();
-        let v: any = null;
-        report.forEach((r: any) => { if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) v = r; });
-        if (!v) return;
-        const now = performance.now();
-        const cur = { t: now, rcv: v.packetsReceived ?? 0, lost: Math.max(0, v.packetsLost ?? 0), frames: v.framesDecoded ?? 0, bytes: v.bytesReceived ?? 0 };
-        if (last && now - last.t > 500) {
-          const secs = (now - last.t) / 1000, got = cur.rcv - last.rcv, lost = Math.max(0, cur.lost - last.lost);
-          const sample = { loss: got + lost > 0 ? Math.min(100, (lost / (got + lost)) * 100) : 0, fps: Math.min(240, (cur.frames - last.frames) / secs), kbps: ((cur.bytes - last.bytes) * 8) / secs / 1000 };
-          setRx({ ...sample, w: v.frameWidth ?? 0, h: v.frameHeight ?? 0 });
-          if (run.ctl.readyState === "open") run.ctl.send(JSON.stringify({ t: "stats", loss: +sample.loss.toFixed(2), fps: +sample.fps.toFixed(1), kbps: Math.round(sample.kbps) }));
-        }
-        last = cur;
-      } catch { /* the next tick tries again */ }
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [viewState]);
-  const chooseQuality = (value: string) => {
     const run = active.current;
-    if (run?.ctl.readyState !== "open") return;
-    try { run.ctl.send(JSON.stringify({ t: "quality", level: value === "auto" ? "auto" : Number(value) })); } catch {}
-  };
+    if (viewState === "connected" && run) return reportVideoStats(run.pc, run.ctl, setRx);
+  }, [viewState]);
 
   async function start() {
     if (!selectedDevice?.online || !monitorId || active.current) return;
     setError("");
     setViewState("preparing");
     clearPreview();
-    if (typeof RTCPeerConnection === "undefined") { finishSession(false, "error", "This browser does not support WebRTC remote desktop."); return; }
     const id = sessionId();
-    let pc: RTCPeerConnection;
-    try { pc = new RTCPeerConnection({ iceServers: [{ urls: STUN }] }); }
-    catch (cause) { finishSession(false, "error", cause instanceof Error ? cause.message : "Could not create a WebRTC connection."); return; }
-    let h264: RTCRtpCodec[];
+    let receiver: ReturnType<typeof createVideoReceiver> | undefined;
+    let dc: RTCDataChannel;
     try {
-      h264 = RTCRtpReceiver.getCapabilities("video")?.codecs.filter((codec) =>
-        codec.mimeType.toLowerCase() === "video/h264" && /(?:^|;)\s*packetization-mode=1(?:;|$)/i.test(codec.sdpFmtpLine ?? "")) ?? [];
+      receiver = createVideoReceiver();
+      dc = receiver.pc.createDataChannel("input", { ordered: true });
     } catch (cause) {
-      void pc.close();
-      finishSession(false, "error", cause instanceof Error ? cause.message : "Could not inspect this browser's H.264 support.");
-      return;
-    }
-    if (!h264.length) { void pc.close(); finishSession(false, "error", "This browser does not have an H.264 WebRTC decoder available."); return; }
-    const baseline = h264.filter((codec) => /profile-level-id=42/i.test(codec.sdpFmtpLine ?? ""));
-    let dc: RTCDataChannel, ctl: RTCDataChannel;
-    try {
-      const transceiver = pc.addTransceiver("video", { direction: "recvonly" });
-      transceiver.setCodecPreferences(baseline.length ? baseline : h264);
-      dc = pc.createDataChannel("input", { ordered: true });
-      ctl = pc.createDataChannel("ctl", { ordered: true }); // quality only: never carries input
-    } catch (cause) {
-      void pc.close();
+      receiver?.pc.close();
       finishSession(false, "error", cause instanceof Error ? cause.message : "Could not prepare the H.264 video receiver.");
       return;
     }
+    const { pc, ctl } = receiver;
     const run: ActiveSession = { id, deviceId, pc, dc, ctl };
     active.current = run;
     ctl.onmessage = (event) => { const r = parseCtlReply(event.data); if (r && active.current === run) setQuality(r); };
@@ -371,11 +301,7 @@ export function RemoteDesktopPage() {
     }, 60_000);
 
     try {
-      await pc.setLocalDescription(await pc.createOffer());
-      await waitForIce(pc);
-      const sdp = pc.localDescription?.sdp;
-      if (!sdp) throw new Error("The browser did not provide a WebRTC video offer.");
-      if (!validDesktopSdp(sdp)) throw new Error("The browser offer did not contain a valid secure H.264 video track.");
+      const sdp = await makeVideoOffer(pc);
       const message = { t: "desktop", dev: deviceId, session: id, action: "open", monitor: monitorId, sdp } as const;
       let sent = false;
       for (let attempt = 0; attempt < 40 && active.current === run; attempt++) {
@@ -626,8 +552,8 @@ export function RemoteDesktopPage() {
             <div class="remote-desktop-viewer-actions">
               {viewState === "connected" && canControl && <button type="button" class={`rd-tool${controlOn ? " is-on" : ""}`} aria-pressed={controlOn} title={controlOn ? "Control on: your input goes to the device" : "View only"} onClick={() => setControlOn(!controlOn)}>
                 <Icon name="pointer" size={16} /><span>{controlOn ? "Control" : "View"}</span></button>}
-              {viewState === "connected" && quality && <Select sm inline id="desktop-quality" value={quality.auto ? "auto" : String(quality.tier)} onChange={chooseQuality}
-                options={[{ value: "auto", label: "Auto", hint: `now ${TIERS[quality.tier]!.name}` }, ...TIERS.map((t, i) => ({ value: String(i), label: t.name, hint: `${t.maxWidth}px · ${t.fps} fps` }))]} />}
+              {viewState === "connected" && quality && <Select sm inline id="desktop-quality" value={quality.auto ? "auto" : String(quality.tier)} onChange={(value) => chooseVideoQuality(active.current?.ctl, value)}
+                options={videoQualityOptions(quality.tier)} />}
               {controlling && touch && <button type="button" class="rd-tool" title={touchMode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap where you want to click"} onClick={() => setTouchMode(touchMode === "trackpad" ? "touch" : "trackpad")}>
                 <Icon name={touchMode === "trackpad" ? "mouse" : "pointer"} size={16} /><span>{touchMode === "trackpad" ? "Trackpad" : "Touch"}</span></button>}
               {controlling && (touch

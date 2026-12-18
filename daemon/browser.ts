@@ -1,6 +1,8 @@
+import { VideoSender, startVideoEncoder, type VideoOutput } from "./video.ts";
+import type { Tier } from "../shared/desktopquality.ts";
+import { validDesktopSdp, type TerminalDeviceMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { authFor } from "./dashauth.ts";
 import { acceptKeyExchange, type PqSession, type PqAnswer, type PqEnvelope } from "../shared/pqc.ts";
-import type { TerminalDeviceMsg, TerminalServerMsg } from "../shared/protocol.ts";
 import { Cdp, findBrowser, findBrowsers, launch, type Launched } from "./browsercdp.ts";
 import type { Logger } from "./log.ts";
 import { browserPolicy, ownerPolicy } from "./policy.ts";
@@ -10,15 +12,13 @@ import { browserPolicy, ownerPolicy } from "./policy.ts";
  *
  * It rides on the dashboard's end-to-end encrypted terminal-session channel (the server relays only sealed envelopes), opened with the special
  * shell name "browser". The viewer ALWAYS does the post-quantum key exchange for it (a page can show anything). What goes inside the envelopes:
- *   viewer -> device  hello / resize / mouse / key / text / nav / ack / ping / quality
- *   device -> viewer  state / viewport / frame (JPEG in chunks) / dialog / error / ended
+ *   viewer -> device  browsers / hello / resize / mouse / key / text / nav / ping / videoOffer
+ *   device -> viewer  browsers / state / viewport / dialog / error / ended / videoAnswer / videoError
+ * The page is streamed over an encrypted H.264 WebRTC video track.
  * Off unless the owner turned it on here (`doroko browser on`); not while the device is read-only.
  */
 export const SHELL_ID = "browser";
-const CHUNK = 30_000;                    // raw JPEG bytes per envelope: sealed and base64'd twice it stays under the 64 KB a device may send at once
-const MAX_INFLIGHT = 2;
 const IDLE_MS = 15 * 60_000, MAX_MS = 2 * 3600_000;
-const MIN_FRAME_GAP_MS = 50;
 
 // ---------------- addresses ----------------
 /** What a person typed in the address bar -> an http(s) URL, or an error. Never file:, chrome:, javascript:, data: and so on. */
@@ -54,8 +54,7 @@ export type Viewer =
   | { k: "key"; t: "down" | "up"; key: string; code: string; m: number }
   | { k: "text"; s: string }
   | { k: "nav"; to: "url" | "back" | "forward" | "reload" | "stop"; url?: string }
-  | { k: "ack"; f: number }
-  | { k: "quality"; q: number }
+  | { k: "videoOffer"; sdp: string }
   | { k: "ping" };
 
 const num = (v: unknown, lo: number, hi: number): number | null => (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : null);
@@ -89,8 +88,7 @@ export function parseViewer(v: unknown): Viewer | null {
       if (m.to === "url") return typeof m.url === "string" && m.url.length <= 2000 ? { k: "nav", to: "url", url: m.url } : null;
       return m.to === "back" || m.to === "forward" || m.to === "reload" || m.to === "stop" ? { k: "nav", to: m.to } : null;
     }
-    case "ack": { const f = int(m.f, 0, 2 ** 31); return f === null ? null : { k: "ack", f }; }
-    case "quality": { const q = int(m.q, 20, 90); return q === null ? null : { k: "quality", q }; }
+    case "videoOffer": return validDesktopSdp(m.sdp) ? { k: "videoOffer", sdp: m.sdp } : null;
     case "ping": return { k: "ping" };
   }
   return null;
@@ -135,15 +133,17 @@ class BrowserSession {
   private tx: Promise<void> = Promise.resolve();
   private rx: Promise<void> = Promise.resolve();
   private closed = false;
-  private frameNo = 0; private inflight = 0; private lastAck = Date.now(); private lastSent = 0;
-  private latest: Buffer | null = null;
-  private quality = 60; private viewport = { w: 1024, h: 700, dpr: 1, touch: false };
+  private viewport = { w: 1024, h: 700, dpr: 1, touch: false };
   private lastInput = Date.now(); private started = Date.now();
   private watchdog?: ReturnType<typeof setInterval>;
   private stateTimer?: ReturnType<typeof setTimeout>;
   private lastState = "";
   private statePoll?: ReturnType<typeof setInterval>;
   private dialogNotes = 0;
+  private video?: VideoSender;
+  private appliedViewport?: typeof this.viewport;
+  private screencasting = false;
+  private latestFrame?: Buffer;
   started_ = false;
 
   constructor(readonly id: string, private pq: PqSession, private emit: Emit, private logger: Logger) { this.watchdog = setInterval(() => this.tick(), 5000); }
@@ -164,24 +164,35 @@ class BrowserSession {
       let m: Viewer | null;
       try { m = parseViewer(await this.pq.decrypt("c", env)); } catch { return this.end("a message did not authenticate"); }
       if (!m) return this.end("the viewer sent something that is not allowed");
-      try { await this.handle(m); } catch (e) { void this.out({ k: "error", message: (e as Error).message.slice(0, 200) }); }
+      try { await this.handle(m); } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        if (m.k === "hello") this.failVideo(message);
+        else void this.out({ k: "error", message: message.slice(0, 200) });
+      }
     };
     this.rx = this.rx.then(step, step);
   }
 
   private async handle(m: Viewer) {
-    if (m.k !== "ping" && m.k !== "ack") this.lastInput = Date.now();
+    if (m.k !== "ping") this.lastInput = Date.now();
     switch (m.k) {
-      case "browsers": { await this.out({ k: "browsers", browsers: findBrowsers().map(({ id, name }) => ({ id, name })) }); return; }
+      case "browsers": { await this.out({ k: "browsers", video: true, browsers: findBrowsers().map(({ id, name }) => ({ id, name })) }); return; }
       case "hello": return this.start(m);
       case "ping": return;
-      case "ack": { this.inflight = Math.max(0, this.inflight - 1); this.lastAck = Date.now(); this.pump(); return; }
-      case "quality": { this.quality = m.q; if (this.started_) await this.restartScreencast(); return; }
+      case "videoOffer": { if (this.page && !this.video) await this.startVideo(m.sdp); return; }
     }
     if (!this.started_ || !this.cdp) return;
     const cdp = this.cdp, page = this.page;
     switch (m.k) {
-      case "resize": { this.viewport = { ...this.viewport, w: m.w, h: m.h }; await this.applyViewport(); return; }
+      case "resize": {
+        if (m.w === this.viewport.w && m.h === this.viewport.h) return;
+        this.viewport = { ...this.viewport, w: m.w, h: m.h };
+        if (this.video) {
+          try { await this.video.refresh(); }
+          catch (error) { if (this.video) this.failVideo(error instanceof Error ? error.message : String(error)); }
+        } else await this.applyViewport();
+        return;
+      }
       case "mouse": {
         const button = m.b === 2 ? "right" : m.b === 1 ? "middle" : "left";
         const base = { x: m.x, y: m.y, modifiers: m.m, buttons: m.bs };
@@ -211,8 +222,7 @@ class BrowserSession {
     this.started_ = true;
     this.viewport = { w: m.w, h: m.h, dpr: m.dpr, touch: m.touch };
     const url = m.url ? normalizeUrl(m.url) : "about:blank";
-    let l: Launched;
-    try { l = await launch({ width: m.w, height: m.h, browser: m.browser }); } catch (e) { await this.out({ k: "error", message: (e as Error).message }); return this.end("the browser could not start"); }
+    const l = await launch({ width: m.w, height: m.h, browser: m.browser });
     if (this.closed) { l.stop(); return; }
     this.launched = l; this.cdp = l.cdp;
     l.cdp.onClose = () => this.end("the browser closed");
@@ -234,23 +244,38 @@ class BrowserSession {
   }
 
   private async applyViewport() {
-    const { w, h, dpr, touch } = this.viewport;
+    const viewport = this.viewport;
+    if (viewport === this.appliedViewport) return;
+    const { w, h, dpr, touch } = viewport;
     await this.cdp!.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: dpr, mobile: touch }, this.page);
-    await this.restartScreencast();
+    this.appliedViewport = viewport;
     void this.out({ k: "viewport", w, h });
   }
-  private async restartScreencast() {
-    const { w, h, dpr } = this.viewport;
-    await this.cdp!.send("Page.stopScreencast", {}, this.page).catch(() => {});
-    await this.cdp!.send("Page.startScreencast", { format: "jpeg", quality: this.quality, maxWidth: Math.round(w * dpr), maxHeight: Math.round(h * dpr), everyNthFrame: 1 }, this.page);
+
+  private async startCapture(tier: Tier, output: VideoOutput) {
+    const cdp = this.cdp!;
+    if (this.screencasting) {
+      this.screencasting = false;
+      await cdp.send("Page.stopScreencast", {}, this.page);
+    }
+    this.latestFrame = undefined;
+    await this.applyViewport();
+    output.signal.throwIfAborted();
+    const { w, h, dpr } = this.appliedViewport!;
+    const scale = Math.min(dpr, tier.maxWidth / w);
+    this.screencasting = true;
+    await cdp.send("Page.startScreencast", { format: "png", maxWidth: Math.round(w * scale), maxHeight: Math.round(h * scale) }, this.page);
+    return startVideoEncoder({
+      input: ["-f", "image2pipe", "-framerate", String(tier.fps), "-c:v", "png", "-i", "pipe:0"],
+      readPng: () => this.latestFrame,
+    }, tier, "x264", output);
   }
 
   private onEvent(method: string, p: any, sid?: string) {
     if (this.closed) return;
     if (method === "Page.screencastFrame" && sid === this.page) {
       void this.cdp?.send("Page.screencastFrameAck", { sessionId: p.sessionId }, this.page).catch(() => {}); // the browser keeps producing; we send only the newest
-      this.latest = Buffer.from(p.data, "base64");
-      this.pump();
+      if (this.screencasting) this.latestFrame = Buffer.from(p.data, "base64");
     } else if (method === "Target.targetInfoChanged") {
       const ti = p.targetInfo;
       if (ti?.targetId === this.targetId) this.scheduleState();
@@ -283,20 +308,35 @@ class BrowserSession {
     }, 100);
   }
 
-  /** Send the newest frame when the viewer has room for it. Older frames that were never sent are simply skipped. */
-  private pump() {
-    if (this.closed || !this.latest || this.inflight >= MAX_INFLIGHT) return;
-    const gap = Date.now() - this.lastSent;
-    if (gap < MIN_FRAME_GAP_MS) { setTimeout(() => this.pump(), MIN_FRAME_GAP_MS - gap); return; }
-    const jpeg = this.latest; this.latest = null;
-    this.lastSent = Date.now(); this.inflight++;
-    const f = ++this.frameNo, n = Math.ceil(jpeg.length / CHUNK);
-    for (let i = 0; i < n; i++) void this.out({ k: "frame", f, i, n, d: jpeg.subarray(i * CHUNK, (i + 1) * CHUNK).toString("base64") });
+  private stopVideo() {
+    const video = this.video;
+    this.video = undefined;
+    this.screencasting = false;
+    this.latestFrame = undefined;
+    video?.stop();
+  }
+
+  private async startVideo(sdp: string) {
+    let video: VideoSender | undefined;
+    const fail = (reason: string) => { if (!this.closed && this.video === video) this.failVideo(reason); };
+    try {
+      const sender = video = this.video = new VideoSender((tier, output) => this.startCapture(tier, output), fail);
+      const { pc } = sender;
+      pc.onDataChannel.subscribe((channel) => { if (!sender.attachControl(channel)) channel.close(); });
+      pc.onconnectionstatechange = () => { if (pc.connectionState === "failed") fail("The WebRTC video connection failed."); };
+      const answer = await sender.answer(sdp);
+      if (this.video === sender) await this.out({ k: "videoAnswer", sdp: answer });
+    } catch (error) { fail(error instanceof Error ? error.message : String(error)); }
+  }
+
+  private failVideo(message: string) {
+    this.stopVideo();
+    const close = () => this.end("video failed");
+    void this.out({ k: "videoError", message: message.slice(0, 300) }).then(close, close);
   }
 
   private tick() {
     const now = Date.now();
-    if (this.inflight > 0 && now - this.lastAck > 10_000) { this.inflight = 0; this.pump(); } // a viewer in a background tab stops answering: do not stall for good
     if (now - this.lastInput > IDLE_MS) void this.out({ k: "ended", reason: "closed after 15 minutes without use" }).then(() => this.end("idle"));
     else if (now - this.started > MAX_MS) void this.out({ k: "ended", reason: "closed after 2 hours" }).then(() => this.end("time limit"));
   }
@@ -307,6 +347,7 @@ class BrowserSession {
     this.closed = true;
     sessions.delete(this.id);
     clearInterval(this.watchdog); clearInterval(this.statePoll); clearTimeout(this.stateTimer);
+    this.stopVideo();
     try { this.cdp?.close(); } catch {}
     try { this.launched?.stop(); } catch {}
     this.logger.info(`remote browser ended (${reason})`);

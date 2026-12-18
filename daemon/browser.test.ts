@@ -38,7 +38,7 @@ test("what the viewer may send is strictly validated", () => {
   expect(parseViewer({ k: "nav", to: "back" })).toEqual({ k: "nav", to: "back" });
   for (const bad of [null, 5, {}, { k: "hello", w: 10, h: 700 }, { k: "hello", w: 1024, h: 700, dpr: 9 }, { k: "mouse", t: "down", x: "1", y: 2 }, { k: "mouse", t: "fling", x: 1, y: 2 }, { k: "mouse", t: "move", x: 1, y: 2, b: 7 },
     { k: "key", t: "down", key: "", code: "KeyA" }, { k: "key", t: "down", key: "a", code: "Key A" }, { k: "text", s: "" }, { k: "text", s: "x".repeat(2001) }, { k: "text", s: "a\u0000" },
-    { k: "nav", to: "teleport" }, { k: "nav", to: "url" }, { k: "ack", f: -1 }, { k: "quality", q: 5 }, { k: "eval", js: "alert(1)" }]) expect(parseViewer(bad as any)).toBeNull();
+    { k: "nav", to: "teleport" }, { k: "nav", to: "url" }, { k: "ack", f: 1 }, { k: "quality", q: 60 }, { k: "videoOffer", sdp: "" }, { k: "eval", js: "alert(1)" }]) expect(parseViewer(bad as any)).toBeNull();
 });
 
 test("browser choices have unique identifiers and do not allow arbitrary executables", async () => {
@@ -60,14 +60,13 @@ test("keys become what the browser's keyboard input wants", () => {
 const browser = findBrowser();
 const live = browser ? test : test.skip;
 
-/** The viewer side, played in-process: the real key exchange, sealed messages both ways, frames put back together. */
+/** The viewer side of the encrypted signaling and input channel, played in-process. */
 async function viewer() {
   const events: any[] = [];
   const session = "b".repeat(24);
   const kx = initiateKeyExchange();
   let pq: Awaited<ReturnType<typeof kx.finish>> | undefined;
-  const frames: Buffer[] = []; const parts = new Map<number, Buffer[]>();
-  const state = { url: "", title: "", canBack: false, canForward: false, viewport: null as any, browsers: [] as { id: string; name: string }[], errors: [] as string[], dialogs: [] as any[], exit: false };
+  const state = { url: "", title: "", canBack: false, canForward: false, viewport: null as any, video: false, browsers: [] as { id: string; name: string }[], errors: [] as string[], dialogs: [] as any[], exit: false };
   let ready!: () => void; const readyP = new Promise<void>((r) => (ready = r));
   const send = (m: any) => {
     events.push(m);
@@ -75,18 +74,17 @@ async function viewer() {
     if (m.event === "exit") { state.exit = true; return; }
     if (m.event === "error") { state.errors.push(m.message); ready(); return; }
     if (m.event === "e2e" && pq) void pq.decrypt("s", m).then((p: any) => {
-      if (p.k === "frame") { const a = parts.get(p.f) ?? []; a[p.i] = Buffer.from(p.d, "base64"); parts.set(p.f, a); if (a.filter(Boolean).length === p.n) { frames.push(Buffer.concat(a)); parts.delete(p.f); void say({ k: "ack", f: p.f }); } }
-      else if (p.k === "state") Object.assign(state, { url: p.url, title: p.title, canBack: p.canBack, canForward: p.canForward });
+      if (p.k === "state") Object.assign(state, { url: p.url, title: p.title, canBack: p.canBack, canForward: p.canForward });
       else if (p.k === "viewport") state.viewport = p;
-      else if (p.k === "browsers") state.browsers = p.browsers;
-      else if (p.k === "error") state.errors.push(p.message);
+      else if (p.k === "browsers") { state.browsers = p.browsers; state.video = p.video === true; }
+      else if (p.k === "error" || p.k === "videoError") state.errors.push(p.message);
       else if (p.k === "dialog") state.dialogs.push(p);
     });
   };
   const say = async (m: any) => { const env = await pq!.encrypt("c", m); handleBrowserMessage({ t: "terminal", session, action: "e2e", ...env } as any); };
   const open = () => openBrowser(log, { t: "terminal", session, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer } as any, send);
   const waitFor = async (pred: () => boolean, ms = 15_000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (pred()) return true; await Bun.sleep(100); } return false; };
-  return { session, open, say, send, state, frames, events, waitFor, ready: readyP, close: () => handleBrowserMessage({ t: "terminal", session, action: "close" } as any) };
+  return { session, open, say, send, state, events, waitFor, ready: readyP, close: () => handleBrowserMessage({ t: "terminal", session, action: "close" } as any) };
 }
 const profiles = () => readdirSync(tmpdir()).filter((n) => n.startsWith("doroko-browser-")).length;
 
@@ -118,12 +116,11 @@ live("refused unless the owner turned it on; then a real browser shows a real pa
   await v.say({ k: "browsers" });
   expect(await v.waitFor(() => v.state.browsers.length > 0)).toBe(true);
   expect(v.state.browsers).toEqual(findBrowsers().map(({ id, name }) => ({ id, name })));
+  expect(v.state.video).toBe(true);
   await v.say({ k: "hello", w: 800, h: 500, dpr: 1, touch: false, browser: v.state.browsers[0]!.id, url: `127.0.0.1:${web.port}/` });
-  await v.waitFor(() => v.frames.length > 0 || v.state.errors.length > 0, 20_000);
+  await v.waitFor(() => v.state.title === "page one" || v.state.errors.length > 0, 20_000);
   expect(v.state.errors).toEqual([]);                                                                   // (shows why, if it did not start)
-  expect(v.frames.length).toBeGreaterThan(0);
-  expect(v.frames[0]!.subarray(0, 3).toString("hex")).toBe("ffd8ff");                                   // a real JPEG, put back together from sealed chunks
-  expect(await v.waitFor(() => v.state.title === "page one")).toBe(true);
+  expect(v.state.title).toBe("page one");
   expect(v.state.url).toBe(`http://127.0.0.1:${web.port}/`);
   expect(v.state.viewport).toMatchObject({ w: 800, h: 500 });
   expect(await v.waitFor(() => v.state.dialogs.length > 0)).toBe(true);                                // the page's alert() was dismissed for it, and the viewer told
@@ -158,7 +155,7 @@ live("a message that does not authenticate ends the session and the browser", as
   await setPolicy({ browser: { enabled: true } });
   const v = await viewer(); await v.open(); await v.ready;
   await v.say({ k: "hello", w: 500, h: 400, dpr: 1, touch: false });
-  expect(await v.waitFor(() => v.frames.length > 0, 20_000)).toBe(true);
+  expect(await v.waitFor(() => v.state.viewport?.w === 500, 20_000)).toBe(true);
   handleBrowserMessage({ t: "terminal", session: v.session, action: "e2e", sid: "0123456789abcdef", seq: 99, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(40) } as any);
   expect(await v.waitFor(() => v.state.exit)).toBe(true);
   await Bun.sleep(4000);
