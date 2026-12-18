@@ -119,15 +119,15 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
       const session: string = m.session;
       if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
-        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100
+        && Number.isInteger(m.cols) && Number.isInteger(m.rows)
         && (m.e2e === undefined || isPqOffer(m.e2e)))
-        return { t: "terminal", session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows, ...(m.e2e ? { e2e: m.e2e } : {}) };
+        return { t: "terminal", session, action: "open", shell: m.shell, cols: termCols(m.cols), rows: termRows(m.rows), ...(m.e2e ? { e2e: m.e2e } : {}) };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", session, action: "input", data: m.data };
       if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
         return { t: "terminal", session, action: "input-batch", chunks: m.chunks };
-      if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
-        return { t: "terminal", session, action: "resize", cols: m.cols, rows: m.rows };
+      if (m.action === "resize" && Number.isInteger(m.cols) && Number.isInteger(m.rows))
+        return { t: "terminal", session, action: "resize", cols: termCols(m.cols), rows: termRows(m.rows) };
       if (m.action === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES))
         return { t: "terminal", session, action: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.action === "close") return { t: "terminal", session, action: "close" };
@@ -259,6 +259,10 @@ export type DashEvent =
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const MAX_DASH_REQUEST_BYTES = 256 * 1024;
+/** A browser's terminal can be tiny (a phone with the keyboard up) or huge: fit it to what a shell supports instead of rejecting
+ * the message, which would close the whole dashboard connection. */
+export const termCols = (n: number) => Math.min(300, Math.max(20, n));
+export const termRows = (n: number) => Math.min(100, Math.max(5, n));
 export const MAX_DASH_EVENT_BYTES = 16 * 1024 * 1024;
 
 export function parseDashMsg(raw: unknown): DashMsg | null {
@@ -270,15 +274,15 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
       const dev: string = m.dev, session: string = m.session;
       if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
-        && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100
+        && Number.isInteger(m.cols) && Number.isInteger(m.rows)
         && (m.e2e === undefined || isPqOffer(m.e2e)))
-        return { t: "terminal", dev, session, action: "open", shell: m.shell, cols: m.cols, rows: m.rows, ...(m.e2e ? { e2e: m.e2e } : {}) };
+        return { t: "terminal", dev, session, action: "open", shell: m.shell, cols: termCols(m.cols), rows: termRows(m.rows), ...(m.e2e ? { e2e: m.e2e } : {}) };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", dev, session, action: "input", data: m.data };
       if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
         return { t: "terminal", dev, session, action: "input-batch", chunks: m.chunks };
-      if (m.action === "resize" && Number.isInteger(m.cols) && m.cols >= 20 && m.cols <= 300 && Number.isInteger(m.rows) && m.rows >= 5 && m.rows <= 100)
-        return { t: "terminal", dev, session, action: "resize", cols: m.cols, rows: m.rows };
+      if (m.action === "resize" && Number.isInteger(m.cols) && Number.isInteger(m.rows))
+        return { t: "terminal", dev, session, action: "resize", cols: termCols(m.cols), rows: termRows(m.rows) };
       if (m.action === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES))
         return { t: "terminal", dev, session, action: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.action === "close") return { t: "terminal", dev, session, action: "close" };

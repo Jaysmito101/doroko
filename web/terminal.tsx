@@ -5,6 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { rpc, api, toast, useLoad } from "./api.ts";
+import { termCols, termRows } from "../shared/protocol.ts";
 import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
 import { Icon } from "./icons.tsx";
 import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
@@ -197,7 +198,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
       try {
         addon.fit();
         const id = sessionRef.current;
-        if (id) sendShellControl(id, { action: "resize", cols: screen.cols, rows: screen.rows });
+        if (id) sendShellControl(id, { action: "resize", cols: termCols(screen.cols), rows: termRows(screen.rows) });
       } catch {}
     };
     const observer = new ResizeObserver(() => {
@@ -391,7 +392,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     e2eRef.current = e2e;
     sessionRef.current = id; setSession(id); setState("connecting");
     fit.current?.fit();
-    if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "open", shell: shellId, cols: screen.cols, rows: screen.rows, ...(e2e?.kx ? { e2e: e2e.kx.offer } : {}) })) {
+    if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "open", shell: shellId, cols: termCols(screen.cols), rows: termRows(screen.rows), ...(e2e?.kx ? { e2e: e2e.kx.offer } : {}) })) {
       e2eRef.current = null;
       sessionRef.current = ""; setSession(""); setState("error");
       screen.write("\r\n[Dashboard connection is reconnecting. Try opening the shell again.]\r\n");

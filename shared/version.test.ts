@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseDashEvent, parseDeviceMsg, parseServerMsg } from "./protocol.ts";
+import { parseDashEvent, parseDashMsg, parseDeviceMsg, parseServerMsg } from "./protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_FIRST_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, platformKey, protocolOk } from "./version.ts";
 
 describe("cmpVersion", () => {
@@ -48,6 +48,13 @@ describe("freshness / protocolOk / platformKey", () => {
 });
 
 describe("protocol messages stay compatible", () => {
+  test("a terminal of any size is fitted, never rejected (a rejection would close the whole dashboard connection)", () => {
+    const t = (cols: number, rows: number) => parseDashMsg(JSON.stringify({ t: "terminal", dev: "abc", session: "a".repeat(16), action: "resize", cols, rows }));
+    expect(t(10, 2)).toMatchObject({ cols: 20, rows: 5 });
+    expect(t(900, 400)).toMatchObject({ cols: 300, rows: 100 });
+    expect(t(80, 24)).toMatchObject({ cols: 80, rows: 24 });
+    expect(t(80.5, 24)).toBeNull();
+  });
   test("inbox_read carries \"all\" or a short list of integer ids, nothing else", () => {
     const p = (ids: unknown) => parseDashEvent(JSON.stringify({ t: "inbox_read", ids }));
     expect(p("all")).toEqual({ t: "inbox_read", ids: "all" });
