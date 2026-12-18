@@ -12,7 +12,7 @@ import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
-import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, rollbackUpdate, updateAndRestart } from "./update.ts";
+import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, rollbackUpdate, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import * as continuous from "./continuous.ts";
 import * as terminal from "./terminal.ts";
@@ -129,7 +129,7 @@ function run() {
     };
     sock.onopen = () => {
       inflightAt = 0;
-      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch() }));
+      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), ...getDaemonReleaseProof() }));
       beat = setInterval(() => sock.readyState === 1 && sock.send(JSON.stringify({ t: "beat" })), HEARTBEAT_MS);
     };
     sock.onmessage = (ev) => {
@@ -155,11 +155,12 @@ function run() {
           if (updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update");
         }
       }
-      else if (m.t === "incompatible") { // the server refuses us until we update
-        const msg = `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})${m.latest ? `; latest is ${m.latest}` : ""}. Run \`doroko update\`.`;
+      else if (m.t === "incompatible") { // the server refuses us until we update (too old or unsigned)
+        const base = m.reason || `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})`;
+        const msg = `${base}${m.latest ? `; latest is ${m.latest}` : ""}. Run \`doroko update\`.`;
         logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, latest: m.latest });
         // only update when the server really offers something newer; otherwise (server misconfigured) we would loop on downloads
-        if (updatePolicy().allowRemote && m.latest && cmpVersion(m.latest, VERSION) > 0) void updateAndRestart(logger, cfg, "the server requires a newer daemon");
+        if (updatePolicy().allowRemote && m.latest && cmpVersion(m.latest, VERSION) > 0) void updateAndRestart(logger, cfg, m.reason || "the server requires a newer daemon");
       }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "res") uplink.onResponse(m);

@@ -21,6 +21,7 @@ export const isDev = /(^|[\\/])bun(\.exe)?$/i.test(process.execPath);
 // Captured at load: on Windows a running exe that gets renamed (self-update) reports its NEW name as its path, so anything
 // that relaunches us must use the installed path, never process.execPath after an update.
 const BOOT_EXE = process.execPath;
+export const bootExePath = BOOT_EXE;
 export const installedExe = () => join(configDir(), exeName);
 export const isInstalledBinary = () => !isDev && norm(BOOT_EXE) === norm(installedExe());
 const selfCmd = () => (isDev ? [process.execPath, Bun.main] : isInstalledBinary() ? [installedExe()] : [BOOT_EXE]);

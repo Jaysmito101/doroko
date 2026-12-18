@@ -64,6 +64,7 @@ if (haveBuilds) {
 }
 process.env.DOROKO_DIST = tmpDist;
 process.env.DOROKO_RELEASE_PUBKEYS = e2eKeysJson;
+process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS = "1";
 
 const procs: Bun.Subprocess[] = [];
 const srv = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "pipe", stderr: "inherit" });
@@ -638,7 +639,7 @@ try {
       const seed = Bun.spawnSync([process.execPath, "-e", `import("${join(root, "server", "db.ts").replace(/\\/g, "/")}").then(({db}) => db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", process.env.PWH, Date.now()))`],
         { cwd: root, env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, PWH: hash } as any });
       const srv2 = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, stdout: "ignore", stderr: "ignore",
-        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: String(PROTOCOL_VERSION + 1) } as any });
+        env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: String(PROTOCOL_VERSION + 1), DOROKO_ALLOW_UNSIGNED_DAEMONS: "1" } as any });
       procs.push(srv2);
       for (let i = 0; i < 60; i++) { try { await fetch(B2); break; } catch { await Bun.sleep(150); } }
       const lg2 = await fetch(B2 + "/api/login", { method: "POST", headers: { origin: B2, "content-type": "application/json" }, body: JSON.stringify({ username: "tester", password: "correct-horse-battery" }) });

@@ -26,7 +26,7 @@ import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBE
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { keyFingerprint, trustedReleaseKeys, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
+import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
@@ -80,13 +80,28 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   return srv.requestIP(req)?.address ?? "unknown";
 }
 // ---------- device connections ----------
-type DeviceData = { kind: "device"; deviceId: string };
+type DeviceData = { kind: "device"; deviceId: string; ip: string; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
 type WsData = DeviceData | DashData;
 const conns = new Map<string, ServerWebSocket<DeviceData>>();
 type TerminalTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData> };
 const terminalTunnels = new Map<string, TerminalTunnel>();
 type DesktopTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
 const desktopTunnels = new Map<string, DesktopTunnel>();
+
+function activateDevice(ws: ServerWebSocket<DeviceData>) {
+  if (ws.data.verified) return;
+  ws.data.verified = true;
+  if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
+  closeTerminalsForDevice(ws.data.deviceId, "Device reconnected.");
+  closeDesktopsForDevice(ws.data.deviceId, "Device reconnected.");
+  conns.get(ws.data.deviceId)?.close(4000, "replaced");
+  conns.set(ws.data.deviceId, ws);
+  broadcastOnline(ws.data.deviceId, true);
+  slog("device_connected", { device: ws.data.deviceId });
+  db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
+  const last = syncedUpTo(ws.data.deviceId);
+  ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
+}
 
 function sendTerminalToDevice(deviceId: string, message: TerminalServerMsg) {
   const device = conns.get(deviceId);
@@ -371,6 +386,7 @@ const pubKeys: ReleasePublicKey[] = (() => {
   return trustedReleaseKeys();
 })();
 const allowUnsigned = process.env.DOROKO_ALLOW_UNSIGNED_RELEASES === "1";
+const requireSignedDaemons = !allowUnsigned && process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS !== "1";
 let signedRelease: SignedRelease | null = null;
 const sigFile = join(config.distDir, "daemon", "manifest.sig.json");
 if (hashes.size > 0 && existsSync(sigFile)) {
@@ -662,7 +678,7 @@ const server = Bun.serve<WsData>({
         if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) { slog("ws_rate_limited", { ip }); return respond("too many attempts", 429); }
         const id = authDevice(req);
         if (!id) { hit(`devauth:${ip}`, 20, 15 * 60_000); slog("ws_auth_failed", { ip }); return respond("unauthorized", 401); }
-        return srv.upgrade(req, { data: { kind: "device", deviceId: id } }) ? undefined : respond("upgrade failed", 400);
+        return srv.upgrade(req, { data: { kind: "device", deviceId: id, ip } }) ? undefined : respond("upgrade failed", 400);
       }
 
       if (path === "/ws/dashboard") {
@@ -730,15 +746,8 @@ const server = Bun.serve<WsData>({
     sendPings: true,
     open(ws) {
       if (ws.data.kind === "dash") return openDash(ws as ServerWebSocket<DashData>);
-      closeTerminalsForDevice(ws.data.deviceId, "Device reconnected.");
-      closeDesktopsForDevice(ws.data.deviceId, "Device reconnected.");
-      conns.get(ws.data.deviceId)?.close(4000, "replaced");
-      conns.set(ws.data.deviceId, ws as ServerWebSocket<DeviceData>);
-      broadcastOnline(ws.data.deviceId, true);
-      slog("device_connected", { device: ws.data.deviceId });
-      db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
-      const last = syncedUpTo(ws.data.deviceId);
-      ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
+      if (!requireSignedDaemons) activateDevice(ws as ServerWebSocket<DeviceData>);
+      else ws.data.helloTimer = setTimeout(() => { try { ws.close(4002, "daemon signature verification timeout"); } catch {} }, 10_000);
     },
     message(ws, raw) {
       if (ws.data.kind === "dash") {
@@ -818,6 +827,7 @@ const server = Bun.serve<WsData>({
       }
       const m = parseDeviceMsg(raw);
       if (!m) return ws.close(1008, "protocol error");
+      if (m.t !== "hello" && !ws.data.verified) return ws.close(4002, "daemon verification required");
       if (m.t === "rpc_res") {
         const p = pending.get(m.id);
         if (!p || p.deviceId !== ws.data.deviceId) return; // a device can only answer its own requests
@@ -881,10 +891,25 @@ const server = Bun.serve<WsData>({
       if (m.t === "hello") {
         db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
           .run(m.version, m.protocol, m.os, m.arch, Date.now(), ws.data.deviceId);
+        if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
         if (!protocolOk(m.protocol, config.minDaemonProtocol)) { // too old to talk to: tell it why and what to update to
           ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION }));
           return ws.close(4002, "daemon too old");
         }
+        if (requireSignedDaemons) {
+          const rejectReason = verifyConnectingDaemon({
+            version: m.version, protocol: m.protocol, os: m.os, arch: m.arch,
+            exeSha256: m.exeSha256, signed: m.signed, serverRelease: signedRelease, keys: pubKeys,
+          });
+          if (rejectReason) {
+            slog("daemon_unsigned_rejected", { device: ws.data.deviceId, version: m.version, protocol: m.protocol, os: m.os, arch: m.arch, ip: ws.data.ip, reason: rejectReason });
+            const dev = db.query<{ owner_id: number; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
+            if (dev) audit(dev.owner_id, "daemon_unsigned_rejected", `${dev.name}: ${rejectReason}`.slice(0, 200), ws.data.ip);
+            ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: rejectReason }));
+            return ws.close(4002, "unsigned daemon rejected");
+          }
+        }
+        activateDevice(ws as ServerWebSocket<DeviceData>);
         pushWatch(ws.data.deviceId); // now that we know its protocol
         deviceOnline(ws.data.deviceId); // its agent queue may have work waiting
       }
@@ -897,6 +922,7 @@ const server = Bun.serve<WsData>({
         for (const d of closeDash(ws as ServerWebSocket<DashData>)) pushWatch(d);
         return;
       }
+      if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
       if (conns.get(ws.data.deviceId) === ws) {
         broadcastOnline(ws.data.deviceId, false);
         closeTerminalsForDevice(ws.data.deviceId);

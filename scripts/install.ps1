@@ -171,8 +171,12 @@ function Install-Doroko {
   Step 'Verifying signed release manifest'
   $wantSha = $Sha256.ToLower()
   [long]$wantSize = 0
+  $sigJsonRaw = $null
   $sigResp = $null
-  try { $sigResp = Invoke-RestMethod -UseBasicParsing -Uri "$Server/release.sig.json" } catch {}
+  try {
+    $sigJsonRaw = (Invoke-WebRequest -UseBasicParsing -Uri "$Server/release.sig.json").Content
+    if ($sigJsonRaw) { $sigResp = $sigJsonRaw | ConvertFrom-Json }
+  } catch {}
   if ($null -ne $sigResp) {
     $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     if ([long]$sigResp.manifest.expiresAt -le $nowMs) { throw 'Signed release manifest has expired.' }
@@ -213,6 +217,7 @@ function Install-Doroko {
   Start-Sleep -Milliseconds 700
   if (Test-Path $Exe) { Copy-Item -Force $Exe $Prev }
   Move-Item -Force $New $Exe
+  if ($sigJsonRaw) { [IO.File]::WriteAllText((Join-Path $Dir 'release.sig.json'), $sigJsonRaw, [Text.UTF8Encoding]::new($false)) }
   Remove-Item -Force (Join-Path $Dir 'doroko-daemon.exe') -ErrorAction SilentlyContinue   # name used by older installs
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (($userPath -split ';') -notcontains $Dir) {

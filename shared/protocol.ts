@@ -1,11 +1,21 @@
 // Wire protocol shared by server and daemon. All inbound messages are validated.
 import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
+import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
 
-export type DeviceHello = { t: "hello"; version: string; protocol: number; hostname: string; os: string; arch: string };
+export type DeviceHello = {
+  t: "hello";
+  version: string;
+  protocol: number;
+  hostname: string;
+  os: string;
+  arch: string;
+  exeSha256?: string;
+  signed?: SignedRelease;
+};
 export type DeviceBeat = { t: "beat" };
 export const MAX_LOG_MSG = 500;
 export const MAX_LOG_BATCH = 20;
@@ -36,8 +46,8 @@ export type ServerMsg =
   // welcome also tells the daemon what the server is: its protocol, its software version and the newest daemon it serves.
   // (Servers older than protocol 2 send only lastSeq: treat missing fields as protocol 1 / unknown version.)
   | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string }
-  // the server refuses this daemon because it is too old to talk to; `latest` is what to update to
-  | { t: "incompatible"; minProtocol: number; latest: string }
+  // the server refuses this daemon because it is too old or unsigned; `latest` is what to update to
+  | { t: "incompatible"; minProtocol: number; latest: string; reason?: string }
   | { t: "ack"; seq: number }
   // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
   | { t: "watch"; ws: string[] }
@@ -135,7 +145,12 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
       return { t: "welcome", lastSeq: m.lastSeq, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 ? m.protocol : 1, version: ver(m.version), latest: ver(m.latest) };
     }
     if (m?.t === "incompatible" && Number.isSafeInteger(m.minProtocol) && m.minProtocol > 0)
-      return { t: "incompatible", minProtocol: m.minProtocol, latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "" };
+      return {
+        t: "incompatible",
+        minProtocol: m.minProtocol,
+        latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "",
+        ...(typeof m.reason === "string" ? { reason: m.reason.slice(0, 200) } : {}),
+      };
     if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
     if (m?.t === "res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
       return { t: "res", id: m.id, ok: m.ok, result: m.result, ...(typeof m.error === "string" ? { error: m.error.slice(0, 500) } : {}) };
@@ -186,9 +201,21 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
     }
     return { t: "logs", entries };
   }
-  if (m.t === "hello" && short(m.version, 32) && short(m.hostname, 128) && short(m.os, 32) && short(m.arch, 32))
+  if (m.t === "hello" && short(m.version, 32) && short(m.hostname, 128) && short(m.os, 32) && short(m.arch, 32)) {
+    const exeSha256 = typeof m.exeSha256 === "string" && /^[0-9a-f]{64}$/i.test(m.exeSha256) ? m.exeSha256.toLowerCase() : undefined;
+    const signed = m.signed !== undefined && validateSignedReleaseShape(m.signed) ? m.signed : undefined;
     // `protocol` is absent from daemons older than protocol 2: they speak protocol 1
-    return { t: "hello", version: m.version, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 && m.protocol < 1000 ? m.protocol : 1, hostname: m.hostname, os: m.os, arch: m.arch };
+    return {
+      t: "hello",
+      version: m.version,
+      protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 && m.protocol < 1000 ? m.protocol : 1,
+      hostname: m.hostname,
+      os: m.os,
+      arch: m.arch,
+      ...(exeSha256 ? { exeSha256 } : {}),
+      ...(signed ? { signed } : {}),
+    };
+  }
   return null;
 }
 

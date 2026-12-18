@@ -87,7 +87,6 @@ else
   want_size=""
   ok "unsigned override active (DOROKO_ALLOW_UNSIGNED_INSTALL=1)"
 fi
-rm -f "$SIGJSON"
 
 step "Downloading the Doroko daemon"
 tmp="$BIN.new"
@@ -113,6 +112,7 @@ else
 fi
 if [ -f "$BIN" ]; then cp -f "$BIN" "$BIN.prev"; chmod 700 "$BIN.prev"; fi
 mv -f "$tmp" "$BIN"
+if [ -f "$SIGJSON" ]; then mv -f "$SIGJSON" "$DIR/release.sig.json"; chmod 600 "$DIR/release.sig.json"; fi
 rm -f "$DIR/doroko-daemon"   # name used by older installs
 [ "$os" = darwin ] && xattr -d com.apple.quarantine "$BIN" >/dev/null 2>&1 || true
 mkdir -p "$LINKDIR"

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { canonicalManifest, keyFingerprint, signManifest, trustedReleaseKeys, verifySignedRelease, type ReleaseManifest } from "./release.ts";
+import { canonicalManifest, keyFingerprint, signManifest, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleaseManifest } from "./release.ts";
 
 function makeKey(id: string) {
   const sk = ed25519.utils.randomSecretKey();
@@ -68,5 +68,34 @@ describe("Ed25519 signed release manifests", () => {
     // Revoked key rejected
     const revokedKeys = [{ id: k1.id, pubHex: k1.pubHex, revoked: true }, { id: k2.id, pubHex: k2.pubHex }];
     expect(() => verifySignedRelease(signed, { keys: revokedKeys, now: 1_700_000_010_000 })).toThrow(/untrusted or revoked/);
+  });
+
+  test("verifyConnectingDaemon rejects unsigned/mismatched daemons and accepts valid signed builds", () => {
+    const now = 1_700_000_010_000;
+    const srvSigned = signManifest(baseManifest({ version: "0.4.0", protocol: 20, platforms: { "linux-x64": { sha256: "a".repeat(64), size: 12345 } } }), k1.id, k1.secHex);
+    const oldSigned = signManifest(baseManifest({ version: "0.3.9", protocol: 20, releaseSeq: 9, platforms: { "linux-x64": { sha256: "c".repeat(64), size: 12300 } } }), k2.id, k2.secHex);
+
+    // Unsigned / legacy daemon without exeSha256 is rejected
+    expect(verifyConnectingDaemon({ version: "0.4.0", protocol: 20, os: "linux", arch: "x64", serverRelease: srvSigned, keys, now }))
+      .toMatch(/unsigned daemon/i);
+
+    // Tampered / wrong checksum is rejected
+    expect(verifyConnectingDaemon({ version: "0.4.0", protocol: 20, os: "linux", arch: "x64", exeSha256: "f".repeat(64), serverRelease: srvSigned, keys, now }))
+      .toMatch(/not signed/i);
+
+    // Matching current signed server binary hash passes even without separate signed manifest
+    expect(verifyConnectingDaemon({ version: "0.4.0", protocol: 20, os: "linux", arch: "x64", exeSha256: "a".repeat(64), serverRelease: srvSigned, keys, now }))
+      .toBeNull();
+
+    // Older signed daemon with a valid saved release.sig.json (rotation backup key) passes
+    expect(verifyConnectingDaemon({ version: "0.3.9", protocol: 20, os: "linux", arch: "x64", exeSha256: "c".repeat(64), signed: oldSigned, serverRelease: srvSigned, keys, now }))
+      .toBeNull();
+
+    // Older signed daemon with revoked key or mismatched version/hash is rejected
+    const revokedKeys = [{ id: k1.id, pubHex: k1.pubHex, revoked: true }, { id: k2.id, pubHex: k2.pubHex, revoked: true }];
+    expect(verifyConnectingDaemon({ version: "0.3.9", protocol: 20, os: "linux", arch: "x64", exeSha256: "c".repeat(64), signed: oldSigned, serverRelease: srvSigned, keys: revokedKeys, now }))
+      .toMatch(/untrusted or revoked/);
+    expect(verifyConnectingDaemon({ version: "0.3.8", protocol: 20, os: "linux", arch: "x64", exeSha256: "c".repeat(64), signed: oldSigned, serverRelease: srvSigned, keys, now }))
+      .toMatch(/disagrees/);
   });
 });

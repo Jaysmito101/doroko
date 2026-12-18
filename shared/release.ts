@@ -1,4 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { platformKey } from "./version.ts";
 
 /**
  * Ed25519 signed release manifests for Doroko daemon binaries & installers.
@@ -168,4 +169,47 @@ export function verifySignedRelease(
   }
   if (!ok) throw new Error(`release signature verification failed for key "${signed.keyId}"`);
   return m;
+}
+
+/**
+ * Verify a connecting daemon binary on `/ws/device` (`hello`).
+ * Accepts either a SHA-256 match against the server's current signed release manifest or a valid
+ * `signed` manifest (`release.sig.json`) verified against `keys` whose binary checksum, version,
+ * and protocol match what the connecting daemon reports.
+ */
+export function verifyConnectingDaemon(opts: {
+  version: string;
+  protocol: number;
+  os: string;
+  arch: string;
+  exeSha256?: string;
+  signed?: SignedRelease;
+  serverRelease: SignedRelease | null;
+  keys: ReleasePublicKey[];
+  now?: number;
+}): string | null {
+  if (!opts.serverRelease) return "server has no signed release manifest; daemon signature verification unavailable";
+  const plat = platformKey(opts.os, opts.arch);
+  if (!plat) return "unsupported daemon platform";
+  const sha = opts.exeSha256?.trim().toLowerCase();
+  if (!sha || !HEX64.test(sha)) return "unsigned daemon binary (missing binary checksum); run doroko update or reinstall";
+
+  const cur = opts.serverRelease.manifest;
+  const curAsset = cur.platforms[plat];
+  if (curAsset && curAsset.sha256.toLowerCase() === sha && cur.version === opts.version && cur.protocol === opts.protocol) {
+    return null;
+  }
+
+  if (opts.signed) {
+    try {
+      const m = verifySignedRelease(opts.signed, { keys: opts.keys, now: opts.now });
+      const asset = m.platforms[plat];
+      if (!asset || asset.sha256.toLowerCase() !== sha) return "daemon binary checksum does not match its signed manifest";
+      if (m.version !== opts.version || m.protocol !== opts.protocol) return "daemon version/protocol disagrees with its signed manifest";
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : "invalid daemon release signature";
+    }
+  }
+  return "daemon binary is not signed by a trusted release key; run doroko update or reinstall";
 }

@@ -7,7 +7,7 @@ import type { Config } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
-import { installedExe, isDev, isInstalledBinary, restartProcess } from "./service.ts";
+import { bootExePath, installedExe, isDev, isInstalledBinary, restartProcess } from "./service.ts";
 import { patchStatus } from "./status.ts";
 import { request, sendNotice } from "./uplink.ts";
 
@@ -31,6 +31,30 @@ export type Release = {
 
 type ReleaseState = { version: string; releaseSeq: number; sha256: string; size: number; keyId?: string; keys?: ReleasePublicKey[] };
 const stateFile = () => join(configDir(), "release-state.json");
+const releaseSigFile = () => join(configDir(), "release.sig.json");
+
+let cachedExeSha256: string | undefined;
+/**
+ * Collect build integrity proof for `/ws/device` (`hello`): the running binary's SHA-256 checksum
+ * and any saved signed release manifest (`release.sig.json`). Source runs (`isDev`) omit the checksum.
+ */
+export function getDaemonReleaseProof(): { exeSha256?: string; signed?: SignedRelease } {
+  if (isDev) return {};
+  if (!cachedExeSha256 && existsSync(bootExePath)) {
+    try {
+      cachedExeSha256 = new Bun.CryptoHasher("sha256").update(readFileSync(bootExePath)).digest("hex");
+    } catch {}
+  }
+  let signed: SignedRelease | undefined;
+  try {
+    const j = JSON.parse(readFileSync(releaseSigFile(), "utf8"));
+    if (j && typeof j === "object" && j.manifest && typeof j.sigHex === "string") signed = j as SignedRelease;
+  } catch {}
+  return {
+    ...(cachedExeSha256 ? { exeSha256: cachedExeSha256 } : {}),
+    ...(signed ? { signed } : {}),
+  };
+}
 
 export function readReleaseState(): ReleaseState | null {
   try {
@@ -275,6 +299,14 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
     ...(verified.keyId ? { keyId: verified.keyId } : {}),
     ...(verified.keys ? { keys: verified.keys } : {}),
   });
+  if (chk.release.signed) {
+    try {
+      const f = releaseSigFile(), tmp = f + ".tmp";
+      writeFileSync(tmp, JSON.stringify(chk.release.signed, null, 2) + "\n", { mode: 0o600 });
+      renameSync(tmp, f);
+      try { chmodSync(f, 0o600); } catch {}
+    } catch {}
+  }
   reportUpdateEvent(opts.logger, "update_success", "Daemon updated", `Updated to v${chk.latest} (was ${DAEMON_VERSION})`, "info");
   log(`installed ${chk.latest} (was ${DAEMON_VERSION})`);
   return { from: DAEMON_VERSION, to: chk.latest };
@@ -296,6 +328,7 @@ export function rollbackUpdate(logger?: Logger): { restoredFrom: string } {
     renameSync(tmp, exe);
   }
   rmSync(stateFile(), { force: true });
+  rmSync(releaseSigFile(), { force: true });
   reportUpdateEvent(logger, "update_rollback", "Daemon rolled back", `Restored previous binary from ${basename(prev)}`, "warn");
   return { restoredFrom: prev };
 }
