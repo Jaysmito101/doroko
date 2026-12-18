@@ -25,7 +25,6 @@ function Ok($msg)   { Write-Host "      $msg" -ForegroundColor DarkGray }
 
 function Test-Ed25519([byte[]]$Pub, [byte[]]$Msg, [byte[]]$Sig) {
   # Pure RFC 8032 Ed25519 signature verifier using built-in .NET BigInteger + SHA512 (zero external binaries)
-  Add-Type -AssemblyName System.Numerics
   $cs = @'
 using System;
 using System.Numerics;
@@ -38,7 +37,7 @@ public static class DorokoEd25519 {
   static readonly BigInteger I = BigInteger.ModPow(2, (P - 1) / 4, P);
 
   static BigInteger Mod(BigInteger x) { var r = x % P; return r < 0 ? r + P : r; }
-  static BigInteger Inv(BigInteger x) => BigInteger.ModPow(Mod(x), P - 2, P);
+  static BigInteger Inv(BigInteger x) { return BigInteger.ModPow(Mod(x), P - 2, P); }
 
   static BigInteger DecodeLE(byte[] b, int off, int len) {
     var tmp = new byte[len + 1];
@@ -115,7 +114,14 @@ public static class DorokoEd25519 {
   }
 }
 '@
-  if (-not ('DorokoEd25519' -as [type])) { Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Numerics | Out-Null }
+  # Keep the C# to version 5 (Windows PowerShell 5.1 compiles with it). Where BigInteger and SHA512 live differs between
+  # .NET Framework (Windows PowerShell) and each .NET version (PowerShell 7+), so ask the runtime instead of naming assemblies.
+  if (-not ('DorokoEd25519' -as [type])) {
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+      $refs = @([System.Numerics.BigInteger].Assembly.GetName().Name, [System.Security.Cryptography.SHA512].Assembly.GetName().Name) | Select-Object -Unique
+      Add-Type -TypeDefinition $cs -ReferencedAssemblies $refs | Out-Null
+    } else { Add-Type -AssemblyName System.Numerics; Add-Type -TypeDefinition $cs -ReferencedAssemblies System.Numerics | Out-Null }
+  }
   return [DorokoEd25519]::Verify($Pub, $Msg, $Sig)
 }
 
