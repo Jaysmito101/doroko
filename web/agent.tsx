@@ -41,7 +41,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
   const [notesOpen, setNotesOpen] = useState(false), [importing, setImporting] = useState(false);
   const [side, setSide] = useFlag("chat-side", true);
   // what holds the device's one agent: re-read when a chat or continuous run here changes, and when you switch modes
-  const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId, mode], 5000,
+  const active = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status", { ws: wsId }), [devId, wsId, mode], 5000,
     (e) => e.t === "changed" && e.dev === devId && (e.ev === "chat" || e.ev === "continuous"));
 
   const installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);

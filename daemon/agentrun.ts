@@ -33,7 +33,8 @@ export function list() { return [...runs.values()].sort((a, b) => b.startedAt - 
 
 export function start(logger: Logger, wsId: string, agent: string, prompt: string, options: { model?: string; effort?: string } = {}) {
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
-  if (agentlock.active()) throw new Error(`agent is busy in ${agentlock.active()!.mode} mode`);
+  const there = agentlock.active(wsId);
+  if (there) throw new Error(`an agent is busy in this workspace (${there.mode} mode)`);
   if ([...runs.values()].filter((r) => r.endedAt === 0).length >= MAX_RUNS) throw new Error("too many agent runs in progress");
   const c = CONNECTORS.find((x) => x.id === agent);
   const bin = c && findBinary(c);

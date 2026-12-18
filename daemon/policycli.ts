@@ -122,10 +122,11 @@ export function setOwner(o: { readOnly?: boolean; gitNetwork?: boolean }) {
 }
 
 /** Every policy key the daemon understands. `policy set` refuses anything else, so a typo can never silently do nothing. */
-export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
+export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string }> = {
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
+  "agents.max": { type: "int", help: "how many agents may run at once, each in its own workspace (1-8, default 3)" },
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
@@ -136,6 +137,7 @@ export const KEYS: Record<string, { type: "bool" | "paths"; help: string }> = {
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
   gitNetwork: { type: "bool", help: "the dashboard may trigger git fetch/pull/push/clone and network-backed submodule actions (default on)" },
 };
+const parseCount = (v: string, lo: number, hi: number) => { const n = Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`"${v}" is not a whole number from ${lo} to ${hi}`); return n; };
 const parseBool = (v: string) => { const t = v.toLowerCase(); if (["true", "on", "yes", "1"].includes(t)) return true; if (["false", "off", "no", "0"].includes(t)) return false; throw new Error(`"${v}" is not on/off (true/false)`); };
 
 /** Effective value of one key (what the daemon actually enforces). */
@@ -146,6 +148,7 @@ export function getKey(key: string): unknown {
     case "allowedRoots": return listAllowed().extra;
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
+    case "agents.max": return a.max;
     case "files.write": return f.write;
     case "terminal.enabled": return terminalPolicy().enabled;
     case "desktop.enabled": return d.enabled;
@@ -159,7 +162,7 @@ export function getKey(key: string): unknown {
 export function setKey(key: string, value: string) {
   const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
   if (k.type === "paths") throw new Error(`${key} holds folders: use ${key === "allowedRoots" ? "doroko allow / disallow" : "doroko deny / undeny"}`);
-  const v = parseBool(value);
+  const v = k.type === "int" ? parseCount(value, 1, 8) : parseBool(value);
   const p = readPolicy();
   const [a, b] = key.split(".");
   if (b) p[a!] = { ...(p[a!] && typeof p[a!] === "object" ? p[a!] : {}), [b]: v }; else p[a!] = v;
@@ -185,6 +188,7 @@ export function describePolicy(): string {
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Remote shell       ${terminalPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a terminal on this device)") : "OFF (the dashboard cannot open a terminal)"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
+    `Agents at once     up to ${a.max}, one per workspace (change with: doroko policy set agents.max <1-8>)`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,
     `Remote updates     ${u.allowRemote ? "allowed (the dashboard can trigger an update)" : "blocked"}`,

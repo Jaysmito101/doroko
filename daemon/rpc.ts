@@ -152,7 +152,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
     case "agent.list": return agentrun.list();
-    case "agent.status": return agentlock.active();
+    case "agent.status": return agentlock.active(typeof p.ws === "string" ? p.ws : undefined);
     case "chat.send": return p.steer ? chat.steer(logger, p as any) : chat.send(logger, p as any);
     case "chat.upload": return chat.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
     case "chat.threads": return chat.list(p.ws as string | undefined);

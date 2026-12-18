@@ -49,7 +49,7 @@ type TaskAction = "pause" | "resume" | "stop" | "delete";
 export function ContinuousPanel({ devId, wsId, installed, base }: { devId: string; wsId: string; installed: AgentInfo[]; base: string[] }) {
   const tasks = useLoad<ContinuousTaskSummary[]>(() => rpc(devId, "continuous.list", { ws: wsId }), [devId, wsId], 4000,
     (event) => event.t === "changed" && event.dev === devId && event.ws === wsId && event.ev === "continuous");
-  const otherBusy = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status"), [devId], 5000);
+  const otherBusy = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status", { ws: wsId }), [devId, wsId], 5000);
   const [setupOpen, setSetupOpen] = useState<boolean | null>(null); // null: decide from whether there are runs yet
   const off = installed.length > 0 && installed.every((agent) => agent.enabled === false);
   const activeTask = tasks.data?.find((task) => runningState(task.state));

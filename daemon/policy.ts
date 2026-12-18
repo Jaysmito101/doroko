@@ -41,9 +41,10 @@ export function allowedRoots(): string[] {
 }
 
 /** Agent sessions are OFF unless the device owner enables them (`doroko agents on`). */
-export function agentPolicy(): { enabled: boolean } {
+export function agentPolicy(): { enabled: boolean; max: number } {
   const a = policyFile().agents;
-  return { enabled: a?.enabled === true };
+  const max = Number.isInteger(a?.max) && a.max >= 1 && a.max <= 8 ? a.max : 3; // agents running at once, in different workspaces
+  return { enabled: a?.enabled === true, max };
 }
 
 /** The dashboard's remote shell (a terminal on this device) is ON unless the device owner turns it off (`doroko terminal off`). */

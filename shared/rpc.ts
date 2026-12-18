@@ -350,7 +350,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "agent.stop": return typeof p.run === "string" && ID.test(p.run) ? { run: p.run } : null;
     case "agent.list": return {};
-    case "agent.status": return {};
+    case "agent.status": return p.ws === undefined ? {} : typeof p.ws === "string" && ID.test(p.ws) ? { ws: p.ws } : null; // busy in this workspace, or (no ws) anywhere
     // ---- agent chat (threads of turns): see daemon/agentchat.ts ----
     case "chat.send": {
       const w = ws();

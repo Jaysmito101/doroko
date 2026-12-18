@@ -27,7 +27,6 @@ import { listClaude, readClaude } from "./nativechats.ts";
  * Prompts go on stdin. An agent may print as much as it likes; only a bounded part is kept for display.
  * This module stores and displays the conversation.
  */
-const MAX_RUNNING = 2;
 const dir = () => join(configDir(), "agent-threads");
 const updir = () => join(configDir(), "agent-uploads");
 const HEX = /^[0-9a-f]{16}$/;
@@ -415,8 +414,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
   }
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
-  if (agentlock.active()) throw new Error(`agent is busy in ${agentlock.active()!.mode} mode; pause or stop it before sending another request`);
-  if ([...live.values()].filter((l) => l.proc).length >= MAX_RUNNING) throw new Error("too many agent runs in progress");
+  const there = agentlock.active(a.ws); // one agent per workspace; other workspaces may run side by side (the device limit is checked when the slot is claimed)
+  if (there) throw new Error(`an agent is busy in this workspace (${there.mode} mode); wait for it to finish or stop it before sending another request`);
   const c = CONNECTORS.find((x) => x.id === a.agent);
   const bin = c && findBinary(c);
   if (!c || !bin) throw new Error("agent not installed");
