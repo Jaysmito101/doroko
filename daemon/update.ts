@@ -109,7 +109,11 @@ export async function fetchRelease(cfg: Config): Promise<Release> {
     headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` }, redirect: "error", signal: AbortSignal.timeout(15_000),
   });
   if (r.status === 401) throw new Error("the server does not recognise this device");
-  if (!r.ok) throw new Error(`the server answered ${r.status}`);
+  if (!r.ok) {
+    let reason = "";
+    try { const errBody = (await r.json()) as { error?: unknown }; if (typeof errBody?.error === "string") reason = errBody.error; } catch {}
+    throw new Error(reason ? `the server answered ${r.status} (${reason})` : `the server answered ${r.status}`);
+  }
   const j = (await r.json()) as Release;
   if (typeof j?.version !== "string" || !/^[0-9A-Za-z.+-]{1,32}$/.test(j.version) || typeof j.platforms !== "object" || !j.platforms) throw new Error("unexpected release data from the server");
   return { ...j, protocol: Number.isSafeInteger(j.protocol) ? j.protocol : 1, minDaemonProtocol: Number.isSafeInteger(j.minDaemonProtocol) ? j.minDaemonProtocol : 1 };
