@@ -25,7 +25,8 @@ import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessag
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
-import { keyFingerprint, trustedReleaseKeys, verifySignedRelease, type SignedRelease } from "../shared/release.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { keyFingerprint, trustedReleaseKeys, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
@@ -356,13 +357,26 @@ for (const [p, f] of Object.entries(PLATFORMS) as [Platform, string][]) {
   const file = join(config.distDir, "daemon", f);
   if (existsSync(file)) { const buf = readFileSync(file); hashes.set(p, new Bun.CryptoHasher("sha256").update(buf).digest("hex")); sizes.set(p, buf.length); }
 }
+// Trusted Ed25519 release public keys: explicit DOROKO_RELEASE_PUBKEYS overrides defaults;
+// in single-server Frontrunner deploys setting only DOROKO_RELEASE_PRIVATE_KEY derives the public key here for verification/installers.
+const pubKeys: ReleasePublicKey[] = (() => {
+  if (!process.env.DOROKO_RELEASE_PUBKEYS && process.env.DOROKO_RELEASE_PRIVATE_KEY) {
+    const clean = process.env.DOROKO_RELEASE_PRIVATE_KEY.trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(clean)) {
+      const sk = Uint8Array.from(clean.match(/.{2}/g)!, (h) => parseInt(h, 16));
+      const pubHex = Buffer.from(ed25519.getPublicKey(sk)).toString("hex");
+      return [{ id: process.env.DOROKO_RELEASE_KEY_ID?.trim() || "doroko-prod-1", pubHex }];
+    }
+  }
+  return trustedReleaseKeys();
+})();
 const allowUnsigned = process.env.DOROKO_ALLOW_UNSIGNED_RELEASES === "1";
 let signedRelease: SignedRelease | null = null;
 const sigFile = join(config.distDir, "daemon", "manifest.sig.json");
 if (hashes.size > 0 && existsSync(sigFile)) {
   try {
     const rawSig = JSON.parse(readFileSync(sigFile, "utf8")) as SignedRelease;
-    const m = verifySignedRelease(rawSig);
+    const m = verifySignedRelease(rawSig, { keys: pubKeys });
     for (const [p, asset] of Object.entries(m.platforms)) {
       if (hashes.get(p as Platform) !== asset.sha256 || sizes.get(p as Platform) !== asset.size) {
         throw new Error(`signed manifest disagrees with binary ${p}`);
@@ -378,7 +392,6 @@ const releaseAllowed = () => Boolean(signedRelease) || (allowUnsigned && hashes.
 if (hashes.size === 0) console.warn("warning: no daemon builds in dist/daemon - run `bun run build:daemon`");
 else if (!signedRelease && !allowUnsigned) console.error("warning: daemon binaries lack a valid manifest.sig.json — /dl downloads are disabled until signed");
 
-const pubKeys = trustedReleaseKeys();
 const pubKeyLines = pubKeys.filter((k) => !k.revoked).map((k) => `${k.id} ${k.pubHex}`).join("\n");
 const primaryFp = pubKeys[0] ? await keyFingerprint(pubKeys[0].pubHex) : "";
 const tpl = (n: string) => readFileSync(join(import.meta.dir, "..", "scripts", n), "utf8");

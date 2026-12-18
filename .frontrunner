@@ -2,8 +2,10 @@
 # Required env (set via POST /api/apps/:id/env, mark secret where relevant):
 #   DOROKO_PUBLIC_URL   https://<public host for doroko>   (must be https)
 #   DOROKO_DATA         absolute path OUTSIDE the repo dir, so data survives updates/redeploys
-#   DOROKO_TRUST_PROXY  1   (when behind Frontrunner's/your TLS reverse proxy)
-# Optional: DOROKO_MIN_DAEMON_PROTOCOL (force old daemons to update), DOROKO_DIST (serve builds from elsewhere)
+#   DOROKO_TRUST_PROXY          1   (when behind Frontrunner's/your TLS reverse proxy)
+#   DOROKO_RELEASE_PRIVATE_KEY  64-hex Ed25519 key (`bun scripts/release.ts keygen`) — mark secret; signs builds in onbuild
+# Optional: DOROKO_RELEASE_KEY_ID (default: doroko-prod-1), DOROKO_RELEASE_PUBKEYS (for key rotation),
+#           DOROKO_MIN_DAEMON_PROTOCOL (force old daemons to update), DOROKO_DIST (serve builds from elsewhere)
 port=8787
 onupdate=bun install --frozen-lockfile
 onbuild=bun run build

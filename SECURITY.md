@@ -2,16 +2,20 @@
 
 ## Release Signing Public Keys
 
-Official Doroko daemon releases and installers are signed with an offline Ed25519 key (private key stored exclusively in hardware security key / protected CI `release` environment, never on the Doroko server or developer laptops).
+When built and deployed on a single server via `.frontrunner` (`onbuild=bun run build`), `scripts/build-daemon.ts` automatically compiles hardened binaries, embeds only the public verification key (`DOROKO_RELEASE_PUBKEYS`, derived automatically if only `DOROKO_RELEASE_PRIVATE_KEY` is set), scans binaries for leaked secrets, and signs `manifest.sig.json` with a monotonic `releaseSeq`. For CI builds (`.github/workflows/release.yml`), keep `DOROKO_RELEASE_PRIVATE_KEY` strictly in a protected CI `release` environment or hardware token.
 
-To verify a release public key fingerprint out-of-band before installing:
+Built-in default development/rotation public keys in `shared/release.ts` (generate and configure your own production key via `bun scripts/release.ts keygen --id doroko-prod-1`):
 
 | Key ID | Purpose | Ed25519 Public Key (Hex) |
 |---|---|---|
-| `doroko-2026-primary` | Primary CI signing key | `3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29` |
-| `doroko-2026-backup` | Offline rotation / recovery key | `7f4e91c2a30d84b15e6f72c90418a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3` |
+| `doroko-2026-primary` | Default keyring slot 1 | `40246009febbab94850edcdfdbbd5918805e9624a81e1950f6d2f627b9826edf` |
+| `doroko-2026-backup` | Default keyring slot 2 | `452211e26f93797364d782384c44df98bf5cc21e6908345f528e0401b9723a30` |
 
-*(For your own self-hosted builds, generate keys off-server with `bun scripts/release.ts keygen`, place public keys in `DOROKO_RELEASE_PUBKEYS` or `shared/release.ts`, and keep `DOROKO_RELEASE_PRIVATE_KEY` only in your CI release environment or hardware token.)*
+### Production Frontrunner Setup
+1. Generate a production Ed25519 keypair: `bun scripts/release.ts keygen --id doroko-prod-1` (back up the secret key offline).
+2. Add `DOROKO_RELEASE_PRIVATE_KEY` as a secret environment variable on the Frontrunner app (and optionally `DOROKO_RELEASE_KEY_ID` / `DOROKO_RELEASE_PUBKEYS` when rotating keys).
+3. On deploy, `onbuild` (`bun run build`) automatically compiles daemons embedding the public key only, scans binaries, and signs `dist/daemon/manifest.sig.json` with an advancing monotonic sequence number (`DOROKO_DATA/release-seq` / epoch seconds).
+4. Reinstall existing machines once with the updated `/install.ps1` or `/install.sh` (or run `doroko update --force` with the matching key in `DOROKO_RELEASE_PUBKEYS`), and future updates verify automatically.
 
 ## Signature Verification Order
 

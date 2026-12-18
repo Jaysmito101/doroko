@@ -1,5 +1,8 @@
-// Reproducible, hardened cross-compilation for every supported daemon platform.
+// Reproducible, hardened cross-compilation for every supported daemon platform,
+// plus automatic Ed25519 signing during on-server deploys when DOROKO_RELEASE_PRIVATE_KEY is configured.
 import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { defaultDaemonDir, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir } from "./release.ts";
 
 const TARGETS = [
   ["windows-x64", "bun-windows-x64", "doroko-daemon-windows-x64.exe"],
@@ -15,10 +18,14 @@ if (import.meta.main) {
     console.error(`Bun 1.3.5 or newer is required to build the daemon (found ${Bun.version}); remote shells use Bun's PTY support.`);
     process.exit(1);
   }
-  mkdirSync("dist/daemon", { recursive: true });
+
+  const outDir = defaultDaemonDir();
+  mkdirSync(outDir, { recursive: true });
   const env = { ...process.env, SOURCE_DATE_EPOCH: "0", TZ: "UTC" };
-  const pubDefine = process.env.DOROKO_RELEASE_PUBKEYS
-    ? ["--define", `process.env.DOROKO_RELEASE_PUBKEYS=${JSON.stringify(process.env.DOROKO_RELEASE_PUBKEYS)}`]
+  const signing = resolveBuildSigningConfig();
+  const effectivePubkeysEnv = signing ? JSON.stringify(signing.pubKeys) : process.env.DOROKO_RELEASE_PUBKEYS;
+  const pubDefine = effectivePubkeysEnv
+    ? ["--define", `process.env.DOROKO_RELEASE_PUBKEYS=${JSON.stringify(effectivePubkeysEnv)}`]
     : [];
 
   let failed = 0;
@@ -35,7 +42,7 @@ if (import.meta.main) {
         ...pubDefine,
         `--target=${target}`,
         "--outfile",
-        `dist/daemon/${out}`,
+        join(outDir, out),
       ],
       { env, stdout: "inherit", stderr: "inherit" },
     );
@@ -43,5 +50,14 @@ if (import.meta.main) {
     console.log(ok ? `ok   ${name}` : `FAIL ${name}`);
     if (!ok) failed++;
   }
-  process.exit(failed ? 1 : 0);
+  if (failed) process.exit(1);
+
+  if (signing) {
+    const checked = scanDaemonDir(outDir, signing.secretHex);
+    const signed = signDaemonDir({ dir: outDir, keyId: signing.keyId, secretHex: signing.secretHex, keys: signing.pubKeys });
+    verifyDaemonDir(outDir, signing.pubKeys);
+    console.log(`ok   signed manifest.sig.json (v${signed.manifest.version}, seq ${signed.manifest.releaseSeq}, key ${signed.keyId}, ${checked} binaries clean)`);
+  } else {
+    console.log("note: DOROKO_RELEASE_PRIVATE_KEY is not set — daemon binaries built unsigned (set it in production env to sign manifest.sig.json)");
+  }
 }
