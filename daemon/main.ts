@@ -8,7 +8,7 @@ import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
 import * as peerruntime from "./peerruntime.ts";
 import { fingerprint } from "./identity.ts";
-import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel } from "./tunnel.ts";
+import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel, setManager } from "./tunnel.ts";
 import { exposePort, unexposePort } from "./policycli.ts";
 import { tunnelPolicy } from "./policy.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
@@ -79,6 +79,7 @@ function run() {
   assertSafeExecution(logger);
   peerruntime.init(logger);
   const tunnels = new TunnelManager({ node: () => peerruntime.node(), logger });
+  setManager(tunnels); // the dashboard lists and closes them through this
   tunnels.start(); // local ports that lead to other devices (doroko tunnel add ...)
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);

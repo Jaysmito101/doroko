@@ -595,6 +595,73 @@ describe("shell.run on another device (end-to-end encrypted)", () => {
   });
 });
 
+describe("tunnel (port tunnels between devices)", () => {
+  const { loadTunnels } = { loadTunnels: async () => (await import("../tunnel.ts")).loadTunnels() };
+  const idpk = "ab".repeat(32);
+  const peerKey = (_m: string, p: any) => (_m === "peer.key" ? { ok: true as const, result: { id: "devB", name: String(p.name), idpk } } : { ok: true as const, result: null });
+  const waitAsk = async (ev: { asks: any[] }, n = 1) => { for (let i = 0; i < 80 && ev.asks.length < n; i++) await Bun.sleep(25); };
+  test("opening a tunnel asks first, naming the device, port and key; a refusal changes nothing; an approval writes the tunnel", async () => {
+    serverAnswer = peerKey;
+    const { s, ev, call } = session();
+    const denied = call("/tunnel/open", { body: { device: "work001", port: 3000, localPort: 43111 } });
+    await waitAsk(ev);
+    expect(ev.asks[0].question).toMatch(/open a tunnel: localhost:43111 on THIS device .* reaching port 3000 on "work001"/);
+    expect(ev.asks[0].question).toMatch(/every program on this device[\s\S]*End-to-end encrypted; key of "work001": [0-9A-F]{4} [0-9A-F]{4}[\s\S]*FIRST TIME with this device/);
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
+    expect((await denied).status).toBe(403);
+    expect(await loadTunnels()).toEqual([]);
+    const ok = call("/tunnel/open", { body: { device: "work001", port: 3001, localPort: 43112 } });
+    await waitAsk(ev, 2);
+    bridge.answer("0123456789abcdef", ev.asks[1].id, "Allow");
+    const r = await (await ok).json() as any;
+    expect(r).toMatchObject({ opened: true, url: "http://localhost:43112" });
+    expect(r.note).toMatch(/doroko expose 3001/);                                   // it is told what only the person can do
+    expect(await loadTunnels()).toEqual([{ device: "work001", remote: 3001, local: 43112 }]);
+    // closing what it opened needs no question; closing a tunnel it did not open does
+    const asksBefore = ev.asks.length;
+    expect(((await (await call("/tunnel/close", { body: { localPort: 43112 } })).json()) as any).closed).toBe(true);
+    expect(ev.asks.length).toBe(asksBefore);
+    expect(await loadTunnels()).toEqual([]);
+    s.close();
+  });
+  test("a sensitive port is flagged on the card; a changed key is refused; a dead server is explained; bad ports are refused", async () => {
+    const { s, ev, call } = session();
+    serverAnswer = peerKey;
+    const pending = call("/tunnel/open", { body: { device: "work001", port: 3389, localPort: 43113 } });
+    await waitAsk(ev);
+    expect(ev.asks[0].question).toContain("normally Remote Desktop, not a web app");
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny"); await pending;
+    peerruntime.pinStore().pin("devB", "work001", "cd".repeat(32));              // this device remembers a DIFFERENT key for it
+    const changed = await call("/tunnel/open", { body: { device: "work001", port: 3000 } });
+    expect(changed.status).toBe(400); expect(JSON.stringify(await changed.json())).toContain("not the one this device remembers");
+    expect(ev.asks.length).toBe(1);                                              // nobody was asked about it
+    serverAnswer = () => ({ ok: false, error: "unknown request" });
+    expect((await call("/tunnel/open", { body: { device: "work001", port: 3000 } })).status).toBe(503);
+    for (const bad of [{ port: 0 }, { port: 70000 }, { port: 80, localPort: 0 }]) expect((await call("/tunnel/open", { body: { device: "work001", ...bad } })).status).toBe(400);
+    expect(await loadTunnels()).toEqual([]);
+    peerruntime.pinStore().forget("work001");
+    s.close();
+  });
+  test("exposing a port here asks first (and warns about services that are not web apps); unexposing what it exposed is free", async () => {
+    const { s, ev, call } = session();
+    const pending = call("/tunnel/expose", { body: { port: 5432 } });
+    await waitAsk(ev);
+    expect(ev.asks[0].question).toMatch(/expose port 5432 on THIS device .* to your other devices\?[\s\S]*normally PostgreSQL[\s\S]*loopback only/);
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
+    expect((await pending).status).toBe(403);
+    expect((await call("/tunnel")).status).toBe(200);
+    expect(((await (await call("/tunnel")).json()) as any).exposed).toEqual([]);   // nothing was exposed
+    const ok = call("/tunnel/expose", { body: { port: 8123 } });
+    await waitAsk(ev, 2);
+    bridge.answer("0123456789abcdef", ev.asks[1].id, "Allow");
+    expect(((await (await ok).json()) as any).exposed).toEqual([8123]);
+    const before = ev.asks.length;
+    expect(((await (await call("/tunnel/unexpose", { body: { port: 8123 } })).json()) as any).exposed).toEqual([]);
+    expect(ev.asks.length).toBe(before);
+    s.close();
+  });
+});
+
 describe("conversations.rename", () => {
   test("renames the active Doroko session cleanly via MCP and validates inputs", async () => {
     const chat = await import("../agentchat.ts");

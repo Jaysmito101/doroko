@@ -217,6 +217,65 @@ function RenameSheet({ current, onClose, onSave }: { current: string; onClose: (
   );
 }
 
+type TunnelRow = { device: string; remote: number; local: number; state: "listening" | "error"; error?: string; connections: number; peer?: string };
+type TunnelInfo = { opened: TunnelRow[]; exposed: number[]; inbound: { peer: string; connections: number; ports: number[] }[] };
+
+/**
+ * The port tunnels this device is part of: the ones opened here (localhost:PORT leading to another device), the ports it exposes to your other devices,
+ * and who is using them. Closing is always available (it is the safe direction): one tunnel, one exposed port, or all of them at once.
+ * Opening is done on the device itself (`doroko tunnel add` / `doroko expose`), never from here.
+ */
+function TunnelsSection({ id, online }: { id: string; online: boolean }) {
+  const t = useLoad<TunnelInfo | null>(() => (online ? rpc<TunnelInfo>(id, "tunnel.status") : Promise.resolve(null)), [id, online], 4000);
+  const [busy, setBusy] = useState("");
+  const run = async (label: string, method: string, params: Record<string, unknown>, ok: string) => {
+    setBusy(label);
+    try { await rpc(id, method, params); toast(ok); await t.reload(); } catch (e) { toast((e as Error).message, true); }
+    setBusy("");
+  };
+  const d = t.data;
+  const none = !d || (!d.opened.length && !d.exposed.length);
+  const unsupported = !!t.error && /invalid|unknown/i.test(t.error);
+  if (unsupported || (!online) || (!d && !t.error)) return unsupported ? null : (
+    <Section title="Tunnels"><p class="faint xs">{online ? "Loading…" : "Shown when the device is online."}</p></Section>
+  );
+  const total = d ? d.opened.length + d.exposed.length : 0;
+  return (
+    <Section title="Tunnels" action={d && total > 0 ? <Button sm ghost danger icon="x" disabled={!!busy}
+      onClick={() => { if (confirm("Close every tunnel on this device? Tunnels opened here are removed, nothing stays exposed, and open connections end at once.")) void run("all", "tunnel.killAll", {}, "All tunnels closed"); }}>Close all</Button> : undefined}>
+      {t.error && !d && <ErrorBox msg={t.error} retry={t.reload} />}
+      {d && none && <p class="faint xs">No tunnels. Expose a port on this device with <code>doroko expose &lt;port&gt;</code>, or open another device's port here with <code>doroko tunnel add &lt;device&gt; &lt;port&gt;</code>. Everything is end-to-end encrypted: this server only relays it.</p>}
+      {d && d.opened.length > 0 && <>
+        <p class="small"><b>Opened here</b> <span class="faint xs">(localhost on this device leads to another device)</span></p>
+        <div class="list">{d.opened.map((x) => (
+          <div class="item" key={x.local}>
+            <span class="item-main">
+              <span class="item-title mono">localhost:{x.local} → {x.device}:{x.remote}</span>
+              <span class="item-sub">{x.state === "listening" ? <><Dot on /> listening{x.connections ? ` · ${x.connections} open connection${x.connections === 1 ? "" : "s"}` : ""}</> : <span class="warn-text">Not working: {x.error ?? "not listening"}</span>}{x.state === "listening" && x.error ? <span class="faint"> · last error: {x.error}</span> : null}</span>
+            </span>
+            <IconButton icon="x" label={`Close tunnel on localhost:${x.local}`} disabled={!!busy} onClick={() => { if (confirm(`Close the tunnel on localhost:${x.local}? Its open connections end at once.`)) void run("k" + x.local, "tunnel.kill", { local: x.local }, "Tunnel closed"); }} />
+          </div>
+        ))}</div>
+      </>}
+      {d && d.exposed.length > 0 && <>
+        <p class="small"><b>Exposed here</b> <span class="faint xs">(your other devices can reach these ports on this device, loopback only)</span></p>
+        <div class="list">{d.exposed.map((port) => {
+          const users = d.inbound.filter((i) => i.ports.includes(port));
+          return (
+            <div class="item" key={port}>
+              <span class="item-main">
+                <span class="item-title mono">127.0.0.1:{port}</span>
+                <span class="item-sub">{users.length ? <>{users.map((u) => `${u.peer} (${u.connections})`).join(", ")} using it now</> : "no one is using it right now"}</span>
+              </span>
+              <IconButton icon="x" label={`Stop exposing port ${port}`} disabled={!!busy} onClick={() => { if (confirm(`Stop exposing port ${port}? Connections through it end at once.`)) void run("u" + port, "tunnel.unexpose", { port }, "Port is no longer exposed"); }} />
+            </div>
+          );
+        })}</div>
+      </>}
+    </Section>
+  );
+}
+
 export function DevicePage({ id }: { id: string }) {
   const dev = useLoad(async () => {
     const r = await api<Device[]>("/api/devices");
@@ -341,6 +400,8 @@ export function DevicePage({ id }: { id: string }) {
               )}
               <p class="faint xs">Refresh to read each CLI's account quota or recent usage. Run full-access sessions from a workspace's Agent tab.</p>
             </Section>
+
+            {protocol >= 20 && <TunnelsSection id={id} online={d.online} />}
 
             <Section title="Agent tools" action={<LinkButton href={href(["d", id, "tools"])}>Open</LinkButton>}>
               {protocol < 17 ? <Notice tone="warn">Update this daemon to give agents questions, notifications, the calendar and your own tools.</Notice> : (

@@ -97,6 +97,16 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const from = typeof p.from === "string" && ID.test(p.from) ? p.from : null;
       return from && isPqEnvelope(p.env, 400_000) ? { from, env: p.env } : null;
     }
+    case "tunnel.kill": { // revoking: close one tunnel opened from this device
+      const local = typeof p.local === "number" && Number.isInteger(p.local) && p.local >= 1 && p.local <= 65535 ? p.local : null;
+      return local === null ? null : { local };
+    }
+    case "tunnel.unexpose": { // revoking: stop exposing a port on this device (connections already open through it end too)
+      const port = typeof p.port === "number" && Number.isInteger(p.port) && p.port >= 1 && p.port <= 65535 ? p.port : null;
+      return port === null ? null : { port };
+    }
+    case "tunnel.status":
+    case "tunnel.killAll":
     case "agents.detect":
     case "agents.usage":
     case "terminal.shells":

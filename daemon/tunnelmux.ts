@@ -53,6 +53,8 @@ export class Mux {
   constructor(private o: MuxOptions) {}
 
   get count() { return this.conns.size; }
+  /** The local ports this end is currently connected to (responder) or leading to (initiator), once each. */
+  portsInUse(): number[] { return [...new Set([...this.conns.values()].map((c) => c.port))].sort((a, b) => a - b); }
   stats() { let i = 0, out = 0; for (const c of this.conns.values()) { i += c.bytesIn; out += c.bytesOut; } return { connections: this.conns.size, bytesIn: i, bytesOut: out }; }
 
   // ---------------- initiator ----------------

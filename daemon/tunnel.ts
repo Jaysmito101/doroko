@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import type { PeerNode, StreamHandle, StreamIO } from "./peer.ts";
+import { clearExposed, unexposePort } from "./policycli.ts";
 import { tunnelPolicy } from "./policy.ts";
 import { Mux } from "./tunnelmux.ts";
 
@@ -17,6 +18,14 @@ import { Mux } from "./tunnelmux.ts";
 
 // ---------------- the device that runs the service ----------------
 /** A stream was opened to this device: serve connections to exposed loopback ports on it. */
+const inboundMuxes = new Set<{ peer: string; mux: Mux }>();
+/** Who is using this device's exposed ports right now, for the dashboard. */
+export function inbound(): { peer: string; connections: number; ports: number[] }[] {
+  return [...inboundMuxes].filter((i) => i.mux.count > 0).map((i) => ({ peer: i.peer, connections: i.mux.count, ports: i.mux.portsInUse() }));
+}
+/** End every connection that is using an exposed port that is no longer exposed (all of them, when nothing is). Returns how many. */
+export function revalidateInbound(): number { let n = 0; for (const i of inboundMuxes) n += i.mux.revalidate(); return n; }
+
 export function respond(logger: Logger, peer: { id: string; name: string }, io: StreamIO): StreamHandle {
   const name = peer.name.replace(/[\r\n"\x00-\x1f\x7f]+/g, " ").slice(0, 60);
   const seen = new Set<number>();
@@ -31,8 +40,10 @@ export function respond(logger: Logger, peer: { id: string; name: string }, io: 
     if (m?.k === "open" && typeof m.port === "number" && !seen.has(m.port) && tunnelPolicy().ports.includes(m.port)) { seen.add(m.port); logger.info(`tunnel: "${name}" is using exposed port ${m.port}`); }
     return mux.onFrame(f);
   };
+  const entry = { peer: name, mux };
+  inboundMuxes.add(entry);
   const sweep = setInterval(() => { const n = mux.revalidate(); if (n) logger.info(`tunnel from "${name}": ${n} connection${n === 1 ? "" : "s"} closed (the port is no longer exposed)`); }, 1000);
-  return { onFrame, onEnd: () => { clearInterval(sweep); mux.closeAll(); } };
+  return { onFrame, onEnd: () => { clearInterval(sweep); inboundMuxes.delete(entry); mux.closeAll(); } };
 }
 
 // ---------------- the device where the port opens ----------------
@@ -76,7 +87,7 @@ export function readTunnelState(): { at: number; tunnels: TunnelState[] } | null
 }
 
 type Link = { mux: Mux; io: StreamIO; idleSince: number; ping: ReturnType<typeof setInterval> };
-type Entry = { def: TunnelDef; listener?: { stop(force?: boolean): void }; error?: string; peer?: string };
+type Entry = { def: TunnelDef; listener?: { stop(force?: boolean): void }; error?: string; peer?: string; socks: Set<Bun.Socket<any>> };
 const PING_MS = 60_000, IDLE_CLOSE_MS = 4 * 60_000;
 
 /** Keeps a local listener for each configured tunnel, and one encrypted stream per device they lead to. */
@@ -105,6 +116,37 @@ export class TunnelManager {
     this.links.clear();
   }
 
+  /** The tunnels as they are right now (the dashboard shows this). */
+  status(): TunnelState[] {
+    return [...this.entries.values()].map((e) => ({
+      ...e.def, state: e.listener ? "listening" : "error", ...(e.error ? { error: e.error } : {}),
+      connections: e.socks.size, ...(e.peer ? { peer: e.peer } : {}),
+    }));
+  }
+  /** Close one tunnel for good: it leaves the config, stops listening, and every connection through it ends now. */
+  kill(local: number): TunnelDef {
+    const def = removeTunnel(local);
+    this.dropEntry(local);
+    this.o.logger.info(`tunnel closed from the dashboard: localhost:${local}`);
+    return def;
+  }
+  /** Close every tunnel opened from here. Returns how many. */
+  killAll(): number {
+    const defs = loadTunnels();
+    for (const d of defs) { try { removeTunnel(d.local); } catch {} this.dropEntry(d.local); }
+    this.closeStreams();
+    this.sync();
+    return defs.length;
+  }
+  private dropEntry(local: number) {
+    const e = this.entries.get(local);
+    if (!e) return;
+    try { e.listener?.stop(true); } catch {}
+    for (const s of [...e.socks]) { try { s.end(); } catch {} }
+    this.entries.delete(local);
+    this.sig = ""; this.writeState();
+  }
+
   private sync() {
     let sig = "none";
     try { const st = statSync(file()); sig = `${st.mtimeMs}:${st.size}`; } catch {}
@@ -113,7 +155,7 @@ export class TunnelManager {
       const want = loadTunnels();
       for (const [port, e] of [...this.entries]) {
         const w = want.find((t) => t.local === port);
-        if (!w || w.device !== e.def.device || w.remote !== e.def.remote) { try { e.listener?.stop(true); } catch {} this.entries.delete(port); this.o.logger.info(`tunnel closed: localhost:${port}`); }
+        if (!w || w.device !== e.def.device || w.remote !== e.def.remote) { this.dropEntry(port); this.o.logger.info(`tunnel closed: localhost:${port}`); }
       }
       for (const def of want) if (!this.entries.has(def.local)) this.open(def);
     }
@@ -125,17 +167,17 @@ export class TunnelManager {
   }
 
   private open(def: TunnelDef) {
-    const entry: Entry = { def };
+    const entry: Entry = { def, socks: new Set() };
     this.entries.set(def.local, entry);
     try {
-      entry.listener = Bun.listen<{ id?: number; mux?: Mux }>({
+      entry.listener = Bun.listen<{ id?: number; mux?: Mux; entry?: Entry }>({
         hostname: "127.0.0.1", // this device only: a tunnel is never offered to the network
         port: def.local,
         socket: {
-          open: (sock) => { sock.data = {}; try { sock.pause(); } catch {} void this.accept(sock, entry); },
+          open: (sock) => { sock.data = { entry }; entry.socks.add(sock); try { sock.pause(); } catch {} void this.accept(sock, entry); },
           data: (sock, d) => sock.data?.mux?.onLocalData(sock.data.id, d),
-          close: (sock) => sock.data?.mux?.onLocalClose(sock.data.id),
-          error: (sock) => sock.data?.mux?.onLocalClose(sock.data.id),
+          close: (sock) => { entry.socks.delete(sock); sock.data?.mux?.onLocalClose(sock.data.id); },
+          error: (sock) => { entry.socks.delete(sock); sock.data?.mux?.onLocalClose(sock.data.id); },
           drain: (sock) => sock.data?.mux?.onLocalDrain(sock.data.id),
         },
       });
@@ -146,7 +188,7 @@ export class TunnelManager {
     }
   }
 
-  private async accept(sock: Bun.Socket<{ id?: number; mux?: Mux }>, entry: Entry) {
+  private async accept(sock: Bun.Socket<{ id?: number; mux?: Mux; entry?: Entry }>, entry: Entry) {
     try {
       const link = await this.link(entry.def.device);
       entry.error = undefined; entry.peer = entry.def.device;
@@ -195,3 +237,23 @@ export class TunnelManager {
 }
 
 export const tunnelsConfigured = () => existsSync(file());
+
+// The one manager this daemon runs (the dashboard's requests reach it through here).
+let manager: TunnelManager | null = null;
+export const setManager = (m: TunnelManager | null) => { manager = m; };
+export const getManager = () => manager;
+
+/** Revoking is always allowed, from the dashboard or the CLI, even on a read-only device: closing something can never be the dangerous direction. */
+export function killTunnel(local: number): TunnelDef { return manager ? manager.kill(local) : removeTunnel(local); }
+export function revokePort(port: number): number[] { const left = unexposePort(port); revalidateInbound(); return left; }
+export function killEverything(): { opened: number; exposed: number } {
+  const opened = manager ? manager.killAll() : loadTunnels().map((t) => removeTunnel(t.local)).length;
+  const exposed = clearExposed();
+  revalidateInbound();
+  return { opened, exposed };
+}
+
+/** What the dashboard shows for this device: tunnels opened from here, ports exposed here, and who is using them. */
+export function dashboardStatus(exposed: number[]) {
+  return { opened: manager?.status() ?? [], exposed, inbound: inbound() };
+}

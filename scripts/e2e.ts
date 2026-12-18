@@ -503,6 +503,11 @@ try {
   const tunnelData = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
   ok(!tunnelData.includes("tunnel-e2e-path") && !tunnelData.includes("leakcheck-body") && !tunnelData.includes("hunter2-header") && !tunnelData.includes(bigBody.subarray(1000, 1040).toString("latin1")), "the server never saw the request, the headers or the response (database, logs, everything it stored)");
   ok(/localhost:\d+\s+->\s+peer-box:\d+\s+listening/.test(cliAs(dEnv, "tunnel", "list").stdout.toString()), "doroko tunnel list shows it listening");
+  // what the dashboard shows: the tunnel opened here, and the port exposed on the other device
+  const devRpc = async (dev: string, method: string, params: any = {}) => (await call(`/api/devices/${dev}/rpc`, "POST", { method, params })).data.result;
+  const stHere = await devRpc(devId, "tunnel.status"), stThere = await devRpc(peerBox.id, "tunnel.status");
+  ok(stHere?.opened?.some((x: any) => x.local === tunnelLocal && x.remote === web.port && x.device === "peer-box" && x.state === "listening"), "the dashboard lists the tunnel opened on this device", JSON.stringify(stHere));
+  ok(stThere?.exposed?.includes(web.port) && Array.isArray(stThere.inbound), "and the port the other device exposes", JSON.stringify(stThere));
   const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not exposed") });
   cliAs(dEnv, "tunnel", "add", "peer-box", String(other.port), String(tunnelLocal + 1 < 65535 ? tunnelLocal + 1 : tunnelLocal - 1));
   const otherLocal = tunnelLocal + 1 < 65535 ? tunnelLocal + 1 : tunnelLocal - 1;
@@ -515,7 +520,9 @@ try {
   let afterUnexpose = "";
   try { afterUnexpose = await (await fetch(`http://127.0.0.1:${tunnelLocal}/tunnel-e2e-path`, { signal: AbortSignal.timeout(8000) })).text(); } catch { /* refused: expected */ }
   ok(!afterUnexpose.includes("leakcheck"), "unexposing the port cuts the tunnel (open connections end, new ones are refused)");
-  ok(/tunnel removed/.test(cliAs(dEnv, "tunnel", "remove", String(tunnelLocal)).stdout.toString()) && /tunnel removed/.test(cliAs(dEnv, "tunnel", "remove", String(otherLocal)).stdout.toString()), "doroko tunnel remove closes them");
+  ok((await devRpc(devId, "tunnel.kill", { local: otherLocal }))?.local === otherLocal && !/localhost:\d+\s+->\s+peer-box:/.test(cliAs(dEnv, "tunnel", "list").stdout.toString().split("\n").filter((l: string) => l.includes(String(otherLocal))).join("")), "the dashboard can close one tunnel");
+  ok((await devRpc(devId, "tunnel.killAll"))?.opened === 1 && /No tunnels/.test(cliAs(dEnv, "tunnel", "list").stdout.toString()), "and close them all");
+  ok((await call(`/api/devices/${devId}/rpc`, "POST", { method: "tunnel.kill", params: { local: "x" } })).status === 400, "bad requests to close a tunnel are refused");
   await Bun.sleep(2600);
   let stillThere = true;
   try { await fetch(`http://127.0.0.1:${tunnelLocal}/`, { signal: AbortSignal.timeout(3000) }); } catch { stillThere = false; }

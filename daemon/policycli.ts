@@ -84,6 +84,17 @@ export function unexposePort(port: number): number[] {
   return t.expose;
 }
 
+/** Stop exposing every port. Returns how many were exposed. */
+export function clearExposed(): number {
+  const p = readPolicy();
+  const t = { ...(p.tunnels && typeof p.tunnels === "object" ? p.tunnels : {}) };
+  const n = Array.isArray(t.expose) ? t.expose.length : 0;
+  t.expose = [];
+  p.tunnels = t;
+  writePolicy(p);
+  return n;
+}
+
 export function setAgents(o: { enabled?: boolean }) {
   const p = readPolicy();
   const agents = { ...(p.agents && typeof p.agents === "object" ? p.agents : {}) };
