@@ -5,6 +5,7 @@ import { notAllowed } from "./peerpolicy.ts";
 import { startOrQueue } from "./peerinbox.ts";
 import * as shellexec from "./shellexec.ts";
 import * as workspaces from "./workspaces.ts";
+import { respond as respondToTunnel } from "./tunnel.ts";
 import type { Logger } from "./log.ts";
 import type { PeerHandlers } from "./peer.ts";
 
@@ -17,6 +18,8 @@ const clean = (s: string) => s.replace(/[\r\n"\x00-\x1f\x7f]+/g, " ").trim().sli
 
 export function makeHandlers(logger: () => Logger): PeerHandlers {
   return {
+    // a stream opened to this device carries tunnel connections to ports the owner exposed (daemon/tunnel.ts): no agent switch, it is the person's own devices
+    stream: (peer, io) => respondToTunnel(logger(), peer, io),
     async shell(peer, op) {
       return shellexec.run(logger(), { command: op.command, timeout: op.timeout, ...(op.shell ? { shell: op.shell } : {}), ...(op.ws ? { ws: op.ws } : {}), ...(op.dry ? { dry: true } : {}), from: clean(peer.name) });
     },

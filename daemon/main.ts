@@ -8,6 +8,9 @@ import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
 import * as peerruntime from "./peerruntime.ts";
 import { fingerprint } from "./identity.ts";
+import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel } from "./tunnel.ts";
+import { exposePort, unexposePort } from "./policycli.ts";
+import { tunnelPolicy } from "./policy.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
@@ -75,6 +78,8 @@ function run() {
   const logger = new Logger(configDir());
   assertSafeExecution(logger);
   peerruntime.init(logger);
+  const tunnels = new TunnelManager({ node: () => peerruntime.node(), logger });
+  tunnels.start(); // local ports that lead to other devices (doroko tunnel add ...)
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
   let attempt = 0;
@@ -182,6 +187,7 @@ function run() {
       }
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "res") uplink.onResponse(m);
+      else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
       else if (m.t === "watch") setWatched(m.ws, (id, kind) => { if (sock.readyState === 1) sock.send(JSON.stringify({ t: "event", ws: id, ev: kind })); });
       else if (m.t === "terminal") terminal.handleMessage(logger, m, sendTerminal);
       else if (m.t === "desktop") void desktop.handleMessage(logger, m, sendDesktop);
@@ -449,6 +455,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko network [on|off]   allow/block git fetch, pull, push, clone and network-backed submodules from the dashboard
   doroko policy             show everything the dashboard is allowed to do here
   doroko policy keys|get <key>|set <key> <on|off>|reset   generic, validated policy editor
+  doroko expose [port]      let your other devices reach 127.0.0.1:<port> here through a tunnel (no argument: list); unexpose <port> to stop
+  doroko tunnel add <device> <port> [local]   open localhost:<local> here that reaches <port> on another of your devices (also: tunnel list | remove <local>)
   doroko fingerprint        this device's encryption key fingerprint (compare it with what another device shows before trusting it)
   doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
@@ -477,6 +485,43 @@ async function main() {
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
     case "doctor": process.exit(await runDoctor());
+    case "expose": case "unexpose": {
+      if (!rest[0]) {
+        const ports = tunnelPolicy().ports;
+        console.log(ports.length ? `Ports your other devices can reach through a tunnel (127.0.0.1 only):\n${ports.map((p) => `  ${p}`).join("\n")}\nStop one with: doroko unexpose <port>` : "No port is exposed. Expose one with: doroko expose <port>   (then, on another device: doroko tunnel add <this device> <port>)");
+        return;
+      }
+      const port = Number(rest[0]);
+      const list = cmd === "expose" ? exposePort(port) : unexposePort(port);
+      console.log(cmd === "expose"
+        ? `exposed 127.0.0.1:${port} (applies at once). Your other devices can now open it with: doroko tunnel add ${hostname()} ${port}\nExposed now: ${list.join(", ")}\nOnly this device's own loopback address is reachable, never anything else on its network.`
+        : `no longer exposed: ${port} (new connections are refused at once)${list.length ? `. Still exposed: ${list.join(", ")}` : ""}`);
+      return;
+    }
+    case "tunnel": {
+      const sub = rest[0] ?? "list";
+      if (sub === "add") {
+        const [, device, remote, local] = rest;
+        if (!device || !remote) throw new Error("usage: doroko tunnel add <device> <port on that device> [local port]");
+        const t = addTunnel(device, Number(remote), local ? Number(local) : Number(remote));
+        console.log(`tunnel added: localhost:${t.local} -> port ${t.remote} on "${t.device}" (end-to-end encrypted, applies within a couple of seconds if the daemon is running).\nOn "${t.device}" run once: doroko expose ${t.remote}\nThe first time, compare the key it shows with \`doroko fingerprint\` run on "${t.device}" (see: doroko peers).`);
+        return;
+      }
+      if (sub === "remove") {
+        if (!rest[1]) throw new Error("usage: doroko tunnel remove <local port>");
+        const t = removeTunnel(Number(rest[1]));
+        console.log(`tunnel removed: localhost:${t.local} (was port ${t.remote} on "${t.device}")`);
+        return;
+      }
+      if (sub !== "list") throw new Error("usage: doroko tunnel add <device> <port> [local] | list | remove <local>");
+      const defs = loadTunnels(), st = readTunnelState();
+      if (!defs.length) { console.log("No tunnels. Add one with: doroko tunnel add <device> <port on that device> [local port]"); return; }
+      for (const d of defs) {
+        const s = st?.tunnels.find((x) => x.local === d.local);
+        console.log(`  localhost:${String(d.local).padEnd(6)} -> ${d.device}:${d.remote}   ${s ? (s.state === "listening" ? `listening${s.connections ? `, ${s.connections} open` : ""}` : `PROBLEM: ${s.error ?? "not listening"}`) : "(the daemon has not picked it up: is it running? doroko status)"}${s?.state === "listening" && s.error ? `   last error: ${s.error}` : ""}`);
+      }
+      return;
+    }
     case "fingerprint": {
       console.log(`This device's encryption key (used for the encrypted channels between your devices):\n  ${fingerprint(peerruntime.identity().publicHex)}\nOn another device, \`doroko peers\` shows the key it remembers for this one: the two must match.`);
       return;

@@ -69,10 +69,19 @@ export type PeerLink = {
   lookup(who: { name?: string; id?: string }): Promise<PeerInfo>;
   open(to: string, body: { offer: PqOffer; sig: string }): Promise<{ answer: PqAnswer; sig: string }>;
   rpc(to: string, env: PqEnvelope): Promise<PqEnvelope>;
+  /** One sealed frame of a stream, to another device (fire and forget: the stream's own flow control copes with a slow or missing peer). */
+  frame(to: string, env: PqEnvelope): void;
 };
+
+/** One end-to-end encrypted, ordered stream of frames over an authenticated channel (daemon/tunnel.ts rides on it). */
+export type StreamIO = { send(frame: unknown): Promise<void>; close(): void };
+/** What a receiving device does with the frames of a stream that was opened to it. */
+export type StreamHandle = { onFrame(frame: unknown): void | Promise<void>; onEnd(): void };
 
 /** What this device does when a channel's request arrives (policy checks live there too). */
 export type PeerHandlers = {
+  /** A stream was opened to this device (its first frame arrived): give it somewhere to go. */
+  stream(peer: { id: string; name: string }, io: StreamIO): StreamHandle;
   shell(peer: { id: string; name: string }, op: ShellOp): Promise<unknown>;
   send(peer: { id: string; name: string }, op: SendOp): Promise<unknown>;
 };
@@ -86,6 +95,8 @@ const answerMsg = (from: string, to: string, o: PqOffer, a: PqAnswer) => te.enco
 
 export class Channel {
   constructor(private node: PeerNode, private session: PqSession, readonly contact: Contact, private idpk: string) {}
+  /** Use this channel as a stream of frames (instead of one request at a time). Frames the other device sends arrive at `h`. */
+  openStream(h: StreamHandle): StreamIO { return this.node.registerStream(this.session, this.contact, h); }
   /** Remember this device's key (first contact only). Call it once the person has agreed to go ahead. */
   commit() { this.node.pinIfNew(this.contact.id, this.contact.name, this.idpk); }
   async call<T = unknown>(op: PeerOp): Promise<T> {
@@ -100,10 +111,14 @@ export class Channel {
 }
 
 type Entry = { session: PqSession; peerId: string; name: string; at: number };
+type InStream = { io: StreamIO; handle: StreamHandle; rx: Promise<void> };
+type OutStream = { session: PqSession; peerId: string; handle: StreamHandle; rx: Promise<void> };
 
 export class PeerNode {
   private sessions = new Map<string, Entry>();
   private rate = new Map<string, number[]>();
+  private inStreams = new Map<string, InStream>();   // streams opened TO this device, by channel id
+  private outStreams = new Map<string, OutStream>(); // streams this device opened, by channel id
   constructor(readonly opts: { id: string; identity: Identity; pins: PinStore; link: PeerLink; handlers: PeerHandlers; logger: Logger }) {}
   get link() { return this.opts.link; }
   pinIfNew(id: string, name: string, idpk: string) { if (this.opts.pins.check(id, idpk) === "new") this.opts.pins.pin(id, name, idpk); }
@@ -158,6 +173,68 @@ export class PeerNode {
     catch (e) { return reply({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 400) }); }
   }
 
+  // ---------- streams: frames sealed with the channel's keys, one direction each, in order ----------
+  /** A stream this device opens over a channel it made. Returns what to send frames with. */
+  registerStream(session: PqSession, contact: Contact, h: StreamHandle): StreamIO {
+    const { link } = this.opts;
+    let tx: Promise<void> = Promise.resolve(), closed = false;
+    const sid = session.sid;
+    const end = () => { if (closed) return; closed = true; this.outStreams.delete(sid); try { h.onEnd(); } catch {} };
+    const send = (frame: unknown) => {
+      const run = async () => { if (closed) throw new PeerError("the stream is closed"); link.frame(contact.id, await session.encrypt("c", frame)); }; // seq is taken in order: one at a time
+      const p = tx.then(run, run);
+      tx = p.catch(() => {});
+      return p;
+    };
+    this.outStreams.set(sid, { session, peerId: contact.id, handle: { onFrame: h.onFrame, onEnd: end }, rx: Promise.resolve() });
+    return { send, close: end };
+  }
+
+  /** A stream frame arrived from the server (from `from`). It belongs either to a channel another device opened to us, or to one we opened. */
+  handleFrame(from: string, env: PqEnvelope): void {
+    const { logger } = this.opts;
+    const out = this.outStreams.get(env.sid);
+    if (out) { // a reply on a stream we opened
+      if (out.peerId !== from) return;
+      out.rx = out.rx.then(async () => {
+        let f: unknown;
+        try { f = await out.session.decrypt("s", env); } catch { // a frame that does not authenticate ends the stream (a quietly missing frame would leave a hole in the bytes)
+          logger.warn("a stream frame was refused (it did not authenticate or was replayed): the stream was closed");
+          out.handle.onEnd(); return;
+        }
+        try { await out.handle.onFrame(f); } catch (e) { logger.warn(`a stream frame could not be handled: ${(e as Error).message.slice(0, 100)}`); }
+      });
+      return;
+    }
+    const entry = this.sessions.get(env.sid);
+    if (!entry || entry.peerId !== from || Date.now() - entry.at > SESSION_IDLE_MS) return; // unknown, expired, or not the device that opened it
+    entry.at = Date.now();
+    let st = this.inStreams.get(env.sid);
+    if (!st) {
+      const peer = { id: entry.peerId, name: entry.name };
+      let tx: Promise<void> = Promise.resolve(), closed = false;
+      const sid = env.sid;
+      const send = (frame: unknown) => {
+        const run = async () => { if (closed) throw new PeerError("the stream is closed"); this.opts.link.frame(entry.peerId, await entry.session.encrypt("s", frame)); };
+        const p = tx.then(run, run);
+        tx = p.catch(() => {});
+        return p;
+      };
+      const io: StreamIO = { send, close: () => { closed = true; const s = this.inStreams.get(sid); this.inStreams.delete(sid); try { s?.handle.onEnd(); } catch {} } };
+      st = { io, handle: this.opts.handlers.stream(peer, io), rx: Promise.resolve() };
+      this.inStreams.set(env.sid, st);
+    }
+    const stream = st;
+    stream.rx = stream.rx.then(async () => {
+      let f: unknown;
+      try { f = await entry.session.decrypt("c", env); } catch {
+        logger.warn(`a stream frame from "${entry.name}" was refused (it did not authenticate or was replayed): the stream was closed`);
+        stream.io.close(); this.sessions.delete(env.sid); return;
+      }
+      try { await stream.handle.onFrame(f); } catch (e) { logger.warn(`a stream frame could not be handled: ${(e as Error).message.slice(0, 100)}`); }
+    });
+  }
+
   private allow(key: string, perHour: number): boolean {
     const now = Date.now(), arr = (this.rate.get(key) ?? []).filter((t) => now - t < 3600_000);
     if (arr.length >= perHour) { this.rate.set(key, arr); return false; }
@@ -166,8 +243,12 @@ export class PeerNode {
   }
   private prune() {
     const now = Date.now();
-    for (const [sid, e] of this.sessions) if (now - e.at > SESSION_IDLE_MS) this.sessions.delete(sid);
+    for (const [sid, e] of this.sessions) if (now - e.at > SESSION_IDLE_MS) { this.sessions.delete(sid); const s = this.inStreams.get(sid); this.inStreams.delete(sid); try { s?.handle.onEnd(); } catch {} }
     while (this.sessions.size >= MAX_SESSIONS) { const oldest = this.sessions.keys().next().value; if (!oldest) break; this.sessions.delete(oldest); }
   }
-  closeAll() { this.sessions.clear(); }
+  closeAll() {
+    for (const s of [...this.inStreams.values()]) { try { s.handle.onEnd(); } catch {} }
+    for (const s of [...this.outStreams.values()]) { try { s.handle.onEnd(); } catch {} }
+    this.inStreams.clear(); this.outStreams.clear(); this.sessions.clear();
+  }
 }

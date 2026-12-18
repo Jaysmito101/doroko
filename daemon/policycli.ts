@@ -3,7 +3,7 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, terminalPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
@@ -61,6 +61,27 @@ export function disallowPath(raw: string): string {
 export function listAllowed(): { home: string; extra: string[] } {
   const roots = allowedRoots();
   return { home: roots[0]!, extra: roots.slice(1) };
+}
+
+/** Let this device's owner's other devices reach 127.0.0.1:<port> through a tunnel. Returns the ports now exposed. */
+export function exposePort(port: number): number[] {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`"${port}" is not a port (1-65535)`);
+  const p = readPolicy();
+  const t = { ...(p.tunnels && typeof p.tunnels === "object" ? p.tunnels : {}) };
+  t.expose = [...new Set([...(Array.isArray(t.expose) ? t.expose : []), port])].sort((a: number, b: number) => a - b);
+  p.tunnels = t;
+  writePolicy(p);
+  return t.expose;
+}
+export function unexposePort(port: number): number[] {
+  const p = readPolicy();
+  const t = { ...(p.tunnels && typeof p.tunnels === "object" ? p.tunnels : {}) };
+  const before: number[] = Array.isArray(t.expose) ? t.expose : [];
+  if (!before.includes(port)) throw new Error(`port ${port} is not exposed (see: doroko expose)`);
+  t.expose = before.filter((x) => x !== port);
+  p.tunnels = t;
+  writePolicy(p);
+  return t.expose;
 }
 
 export function setAgents(o: { enabled?: boolean }) {
@@ -194,6 +215,7 @@ export function describePolicy(): string {
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Other devices' agents: run commands here   ${a.remoteShell ? (terminalPolicy().enabled && !o.readOnly ? "ALLOWED (each command approved where the agent runs)" : "on in config, but blocked by the remote shell / read-only settings") : "off"}`,
     `Other devices' agents: message agents here  ${a.remoteMessages ? (a.enabled && !o.readOnly ? "ALLOWED (each message approved where the agent runs)" : "on in config, but blocked by the agent sessions / read-only settings") : "off"}`,
+    `Exposed ports     ${tunnelPolicy().ports.length ? tunnelPolicy().ports.map((x) => `127.0.0.1:${x}`).join(", ") + "  (your other devices can tunnel to these; change with: doroko expose / unexpose)" : "none (no service on this device can be reached through a tunnel)"}`,
     `Agents at once     up to ${a.max}, one per workspace (change with: doroko policy set agents.max <1-8>)`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,

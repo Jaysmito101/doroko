@@ -1,7 +1,7 @@
 // Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
 // Run: bun scripts/e2e.ts
 import { PROTOCOL_VERSION } from "../shared/version.ts";
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -485,6 +485,42 @@ try {
   ok(/forgot 1/.test(cliAs(dEnv, "peers", "forget", "peer-box").stdout.toString()), "doroko peers forget makes the sender learn the new key");
   const r4 = await peerRun("Allow");
   ok(/peershell:200/.test(r4.text) && /FIRST TIME/.test(r4.question), "and it works again, as a first contact");
+  // ---- port tunnels: a web service on peer-box opened on a local port here, end to end encrypted, through the real server ----
+  const bigBody = randomBytes(3_000_000);
+  const web = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/big") return new Response(bigBody);
+    return new Response(["tunnel", "e2e", "leakcheck", "body"].join("-") + " you asked for " + u.pathname + " with " + (req.headers.get("x-secret") ?? ""));
+  } });
+  const tunnelLocal = await (async () => { const l = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() {}, data() {}, close() {}, error() {} } }); const p = l.port; l.stop(true); return p; })();
+  ok(/exposed 127\.0\.0\.1:/.test(cliAs(peerBox.env, "expose", String(web.port)).stdout.toString()), "doroko expose lets the other device reach a port on this one");
+  ok(/tunnel added: localhost:/.test(cliAs(dEnv, "tunnel", "add", "peer-box", String(web.port), String(tunnelLocal)).stdout.toString()), "doroko tunnel add opens a local port that leads to it");
+  const viaTunnel = async (path: string, init: RequestInit = {}) => { const t0 = Date.now(); for (;;) { try { return await fetch(`http://127.0.0.1:${tunnelLocal}${path}`, { ...init, signal: AbortSignal.timeout(15_000) }); } catch (e) { if (Date.now() - t0 > 20_000) throw e; await Bun.sleep(300); } } };
+  const page = await (await viaTunnel("/tunnel-e2e-path", { headers: { "x-secret": "hunter2-header" } })).text();
+  ok(page === "tunnel-e2e-leakcheck-body you asked for /tunnel-e2e-path with hunter2-header", "a normal HTTP request to the local port is answered by the service on the other device", page.slice(0, 200));
+  const bigViaTunnel = Buffer.from(await (await viaTunnel("/big")).arrayBuffer());
+  ok(bigViaTunnel.equals(bigBody), "a 3 MB response arrives byte for byte");
+  const tunnelData = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
+  ok(!tunnelData.includes("tunnel-e2e-path") && !tunnelData.includes("leakcheck-body") && !tunnelData.includes("hunter2-header") && !tunnelData.includes(bigBody.subarray(1000, 1040).toString("latin1")), "the server never saw the request, the headers or the response (database, logs, everything it stored)");
+  ok(/localhost:\d+\s+->\s+peer-box:\d+\s+listening/.test(cliAs(dEnv, "tunnel", "list").stdout.toString()), "doroko tunnel list shows it listening");
+  const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not exposed") });
+  cliAs(dEnv, "tunnel", "add", "peer-box", String(other.port), String(tunnelLocal + 1 < 65535 ? tunnelLocal + 1 : tunnelLocal - 1));
+  const otherLocal = tunnelLocal + 1 < 65535 ? tunnelLocal + 1 : tunnelLocal - 1;
+  await Bun.sleep(2600);
+  let leaked = "";
+  try { leaked = await (await fetch(`http://127.0.0.1:${otherLocal}/`, { signal: AbortSignal.timeout(8000) })).text(); } catch { /* refused: expected */ }
+  ok(leaked !== "not exposed", "a port that was not exposed on that device cannot be reached");
+  cliAs(peerBox.env, "unexpose", String(web.port));
+  await Bun.sleep(2600); // the device re-checks its exposed ports every second: connections already open through it end too
+  let afterUnexpose = "";
+  try { afterUnexpose = await (await fetch(`http://127.0.0.1:${tunnelLocal}/tunnel-e2e-path`, { signal: AbortSignal.timeout(8000) })).text(); } catch { /* refused: expected */ }
+  ok(!afterUnexpose.includes("leakcheck"), "unexposing the port cuts the tunnel (open connections end, new ones are refused)");
+  ok(/tunnel removed/.test(cliAs(dEnv, "tunnel", "remove", String(tunnelLocal)).stdout.toString()) && /tunnel removed/.test(cliAs(dEnv, "tunnel", "remove", String(otherLocal)).stdout.toString()), "doroko tunnel remove closes them");
+  await Bun.sleep(2600);
+  let stillThere = true;
+  try { await fetch(`http://127.0.0.1:${tunnelLocal}/`, { signal: AbortSignal.timeout(3000) }); } catch { stillThere = false; }
+  ok(!stillThere, "and the local port stops listening");
+  web.stop(true); other.stop(true);
   peerProc.kill(); await peerProc.exited;
   await call(`/api/devices/${peerBox.id}`, "DELETE");
 

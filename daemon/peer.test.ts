@@ -23,6 +23,7 @@ function world() {
   };
   const calls: any[] = [];
   const handlers: PeerHandlers = {
+    stream: () => ({ onFrame() {}, onEnd() {} }),
     shell: async (peer, op) => { calls.push({ peer, op }); return op.dry ? { ok: true } : { exitCode: 0, stdout: "battery 87%" }; },
     send: async (peer, op) => { calls.push({ peer, op }); return { queued: true }; },
   };
@@ -31,8 +32,9 @@ function world() {
     lookup: async (w) => dir(w),
     open: async (_to, body) => { const b = hooks.open ? hooks.open(body) : body; seen.push(JSON.stringify(b)); const r = await nodeB.handleOpen({ from: A.id, ...b }); seen.push(JSON.stringify(r)); return r; },
     rpc: async (_to, env) => { const e = hooks.rpcIn ? hooks.rpcIn(env) : env; seen.push(JSON.stringify(e)); const r = await nodeB.handleRpc({ from: A.id, env: e }); seen.push(JSON.stringify(r)); return hooks.rpcOut ? hooks.rpcOut(r) : r; },
+    frame: () => {},
   };
-  const linkB: PeerLink = { lookup: async (w) => dir(w), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); } };
+  const linkB: PeerLink = { lookup: async (w) => dir(w), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); }, frame: () => {} };
   const nodeA = new PeerNode({ id: A.id, identity: A.identity, pins: A.pins, link: linkA, handlers, logger: log });
   nodeB = new PeerNode({ id: B.id, identity: B.identity, pins: B.pins, link: linkB, handlers, logger: log });
   return { A, B, nodeA, nodeB, seen, hooks, calls };
@@ -100,8 +102,8 @@ describe("the encrypted channel", () => {
   test("a server that answers the handshake itself (man in the middle) is caught", async () => {
     // the attacker plays device B: it is not B, so it cannot sign as B
     const evil = loadIdentity(join(tmp, "evil2"));
-    const evilNode = new PeerNode({ id: "devB", identity: evil, pins: new PinStore(join(tmp, "evil2", "peers.json")), handlers: { shell: async () => "pwned", send: async () => "pwned" }, logger: log,
-      link: { lookup: async () => ({ id: "devA", name: "laptop", idpk: w.A.identity.publicHex }), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); } } });
+    const evilNode = new PeerNode({ id: "devB", identity: evil, pins: new PinStore(join(tmp, "evil2", "peers.json")), handlers: { shell: async () => "pwned", send: async () => "pwned", stream: () => ({ onFrame() {}, onEnd() {} }) }, logger: log,
+      link: { lookup: async () => ({ id: "devA", name: "laptop", idpk: w.A.identity.publicHex }), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); }, frame: () => {} } });
     (w.nodeA as any).opts.link.open = async (_to: string, body: any) => evilNode.handleOpen({ from: "devA", ...body });
     await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not signed by its key/);
   });

@@ -61,6 +61,16 @@ export function agentPolicy(): { enabled: boolean; max: number; remoteShell: boo
   return { enabled: a?.enabled === true, max, remoteShell: a?.remoteShell === true, remoteMessages: a?.remoteMessages === true };
 }
 
+/**
+ * Ports on THIS device (loopback only) that the owner's other devices may reach through a tunnel (`doroko expose <port>`). Nothing is exposed by default,
+ * and a tunnel can only ever reach 127.0.0.1 / ::1 on an exposed port: never another host and never a port that was not listed.
+ */
+export function tunnelPolicy(): { ports: number[] } {
+  const t = policyFile().tunnels;
+  const list = Array.isArray(t?.expose) ? t.expose : [];
+  return { ports: [...new Set<number>(list.filter((p: unknown): p is number => typeof p === "number" && Number.isInteger(p) && p >= 1 && p <= 65535))].sort((a, b) => a - b) };
+}
+
 /** The dashboard's remote shell (a terminal on this device) is ON unless the device owner turns it off (`doroko terminal off`). */
 export function terminalPolicy(): { enabled: boolean } {
   return { enabled: policyFile().terminal?.enabled !== false };

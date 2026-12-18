@@ -25,6 +25,7 @@ import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessag
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
+import { makeFrameRelay } from "./frames.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
@@ -84,6 +85,11 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
 type DeviceData = { kind: "device"; deviceId: string; ip: string; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
 type WsData = DeviceData | DashData;
 const conns = new Map<string, ServerWebSocket<DeviceData>>();
+/** Encrypted stream frames between an account's devices (tunnels): checked and passed on, never read. */
+const frameRelay = makeFrameRelay({
+  ownerOf: (id) => db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(id)?.owner_id ?? null,
+  target: (id) => conns.get(id),
+});
 type TerminalTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData> };
 const terminalTunnels = new Map<string, TerminalTunnel>();
 type DesktopTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
@@ -912,6 +918,11 @@ const server = Bun.serve<WsData>({
         if (r) broadcastNotice(r.userId, r.item);
         return;
       }
+      if (m.t === "pf") { // an encrypted stream frame for another of the owner's devices: relayed unread (server/frames.ts)
+        const r = frameRelay.relay(ws.data.deviceId, m.to, m.env);
+        if (r === "too-much") { slog("frame_flood", { device: ws.data.deviceId, ip: ws.data.ip }); ws.close(4290, "too much stream traffic"); }
+        return;
+      }
       if (m.t === "event") {
         if (hit(`evt:${ws.data.deviceId}`, 600, 60_000)) relayChange(ws.data.deviceId, m.ws, m.ev);
         return;
@@ -963,7 +974,7 @@ const server = Bun.serve<WsData>({
         closeTerminalsForDevice(ws.data.deviceId);
         closeDesktopsForDevice(ws.data.deviceId);
         slog("device_disconnected", { device: ws.data.deviceId, code });
-        conns.delete(ws.data.deviceId);
+        conns.delete(ws.data.deviceId); frameRelay.forget(ws.data.deviceId);
         failPending(ws.data.deviceId);
         db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
       }

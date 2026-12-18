@@ -32,6 +32,12 @@ function send(m: Out) {
   if (queue.length > MAX_QUEUE) queue.shift();
 }
 
+/** One sealed stream frame for another of this account's devices. Throws when there is no connection to the server (the stream above ends). */
+export function sendFrame(to: string, env: unknown) {
+  if (!link) throw new Error("not connected to the Doroko server right now");
+  link.send({ t: "pf", to, env });
+}
+
 export function sendNotice(n: Omit<DeviceNotice, "t">) {
   send({ t: "notice", ...n, title: n.title.slice(0, 120), body: n.body.slice(0, 1000) });
 }

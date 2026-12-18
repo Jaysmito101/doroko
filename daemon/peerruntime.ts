@@ -4,7 +4,7 @@ import { loadIdentity, type Identity } from "./identity.ts";
 import { configDir } from "./paths.ts";
 import { PeerNode, PinStore, type PeerInfo, type PeerLink } from "./peer.ts";
 import { makeHandlers } from "./peerhandlers.ts";
-import { request } from "./uplink.ts";
+import { request, sendFrame } from "./uplink.ts";
 import type { Logger } from "./log.ts";
 
 /** This daemon's one peer node: its identity, the keys it remembers, and the server as the relay it talks through. */
@@ -21,6 +21,7 @@ const link: PeerLink = {
   lookup: (who) => request<PeerInfo>("peer.key", who),
   open: (to, body) => request("peer.open", { to, ...body }, 30_000),
   rpc: (to, env) => request("peer.rpc", { to, env }, 170_000),
+  frame: (to, env) => sendFrame(to, env),
 };
 
 export function node(): PeerNode {

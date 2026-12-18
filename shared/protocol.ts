@@ -40,7 +40,14 @@ export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | 
 export type DeviceReq = { t: "req"; id: string; method: string; params: unknown };
 /** Protocol 19+: a queued job the server delivered has finished on the device. */
 export type DeviceJob = { t: "job"; job: string; state: "done" | "error" | "stopped"; thread: string };
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg | DeviceNotice | DeviceReq | DeviceJob;
+/**
+ * One frame of an end-to-end encrypted stream between two of the account's devices (daemon/peer.ts, daemon/tunnel.ts): the sealed envelope only.
+ * The server checks that both devices belong to the same account and forwards it unread. Device -> server names the target; server -> device
+ * names the sender (set by the server, and checked again by the receiver against the channel it belongs to).
+ */
+export type DeviceFrame = { t: "pf"; to: string; env: PqEnvelope };
+export const MAX_FRAME_CT_CHARS = 56_000; // base64 of the sealed payload: with the rest of the message it stays under the 64 KB a device may send in one go
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg | DeviceNotice | DeviceReq | DeviceJob | DeviceFrame;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
@@ -57,7 +64,9 @@ export type ServerMsg =
   // the answer to a device's `req`
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
   | TerminalServerMsg
-  | DesktopServerMsg;
+  | DesktopServerMsg
+  // an encrypted stream frame from another of this account's devices (see DeviceFrame)
+  | { t: "pf"; from: string; env: PqEnvelope };
 
 export type TerminalInputChunk = { encoding: "utf8" | "binary"; data: string };
 export type TerminalServerMsg =
@@ -156,6 +165,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
     if (m?.t === "res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
       return { t: "res", id: m.id, ok: m.ok, result: m.result, ...(typeof m.error === "string" ? { error: m.error.slice(0, 500) } : {}) };
+    if (m?.t === "pf" && typeof m.from === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.from) && isPqEnvelope(m.env, MAX_FRAME_CT_CHARS)) return { t: "pf", from: m.from, env: m.env };
     if (m?.t === "watch" && Array.isArray(m.ws) && m.ws.length <= MAX_WATCH && m.ws.every((x: unknown) => typeof x === "string" && ID_RE.test(x))) return { t: "watch", ws: m.ws };
   } catch {}
   return null;
@@ -172,6 +182,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
   if (m.t === "notice") return parseNotice(m);
+  if (m.t === "pf" && typeof m.to === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.to) && isPqEnvelope(m.env, MAX_FRAME_CT_CHARS)) return { t: "pf", to: m.to, env: m.env };
   if (m.t === "req" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && /^[a-z][a-z0-9.]{0,40}$/.test(m.method))
     return { t: "req", id: m.id, method: m.method, params: m.params };
   if (m.t === "job" && typeof m.job === "string" && /^[0-9a-f]{16}$/.test(m.job) && typeof m.thread === "string" && /^[0-9a-f]{16}$/.test(m.thread) && (m.state === "done" || m.state === "error" || m.state === "stopped"))
