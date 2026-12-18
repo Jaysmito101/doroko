@@ -5,6 +5,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rawMachineId } from "../daemon/hwid.ts";
 
 const root = join(import.meta.dir, "..");
 const tmp = mkdtempSync(join(tmpdir(), "doroko-e2e-"));
@@ -158,6 +159,39 @@ try {
   ok(Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv2, DOROKO_TOKEN: tok2 } }).exitCode === 0, "second device enrolls");
   const countDevices = async () => (await call("/api/devices")).data.length;
   ok((await countDevices()) === 2, "dashboard lists two devices");
+
+  // ---- re-running the install command on a machine that is already set up renews it, never adds a duplicate ----
+  const newTok = async () => /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
+  const cfgOf = (env: Record<string, string | undefined>) => join(process.platform === "win32" ? env.LOCALAPPDATA! : process.platform === "darwin" ? join(env.HOME!, "Library", "Application Support") : env.XDG_CONFIG_HOME!, process.platform === "win32" || process.platform === "darwin" ? "Doroko" : "doroko", "config.json");
+  const enrollAs = async (env: Record<string, string | undefined>) => Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...env, DOROKO_TOKEN: await newTok() } as any });
+  const id2 = JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId as string;
+  const again = await enrollAs(dEnv2);
+  ok(again.exitCode === 0 && /kept this device/.test(again.stdout.toString()), "re-running enroll with a new token keeps the existing device", again.stdout.toString() + again.stderr.toString());
+  ok((await countDevices()) === 2 && JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId === id2, "…and adds no duplicate");
+  if (rawMachineId()) {
+    const oldSecret = JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).secret as string;
+    rmSync(cfgOf(dEnv2));
+    const lost = await enrollAs(dEnv2);
+    const renewed = JSON.parse(readFileSync(cfgOf(dEnv2), "utf8"));
+    ok(lost.exitCode === 0 && /renewed this machine's existing device/.test(lost.stdout.toString()) && renewed.deviceId === id2 && renewed.secret !== oldSecret, "config lost: the same machine renews its offline device (new secret)", lost.stdout.toString() + lost.stderr.toString());
+    ok((await countDevices()) === 2, "…still no duplicate");
+    ok((await fetch(B + "/api/device/whoami", { headers: { authorization: `Bearer ${id2}.${oldSecret}` } })).status === 401, "…and the old secret no longer works");
+    // an ONLINE device with the same machine hash is another live machine (e.g. a cloned VM): never taken over
+    const hh = join(tmp, "home-hw"); mkdirSync(hh, { recursive: true });
+    const hEnv = { ...dEnv, HOME: hh, USERPROFILE: hh, LOCALAPPDATA: join(hh, "AppData", "Local"), XDG_CONFIG_HOME: join(hh, ".config") };
+    await enrollAs(hEnv);
+    const hId = JSON.parse(readFileSync(cfgOf(hEnv), "utf8")).deviceId as string;
+    const hProc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: hEnv as any, stdout: "ignore", stderr: "ignore" });
+    procs.push(hProc);
+    for (let i = 0; i < 60; i++) { const d = ((await call("/api/devices")).data as any[]).find((x) => x.id === hId); if (d?.online) break; await Bun.sleep(150); }
+    rmSync(cfgOf(hEnv));
+    const clone = await enrollAs(hEnv);
+    const cloneId = JSON.parse(readFileSync(cfgOf(hEnv), "utf8")).deviceId as string;
+    ok(clone.exitCode === 0 && cloneId !== hId && (await countDevices()) === 4, "an online device with the same machine hash is not taken over (a new device is added)");
+    hProc.kill(); await hProc.exited;
+    for (const id of [hId, cloneId]) await call(`/api/devices/${id}`, "DELETE");
+    ok((await countDevices()) === 2, "test devices cleaned up");
+  } else console.log("  (skipped machine-hash checks: no machine id on this system)");
   const un = Bun.spawnSync([process.execPath, "daemon/main.ts", "uninstall", "--yes"], { cwd: root, env: dEnv2 });
   ok(un.exitCode === 0 && /removed this device from the dashboard/.test(un.stdout.toString()), "cli uninstall removes the device from the dashboard", un.stdout.toString() + un.stderr.toString());
   ok((await countDevices()) === 1, "uninstalled device is gone from the dashboard");
