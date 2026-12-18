@@ -79,3 +79,11 @@
 @media (max-width: 600px) and (orientation: landscape), (max-height: 500px) and (orientation: landscape) {
   .remote-desktop-stage { height: calc(100svh - 120px); }
 }
+
+/* Always-visible "this screen is live" mark on the picture (also in full screen, where the toolbar hides) */
+.rd-badge { position: absolute; top: 8px; left: 8px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 8px; border-radius: var(--r-2); background: rgba(20, 20, 24, .72); color: #fff; font-size: var(--fs-xs); pointer-events: none; backdrop-filter: blur(4px); }
+.rd-badge i { width: 8px; height: 8px; border-radius: 50%; background: #ff3b30; animation: rd-blink 1.4s ease-in-out infinite; }
+.rd-badge b { letter-spacing: .06em; font-weight: 700; }
+.rd-badge span { opacity: .85; font-variant-numeric: tabular-nums; }
+@keyframes rd-blink { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .rd-badge i { animation: none; } }
