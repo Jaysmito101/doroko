@@ -5,6 +5,7 @@ import type { Logger } from "./log.ts";
 import { ownerPolicy, terminalPolicy } from "./policy.ts";
 import { acceptKeyExchange, type PqSession } from "../shared/pqc.ts";
 import { validTerminalInputBatch, type TerminalDeviceMsg, type TerminalServerMsg } from "../shared/protocol.ts";
+import { SHELL_ID as BROWSER, handleBrowserMessage, isBrowserSession, openBrowser } from "./browser.ts";
 
 type Shell = { id: string; label: string; exe: string; args: string[] };
 type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e?: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void };
@@ -73,6 +74,7 @@ function emitChunk(active: Running, base64: string) {
 }
 
 async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { action: "open" }>, send: (message: TerminalDeviceMsg) => void) {
+  if (msg.shell === BROWSER) return openBrowser(logger, msg, send); // not a shell: the remote browser (its own switch, its own checks)
   if (!terminalPolicy().enabled) return fail(send, msg.session, "The remote shell is turned off on this device. Turn it on there with: doroko terminal on");
   if (ownerPolicy().readOnly) return fail(send, msg.session, "Dashboard shell access is disabled while this device is read-only.");
   if (sessions.has(msg.session) || opening.has(msg.session)) return fail(send, msg.session, "That terminal session already exists.");
@@ -162,6 +164,7 @@ async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { act
 export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (message: TerminalDeviceMsg) => void) {
   if (!SESSION_ID.test(msg.session)) return;
   if (msg.action === "open") { void openSession(logger, msg, send); return; }
+  if (isBrowserSession(msg.session)) return handleBrowserMessage(msg);
   const active = sessions.get(msg.session);
   if (!active) return;
   if (msg.action === "close") return close(msg.session);

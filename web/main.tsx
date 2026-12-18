@@ -58,6 +58,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const [a, b, c, d] = route.parts;
   const [RemoteShellPage, setRemoteShellPage] = useState<ComponentType | null>(null);
   const [RemoteDesktopPage, setRemoteDesktopPage] = useState<ComponentType | null>(null);
+  const [BrowserPage, setBrowserPage] = useState<ComponentType | null>(null);
   useEffect(() => {
     if (a !== "terminal" || RemoteShellPage) return;
     let alive = true;
@@ -70,10 +71,17 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     void import("./remote-desktop.tsx").then((module) => { if (alive) setRemoteDesktopPage(() => module.RemoteDesktopPage); });
     return () => { alive = false; };
   }, [a, RemoteDesktopPage]);
+  useEffect(() => {
+    if (a !== "browser" || BrowserPage) return;
+    let alive = true;
+    void import("./browser.tsx").then((module) => { if (alive) setBrowserPage(() => module.BrowserPage); });
+    return () => { alive = false; };
+  }, [a, BrowserPage]);
   let page;
   if (a === "account") page = <AccountPage onLogout={onLogout} />;
   else if (a === "shares") page = <SharedAssetsPage id={b} />;
   else if (a === "terminal") page = RemoteShellPage ? <RemoteShellPage /> : <p class="loading">Loading terminal…</p>;
+  else if (a === "browser") page = BrowserPage ? <BrowserPage /> : <p class="loading">Loading browser…</p>;
   else if (a === "desktop") page = RemoteDesktopPage ? <RemoteDesktopPage /> : <p class="loading">Loading remote desktop…</p>;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "files"} route={route} />;
   else if (a === "c" || a === "new") page = <ChatsPage route={route} />;
@@ -88,6 +96,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const onShares = a === "shares";
   const onTerminal = a === "terminal";
   const onDesktop = a === "desktop";
+  const onBrowser = a === "browser";
   const onChats = !a || a === "inbox" || a === "new" || a === "c";
   const onCalendar = a === "calendar";
   const [more, setMore] = useState(false);
@@ -120,19 +129,21 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} />Doroko</div>
         <a class="nav-link" href={href([])} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
-        <a class="nav-link" href={href(["devices"])} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href(["devices"])} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onBrowser && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
         <a class="nav-link" href={href(["calendar"])} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
         <a class="nav-link" href={href(["terminal"])} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
+        <a class="nav-link nav-wide" href={href(["browser"])} aria-current={onBrowser ? "page" : undefined}><Icon name="globe" size={20} /><span>Browser</span></a>
         <a class="nav-link nav-wide" href={href(["desktop"])} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
         <a class="nav-link nav-wide" href={href(["shares"])} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
         <a class="nav-link nav-wide" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
-        <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
+        <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
       <main class="main">{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting to Doroko… live updates are paused.</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
+          <a class="menu-item" href={href(["browser"])}><Icon name="globe" size={18} /><span>Remote browser</span></a>
           <a class="menu-item" href={href(["desktop"])}><Icon name="desktop" size={18} /><span>Remote desktop</span></a>
           <a class="menu-item" href={href(["shares"])}><Icon name="image" size={18} /><span>Shared assets</span></a>
           <a class="menu-item" href={href(["account"])}><Icon name="user" size={18} /><span>Account</span></a>

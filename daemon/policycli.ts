@@ -3,7 +3,7 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, browserPolicy, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
@@ -161,6 +161,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   "agents.remoteShell": { type: "bool", help: "agents on your other devices may run commands here, each approved by you where the agent runs (default off; also needs the remote shell on, and the device not read-only)" },
   "agents.remoteMessages": { type: "bool", help: "agents on your other devices may send messages to agents here, each approved by you where the agent runs (default off; also needs agent sessions on)" },
   "agents.max": { type: "int", help: "how many agents may run at once, each in its own workspace (1-8, default 3)" },
+  "browser.enabled": { type: "bool", help: "the dashboard may open a remote browser on this device: a headless browser here that can reach this device's own services and network (default off)" },
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
@@ -182,6 +183,7 @@ export function getKey(key: string): unknown {
     case "allowedRoots": return listAllowed().extra;
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
+    case "browser.enabled": return browserPolicy().enabled;
     case "agents.max": return a.max;
     case "agents.remoteShell": return a.remoteShell;
     case "agents.remoteMessages": return a.remoteMessages;
@@ -222,6 +224,7 @@ export function describePolicy(): string {
     `Read-only mode     ${o.readOnly ? "ON: the dashboard cannot change anything here" : "off"}`,
     `File editing       ${f.write && !o.readOnly ? "ON (dashboard Files IDE can write/create/rename/delete)" : f.write ? "ON in config, but blocked by Read-only mode" : "off (view only)"}`,
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
+    `Remote browser    ${browserPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a headless browser on this device)") : "off (turn on with: doroko browser on)"}`,
     `Remote shell       ${terminalPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a terminal on this device)") : "OFF (the dashboard cannot open a terminal)"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Other devices' agents: run commands here   ${a.remoteShell ? (terminalPolicy().enabled && !o.readOnly ? "ALLOWED (each command approved where the agent runs)" : "on in config, but blocked by the remote shell / read-only settings") : "off"}`,

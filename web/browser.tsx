@@ -1,0 +1,256 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
+import { api, toast, useLoad } from "./api.ts";
+import { FrameAssembler, isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
+import type { Device } from "./devices.tsx";
+import { Icon } from "./icons.tsx";
+import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
+import { usePageTitle } from "./prefs.ts";
+import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
+
+/**
+ * The remote browser: a headless browser on one of your devices, shown here and driven from here.
+ * It always runs end-to-end encrypted (the server only relays sealed messages; the key exchange is made in this tab and on that device).
+ * Pictures arrive as JPEG frames; mouse, touch and keyboard go back as small messages. The page lives on the device: it reaches that device's own
+ * services and network, and nothing it does touches this dashboard.
+ */
+type View = "idle" | "connecting" | "live" | "ended" | "error";
+type PageState = { url: string; title: string; canBack: boolean; canForward: boolean };
+const REQUIRED_PROTOCOL = 20;
+
+export function BrowserPage() {
+  usePageTitle("Browser");
+  const devices = useLoad(async () => {
+    const r = await api<Device[]>("/api/devices");
+    if (!r.ok) throw new Error("Could not load devices");
+    return r.data;
+  }, [], 5000, (event) => event.t === "online");
+  const [deviceId, setDeviceId] = useState("");
+  const [view, setView] = useState<View>("idle");
+  const [error, setError] = useState("");
+  const [page, setPage] = useState<PageState>({ url: "", title: "", canBack: false, canForward: false });
+  const [address, setAddress] = useState("");
+  const [quality, setQuality] = useState("60");
+  const [note, setNote] = useState("");
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const root = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const kbd = useRef<HTMLTextAreaElement>(null);
+  const run = useRef<{ id: string; dev: string; kx?: ReturnType<typeof initiateKeyExchange>; pq?: PqSession; tx: Promise<void>; rx: Promise<void>; vp: { w: number; h: number }; frames: FrameAssembler; drawing: boolean; ping?: ReturnType<typeof setInterval> } | null>(null);
+  const touch = useRef({ x: 0, y: 0, t: 0, px: 0, py: 0, down: false, moved: false });
+  const [socketOpen, setSocketOpen] = useState(liveActive());
+
+  const all = devices.data ?? [];
+  const device = all.find((d) => d.id === deviceId);
+  useEffect(() => { if (!deviceId && all.length) setDeviceId(all.find((d) => d.online)?.id ?? all[0]!.id); }, [all.map((d) => d.id).join(",")]);
+  const handler = useRef<(e: Parameters<Parameters<typeof subscribeTerminals>[0]>[0]) => void>(() => {});
+  useEffect(() => subscribeTerminals((e) => handler.current(e)), []); // always the newest handler: it reads the address and quality as they are now
+  useEffect(() => { const t = setInterval(() => setSocketOpen(liveActive()), 500); return () => clearInterval(t); }, []);
+  useEffect(() => () => end(true), []); // leaving the page ends the session (and the browser on the device)
+  useEffect(() => { const f = () => setFullscreen(document.fullscreenElement === root.current); document.addEventListener("fullscreenchange", f); return () => document.removeEventListener("fullscreenchange", f); }, []);
+
+  /** Seal and send one message to the device, in order. */
+  const say = (m: unknown) => {
+    const r = run.current;
+    if (!r?.pq) return;
+    const pq = r.pq, id = r.id, dev = r.dev;
+    const step = async () => { const env = await pq.encrypt("c", m); if (run.current?.id === id) sendTerminal({ t: "terminal", dev, session: id, action: "e2e", ...env }); };
+    r.tx = r.tx.then(step, step);
+  };
+
+  const end = (leaving = false) => {
+    const r = run.current;
+    if (!r) return;
+    clearInterval(r.ping);
+    sendTerminal({ t: "terminal", dev: r.dev, session: r.id, action: "close" });
+    run.current = null;
+    if (!leaving) setView("ended");
+  };
+
+  const start = () => {
+    if (!device?.online || run.current || !socketOpen) return;
+    setError(""); setNote(""); setPage({ url: "", title: "", canBack: false, canForward: false }); setView("connecting");
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const kx = initiateKeyExchange();
+    run.current = { id, dev: device.id, kx, tx: Promise.resolve(), rx: Promise.resolve(), vp: { w: 1024, h: 700 }, frames: new FrameAssembler(), drawing: false };
+    if (!sendTerminal({ t: "terminal", dev: device.id, session: id, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer })) {
+      run.current = null; setView("error"); setError("The dashboard connection is reconnecting. Try again in a moment.");
+    }
+  };
+
+  const size = () => {
+    const el = stage.current;
+    const w = Math.max(200, Math.min(4000, Math.floor(el?.clientWidth ?? 1024))), h = Math.max(200, Math.min(4000, Math.floor(el?.clientHeight ?? 700)));
+    return { w, h };
+  };
+
+  const onEvent = (e: Parameters<Parameters<typeof subscribeTerminals>[0]>[0]) => {
+    const r = run.current;
+    if (!r || e.session !== r.id) return;
+    if (e.event === "error") { clearInterval(r.ping); run.current = null; setView("error"); setError(/no longer available|unknown shell/i.test(e.message) ? "That device's Doroko is too old for the remote browser. Update it, then try again." : e.message); return; }
+    if (e.event === "exit") { clearInterval(r.ping); run.current = null; setView((v) => (v === "error" ? v : "ended")); return; }
+    if (e.event === "ready") {
+      if (!e.e2e || !r.kx) { end(); setView("error"); setError("The device did not offer an encrypted session."); return; }
+      void r.kx.finish(e.e2e).then((pq) => {
+        if (run.current !== r) return;
+        r.pq = pq; r.kx = undefined;
+        const { w, h } = size();
+        say({ k: "hello", w, h, dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)), touch: matchMedia("(pointer: coarse)").matches, ...(address.trim() ? { url: address.trim() } : {}) });
+        say({ k: "quality", q: Number(quality) });
+        r.ping = setInterval(() => say({ k: "ping" }), 30_000);
+        setView("live");
+      }).catch(() => { end(); setView("error"); setError("The encrypted handshake with the device failed."); });
+      return;
+    }
+    if (e.event !== "e2e" || !r.pq) return;
+    const pq = r.pq;
+    const step = async () => {
+      let m: any;
+      try { m = await pq.decrypt("s", e); } catch { if (run.current === r) { end(); setView("error"); setError("A message from the device did not authenticate; the session was closed."); } return; }
+      if (run.current !== r || !m || typeof m !== "object") return;
+      if (m.k === "frame") { const jpeg = r.frames.add(m); if (jpeg) void draw(r, jpeg, m.f); }
+      else if (m.k === "state") { setPage({ url: String(m.url ?? ""), title: String(m.title ?? ""), canBack: m.canBack === true, canForward: m.canForward === true }); if (document.activeElement !== document.getElementById("browser-address")) setAddress(m.url === "about:blank" ? "" : String(m.url ?? "")); }
+      else if (m.k === "viewport" && Number.isFinite(m.w) && Number.isFinite(m.h)) r.vp = { w: m.w, h: m.h };
+      else if (m.k === "dialog") setNote(`The page showed a ${m.type}: "${String(m.message ?? "").slice(0, 120)}" (${m.accepted ? "dismissed for you" : "declined for you"})`);
+      else if (m.k === "error") setNote(String(m.message ?? "").slice(0, 200));
+      else if (m.k === "ended") { setNote(String(m.reason ?? "ended")); }
+    };
+    r.rx = r.rx.then(step, step);
+  };
+
+  handler.current = onEvent;
+
+  const draw = async (r: NonNullable<typeof run.current>, jpeg: Uint8Array, f: number) => {
+    const c = canvas.current;
+    try {
+      if (c && !r.drawing) {
+        r.drawing = true;
+        const bmp = await createImageBitmap(new Blob([jpeg as BlobPart], { type: "image/jpeg" }));
+        if (c.width !== bmp.width || c.height !== bmp.height) { c.width = bmp.width; c.height = bmp.height; }
+        c.getContext("2d")?.drawImage(bmp, 0, 0);
+        bmp.close();
+        r.drawing = false;
+      }
+    } catch { r.drawing = false; }
+    if (run.current === r) say({ k: "ack", f });
+  };
+
+  // the page is as big as the stage: tell the device when that changes
+  useEffect(() => {
+    const el = stage.current;
+    if (!el || view !== "live" || typeof ResizeObserver === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ro = new ResizeObserver(() => { clearTimeout(timer); timer = setTimeout(() => { const { w, h } = size(); say({ k: "resize", w, h }); }, 250); });
+    ro.observe(el);
+    return () => { ro.disconnect(); clearTimeout(timer); };
+  }, [view]);
+  useEffect(() => { if (view === "live") say({ k: "quality", q: Number(quality) }); }, [quality]);
+
+  // ---------- input ----------
+  const point = (ev: { clientX: number; clientY: number }) => {
+    const c = canvas.current, r = run.current;
+    if (!c || !r) return null;
+    const b = c.getBoundingClientRect();
+    return toPage(ev.clientX - b.left, ev.clientY - b.top, { w: b.width, h: b.height }, r.vp);
+  };
+  const mouse = (t: "move" | "down" | "up" | "wheel", ev: PointerEvent | WheelEvent, extra: Record<string, number> = {}) => {
+    const p = point(ev); if (!p) return;
+    say({ k: "mouse", t, x: p.x, y: p.y, b: (ev as PointerEvent).button === 2 ? 2 : (ev as PointerEvent).button === 1 ? 1 : 0, bs: (ev as PointerEvent).buttons ?? 0, c: Math.min(3, Math.max(1, (ev as MouseEvent).detail || 1)), m: modsOf(ev), ...extra });
+  };
+  const onDown = (ev: PointerEvent) => {
+    ev.preventDefault(); kbd.current?.focus({ preventScroll: true });
+    (ev.currentTarget as HTMLElement).setPointerCapture?.(ev.pointerId);
+    if (ev.pointerType === "touch") { touch.current = { x: ev.clientX, y: ev.clientY, px: ev.clientX, py: ev.clientY, t: Date.now(), down: true, moved: false }; return; }
+    mouse("down", ev);
+  };
+  const onMove = (ev: PointerEvent) => {
+    if (ev.pointerType === "touch") { // a finger scrolls the page; a tap clicks
+      const t = touch.current; if (!t.down) return;
+      const dx = ev.clientX - t.px, dy = ev.clientY - t.py;
+      if (!t.moved && !isTap(ev.clientX - t.x, ev.clientY - t.y, 0)) t.moved = true;
+      if (t.moved) { t.px = ev.clientX; t.py = ev.clientY; const p = point(ev); if (p) say({ k: "mouse", t: "wheel", x: p.x, y: p.y, dx: -Math.round(dx), dy: -Math.round(dy), m: 0 }); }
+      return;
+    }
+    mouse("move", ev);
+  };
+  const onUp = (ev: PointerEvent) => {
+    if (ev.pointerType === "touch") {
+      const t = touch.current; t.down = false;
+      if (!t.moved && isTap(ev.clientX - t.x, ev.clientY - t.y, Date.now() - t.t)) { mouse("move", ev); mouse("down", ev, { bs: 1, b: 0 }); mouse("up", ev, { bs: 0, b: 0 }); }
+      return;
+    }
+    mouse("up", ev);
+  };
+  const onWheel = (ev: WheelEvent) => {
+    ev.preventDefault();
+    const { dx, dy } = wheelPixels(ev, run.current?.vp.h ?? 700);
+    mouse("wheel", ev, { dx, dy });
+  };
+  const onKey = (down: boolean) => (ev: KeyboardEvent) => {
+    if (view !== "live") return;
+    if (ev.key === "Escape" && ev.shiftKey) { (ev.currentTarget as HTMLElement).blur(); return; } // Shift+Esc hands the keyboard back to the dashboard
+    const m = keyMessage(ev, down);
+    if (m) { ev.preventDefault(); say(m); }
+  };
+  const onText = (ev: Event) => { // input methods and phone keyboards: whole text at once
+    const el = ev.currentTarget as HTMLTextAreaElement;
+    const s = el.value; el.value = "";
+    if (s && (ev as InputEvent).isComposing !== true) say({ k: "text", s: s.slice(0, 2000) });
+  };
+  const onPaste = (ev: ClipboardEvent) => { const s = ev.clipboardData?.getData("text/plain"); if (s) { ev.preventDefault(); say({ k: "text", s: s.slice(0, 2000) }); } };
+  const go = (ev?: Event) => { ev?.preventDefault(); const a = address.trim(); if (!a) return; if (view === "live") { say({ k: "nav", to: "url", url: a }); kbd.current?.focus({ preventScroll: true }); } else start(); };
+
+  const live = view === "live", busy = view === "connecting";
+  const needsUpdate = !!device?.online && (device.protocol ?? 1) < REQUIRED_PROTOCOL;
+  const toggleFull = () => { if (document.fullscreenElement) void document.exitFullscreen(); else void root.current?.requestFullscreen?.(); };
+
+  return (
+    <>
+      <Header title="Browser" sub="A browser running on one of your devices, shown here: reach that device's own web apps and network" />
+      <div class="page page-left browser-page">
+        {devices.error && <ErrorBox msg={devices.error} retry={devices.reload} />}
+        {!all.length && !devices.loading ? <Card><Empty icon="globe" title="No devices available">Enroll a device to open a browser on it.</Empty></Card> : <>
+          {!live && !busy && <Card>
+            <div class="browser-start">
+              <Field label="Device" id="browser-device">
+                <Select id="browser-device" value={deviceId} disabled={devices.loading} onChange={setDeviceId} empty="Loading devices…"
+                  options={all.map((d) => ({ value: d.id, label: d.name, hint: d.online ? "Online" : "Offline" }))} />
+              </Field>
+              <Field label="Address (optional)" id="browser-address-start">
+                <input id="browser-address-start" class="input" value={address} placeholder="localhost:3000" autocapitalize="off" autocorrect="off" spellcheck={false} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} onKeyDown={(e) => { if (e.key === "Enter") start(); }} />
+              </Field>
+              <Button primary icon="play" disabled={!device?.online || !socketOpen || needsUpdate} onClick={start}>Open browser</Button>
+            </div>
+            {device && !device.online && <Notice tone="warn">{device.name} is offline.</Notice>}
+            {needsUpdate && <Notice tone="warn">Update Doroko on {device?.name} to use the remote browser.</Notice>}
+            {view === "error" && <Notice tone="danger">{error}</Notice>}
+            {view === "ended" && <Notice>The browser was closed{note ? `: ${note}` : ""}.</Notice>}
+            <div class="browser-security"><Icon name="shield" size={15} /><span>End-to-end encrypted: only this tab and the device see the page; the server only relays sealed messages. Off unless enabled on the device (<code>doroko browser on</code>). It runs on that device, so it can reach that device's own services (like <code>localhost:3000</code>) and its network. Each session starts with a clean profile that is deleted when it ends.</span></div>
+          </Card>}
+          {(live || busy) && <div class={"browser-view" + (fullscreen ? " is-full" : "")} ref={root}>
+            <div class="browser-bar">
+              <IconButton icon="arrow-left" label="Back" disabled={!live || !page.canBack} onClick={() => say({ k: "nav", to: "back" })} />
+              <IconButton icon="arrow-right" label="Forward" disabled={!live || !page.canForward} onClick={() => say({ k: "nav", to: "forward" })} />
+              <IconButton icon="refresh" label="Reload" disabled={!live} onClick={() => say({ k: "nav", to: "reload" })} />
+              <form class="browser-address" onSubmit={go}>
+                <input id="browser-address" class="input" value={address} disabled={!live} placeholder={busy ? "Starting the browser…" : "Address"} autocapitalize="off" autocorrect="off" spellcheck={false} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} onFocus={(e) => (e.target as HTMLInputElement).select()} aria-label="Address" />
+              </form>
+              <Select sm inline value={quality} onChange={setQuality} options={[{ value: "35", label: "Low", hint: "less data" }, { value: "60", label: "Medium" }, { value: "85", label: "High" }]} />
+              {document.fullscreenEnabled && <IconButton icon={fullscreen ? "minimize" : "maximize"} label={fullscreen ? "Exit full screen" : "Full screen"} onClick={toggleFull} />}
+              <Button sm danger icon="stop" onClick={() => end()}>Close</Button>
+            </div>
+            <div class="browser-sub"><span class="browser-lock" title="End-to-end encrypted"><Icon name="shield" size={13} /> {device?.name ?? "device"}</span><span class="truncate">{page.title || (busy ? "Connecting…" : "")}</span></div>
+            <div class="browser-stage" ref={stage} onClick={() => kbd.current?.focus({ preventScroll: true })}>
+              <canvas ref={canvas} class="browser-canvas" aria-label="Remote browser" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onWheel={onWheel} onContextMenu={(e) => e.preventDefault()} />
+              <textarea ref={kbd} class="browser-kbd" aria-label="Keyboard input for the remote browser (Shift+Esc leaves it)" autocapitalize="off" autocorrect="off" spellcheck={false} onKeyDown={onKey(true)} onKeyUp={onKey(false)} onInput={onText} onPaste={onPaste} />
+              {busy && <div class="browser-wait">Starting a browser on {device?.name}…</div>}
+            </div>
+            {note && <div class="browser-note"><Icon name="info" size={14} /><span>{note}</span><button type="button" class="link" onClick={() => setNote("")}>dismiss</button></div>}
+          </div>}
+        </>}
+      </div>
+    </>
+  );
+}

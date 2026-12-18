@@ -7,6 +7,8 @@ import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protoc
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
 import * as peerruntime from "./peerruntime.ts";
+import { closeAllBrowsers } from "./browser.ts";
+import { sweepLeftovers } from "./browsercdp.ts";
 import { fingerprint } from "./identity.ts";
 import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel, setManager } from "./tunnel.ts";
 import { exposePort, unexposePort } from "./policycli.ts";
@@ -78,6 +80,7 @@ function run() {
   const logger = new Logger(configDir());
   assertSafeExecution(logger);
   peerruntime.init(logger);
+  sweepLeftovers(); // a browser left behind by an earlier crash
   const tunnels = new TunnelManager({ node: () => peerruntime.node(), logger });
   setManager(tunnels); // the dashboard lists and closes them through this
   tunnels.start(); // local ports that lead to other devices (doroko tunnel add ...)
@@ -203,6 +206,7 @@ function run() {
       uplink.connect(null);
       stopAll(); // the server re-sends the watch list when we reconnect
       terminal.closeAll();
+      closeAllBrowsers();
       desktop.closeAll();
       p2p.closeAll();
       peerruntime.closeAll(); // the encrypted channels belonged to this connection to the server
@@ -371,6 +375,13 @@ function policyCmd(cmd: string, args: string[]) {
     setKey("terminal.enabled", toggle ? "on" : "off");
     show();
     if (!toggle) console.log("\nOpen shells are closed as soon as they next send input; none can be opened until you turn it back on.");
+  } else if (cmd === "browser") {
+    const toggle = onoff(args.find((a) => !a.startsWith("--")));
+    const show = () => console.log(describePolicy().split("\n").filter((l) => /^Remote browser/.test(l)).join("\n"));
+    if (toggle === undefined) { show(); console.log("\nA headless browser on this device, shown and driven from the dashboard (end-to-end encrypted). It can reach this device's own services and its network.\nTurn it on or off:  doroko browser on|off"); return; }
+    setKey("browser.enabled", toggle ? "on" : "off");
+    show();
+    if (!toggle) console.log("\nA browser that is open ends as soon as it next receives input; none can be opened until you turn it back on.");
   } else if (cmd === "agents") {
     const toggle = onoff(args.find((a) => !a.startsWith("--")));
     if (args.includes("--trust-repo-config")) throw new Error("--trust-repo-config is no longer used; agent modes now use full CLI permissions.");
@@ -447,6 +458,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]       agent sessions with full CLI permissions on this device
   doroko terminal [on|off]     allow/block interactive remote shell sessions from the dashboard
+  doroko browser [on|off]      allow/block the remote browser (a headless browser on this device, shown in the dashboard)
   doroko files write [on|off]  allow editing, creating, renaming, and deleting workspace files from the dashboard
   doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
   doroko desktop control [on|off]  also allow mouse/keyboard control while sharing (default off)
@@ -539,7 +551,7 @@ async function main() {
       for (const d of list) console.log(`  ${d.name.padEnd(24)} ${d.fingerprint}   (first seen ${new Date(d.at).toLocaleDateString()})`);
       return;
     }
-    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "files": case "terminal": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
+    case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "files": case "terminal": case "browser": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {
         const ok = confirm(`This stops the Doroko daemon and removes it, its settings and logs from this machine (${configDir()}). Continue?`);

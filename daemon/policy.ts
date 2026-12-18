@@ -62,6 +62,14 @@ export function agentPolicy(): { enabled: boolean; max: number; remoteShell: boo
 }
 
 /**
+ * The remote browser (a headless browser on this device shown in the dashboard) is OFF unless the owner turns it on here (`doroko browser on`).
+ * It can reach anything this device can (its own loopback services and its network), which is the point of it: so it is the owner's switch.
+ */
+export function browserPolicy(): { enabled: boolean } {
+  return { enabled: policyFile().browser?.enabled === true };
+}
+
+/**
  * Ports on THIS device (loopback only) that the owner's other devices may reach through a tunnel (`doroko expose <port>`). Nothing is exposed by default,
  * and a tunnel can only ever reach 127.0.0.1 / ::1 on an exposed port: never another host and never a port that was not listed.
  */
