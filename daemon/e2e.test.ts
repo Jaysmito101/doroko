@@ -2,11 +2,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initiateKeyExchange } from "../shared/pqc.ts";
-import { parseDashEvent, parseDashMsg, parseDeviceMsg, parseServerMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
+import { RTCPeerConnection } from "werift";
+import { acceptKeyExchange, initiateKeyExchange } from "../shared/pqc.ts";
+import { parseDashEvent, parseDashMsg, parseDeviceMsg, parseServerMsg, validDataChannelSdp, type TerminalDeviceMsg } from "../shared/protocol.ts";
+import { ShellRtcConnection } from "./shellrtc.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "doroko-e2e-"));
-const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, DOROKO_P2P_NO_STUN: process.env.DOROKO_P2P_NO_STUN };
 process.env.LOCALAPPDATA = tmp;
 process.env.XDG_CONFIG_HOME = tmp;
 process.env.HOME = tmp;
@@ -31,6 +33,12 @@ afterAll(() => {
   }
   try { rmSync(tmp, { recursive: true, force: true }); } catch {}
 });
+
+async function waitFor(check: () => boolean, timeoutMs = 10_000) {
+  const until = Date.now() + timeoutMs;
+  while (!check() && Date.now() < until) await Bun.sleep(20);
+  expect(check()).toBe(true);
+}
 
 describe("daemon post-quantum E2E RPC", () => {
   test("establishes session via e2e.open and executes inner RPCs privately", async () => {
@@ -61,21 +69,25 @@ describe("daemon post-quantum E2E RPC", () => {
     expect((afterClose as any).error).toContain("unknown e2e session");
   });
 
-  test("validates terminal E2E handshake and encrypted terminal I/O frames across protocol parsers", async () => {
+  test("validates terminal E2E handshake and encrypted terminal wire envelopes", async () => {
     const kx = initiateKeyExchange();
     const session = "0123456789abcdef0123456789abcdef";
 
     // Dash -> Server -> Daemon open carries PQ offer
     const dashOpen = parseDashMsg(JSON.stringify({ t: "terminal", dev: "d1", session, action: "open", shell: "pwsh", cols: 80, rows: 24, e2e: kx.offer }));
     expect(dashOpen).toMatchObject({ t: "terminal", action: "open", e2e: kx.offer });
+    expect(parseDashMsg(JSON.stringify({ t: "terminal", dev: "d1", session, action: "open", shell: "pwsh", cols: 80, rows: 24 }))).toBeNull();
     const srvOpen = parseServerMsg(JSON.stringify({ t: "terminal", session, action: "open", shell: "pwsh", cols: 80, rows: 24, e2e: kx.offer }));
     expect(srvOpen).toMatchObject({ t: "terminal", action: "open", e2e: kx.offer });
+    expect(parseServerMsg(JSON.stringify({ t: "terminal", session, action: "open", shell: "pwsh", cols: 80, rows: 24 }))).toBeNull();
 
     // Verify protocol round-trip on open, ready, input-batch, resize, and encrypted terminal data
     const { acceptKeyExchange } = await import("../shared/pqc.ts");
     const mockAccept = await acceptKeyExchange(kx.offer);
     const mockCli = await kx.finish(mockAccept.answer);
     expect(parseDeviceMsg(JSON.stringify({ t: "terminal", session, event: "ready", shell: "pwsh", e2e: mockAccept.answer }))).toMatchObject({ t: "terminal", event: "ready", e2e: mockAccept.answer });
+    expect(parseDeviceMsg(JSON.stringify({ t: "terminal", session, event: "ready", shell: "pwsh" }))).toBeNull();
+    expect(parseDashEvent(JSON.stringify({ t: "terminal", session, event: "ready", shell: "pwsh" }))).toBeNull();
     const inEnv = await mockCli.encrypt("c", { action: "input-batch", chunks: [{ encoding: "utf8", data: "ls\n" }] });
     expect(parseDashMsg(JSON.stringify({ t: "terminal", dev: "d1", session, action: "e2e", ...inEnv }))).toMatchObject({ action: "e2e", sid: inEnv.sid });
     const outEnv = await mockAccept.session.encrypt("s", { data: Buffer.from("hello").toString("base64") });
@@ -98,20 +110,71 @@ describe("daemon post-quantum E2E RPC", () => {
     const ready = msgs.find((m): m is Extract<TerminalDeviceMsg, { event: "ready" }> => m.event === "ready");
     if (ready) {
       expect(ready.e2e).toBeDefined();
-      const clientSess = await kxLive.finish(ready.e2e!);
-      const resizeEnv = await clientSess.encrypt("c", { action: "resize", cols: 100, rows: 30 });
-      terminal.handleMessage(log, { t: "terminal", session, action: "e2e", ...resizeEnv }, send);
       expect(msgs.some((m) => m.event === "data")).toBe(false);
-      for (const m of msgs.filter((x): x is Extract<TerminalDeviceMsg, { event: "e2e" }> => x.event === "e2e")) {
-        const dec = await clientSess.decrypt<{ data: string }>("s", m);
-        expect(typeof dec.data).toBe("string");
-      }
     } else {
       // Bun on Windows reports PTY unsupported; verify no plaintext data leaked
       expect(msgs.some((m) => m.event === "data")).toBe(false);
+      const error = msgs.find((m): m is Extract<TerminalDeviceMsg, { event: "error" }> => m.event === "error");
+      expect(error?.message).toContain("does not support interactive terminals");
     }
 
     terminal.handleMessage(log, { t: "terminal", session, action: "close" }, send);
     terminal.closeAll();
+  });
+});
+
+describe("direct encrypted shell WebRTC transport", () => {
+  test("negotiates a DataChannel and carries only post-quantum sealed frames", async () => {
+    const priorNoStun = process.env.DOROKO_P2P_NO_STUN;
+    process.env.DOROKO_P2P_NO_STUN = "1";
+    const kx = initiateKeyExchange();
+    const { answer, session: deviceSession } = await acceptKeyExchange(kx.offer);
+    const browserSession = await kx.finish(answer);
+    let gotOpen!: () => void;
+    const opened = new Promise<void>((resolve) => { gotOpen = resolve; });
+    const received: unknown[] = [];
+    const rtc = new ShellRtcConnection({
+      onOpen: gotOpen,
+      onMessage: (raw) => received.push(raw),
+      onClose: () => {},
+      onFailure: () => {},
+    });
+    const peer = new RTCPeerConnection({ iceServers: [] });
+    const dc = peer.createDataChannel("doroko-shell", { ordered: true });
+    const fromDevice: string[] = [];
+    dc.onMessage.subscribe((raw) => { if (typeof raw === "string") fromDevice.push(raw); });
+    try {
+      await peer.setLocalDescription(await peer.createOffer());
+      const offer = peer.localDescription?.sdp;
+      expect(validDataChannelSdp(offer)).toBe(true);
+      const answerSdp = await rtc.answer(offer!);
+      expect(validDataChannelSdp(answerSdp)).toBe(true);
+      await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
+      await Promise.race([opened, Bun.sleep(10_000).then(() => { throw new Error("DataChannel did not open"); })]);
+      expect(rtc.isOpen).toBe(true);
+
+      const command = "echo encrypted-input";
+      const inputEnv = await browserSession.encrypt("c", { k: "input-batch", chunks: [{ encoding: "utf8", data: command }] });
+      dc.send(JSON.stringify(inputEnv));
+      await waitFor(() => received.length > 0);
+      const rawInput = received[0];
+      expect(typeof rawInput).toBe("string");
+      expect(String(rawInput)).not.toContain(command);
+      const input = await deviceSession.decrypt<any>("c", JSON.parse(String(rawInput)));
+      expect(input).toEqual({ k: "input-batch", chunks: [{ encoding: "utf8", data: command }] });
+
+      const outputText = "encrypted-output";
+      const outputEnv = await deviceSession.encrypt("s", { k: "output", data: Buffer.from(outputText).toString("base64") });
+      expect(rtc.send(JSON.stringify(outputEnv))).toBe(true);
+      await waitFor(() => fromDevice.length > 0);
+      expect(fromDevice[0]).not.toContain(outputText);
+      const output = await browserSession.decrypt<any>("s", JSON.parse(fromDevice[0]!));
+      expect(Buffer.from(output.data, "base64").toString()).toBe(outputText);
+    } finally {
+      rtc.close();
+      peer.close();
+      if (priorNoStun === undefined) delete process.env.DOROKO_P2P_NO_STUN;
+      else process.env.DOROKO_P2P_NO_STUN = priorNoStun;
+    }
   });
 });

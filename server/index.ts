@@ -211,7 +211,7 @@ function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMs
     terminalTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash });
     const forwarded = sendTerminalToDevice(message.dev, {
       t: "terminal", session: message.session, action: "open", shell: message.shell, cols: message.cols, rows: message.rows,
-      ...(message.e2e ? { e2e: message.e2e } : {}),
+      e2e: message.e2e,
     });
     if (!forwarded) {
       terminalTunnels.delete(message.session);

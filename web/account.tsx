@@ -132,7 +132,7 @@ function EncryptedDashboard() {
           <div>
             <div class="card-title">Post-quantum end-to-end encryption</div>
             <div class="faint small">
-              Encrypts all WebSocket frames and device RPCs (chats, files, and replies) end-to-end between this browser and each device using hybrid ML-KEM-768 + X25519 + AES-256-GCM so the relay server cannot read conversation contents.
+              Encrypts all WebSocket frames and device RPCs (chats, files, and replies) end-to-end between this browser and each device using hybrid ML-KEM-768 + X25519 + AES-256-GCM so the relay server cannot read conversation contents. Remote shell sessions always use a separate, device-authenticated post-quantum E2E channel over a direct WebRTC DataChannel.
             </div>
           </div>
           <Button sm aria-pressed={on} class={on ? "btn-on" : ""} onClick={() => void toggle()}>{on ? "On" : "Off"}</Button>

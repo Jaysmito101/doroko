@@ -355,7 +355,7 @@ export function subscribeTerminals(fn: (e: Extract<DashEvent, { t: "terminal" }>
   return () => { terminalListeners.delete(fn); release(); };
 }
 
-/** Interactive terminal frames use the live socket directly so typing does not become one RPC per keystroke. */
+/** Terminal setup and encrypted WebRTC signaling use the live socket; shell input and output use the direct peer DataChannel. */
 export function sendTerminal(message: DashTerminalMsg): boolean {
   const payload = JSON.stringify(message);
   if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES) return false;

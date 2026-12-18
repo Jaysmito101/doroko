@@ -3,18 +3,20 @@ import { homedir, platform } from "node:os";
 import { join } from "node:path";
 import type { Logger } from "./log.ts";
 import { ownerPolicy, terminalPolicy } from "./policy.ts";
-import { acceptKeyExchange, type PqSession } from "../shared/pqc.ts";
+import { acceptKeyExchange, isPqEnvelope, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
 import { validTerminalInputBatch, type TerminalDeviceMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { SHELL_ID as BROWSER, handleBrowserMessage, isBrowserSession, openBrowser } from "./browser.ts";
 import { authFor } from "./dashauth.ts";
+import { ShellRtcConnection } from "./shellrtc.ts";
 
 type Shell = { id: string; label: string; exe: string; args: string[] };
-type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e?: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void };
+type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void; rtc?: ShellRtcConnection; pendingOutput: string[]; pendingBytes: number };
 
 const SESSION_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const MAX_SESSIONS = 3;
 const CHUNK_BYTES = 12 * 1024;
 const OUTPUT_FLUSH_MS = 4; // coalesce ConPTY/PTY bursts of tiny writes into a few frames; short enough not to delay echo
+const MAX_PENDING_OUTPUT_BYTES = 512 * 1024;
 const sessions = new Map<string, Running>();
 const opening = new Set<string>();
 
@@ -57,27 +59,113 @@ function close(id: string) {
   const active = sessions.get(id);
   if (!active) return;
   sessions.delete(id);
+  active.rtc?.close();
   try { active.proc.kill(); } catch {}
   try { active.terminal.close(); } catch {}
 }
 
-function emitChunk(active: Running, base64: string) {
-  const pq = active.e2e;
-  if (!pq) { emit(active.send, { t: "terminal", session: active.id, event: "data", data: base64 }); return; }
+function failActive(active: Running, message: string) {
+  if (sessions.get(active.id) !== active) return;
+  close(active.id);
+  fail(active.send, active.id, message);
+}
+
+function queueEncrypted(active: Running, value: unknown, deliver: (env: PqEnvelope) => void) {
   const run = async () => {
     if (sessions.get(active.id) !== active) return;
     try {
-      const env = await pq.encrypt("s", { data: base64 });
-      if (sessions.get(active.id) === active) emit(active.send, { t: "terminal", session: active.id, event: "e2e", ...env });
-    } catch { close(active.id); }
+      const env = await active.e2e.encrypt("s", value);
+      if (sessions.get(active.id) === active) deliver(env);
+    } catch { failActive(active, "The encrypted shell channel failed."); }
   };
   active.tx = active.tx.then(run, run);
+}
+
+function sendSignal(active: Running, value: unknown) {
+  queueEncrypted(active, value, (env) => emit(active.send, { t: "terminal", session: active.id, event: "e2e", ...env }));
+}
+
+function sendOutput(active: Running, base64: string) {
+  if (sessions.get(active.id) !== active) return;
+  const rtc = active.rtc;
+  if (!rtc?.isOpen) {
+    const bytes = Math.ceil(base64.length * 3 / 4);
+    if (active.pendingBytes + bytes > MAX_PENDING_OUTPUT_BYTES) {
+      failActive(active, "The direct WebRTC shell connection did not become ready in time.");
+      return;
+    }
+    active.pendingOutput.push(base64);
+    active.pendingBytes += bytes;
+    return;
+  }
+  queueEncrypted(active, { k: "output", data: base64 }, (env) => {
+    if (sessions.get(active.id) !== active) return;
+    if (!rtc.send(JSON.stringify(env))) failActive(active, "The direct WebRTC shell channel closed.");
+  });
+}
+
+function drainPendingOutput(active: Running) {
+  if (sessions.get(active.id) !== active) return;
+  const frames = active.pendingOutput;
+  active.pendingOutput = [];
+  active.pendingBytes = 0;
+  for (const frame of frames) sendOutput(active, frame);
+}
+
+async function acceptShellOffer(active: Running, sdp: string) {
+  if (active.rtc) throw new Error("The shell WebRTC connection is already being set up.");
+  const rtc = new ShellRtcConnection({
+    onOpen: () => { if (sessions.get(active.id) === active) drainPendingOutput(active); },
+    onMessage: (raw) => receiveShellFrame(active, raw),
+    onClose: () => failActive(active, "The direct WebRTC shell channel closed."),
+    onFailure: () => failActive(active, "The direct WebRTC shell connection failed."),
+  });
+  active.rtc = rtc;
+  try {
+    const answerSdp = await rtc.answer(sdp);
+    sendSignal(active, { k: "rtc-answer", sdp: answerSdp });
+  } catch (error) {
+    if (active.rtc === rtc) active.rtc = undefined;
+    rtc.close();
+    throw error;
+  }
+}
+
+function receiveShellFrame(active: Running, raw: unknown) {
+  if (typeof raw !== "string" || raw.length > 64 * 1024) return failActive(active, "Invalid encrypted shell frame.");
+  let env: unknown;
+  try { env = JSON.parse(raw); } catch { return failActive(active, "Invalid encrypted shell frame."); }
+  if (!isPqEnvelope(env, 64 * 1024)) return failActive(active, "Invalid encrypted shell frame.");
+  const step = async () => {
+    if (sessions.get(active.id) !== active) return;
+    if (!terminalPolicy().enabled) return close(active.id);
+    try {
+      const inner = await active.e2e.decrypt<any>("c", env);
+      if (!inner || typeof inner !== "object") throw new Error("invalid shell frame");
+      if (inner.k === "input-batch" && validTerminalInputBatch(inner.chunks)) {
+        if (ownerPolicy().readOnly) return close(active.id);
+        for (const chunk of inner.chunks) active.terminal.write(chunk.encoding === "binary" ? Buffer.from(chunk.data, "base64") : chunk.data);
+        return;
+      }
+      if (inner.k === "resize" && Number.isInteger(inner.cols) && inner.cols >= 20 && inner.cols <= 300 && Number.isInteger(inner.rows) && inner.rows >= 5 && inner.rows <= 100) {
+        active.terminal.resize(inner.cols, inner.rows);
+        return;
+      }
+      throw new Error("unexpected shell frame");
+    } catch { failActive(active, "An invalid or unauthenticated shell frame was received."); }
+  };
+  active.rx = active.rx.then(step, step);
+}
+
+function emitChunk(active: Running, base64: string) {
+  sendOutput(active, base64);
 }
 
 async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { action: "open" }>, send: (message: TerminalDeviceMsg) => void) {
   if (msg.shell === BROWSER) return openBrowser(logger, msg, send); // not a shell: the remote browser (its own switch, its own checks)
   if (!terminalPolicy().enabled) return fail(send, msg.session, "The remote shell is turned off on this device. Turn it on there with: doroko terminal on");
   if (ownerPolicy().readOnly) return fail(send, msg.session, "Dashboard shell access is disabled while this device is read-only.");
+  if (!msg.e2e) return fail(send, msg.session, "Remote shell requires a post-quantum E2E session. Update the dashboard and try again.");
   if (sessions.has(msg.session) || opening.has(msg.session)) return fail(send, msg.session, "That terminal session already exists.");
   if (sessions.size + opening.size >= MAX_SESSIONS) return fail(send, msg.session, "This device already has the maximum number of remote shells open.");
   const shell = detectedShells().find((item) => item.id === msg.shell);
@@ -87,11 +175,9 @@ async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { act
   let e2e: PqSession | undefined;
   let answer: Awaited<ReturnType<typeof acceptKeyExchange>>["answer"] | undefined;
   try {
-    if (msg.e2e) {
-      const kx = await acceptKeyExchange(msg.e2e);
-      e2e = kx.session;
-      answer = kx.answer;
-    }
+    const kx = await acceptKeyExchange(msg.e2e);
+    e2e = kx.session;
+    answer = kx.answer;
   } catch (error) {
     opening.delete(msg.session);
     return fail(send, msg.session, error instanceof Error ? error.message : "Could not establish E2E shell session.");
@@ -132,12 +218,12 @@ async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { act
       },
     });
     if (!proc.terminal) { proc.kill(); return fail(send, msg.session, "This daemon runtime does not support interactive terminals. Update the device daemon and try again."); }
-    active = { id: msg.session, proc, terminal: proc.terminal, e2e, tx: Promise.resolve(), rx: Promise.resolve(), send };
+    active = { id: msg.session, proc, terminal: proc.terminal, e2e: e2e!, tx: Promise.resolve(), rx: Promise.resolve(), send, pendingOutput: [], pendingBytes: 0 };
     sessions.set(msg.session, active);
     opening.delete(msg.session);
     active.terminal.resize(msg.cols, msg.rows);
-    const auth = answer && msg.e2e ? authFor("terminal", msg.session, msg.e2e, answer) : undefined;
-    emit(send, { t: "terminal", session: msg.session, event: "ready", shell: shell.id, ...(answer ? { e2e: answer } : {}), ...(auth ? { auth } : {}) });
+    const auth = authFor("terminal", msg.session, msg.e2e, answer!);
+    emit(send, { t: "terminal", session: msg.session, event: "ready", shell: shell.id, e2e: answer!, ...(auth ? { auth } : {}) });
     ready = true;
     for (const bytes of pending) {
       for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {
@@ -152,10 +238,11 @@ async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { act
       if (sessions.get(msg.session) !== active) return;
       sessions.delete(msg.session);
       try { active!.terminal.close(); } catch {}
+      active!.rtc?.close();
       emit(send, { t: "terminal", session: msg.session, event: "exit", code });
       logger.info(`remote shell ${shell.id} exited (${code})`);
     });
-    logger.info(`remote shell opened (${shell.id}${e2e ? ", pq-e2e" : ""})`); // Shell input and output are never written to logs.
+    logger.info(`remote shell opened (${shell.id}, pq-e2e, webrtc)`); // Shell input and output are never written to logs.
   } catch (error) {
     opening.delete(msg.session);
     if (active) sessions.delete(msg.session);
@@ -172,52 +259,23 @@ export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (mes
   if (msg.action === "close") return close(msg.session);
   if (!terminalPolicy().enabled) { close(msg.session); return; } // switched off while open
 
-  const applyAction = (m: { action: "input"; data: string } | { action: "input-batch"; chunks: any[] } | { action: "resize"; cols: number; rows: number }) => {
-    if (sessions.get(active.id) !== active) return;
-    if (m.action === "resize") {
-      try { active.terminal.resize(m.cols, m.rows); } catch { close(msg.session); }
-      return;
-    }
-    if (m.action === "input") {
-      if (ownerPolicy().readOnly) { close(msg.session); return; }
-      try { active.terminal.write(m.data); } catch { close(msg.session); }
-      return;
-    }
-    if (m.action === "input-batch") {
-      if (ownerPolicy().readOnly) { close(msg.session); return; }
-      try {
-        for (const chunk of m.chunks) {
-          active.terminal.write(chunk.encoding === "binary" ? Buffer.from(chunk.data, "base64") : chunk.data);
-        }
-      } catch { close(msg.session); }
-    }
-  };
-
   if (msg.action === "e2e") {
-    const pq = active.e2e;
-    if (!pq) { close(msg.session); return; }
     const step = async () => {
       try {
-        const inner = await pq.decrypt<any>("c", { sid: msg.sid, seq: msg.seq, iv: msg.iv, ct: msg.ct });
-        if (!inner || typeof inner !== "object") throw new Error("bad shell e2e frame");
-        if (inner.action === "input" && typeof inner.data === "string" && inner.data.length > 0 && inner.data.length <= 4096)
-          return applyAction({ action: "input", data: inner.data });
-        if (inner.action === "input-batch" && validTerminalInputBatch(inner.chunks))
-          return applyAction({ action: "input-batch", chunks: inner.chunks });
-        if (inner.action === "resize" && Number.isInteger(inner.cols) && inner.cols >= 20 && inner.cols <= 300 && Number.isInteger(inner.rows) && inner.rows >= 5 && inner.rows <= 100)
-          return applyAction({ action: "resize", cols: inner.cols, rows: inner.rows });
-        close(msg.session);
+        const inner = await active.e2e.decrypt<any>("c", { sid: msg.sid, seq: msg.seq, iv: msg.iv, ct: msg.ct });
+        if (sessions.get(active.id) !== active) return;
+        if (inner?.k !== "rtc-offer" || typeof inner.sdp !== "string") throw new Error("unexpected shell signaling frame");
+        await acceptShellOffer(active, inner.sdp);
       } catch {
-        close(msg.session);
+        failActive(active, "Could not establish the direct encrypted WebRTC shell channel.");
       }
     };
     active.rx = active.rx.then(step, step);
     return;
   }
 
-  // Never allow unencrypted shell commands/resize if this session negotiated PQ E2E
-  if (active.e2e) { close(msg.session); return; }
-  if (msg.action === "resize" || msg.action === "input" || msg.action === "input-batch") applyAction(msg);
+  // Shell data is accepted only on the authenticated WebRTC DataChannel. The WebSocket carries close and encrypted setup signaling only.
+  close(msg.session);
 }
 
 export function closeAll() {
