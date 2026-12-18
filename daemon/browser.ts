@@ -1,3 +1,4 @@
+import { authFor } from "./dashauth.ts";
 import { acceptKeyExchange, type PqSession, type PqAnswer, type PqEnvelope } from "../shared/pqc.ts";
 import type { TerminalDeviceMsg, TerminalServerMsg } from "../shared/protocol.ts";
 import { Cdp, findBrowser, launch, type Launched } from "./browsercdp.ts";
@@ -327,7 +328,8 @@ export async function openBrowser(logger: Logger, msg: Extract<TerminalServerMsg
   const s = new BrowserSession(msg.session, pq, send, logger);
   sessions.set(msg.session, s);
   opening = false;
-  send({ t: "terminal", session: msg.session, event: "ready", shell: SHELL_ID, e2e: answer });
+  const auth = authFor("terminal", msg.session, msg.e2e, answer);
+  send({ t: "terminal", session: msg.session, event: "ready", shell: SHELL_ID, e2e: answer, ...(auth ? { auth } : {}) });
 }
 
 export function handleBrowserMessage(msg: TerminalServerMsg) {

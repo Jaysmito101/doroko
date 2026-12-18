@@ -56,6 +56,10 @@ try {
   const click = async (x: number, y: number) => { for (const type of ["mousePressed", "mouseReleased"]) await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: 1 }, sid); };
   const rectOf = async (sel: string) => ev(`(() => { const r = document.querySelector(${JSON.stringify(sel)})?.getBoundingClientRect(); return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null; })()`);
 
+  // the first time with a device the page asks the person to compare its key fingerprint (a confirm dialog): answer it, and remember what it said
+  const dialogs: string[] = []; let acceptDialogs = true;
+  cdp.on((m, p, s) => { if (m === "Page.javascriptDialogOpening" && s === sid) { dialogs.push(String(p.message)); void cdp.send("Page.handleJavaScriptDialog", { accept: acceptDialogs }, sid); } });
+  const deviceFp = /([0-9A-F]{4}( [0-9A-F]{4}){9})/.exec(Bun.spawnSync([process.execPath, "daemon/main.ts", "fingerprint"], { cwd: root, env: dEnv as any }).stdout.toString())?.[1] ?? "?";
   await cdp.send("Page.navigate", { url: B + "/" }, sid);
   ok(await until(`!!document.querySelector('#u')`), "the dashboard login page loads");
   await ev(`(() => { const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); }; set(document.querySelector('#u'), 'demo'); set(document.querySelector('#p'), 'correct-horse-battery'); document.querySelector('form').requestSubmit(); })()`);
@@ -66,6 +70,8 @@ try {
   ok(await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`), "the button is enabled once the device is online and the live connection is up");
   await ev(`[...document.querySelectorAll('button')].find((b) => /open browser/i.test(b.textContent)).click()`);
   ok(await until(`!!document.querySelector('.browser-canvas')`, 15_000), "opening it shows the browser view");
+  ok(await until(`true`) && (await (async () => { for (let i = 0; i < 100 && !dialogs.length; i++) await Bun.sleep(150); return dialogs.length === 1; })()), "the first time with this device the page asks the person to compare its key");
+  ok(dialogs[0]?.includes(deviceFp) && /doroko fingerprint/.test(dialogs[0] ?? ""), "and shows exactly the fingerprint that `doroko fingerprint` prints on the device", dialogs[0]);
   // what the canvas shows: sample its centre
   const px = `(() => { const c = document.querySelector('.browser-canvas'); if (!c || !c.width) return null; const d = c.getContext('2d').getImageData(c.width - 20, c.height - 20, 1, 1).data; return [d[0], d[1], d[2]]; })()`;
   const isCol = (v: any, r: number, g: number, b: number) => Array.isArray(v) && Math.abs(v[0] - r) < 30 && Math.abs(v[1] - g) < 30 && Math.abs(v[2] - b) < 30;
@@ -91,6 +97,44 @@ try {
   ok(await until(`!document.querySelector('.browser-canvas')`, 10_000), "closing it ends the view");
   await Bun.sleep(5000);
   ok(readdirSync(tmpdir()).filter((n) => n.startsWith("doroko-browser-")).length <= profilesBefore + 1, "the device's browser and its profile are gone (only the checker's own remains)");
+  // ---- authentication of the device: what the page does when the key is not what it remembers, or the person says no ----
+  const KEY = "doroko.devicekeys.v1";
+  const pins = async () => JSON.parse((await ev(`localStorage.getItem(${JSON.stringify(KEY)})`)) ?? "{}");
+  const idpkNow = Object.values(await pins())[0] as any;
+  ok(!!idpkNow?.idpk && /^[0-9a-f]{64}$/.test(idpkNow.idpk), "after a yes, the browser remembers the device's key");
+  const openAgain = async () => { await ev(`[...document.querySelectorAll('button')].find((b) => /open browser/i.test(b.textContent) && !b.disabled)?.click()`); };
+  const sessionsSeen = async () => { for (let i = 0; i < 60; i++) { if (await ev(`!!document.querySelector('.browser-canvas')`) || await ev(`!!document.querySelector('.notice, [role=alert]')`)) break; await Bun.sleep(150); } };
+  await ev(`location.hash = '#/devices'`); await Bun.sleep(300); await ev(`location.hash = '#/browser'`);
+  ok(await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`), "the page is ready for a second session");
+  const askedBefore = dialogs.length;
+  await openAgain();
+  ok(await until(`!!document.querySelector('.browser-canvas')`, 15_000) && dialogs.length === askedBefore, "a device whose key is remembered is not asked about again");
+  for (let i = 0; i < 100; i++) { const c = await ev(px).catch(() => null); if (isCol(c, 255, 0, 0)) break; await Bun.sleep(150); }
+  await ev(`[...document.querySelectorAll('button')].find((b) => /^close$/i.test(b.textContent.trim())).click()`); await until(`!document.querySelector('.browser-canvas')`, 10_000);
+  // someone swaps the device's key (here: this browser's memory says a different key)
+  await ev(`(() => { const p = JSON.parse(localStorage.getItem(${JSON.stringify(KEY)})); for (const k of Object.keys(p)) p[k].idpk = 'ab'.repeat(32); localStorage.setItem(${JSON.stringify(KEY)}, JSON.stringify(p)); })()`);
+  await ev(`location.hash = '#/devices'`); await Bun.sleep(300); await ev(`location.hash = '#/browser'`);
+  await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`);
+  await openAgain(); await sessionsSeen();
+  ok(await until(`/not the one this browser remembers/.test(document.body.textContent)`, 15_000), "a device whose key is not the remembered one is refused, and the page says why");
+  ok(await until(`[...document.querySelectorAll('button')].some((b) => /forget old key/i.test(b.textContent))`), "and offers to forget the old key on purpose");
+  // forget it, then say NO to the fingerprint question: nothing is used, nothing is remembered
+  await ev(`[...document.querySelectorAll('button')].find((b) => /forget old key/i.test(b.textContent)).click()`);
+  acceptDialogs = false;
+  ok(await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`), "forgetting returns to the start");
+  const asked2 = dialogs.length;
+  await openAgain();
+  ok(await until(`/did not confirm/.test(document.body.textContent)`, 15_000) && dialogs.length === asked2 + 1, "saying no to the fingerprint question means the session is not used");
+  ok(Object.keys(await pins()).length === 0, "and nothing is remembered after a no");
+  // and a yes works again
+  acceptDialogs = true;
+  await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent) && !b.disabled)`);
+  await openAgain();
+  ok(await until(`!!document.querySelector('.browser-canvas')`, 15_000), "after forgetting and agreeing, it works again");
+  for (let i = 0; i < 100; i++) { const c = await ev(px).catch(() => null); if (isCol(c, 255, 0, 0)) break; await Bun.sleep(150); }
+  ok(Object.keys(await pins()).length === 1, "and the key is remembered again");
+  await ev(`[...document.querySelectorAll('button')].find((b) => /^close$/i.test(b.textContent.trim())).click()`);
+  await Bun.sleep(3000);
 } catch (e) { failed++; console.log("FAIL (crash)", (e as Error).message); }
 finally {
   try { viewer?.stop(); } catch {}

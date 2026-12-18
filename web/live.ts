@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
+import { authenticate, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { pqE2eOn } from "./prefs.ts";
@@ -289,6 +290,9 @@ async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
       }
       throw e;
     }
+    // the device must prove it is the device (see web/devicekeys.ts)
+    const o = await authenticate({ deviceId, deviceName: deviceNameOf(deviceId), kind: "rpc", scope: String(ans?.sid ?? ""), offer: kx.offer, answer: ans, auth: ans?.auth });
+    if (!o.ok) throw new Error(o.message);
     const sess = await kx.finish(ans);
     devSessions.set(deviceId, sess);
     return sess;

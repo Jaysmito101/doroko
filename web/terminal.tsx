@@ -12,6 +12,7 @@ import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Selec
 import type { Device } from "./devices.tsx";
 import { pqE2eOn } from "./prefs.ts";
 import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
+import { authenticate } from "./devicekeys.ts";
 import type { TerminalInputChunk } from "../shared/protocol.ts";
 
 type Shell = { id: string; label: string };
@@ -320,19 +321,28 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
             screen.write("\r\n[Update this device daemon for post-quantum E2E shell encryption, or turn off Encrypted dashboard in Account.]\r\n");
             return;
           }
-          const id = event.session;
-          void e2e.kx.finish(event.e2e).then((sess) => {
-            if (sessionRef.current !== id || e2eRef.current !== e2e) return;
+          const id = event.session, offer = e2e.kx.offer, answer = event.e2e;
+          // the device must prove it is the device (a server relaying the exchange could otherwise be in the middle): its signed handshake, checked against the key this browser remembers
+          void authenticate({ deviceId: devId, deviceName, kind: "terminal", scope: id, offer, answer, auth: (event as { auth?: unknown }).auth }).then((o) => {
+            if (sessionRef.current !== id || e2eRef.current !== e2e) return null;
+            if (!o.ok) throw Object.assign(new Error(o.message), { authFailed: true, changed: o.changed });
+            if (!o.verified) screen.write("\r\n[This device did not authenticate itself (older Doroko). The session is encrypted, but a server in the middle cannot be ruled out: update Doroko on the device.]\r\n");
+            return e2e.kx!.finish(answer);
+          }).then((sess) => {
+            if (!sess || sessionRef.current !== id || e2eRef.current !== e2e) return;
             e2e.sess = sess;
             e2e.kx = undefined;
             setState("open");
             fitScreen();
             screen.focus();
-          }).catch(() => {
+          }).catch((error) => {
             if (sessionRef.current !== id) return;
             sendTerminal({ t: "terminal", dev: devId, session: id, action: "close" });
             e2eRef.current = null; sessionRef.current = ""; setSession(""); setState("error");
-            screen.write("\r\n[Post-quantum E2E shell handshake failed.]\r\n");
+            if ((error as { authFailed?: boolean }).authFailed) {
+              screen.write(`\r\n[${(error as Error).message}]\r\n`);
+              if ((error as { changed?: boolean }).changed) screen.write("[If you reinstalled or reset that device: check its new fingerprint with `doroko fingerprint` there, forget the old key under Account > Device keys, and connect again.]\r\n");
+            } else screen.write("\r\n[Post-quantum E2E shell handshake failed.]\r\n");
           });
           return;
         }

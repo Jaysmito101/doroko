@@ -1,3 +1,4 @@
+import { noteDeviceNames } from "./devicekeys.ts";
 import { dashboardApi, dashboardRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 
@@ -11,6 +12,7 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
   if (path !== "/api/login" && path !== "/api/me" && path !== "/api/logout" && path !== "/api/password/setup") {
     const r = await dashboardApi<T>(path, method, body, csrf);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
+    if (path === "/api/devices" && r.ok && Array.isArray(r.data)) noteDeviceNames(r.data as { id: string; name: string }[]); // so a first-contact question can name the device
     return r;
   }
   const res = await fetch(path, {

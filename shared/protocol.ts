@@ -1,6 +1,7 @@
 // Wire protocol shared by server and daemon. All inbound messages are validated.
 import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
+import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
@@ -25,7 +26,7 @@ export type LogEntry = { seq: number; ts: number; level: "info" | "warn" | "erro
 export type DeviceLogs = { t: "logs"; entries: LogEntry[] };
 export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unknown; error?: string };
 export type TerminalDeviceMsg =
-  | { t: "terminal"; session: string; event: "ready"; shell: string; e2e?: PqAnswer }
+  | { t: "terminal"; session: string; event: "ready"; shell: string; e2e?: PqAnswer; auth?: DeviceAuth }
   | { t: "terminal"; session: string; event: "data"; data: string }
   | { t: "terminal"; session: string; event: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; session: string; event: "exit"; code: number }
@@ -193,7 +194,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (m.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
     const session: string = m.session;
     if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell) && (m.e2e === undefined || isPqAnswer(m.e2e)))
-      return { t: "terminal", session, event: "ready", shell: m.shell, ...(m.e2e ? { e2e: m.e2e } : {}) };
+      return { t: "terminal", session, event: "ready", shell: m.shell, ...(m.e2e ? { e2e: m.e2e } : {}), ...(isDeviceAuth(m.auth) ? { auth: m.auth } : {}) };
     if (m.event === "data" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 32_000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.data))
       return { t: "terminal", session, event: "data", data: m.data };
     if (m.event === "e2e" && isPqEnvelope(m, MAX_CTRL_BYTES))
@@ -348,7 +349,7 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     if (m?.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
       const session: string = m.session;
       if (m.event === "ready" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell) && (m.e2e === undefined || isPqAnswer(m.e2e)))
-        return { t: "terminal", session, event: "ready", shell: m.shell, ...(m.e2e ? { e2e: m.e2e } : {}) };
+        return { t: "terminal", session, event: "ready", shell: m.shell, ...(m.e2e ? { e2e: m.e2e } : {}), ...(isDeviceAuth(m.auth) ? { auth: m.auth } : {}) };
       if (m.event === "data" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 32_000 && /^[A-Za-z0-9+/]*={0,2}$/.test(m.data))
         return { t: "terminal", session, event: "data", data: m.data };
       if (m.event === "e2e" && isPqEnvelope(m, MAX_CTRL_BYTES))

@@ -6,6 +6,7 @@ import { ownerPolicy, terminalPolicy } from "./policy.ts";
 import { acceptKeyExchange, type PqSession } from "../shared/pqc.ts";
 import { validTerminalInputBatch, type TerminalDeviceMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { SHELL_ID as BROWSER, handleBrowserMessage, isBrowserSession, openBrowser } from "./browser.ts";
+import { authFor } from "./dashauth.ts";
 
 type Shell = { id: string; label: string; exe: string; args: string[] };
 type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e?: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void };
@@ -135,7 +136,8 @@ async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { act
     sessions.set(msg.session, active);
     opening.delete(msg.session);
     active.terminal.resize(msg.cols, msg.rows);
-    emit(send, { t: "terminal", session: msg.session, event: "ready", shell: shell.id, ...(answer ? { e2e: answer } : {}) });
+    const auth = answer && msg.e2e ? authFor("terminal", msg.session, msg.e2e, answer) : undefined;
+    emit(send, { t: "terminal", session: msg.session, event: "ready", shell: shell.id, ...(answer ? { e2e: answer } : {}), ...(auth ? { auth } : {}) });
     ready = true;
     for (const bytes of pending) {
       for (let at = 0; at < bytes.length; at += CHUNK_BYTES) {

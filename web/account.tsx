@@ -1,3 +1,4 @@
+import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
 import { disableNotifications, enableNotifications, notificationState, notificationsOn, pqE2eOn, setPqE2e, usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
@@ -85,6 +86,27 @@ function Appearance() {
           <Segmented label="Theme" value={theme} onChange={(t) => { setTheme(t); setT(t); }}
             options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
         </div>
+      </Card>
+    </Section>
+  );
+}
+
+/** The device keys this browser remembers (web/devicekeys.ts): what lets it tell a device from a server pretending to be one. */
+function DeviceKeys() {
+  const [keys, setKeys] = useState<{ id: string; name: string; fingerprint: string; at: number }[] | null>(null);
+  const reload = () => void listRemembered().then(setKeys);
+  useEffect(reload, []);
+  return (
+    <Section title="Device keys">
+      <Card>
+        <div class="faint small">The first time this browser opens an encrypted session (shell, browser) with a device, you compare that device's key fingerprint with <code>doroko fingerprint</code> on it. This browser then remembers the key and refuses a different one, so a server cannot pose as the device. Forget a key only after you reinstalled or reset the device and checked its new fingerprint.</div>
+        {keys && keys.length === 0 && <p class="faint small">No device keys are remembered yet.</p>}
+        {keys && keys.length > 0 && <div class="list">{keys.map((k) => (
+          <div class="item" key={k.id}>
+            <span class="item-main"><span class="item-title">{k.name}</span><span class="item-sub mono">{k.fingerprint}</span></span>
+            <Button sm ghost danger onClick={() => { if (confirm(`Forget the remembered key of "${k.name}"? The next session asks you to check its fingerprint again.`)) { forgetDeviceKey(k.id); reload(); toast("Key forgotten"); } }}>Forget</Button>
+          </div>
+        ))}</div>}
       </Card>
     </Section>
   );
@@ -264,6 +286,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
         {data && <>
           <Appearance />
           <EncryptedDashboard />
+          <DeviceKeys />
           <ChatMemory />
           <Notifications />
           <Password />

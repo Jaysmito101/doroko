@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
 import { api, toast, useLoad } from "./api.ts";
+import { authenticate, forgetDeviceKey } from "./devicekeys.ts";
 import { FrameAssembler, isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
 import type { Device } from "./devices.tsx";
 import { Icon } from "./icons.tsx";
@@ -33,6 +34,7 @@ export function BrowserPage() {
   const [quality, setQuality] = useState("60");
   const [note, setNote] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
+  const [keyChanged, setKeyChanged] = useState(""); // a device id whose key no longer matches what this browser remembers
 
   const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -93,15 +95,21 @@ export function BrowserPage() {
     if (e.event === "exit") { clearInterval(r.ping); run.current = null; setView((v) => (v === "error" ? v : "ended")); return; }
     if (e.event === "ready") {
       if (!e.e2e || !r.kx) { end(); setView("error"); setError("The device did not offer an encrypted session."); return; }
-      void r.kx.finish(e.e2e).then((pq) => {
-        if (run.current !== r) return;
+      const answer = e.e2e, kx = r.kx, dev = all.find((d) => d.id === r.dev);
+      // the device must prove it is the device: its signed handshake, checked against the key this browser remembers (required for the browser: every daemon that has it signs)
+      void authenticate({ deviceId: r.dev, deviceName: dev?.name ?? "this device", kind: "terminal", scope: r.id, offer: kx.offer, answer, auth: (e as { auth?: unknown }).auth, requireSigned: true }).then((o) => {
+        if (run.current !== r) return null;
+        if (!o.ok) { setKeyChanged(o.changed ? r.dev : ""); throw Object.assign(new Error(o.message), { authFailed: true }); }
+        return kx.finish(answer);
+      }).then((pq) => {
+        if (!pq || run.current !== r) return;
         r.pq = pq; r.kx = undefined;
         const { w, h } = size();
         say({ k: "hello", w, h, dpr: Math.min(2, Math.max(1, window.devicePixelRatio || 1)), touch: matchMedia("(pointer: coarse)").matches, ...(address.trim() ? { url: address.trim() } : {}) });
         say({ k: "quality", q: Number(quality) });
         r.ping = setInterval(() => say({ k: "ping" }), 30_000);
         setView("live");
-      }).catch(() => { end(); setView("error"); setError("The encrypted handshake with the device failed."); });
+      }).catch((err) => { end(); setView("error"); setError((err as { authFailed?: boolean }).authFailed ? (err as Error).message : "The encrypted handshake with the device failed."); });
       return;
     }
     if (e.event !== "e2e" || !r.pq) return;
@@ -225,7 +233,7 @@ export function BrowserPage() {
             </div>
             {device && !device.online && <Notice tone="warn">{device.name} is offline.</Notice>}
             {needsUpdate && <Notice tone="warn">Update Doroko on {device?.name} to use the remote browser.</Notice>}
-            {view === "error" && <Notice tone="danger">{error}</Notice>}
+            {view === "error" && <Notice tone="danger" action={keyChanged ? <Button sm onClick={() => { forgetDeviceKey(keyChanged); setKeyChanged(""); setError(""); setView("idle"); toast("Key forgotten: check the new fingerprint when you connect"); }}>Forget old key</Button> : undefined}>{error}</Notice>}
             {view === "ended" && <Notice>The browser was closed{note ? `: ${note}` : ""}.</Notice>}
             <div class="browser-security"><Icon name="shield" size={15} /><span>End-to-end encrypted: only this tab and the device see the page; the server only relays sealed messages. Off unless enabled on the device (<code>doroko browser on</code>). It runs on that device, so it can reach that device's own services (like <code>localhost:3000</code>) and its network. Each session starts with a clean profile that is deleted when it ends.</span></div>
           </Card>}
