@@ -439,10 +439,33 @@ describe("conversations.rename", () => {
 
     const r = (await mcpCall("doroko", { action: "conversations.rename", input: { title: "  Auth refactor \n" } })) as any;
     expect(r.isError).toBe(false);
-    expect(JSON.parse(r.content[0].text)).toEqual({ id: created.id, title: "Auth refactor" });
+    expect(JSON.parse(r.content[0].text)).toEqual({ id: created.id, title: "Auth refactor", current: true });
     expect(chat.list("w1").find((t) => t.id === created.id)?.title).toBe("Auth refactor");
 
     expect((await call("/conversations/rename", { body: { title: "   " } })).status).toBe(400);
     s.close();
+  });
+  test("renaming a DIFFERENT conversation asks the person for that exact rename; a refusal or nobody following leaves it alone", async () => {
+    const chat = await import("../agentchat.ts");
+    const make = (up: string, title: string) => {
+      chat.importChunk(up, 0, 1, Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [] }), "utf8").toString("base64"));
+      return chat.importThread(log, { ws: "w1", upload: up, agent: "claude-code", from: { agent: "claude-code", device: "d1", workspace: "proj", title } });
+    };
+    const mine = make("aabbccddeeff0022", "Mine"), other = make("aabbccddeeff0033", "Other work");
+    const { s, ev, call } = session("chat", mine.id);
+    const pending = call("/conversations/rename", { body: { id: other.id, title: "Hijacked" } });
+    await Bun.sleep(150);
+    expect(ev.asks.length).toBe(1);
+    expect(ev.asks[0].question).toMatch(/DIFFERENT conversation, "Other work", to "Hijacked"/);
+    bridge.answer(mine.id, ev.asks[0].id, "Deny");
+    expect((await pending).status).toBe(403);
+    expect(chat.list("w1").find((t) => t.id === other.id)?.title).toBe("Other work");
+    expect((await call("/conversations/rename", { body: { id: "ffffffffffffffff", title: "x" } })).status).toBe(404);
+    s.close();
+
+    const run = session("run");
+    expect((await run.call("/conversations/rename", { body: { id: other.id, title: "Hijacked" } })).status).toBe(409);
+    expect(chat.list("w1").find((t) => t.id === other.id)?.title).toBe("Other work");
+    run.s.close();
   });
 });
