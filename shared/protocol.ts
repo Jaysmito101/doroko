@@ -15,6 +15,8 @@ export type DeviceHello = {
   arch: string;
   exeSha256?: string;
   signed?: SignedRelease;
+  /** This device's public identity key (Ed25519, hex): other devices use it to authenticate the end-to-end encrypted channel to it. */
+  idpk?: string;
 };
 export type DeviceBeat = { t: "beat" };
 export const MAX_LOG_MSG = 500;
@@ -204,6 +206,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (m.t === "hello" && short(m.version, 32) && short(m.hostname, 128) && short(m.os, 32) && short(m.arch, 32)) {
     const exeSha256 = typeof m.exeSha256 === "string" && /^[0-9a-f]{64}$/i.test(m.exeSha256) ? m.exeSha256.toLowerCase() : undefined;
     const signed = m.signed !== undefined && validateSignedReleaseShape(m.signed) ? m.signed : undefined;
+    const idpk = typeof m.idpk === "string" && /^[0-9a-f]{64}$/.test(m.idpk) ? m.idpk : undefined;
     // `protocol` is absent from daemons older than protocol 2: they speak protocol 1
     return {
       t: "hello",
@@ -214,6 +217,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
       arch: m.arch,
       ...(exeSha256 ? { exeSha256 } : {}),
       ...(signed ? { signed } : {}),
+      ...(idpk ? { idpk } : {}),
     };
   }
   return null;

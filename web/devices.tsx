@@ -11,7 +11,7 @@ import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, I
 
 export type Device = {
   id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
-  protocol?: number; latest?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean; errors24h?: number;
+  protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean; errors24h?: number;
 };
 /** Daemons older than protocol 2 predate remote updates: they must be updated by re-running the install command. */
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
@@ -361,6 +361,7 @@ export function DevicePage({ id }: { id: string }) {
                 <dt>Server offers</dt><dd>v{d.latest ?? "?"}</dd>
                 <dt>Last seen</dt><dd>{d.online ? "now" : ago(d.last_seen) + " ago"}</dd>
                 <dt>ID</dt><dd class="mono">{d.id}</dd>
+                <dt>Encryption key</dt><dd>{d.fingerprint ? <><span class="mono">{d.fingerprint}</span><span class="faint xs"> · compare with <span class="mono">doroko fingerprint</span> on the device. Agents on your devices use it for end-to-end encrypted messages and commands.</span></> : <span class="faint">none yet (update the device)</span>}</dd>
               </dl>
             </Disclosure>
             <Disclosure icon="terminal" title="Daemon log"><LogPreview id={id} /></Disclosure>

@@ -4,7 +4,7 @@ import { PROTOCOL_VERSION } from "../shared/version.ts";
 import { createHmac } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { rawMachineId } from "../daemon/hwid.ts";
 
 const root = join(import.meta.dir, "..");
@@ -30,6 +30,7 @@ writeFileSync(join(repo, ".env"), "TOP_SECRET=1\n");
 git("add", "-A"); git("commit", "-qm", "init");
 
 process.env.DOROKO_DATA = data; process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
+process.env.DOROKO_REDEEM_LIMIT = "60"; // this script enrolls well over the default 10 devices per 15 minutes from one address
 process.env.DOROKO_TASK = "DorokoE2eNoSuchTask"; // every daemon and CLI started below inherits this: none may ever query, stop or delete the real scheduled task
 const { db } = await import("../server/db.ts");
 db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
@@ -168,7 +169,7 @@ try {
   const again = await enrollAs(dEnv2);
   ok(again.exitCode === 0 && /kept this device/.test(again.stdout.toString()), "re-running enroll with a new token keeps the existing device", again.stdout.toString() + again.stderr.toString());
   ok((await countDevices()) === 2 && JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId === id2, "…and adds no duplicate");
-  if (rawMachineId()) { // (3 redeems here: the server allows 10 per IP per 15 minutes, and the rest of this script uses 7)
+  if (rawMachineId()) {
     const cfg2 = () => JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")) as { deviceId: string; secret: string };
     const devOnline = async (id: string) => !!((await call("/api/devices")).data as any[]).find((x) => x.id === id)?.online;
     // an ONLINE device with the same machine hash is another live machine (e.g. a cloned VM): never taken over
@@ -237,7 +238,8 @@ try {
   await call(`/api/devices/${reId}`, "DELETE");
 
   // ---- rpc: allowlist + validation ----
-  ok((await rpc("shell.exec", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
+  ok((await rpc("shell.bogus", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
+  ok((await rpc("peer.rpc", { from: "someone", env: { sid: "0123456789abcdef", seq: 1, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(40) } })).status === 403 && (await rpc("shell.exec", { command: "echo hi" })).status === 400, "the dashboard is not a party to the encrypted channels between devices, and a plain shell.exec no longer exists");
   ok((await rpc("git.checkout", { ws: "x", branch: "--upload-pack=calc" })).status === 400, "option-injection ref rejected");
   ok((await rpc("fs.read", { ws: "x", path: "../../etc/passwd" })).status === 400, "path traversal rejected at the server");
   const ag = await rpc("agents.detect");
@@ -431,6 +433,60 @@ try {
   ok(lastTurnC(brDone).blocks.find((b: any) => b.k === "ask")?.state === "answered" && !lastTurnC(brDone).blocks.some((b: any) => b.k === "progress"), "the answered question is kept; the progress bar goes when the reply ends");
   ok(!existsSync(join(polDirC, "bridge")) || readdirSync(join(polDirC, "bridge")).length === 0, "the per-reply MCP config file is removed afterwards");
   ok((await call("/api/inbox/read", "POST", {})).status === 200 && (await call("/api/inbox")).data.unread === 0, "the inbox can be marked read");
+
+  // ---- end-to-end encrypted channels: an agent runs a command on ANOTHER device through the real server; the server never sees it ----
+  const peerBox = await enrollHome("home-peerbox");
+  await call(`/api/devices/${peerBox.id}`, "PATCH", { name: "peer-box" });
+  const peerCfgDir = dirname(cfgOf(peerBox.env));
+  writeFileSync(join(peerCfgDir, "policy.json"), JSON.stringify({ agents: { remote: true } })); // that device's owner says yes, locally
+  const startPeer = async () => {
+    const proc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: peerBox.env as any, stdout: "ignore", stderr: "ignore" });
+    procs.push(proc);
+    for (let i = 0; i < 80; i++) { if (((await call("/api/devices")).data as any[]).find((x) => x.id === peerBox.id)?.online) break; await Bun.sleep(150); }
+    return proc;
+  };
+  let peerProc = await startPeer();
+  const fpOf = async () => ((await call("/api/devices")).data as any[]).find((x) => x.id === peerBox.id)?.fingerprint as string | undefined;
+  const fp1 = await fpOf();
+  ok(!!fp1 && cliAs(peerBox.env, "fingerprint").stdout.toString().includes(fp1), "a device reports its public key at connect, and its own `doroko fingerprint` shows the same fingerprint the dashboard lists");
+  // one run: an agent asks to run a command on peer-box; the person answers; what the agent got back
+  const peerRun = async (answer: "Allow" | null) => {
+    const sent = await rpc("chat.send", { ws, agent: "claude-code", prompt: "PEERSHELL peer-box MARKER" });
+    const th = sent.data.result.id as string;
+    let question = "";
+    const first = await waitC(th, (r) => r.turns.length > 0 && (lastTurnC(r).state !== "running" || lastTurnC(r).blocks.some((b: any) => b.k === "ask" && b.state === "waiting")), 30_000);
+    const a = lastTurnC(first).blocks.find((b: any) => b.k === "ask" && b.state === "waiting");
+    if (a) { question = a.question; if (answer) await rpc("chat.answer", { thread: th, ask: a.id, answer }); }
+    const done = await waitC(th, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running", 40_000);
+    return { question, text: lastTurnC(done).blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("") };
+  };
+  const r1 = await peerRun("Allow");
+  ok(/run this command on "peer-box"/.test(r1.question) && r1.question.includes("echo peer-e2e-leakcheck") && /End-to-end encrypted/.test(r1.question) && r1.question.includes(fp1 ?? "?") && /FIRST TIME with this device/.test(r1.question), "the person is shown the exact command, where it runs and the device's key fingerprint (first contact says how to check it)", r1.question.slice(0, 300));
+  ok(/peershell:200/.test(r1.text) && /exit code 0/.test(r1.text) && /peer-e2e-leakcheck/.test(r1.text), "after the person approves, the command runs on the other device and its output comes back", r1.text.slice(0, 400));
+  const dataText = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
+  ok(dataText.includes("peer-box") && !dataText.includes("peer-e2e-leakcheck"), "the server (database, logs, everything it stored) never saw the command or its output");
+  const inbox2 = JSON.stringify((await call("/api/inbox")).data);
+  ok(/encrypted channel/.test(inbox2) && !inbox2.includes("leakcheck"), "the approval notification that passes through the server says nothing about the command");
+  ok(((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened'").all() as any[]).map((x) => x.detail)).some((d) => /opened an encrypted channel to peer-box/.test(d)), "the account's audit log records that a channel was opened, not what went through it");
+  ok(readFileSync(join(peerCfgDir, "remote-commands.log"), "utf8").includes("peer-e2e-leakcheck") && !readFileSync(join(peerCfgDir, "daemon.log"), "utf8").includes("leakcheck"), "the device that ran it keeps the command in a local-only record, not in the log it ships to the server");
+  ok(/peer-box\s+\S+/.test(cliAs(dEnv, "peers").stdout.toString()), "the sending device remembered the other device's key");
+  // a second use: the key is remembered, so it is no longer a first contact
+  const r2 = await peerRun("Allow");
+  ok(/peershell:200/.test(r2.text) && !/FIRST TIME/.test(r2.question), "the next time it is not a first contact");
+  // the other device's key changes (reinstalled / reset): the sender refuses before anyone is asked
+  peerProc.kill(); await peerProc.exited;
+  rmSync(join(peerCfgDir, "identity.json"));
+  peerProc = await startPeer();
+  ok((await fpOf()) !== fp1, "the new key reaches the server at the next connect");
+  const r3 = await peerRun(null);
+  ok(r3.question === "" && /peershell:400/.test(r3.text) && /not the one this device remembers/.test(r3.text), "a device whose key changed is refused (nobody is asked, nothing is sent)", r3.text.slice(0, 300));
+  ok(((db.query("SELECT detail FROM audit WHERE event = 'device_key_changed'").all() as any[]).length) >= 1, "and the account's audit log records the key change");
+  // the owner confirms it on purpose, and it works again as a first contact
+  ok(/forgot 1/.test(cliAs(dEnv, "peers", "forget", "peer-box").stdout.toString()), "doroko peers forget makes the sender learn the new key");
+  const r4 = await peerRun("Allow");
+  ok(/peershell:200/.test(r4.text) && /FIRST TIME/.test(r4.question), "and it works again, as a first contact");
+  peerProc.kill(); await peerProc.exited;
+  await call(`/api/devices/${peerBox.id}`, "DELETE");
 
   // ---- the account calendar: due tasks go through the agent's queue to the device, with shared context; agents plan too ----
   const calOf = async () => (await call("/api/calendar")).data as { events: any[]; jobs: any[] };
@@ -1008,7 +1064,7 @@ try {
     ok((await api("/api/enroll", "POST", "not-the-csrf-token", {})).status === 403, "a state-changing call with a wrong CSRF token is refused");
     ok((await api("/api/devices", "DELETE")).status === 404, "a method that is not allowed for an allowed path is refused");
     ok((await rpcW("someoneelsesdevice", "git.status", { ws: "x" })).ok === false, "an rpc to a device you do not own fails");
-    const badRpc = await rpcW(devId, "shell.exec", { cmd: "id" });
+    const badRpc = await rpcW(devId, "shell.bogus", { cmd: "id" });
     ok(badRpc.ok === false && /invalid/.test(badRpc.error), "an rpc method that does not exist is refused");
     const traversal = await rpcW(devId, "fs.read", { ws: swS, path: "../../etc/passwd" });
     ok(traversal.ok === false, "a path-traversal rpc is refused over the socket as well");

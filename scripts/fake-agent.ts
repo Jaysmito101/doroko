@@ -42,6 +42,19 @@ if (prompt.includes("BRIDGE")) {
   const { existsSync } = await import("node:fs");
   bridgeNote = ` bridge:answer=${r.answer ?? r.status} tool=${String(tool.output ?? tool.error).trim()} calendar=${plan.id ? "ok" : plan.error} mcp=${mcp && existsSync(mcp) ? "yes" : "no"} guide=${systemPrompt.includes("DOROKO_BRIDGE_URL") ? "yes" : "no"}`;
 }
+// "PEERSHELL <device> <command>": run a command on another device through the bridge (the person approves it, and the reply says what came back).
+const peer = /PEERSHELL (\S+) (.+)/.exec(prompt);
+if (peer) {
+  const U = process.env.DOROKO_BRIDGE_URL, T = process.env.DOROKO_BRIDGE_TOKEN;
+  const h = { authorization: `Bearer ${T}`, "content-type": "application/json" };
+  for (;;) {
+    const res = await fetch(U + "/shell/run", { method: "POST", headers: h, body: JSON.stringify({ device: peer[1], command: peer[2] === "MARKER" ? "echo " + ["peer", "e2e", "leakcheck"].join("-") : peer[2] }) }); // MARKER: a command the prompt never spells out, so a search of the server's data for it can only find what the server was shown
+    const text = await res.text();
+    if (res.status === 409 && /Waiting for the person/.test(text)) continue; // the person has not answered yet: keep waiting
+    bridgeNote += ` peershell:${res.status}:${text.replace(/\s+/g, " ").slice(0, 400)}`;
+    break;
+  }
+}
 out({ type: "stream_event", event: { type: "message_start", message: { id: "msg_b" } } });
 out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
 const rich = ["## How auth works", "", "The login flow lives in `src/auth.ts` and has **three** steps:", "", "1. Check the *password* with argon2id", "2. Create a session", "3. Return a CSRF token", "", "```ts", "export async function login(user: string, pw: string) {", "  return createSession(await verify(user, pw));", "}", "```", "", "| file | role |", "|---|---|", "| auth.ts | login |", "| db.ts | storage |", "", "> Sessions expire after 30 days.", "", "Here is the screenshot: ![the pixel](doroko-image:pixel.png)"].join(String.fromCharCode(10));

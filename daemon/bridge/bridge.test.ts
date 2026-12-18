@@ -490,36 +490,107 @@ describe("conversations.send", () => {
   });
 });
 
-describe("conversations.send to another device", () => {
-  test("the server describes the target, the person approves exactly that, and only then is it queued", async () => {
-    asked.length = 0;
+/** A stand-in for the encrypted channel: what the other device says, and every request it was sent (dry or not). */
+function fakePeer(reply: (op: any) => unknown | Error, contact = { id: "devB", name: "work001", fingerprint: "AAAA BBBB CCCC DDDD EEEE FFFF 0000 1111 2222 3333", firstContact: true }) {
+  const sent: any[] = [];
+  let committed = false;
+  const channel = { contact, commit: () => { committed = true; }, call: async (op: any) => { sent.push(op); const r = reply(op); if (r instanceof Error) throw r; return r; } };
+  peerruntime._setNode({ connect: async () => channel } as any);
+  return { sent, committed: () => committed };
+}
+const { PeerError } = await import("../peer.ts");
+const peerruntime = await import("../peerruntime.ts");
+
+describe("conversations.send to another device (end-to-end encrypted)", () => {
+  test("the other device describes the target, the person approves exactly that with the key fingerprint, and only then is it sent", async () => {
     const described = { device: "work001", workspace: "backend", agent: "claude-code", thread: null, title: "" };
-    serverAnswer = (_m, p) => ({ ok: true, result: p.dry ? described : { queued: true, job: "j1", ...described } });
+    const p = fakePeer((op) => (op.dry ? described : { ...described, queued: false, started: true }));
     const { s, ev, call } = session();
-    const none = await call("/conversations/send", { body: { device: "work001", message: "what is the battery level?" } });
-    expect(none.status).toBe(400); // neither a conversation nor a workspace and agent
+    notices.length = 0;
+    expect((await call("/conversations/send", { body: { device: "work001", message: "what is the battery level?" } })).status).toBe(400); // neither a conversation nor a workspace and agent
     const pending = call("/conversations/send", { body: { device: "work001", workspace: "D7FggC6BqD2P", agent: "claude-code", message: "what is the battery level?" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     expect(ev.asks[0].question).toMatch(/NEW claude-code conversation in "backend" on "work001"[\s\S]*same access[\s\S]*"what is the battery level\?"/);
-    expect(asked.filter((a) => a.method === "agent.send").map((a) => a.params.dry)).toEqual([true]); // described, not sent
+    expect(ev.asks[0].question).toMatch(/End-to-end encrypted[\s\S]*AAAA BBBB[\s\S]*FIRST TIME with this device[\s\S]*doroko fingerprint/);
+    expect(p.sent.map((o) => !!o.dry)).toEqual([true]);   // described, not sent
+    expect(p.committed()).toBe(false);                    // nothing remembered before the person agreed
+    expect(JSON.stringify(notices)).not.toContain("battery"); // the server-bound notification says nothing about what is being asked
     bridge.answer("0123456789abcdef", ev.asks[0].id, "Allow");
     const r = await (await pending).json() as any;
-    expect(r).toMatchObject({ queued: true, device: "work001", agent: "claude-code" });
-    expect(asked.filter((a) => a.method === "agent.send").map((a) => a.params.dry)).toEqual([true, false]);
+    expect(r).toMatchObject({ queued: true, device: "work001", agent: "claude-code", willRun: "now" });
+    expect(p.sent.map((o) => !!o.dry)).toEqual([true, false]);
+    expect(p.sent[1]).toMatchObject({ op: "send", ws: "D7FggC6BqD2P", agent: "claude-code", message: "what is the battery level?" });
+    expect(p.committed()).toBe(true);
     s.close();
   });
-  test("a refusal sends nothing; an old server or an offline device is explained", async () => {
-    asked.length = 0;
-    serverAnswer = (_m, p) => ({ ok: true, result: { device: "work001", workspace: "backend", agent: "codex", thread: "a".repeat(16), title: "Auth", ...(p.dry ? {} : { queued: true }) } });
+  test("a refusal sends nothing; a device that says no, an old server, and a changed key are all explained", async () => {
+    let p = fakePeer((op) => ({ device: "work001", workspace: "backend", agent: "codex", thread: "a".repeat(16), title: "Auth", ...(op.dry ? {} : { queued: true, started: false }) }));
     const { s, ev, call } = session();
     const denied = call("/conversations/send", { body: { device: "work001", id: "a".repeat(16), message: "ping" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     expect(ev.asks[0].question).toMatch(/your conversation "Auth" \(codex\) on "work001"/);
     bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
     expect((await denied).status).toBe(403);
-    expect(asked.filter((a) => a.method === "agent.send").every((a) => a.params.dry === true)).toBe(true);
-    serverAnswer = () => ({ ok: false, error: "work001 is offline" });
-    expect((await call("/conversations/send", { body: { device: "other-box", id: "b".repeat(16), message: "ping" } })).status).toBe(503);
+    expect(p.sent.every((o) => o.dry === true)).toBe(true);
+    expect(p.committed()).toBe(false);
+    fakePeer(() => new PeerError("agents on your other devices may not message agents here. To allow it, run on THIS device: doroko policy set agents.remote on"));
+    const off = await call("/conversations/send", { body: { device: "work001", id: "b".repeat(16), message: "ping" } });
+    expect(off.status).toBe(403);
+    expect(JSON.stringify(await off.json())).toContain("agents.remote on");
+    peerruntime._setNode({ connect: async () => { throw new Error("work001 is offline"); } } as any);
+    expect((await call("/conversations/send", { body: { device: "work001", id: "c".repeat(16), message: "ping" } })).status).toBe(503);
+    peerruntime._setNode({ connect: async () => { throw new Error("unknown request"); } } as any);
+    const old = await call("/conversations/send", { body: { device: "work001", id: "d".repeat(16), message: "ping" } });
+    expect(old.status).toBe(503); expect(JSON.stringify(await old.json())).toContain("update the server");
+    peerruntime._setNode({ connect: async () => { throw new PeerError('the encryption key of "work001" is not the one this device remembers. Compare the fingerprints'); } } as any);
+    const changed = await call("/conversations/send", { body: { device: "work001", id: "e".repeat(16), message: "ping" } });
+    expect(changed.status).toBe(400); expect(JSON.stringify(await changed.json())).toContain("not the one this device remembers");
+    s.close(); peerruntime._setNode(null);
+  });
+});
+
+describe("shell.run on another device (end-to-end encrypted)", () => {
+  const ranOk = { shell: "pwsh", cwd: "the home folder", exitCode: 0, timedOut: false, truncated: false, ms: 9, stdout: "87\n", stderr: "" };
+  test("the person sees the exact command, where it runs and the device's key; only after approval does it run; the output comes back", async () => {
+    const p = fakePeer((op) => (op.dry ? { ok: true, shell: "PowerShell 7", cwd: "the home folder" } : ranOk));
+    const { s, ev, call } = session();
+    notices.length = 0;
+    const cmd = "(Get-CimInstance Win32_Battery).EstimatedChargeRemaining";
+    const pending = call("/shell/run", { body: { device: "work001", command: cmd } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    expect(ev.asks[0].question).toContain(`run this command on "work001" (PowerShell 7, in the home folder)`);
+    expect(ev.asks[0].question).toContain(cmd);                                  // the whole command, not a summary
+    expect(ev.asks[0].question).toMatch(/End-to-end encrypted[\s\S]*AAAA BBBB/);
+    expect(p.sent.map((o) => !!o.dry)).toEqual([true]);                          // nothing ran yet
+    expect(JSON.stringify(notices)).not.toContain("Win32_Battery");              // the notification that goes through the server does not carry the command
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Allow");
+    const text = await (await pending).text();
+    expect(text).toContain('Ran on "work001"'); expect(text).toContain("exit code 0"); expect(text).toContain("87");
+    expect(p.sent.map((o) => !!o.dry)).toEqual([true, false]);
+    expect(p.sent[1]).toMatchObject({ op: "shell", command: cmd, timeout: 30 });
+    s.close(); peerruntime._setNode(null);
+  });
+  test("a refusal runs nothing and the same command is not asked twice; a different one asks again; a device that says no is explained before anyone is asked", async () => {
+    const p = fakePeer((op) => (op.dry ? { ok: true, shell: "PowerShell 7", cwd: "the home folder" } : ranOk));
+    const { s, ev, call } = session();
+    const denied = call("/shell/run", { body: { device: "work001", command: "Remove-Item C:\\\\x -Recurse" } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
+    expect((await denied).status).toBe(403);
+    expect(p.sent.every((o) => o.dry === true)).toBe(true);
+    expect((await call("/shell/run", { body: { device: "work001", command: "Remove-Item C:\\\\x -Recurse" } })).status).toBe(403); // the refusal stands for the rest of this reply
+    expect(ev.asks.length).toBe(1);
+    fakePeer(() => new PeerError("agents on your other devices may not run commands here. To allow it, run on THIS device: doroko policy set agents.remote on"));
+    const off = await call("/shell/run", { body: { device: "work001", command: "hostname" } });
+    expect(off.status).toBe(403);
+    expect(JSON.stringify(await off.json())).toContain("agents.remote on");
+    expect(ev.asks.length).toBe(1); // the person was not asked about a command the device would never run
+    s.close(); peerruntime._setNode(null);
+  });
+  test("too long a command is refused before anyone is asked", async () => {
+    const { s, ev, call } = session();
+    expect((await call("/shell/run", { body: { device: "work001", command: "x".repeat(1300) } })).status).toBe(400);
+    expect(ev.asks.length).toBe(0);
     s.close();
   });
 });

@@ -6,6 +6,8 @@ import { HEARTBEAT_MS, parseServerMsg, type DesktopDeviceMsg, type TerminalDevic
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
+import * as peerruntime from "./peerruntime.ts";
+import { fingerprint } from "./identity.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
@@ -72,6 +74,8 @@ function run() {
   const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
   const logger = new Logger(configDir());
   assertSafeExecution(logger);
+  peerruntime.init(logger);
+  logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
   let attempt = 0;
   let ws: WebSocket | null = null;
@@ -143,7 +147,7 @@ function run() {
     };
     sock.onopen = () => {
       inflightAt = 0;
-      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), ...getDaemonReleaseProof() }));
+      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: peerruntime.identity().publicHex, ...getDaemonReleaseProof() }));
       beat = setInterval(() => sock.readyState === 1 && sock.send(JSON.stringify({ t: "beat" })), HEARTBEAT_MS);
     };
     sock.onmessage = (ev) => {
@@ -194,6 +198,7 @@ function run() {
       terminal.closeAll();
       desktop.closeAll();
       p2p.closeAll();
+      peerruntime.closeAll(); // the encrypted channels belonged to this connection to the server
       e2e.closeAll();
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
@@ -444,6 +449,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko network [on|off]   allow/block git fetch, pull, push, clone and network-backed submodules from the dashboard
   doroko policy             show everything the dashboard is allowed to do here
   doroko policy keys|get <key>|set <key> <on|off>|reset   generic, validated policy editor
+  doroko fingerprint        this device's encryption key fingerprint (compare it with what another device shows before trusting it)
+  doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
   (internal) run, enroll --server URL`;
@@ -470,6 +477,22 @@ async function main() {
     case "logs": return logs(rest);
     case "update": process.exit(await updateCmd(rest));
     case "doctor": process.exit(await runDoctor());
+    case "fingerprint": {
+      console.log(`This device's encryption key (used for the encrypted channels between your devices):\n  ${fingerprint(peerruntime.identity().publicHex)}\nOn another device, \`doroko peers\` shows the key it remembers for this one: the two must match.`);
+      return;
+    }
+    case "peers": {
+      if (rest[0] === "forget") {
+        if (!rest[1]) throw new Error("usage: doroko peers forget <device name>");
+        const n = peerruntime.pinStore().forget(rest.slice(1).join(" "));
+        console.log(n ? `forgot ${n} device${n > 1 ? "s" : ""}: its key will be learned again at the next contact` : "no remembered device by that name (see: doroko peers)");
+        return;
+      }
+      const list = peerruntime.pinStore().list();
+      console.log(list.length ? "Devices whose encryption keys this device remembers (compare each with `doroko fingerprint` on that device):" : "No other device has used an encrypted channel with this one yet.");
+      for (const d of list) console.log(`  ${d.name.padEnd(24)} ${d.fingerprint}   (first seen ${new Date(d.at).toLocaleDateString()})`);
+      return;
+    }
     case "allow": case "disallow": case "deny": case "undeny": case "readonly": case "network": case "files": case "terminal": case "agents": case "desktop": case "updates": case "policy": return policyCmd(cmd, rest);
     case "uninstall": {
       if (!rest.includes("--yes") && !rest.includes("-y")) {

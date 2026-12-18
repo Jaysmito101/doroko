@@ -1,0 +1,170 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PeerNode, PinStore, type PeerHandlers, type PeerInfo, type PeerLink } from "./peer.ts";
+import { fingerprint, loadIdentity, verifySignature } from "./identity.ts";
+
+const log = { info() {}, warn() {}, error() {} } as any;
+const tmp = mkdtempSync(join(tmpdir(), "doroko-peer-"));
+const mk = (root: string, id: string, name: string) => ({ id, name, identity: loadIdentity(join(root, id)), pins: new PinStore(join(root, id, "peers.json")) });
+
+/** Two devices and a server between them that sees (and can change) everything that passes. */
+function world() {
+  const root = mkdtempSync(join(tmp, "w-")); // its own folder: what one test remembers must not leak into the next
+  const A = mk(root, "devA", "laptop"), B = mk(root, "devB", "work001");
+  const seen: string[] = [];
+  const hooks: { open?: (b: any) => any; rpcIn?: (e: any) => any; rpcOut?: (e: any) => any; lookup?: (w: any, real: PeerInfo) => PeerInfo } = {};
+  const dir = (who: { name?: string; id?: string }): PeerInfo => {
+    const d = [A, B].find((x) => x.id === who.id || x.name.toLowerCase() === who.name?.toLowerCase());
+    if (!d) throw new Error("no such device");
+    const real = { id: d.id, name: d.name, idpk: d.identity.publicHex };
+    return hooks.lookup ? hooks.lookup(who, real) : real;
+  };
+  const calls: any[] = [];
+  const handlers: PeerHandlers = {
+    shell: async (peer, op) => { calls.push({ peer, op }); return op.dry ? { ok: true } : { exitCode: 0, stdout: "battery 87%" }; },
+    send: async (peer, op) => { calls.push({ peer, op }); return { queued: true }; },
+  };
+  let nodeB!: PeerNode;
+  const linkA: PeerLink = {
+    lookup: async (w) => dir(w),
+    open: async (_to, body) => { const b = hooks.open ? hooks.open(body) : body; seen.push(JSON.stringify(b)); const r = await nodeB.handleOpen({ from: A.id, ...b }); seen.push(JSON.stringify(r)); return r; },
+    rpc: async (_to, env) => { const e = hooks.rpcIn ? hooks.rpcIn(env) : env; seen.push(JSON.stringify(e)); const r = await nodeB.handleRpc({ from: A.id, env: e }); seen.push(JSON.stringify(r)); return hooks.rpcOut ? hooks.rpcOut(r) : r; },
+  };
+  const linkB: PeerLink = { lookup: async (w) => dir(w), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); } };
+  const nodeA = new PeerNode({ id: A.id, identity: A.identity, pins: A.pins, link: linkA, handlers, logger: log });
+  nodeB = new PeerNode({ id: B.id, identity: B.identity, pins: B.pins, link: linkB, handlers, logger: log });
+  return { A, B, nodeA, nodeB, seen, hooks, calls };
+}
+
+describe("identity", () => {
+  test("a key is made once, signs, and a signature only verifies for that key and message", () => {
+    const id = loadIdentity(join(tmp, "id1")), again = loadIdentity(join(tmp, "id1")), other = loadIdentity(join(tmp, "id2"));
+    expect(again.publicHex).toBe(id.publicHex);
+    const msg = new TextEncoder().encode("hello"), sig = id.sign(msg);
+    expect(verifySignature(id.publicHex, msg, sig)).toBe(true);
+    expect(verifySignature(other.publicHex, msg, sig)).toBe(false);
+    expect(verifySignature(id.publicHex, new TextEncoder().encode("hellp"), sig)).toBe(false);
+    expect(fingerprint(id.publicHex)).toMatch(/^([0-9A-F]{4} ){9}[0-9A-F]{4}$/);
+  });
+});
+
+describe("remembered keys", () => {
+  test("a change made by another process (the CLI) is picked up by the running daemon", () => {
+    const file = join(mkdtempSync(join(tmp, "pins-")), "peers.json");
+    const daemon = new PinStore(file), cli = new PinStore(file);
+    daemon.pin("devB", "work001", "a".repeat(64));
+    expect(cli.list().map((p) => p.name)).toEqual(["work001"]);
+    expect(cli.forget("WORK001")).toBe(1);
+    expect(daemon.check("devB", "a".repeat(64))).toBe("new"); // the daemon sees the forgetting without a restart
+    cli.pin("devB", "work001", "c".repeat(64));
+    expect(daemon.check("devB", "a".repeat(64))).toBe("changed");
+    expect(daemon.check("devB", "c".repeat(64))).toBe("same");
+  });
+});
+
+describe("the encrypted channel", () => {
+  let w: ReturnType<typeof world>;
+  beforeEach(() => { w = world(); });
+
+  test("works end to end, and the server in the middle sees no command, message or output", async () => {
+    const ch = await w.nodeA.connect({ name: "WORK001" });
+    expect(ch.contact).toMatchObject({ id: "devB", name: "work001", firstContact: true });
+    const r: any = await ch.call({ op: "shell", command: "(Get-CimInstance Win32_Battery).EstimatedChargeRemaining", timeout: 30 });
+    expect(r.stdout).toBe("battery 87%");
+    await ch.call({ op: "send", message: "please check the migration", thread: "0123456789abcdef" });
+    expect(w.calls.map((c) => c.op.op)).toEqual(["shell", "send"]);
+    expect(w.calls[0].peer).toEqual({ id: "devA", name: "laptop" });
+    const wire = w.seen.join("\n");
+    for (const secret of ["Win32_Battery", "battery 87%", "migration", "shell", "0123456789abcdef"]) expect(wire).not.toContain(secret);
+  });
+
+  test("the first contact is flagged until it is remembered; a remembered device is not 'first' again", async () => {
+    const ch = await w.nodeA.connect({ name: "work001" });
+    expect(ch.contact.firstContact).toBe(true);
+    expect(w.A.pins.list()).toEqual([]);          // nothing remembered before the person agreed
+    ch.commit();
+    expect(w.A.pins.list().map((p) => p.name)).toEqual(["work001"]);
+    expect((await w.nodeA.connect({ name: "work001" })).contact.firstContact).toBe(false);
+    expect(w.B.pins.list().map((p) => p.name)).toEqual(["laptop"]); // the receiver remembered the sender when it opened
+  });
+
+  test("a server that swaps the other device's key is caught: nothing is sent", async () => {
+    const evil = loadIdentity(join(tmp, "evil"));
+    w.hooks.lookup = (_w, real) => (real.id === "devB" ? { ...real, idpk: evil.publicHex } : real);
+    await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not signed by its key|altered/);
+    expect(w.calls).toEqual([]);
+  });
+
+  test("a server that answers the handshake itself (man in the middle) is caught", async () => {
+    // the attacker plays device B: it is not B, so it cannot sign as B
+    const evil = loadIdentity(join(tmp, "evil2"));
+    const evilNode = new PeerNode({ id: "devB", identity: evil, pins: new PinStore(join(tmp, "evil2", "peers.json")), handlers: { shell: async () => "pwned", send: async () => "pwned" }, logger: log,
+      link: { lookup: async () => ({ id: "devA", name: "laptop", idpk: w.A.identity.publicHex }), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); } } });
+    (w.nodeA as any).opts.link.open = async (_to: string, body: any) => evilNode.handleOpen({ from: "devA", ...body });
+    await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not signed by its key/);
+  });
+
+  test("a forged request 'from' another device is refused: the signature has to be that device's", async () => {
+    const evil = loadIdentity(join(tmp, "evil3"));
+    const hs = (await import("../shared/pqc.ts")).initiateKeyExchange();
+    const sig = evil.sign(new TextEncoder().encode(`doroko-peer-v1|open|devA|devB|${hs.offer.mlkemPk}|${hs.offer.x25519Pk}|${hs.offer.nonce}`));
+    await expect(w.nodeB.handleOpen({ from: "devA", offer: hs.offer, sig })).rejects.toThrow(/bad signature/);
+    // and a good signature for a DIFFERENT destination does not work here
+    const real = w.A.identity.sign(new TextEncoder().encode(`doroko-peer-v1|open|devA|devOther|${hs.offer.mlkemPk}|${hs.offer.x25519Pk}|${hs.offer.nonce}`));
+    await expect(w.nodeB.handleOpen({ from: "devA", offer: hs.offer, sig: real })).rejects.toThrow(/bad signature/);
+  });
+
+  test("an altered request, an altered reply and a replayed request are all refused", async () => {
+    const ch = await w.nodeA.connect({ name: "work001" });
+    w.hooks.rpcIn = (e) => ({ ...e, ct: e.ct.slice(0, -8) + (e.ct.slice(-8) === "AAAAAAAA" ? "BBBBBBBB" : "AAAAAAAA") });
+    await expect(ch.call({ op: "shell", command: "ls", timeout: 5 })).rejects.toThrow();
+    w.hooks.rpcIn = undefined;
+    w.hooks.rpcOut = (e) => ({ ...e, ct: e.ct.slice(0, -8) + (e.ct.slice(-8) === "AAAAAAAA" ? "BBBBBBBB" : "AAAAAAAA") });
+    await expect(ch.call({ op: "shell", command: "ls", timeout: 5 })).rejects.toThrow(/could not decrypt/);
+    w.hooks.rpcOut = undefined;
+    let captured: any;
+    w.hooks.rpcIn = (e) => { captured = e; return e; };
+    await ch.call({ op: "shell", command: "ls", timeout: 5 });
+    await expect(w.nodeB.handleRpc({ from: "devA", env: captured })).rejects.toThrow(/replayed/);
+  });
+
+  test("a channel belongs to the device that opened it, expires, and must exist", async () => {
+    const ch = await w.nodeA.connect({ name: "work001" });
+    let captured: any;
+    w.hooks.rpcIn = (e) => { captured = e; return e; };
+    await ch.call({ op: "shell", command: "ls", timeout: 5 });
+    await expect(w.nodeB.handleRpc({ from: "devC", env: captured })).rejects.toThrow(/belongs to another device/);
+    await expect(w.nodeB.handleRpc({ from: "devA", env: { ...captured, sid: "ffffffffffffffff" } })).rejects.toThrow(/unknown or expired/);
+    for (const e of (w.nodeB as any).sessions.values()) e.at = Date.now() - 10 * 60_000;
+    await expect(ch.call({ op: "shell", command: "ls", timeout: 5 })).rejects.toThrow(/unknown or expired/);
+  });
+
+  test("a changed key is refused by both sides until it is forgotten on purpose", async () => {
+    (await w.nodeA.connect({ name: "work001" })).commit();
+    const evil = loadIdentity(join(tmp, "evil4"));
+    w.hooks.lookup = (_w, real) => (real.id === "devB" ? { ...real, idpk: evil.publicHex } : real);
+    await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not the one this device remembers/);
+    w.hooks.lookup = (_w, real) => (real.id === "devA" ? { ...real, idpk: evil.publicHex } : real);
+    const hs = (await import("../shared/pqc.ts")).initiateKeyExchange();
+    await expect(w.nodeB.handleOpen({ from: "devA", offer: hs.offer, sig: "0".repeat(128) })).rejects.toThrow(/does not remember|not the one/);
+    w.hooks.lookup = undefined;
+    expect(w.A.pins.forget("WORK001")).toBe(1);
+    expect((await w.nodeA.connect({ name: "work001" })).contact.firstContact).toBe(true);
+  });
+
+  test("the receiver validates after decrypting: nonsense is refused (encrypted), limits apply per hour, and a handler error comes back encrypted", async () => {
+    const ch = await w.nodeA.connect({ name: "work001" });
+    await expect(ch.call({ op: "shell", command: "x".repeat(1300), timeout: 5 } as any)).rejects.toThrow(/invalid request/);
+    await expect(ch.call({ op: "rm", path: "/" } as any)).rejects.toThrow(/invalid request/);
+    await expect(ch.call({ op: "send", message: "hi", thread: "zz" } as any)).rejects.toThrow(/invalid request/);
+    let ok = 0, limited = 0;
+    for (let n = 0; n < 24; n++) { try { await ch.call({ op: "send", message: "ping " + n, ws: "w1", agent: "codex" }); ok++; } catch (e) { if (/too many messages/.test((e as Error).message)) limited++; } }
+    expect(ok).toBe(20); expect(limited).toBe(4);
+    for (let n = 0; n < 5; n++) await ch.call({ op: "shell", command: "echo", timeout: 5, dry: true }); // dry runs are not counted
+    (w.nodeB as any).opts.handlers.shell = async () => { throw new Error("agents on your other devices may not run commands here"); };
+    await expect(ch.call({ op: "shell", command: "ls", timeout: 5 })).rejects.toThrow(/may not run commands here/);
+    expect(w.seen.join("\n")).not.toContain("may not run commands");
+  });
+});

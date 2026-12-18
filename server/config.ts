@@ -18,6 +18,8 @@ export const config = {
   host: process.env.DOROKO_HOST ?? "127.0.0.1",
   port: Number(process.env.DOROKO_PORT ?? process.env.PORT ?? 8787),
   trustProxy: process.env.DOROKO_TRUST_PROXY === "1",
+  // How many times one address may try to enroll a device per 15 minutes (a guard against guessing install tokens); raise it for a large rollout from one address.
+  redeemLimit: Math.min(1000, Math.max(1, Math.floor(Number(process.env.DOROKO_REDEEM_LIMIT) || 10))),
   ipGeolocation: process.env.DOROKO_IP_GEOLOCATION !== "0",
   dataDir: resolve(process.env.DOROKO_DATA ?? "./data"),
   distDir: resolve(process.env.DOROKO_DIST ?? "./dist"),

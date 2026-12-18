@@ -16,6 +16,7 @@ const OUTPUT_FLUSH_MS = 4; // coalesce ConPTY/PTY bursts of tiny writes into a f
 const sessions = new Map<string, Running>();
 const opening = new Set<string>();
 
+export const shellsAvailable = () => detectedShells();
 function detectedShells(): Shell[] {
   const windows = platform() === "win32";
   const candidates: [string, string, string, string[]][] = windows ? [

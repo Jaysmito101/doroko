@@ -24,6 +24,7 @@ import {
 import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
+import { fingerprint } from "../shared/fingerprint.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
@@ -272,6 +273,7 @@ async function dashboardRpc(userId: number, ip: string, deviceId: string, method
   if (!hit(`rpc:${userId}`, 480, 60_000)) return { status: 429, error: "slow down" };
   const dev = db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
   if (!dev) return { status: 404, error: "not found" };
+  if (typeof method === "string" && method.startsWith("peer.")) return { status: 403, error: "not available from the dashboard" }; // the encrypted channels between devices: the dashboard is not a party to them
   const params = validateRpc(method, raw);
   if (!params || typeof method !== "string") return { status: 400, error: "invalid rpc" };
   if (AUDITED_RPC.has(method) && !(method === "git.stash" && params.action === "count")) { // "count" is a read-only poll
@@ -486,7 +488,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
 
   if (path === "/api/enroll/redeem" && method === "POST") {
-    if (!hit(`redeem:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
+    if (!hit(`redeem:${ip}`, config.redeemLimit, 15 * 60_000)) return err(429, "too many attempts");
     const b = await readJson(req);
     if (typeof b?.token !== "string" || b.token.length > 100 || !validName(b.name) || !validOs(b.os) || !validOs(b.arch))
       return err(400, "invalid request");
@@ -618,13 +620,13 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [number]>(
-      "SELECT id, name, os, arch, version, protocol, created_at, last_seen FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
+      "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
     const since = Date.now() - 86_400_000;
     const errs = new Map(db.query<{ device_id: string; n: number }, [number, number]>(
       `SELECT l.device_id, COUNT(*) AS n FROM device_logs l JOIN devices d ON d.id = l.device_id
        WHERE d.owner_id = ? AND l.level = 'error' AND l.ts > ? GROUP BY l.device_id`).all(s.userId, since).map((r) => [r.device_id, r.n]));
-    return json(rows.map((d) => ({
-      ...d, online: conns.has(d.id), latest: DAEMON_VERSION, errors24h: errs.get(d.id) ?? 0,
+    return json(rows.map(({ idpk, ...d }) => ({
+      ...d, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION, errors24h: errs.get(d.id) ?? 0,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));
@@ -917,6 +919,13 @@ const server = Bun.serve<WsData>({
       if (m.t === "hello") {
         db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
           .run(m.version, m.protocol, m.os, m.arch, Date.now(), ws.data.deviceId);
+        if (m.idpk) { // its public identity key: a CHANGE is worth a record (a reinstall does it; so would a takeover), and the other devices will refuse the new key until their owner says yes
+          const was = db.query<{ idpk: string; owner_id: number; name: string }, [string]>("SELECT idpk, owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
+          if (was && was.idpk !== m.idpk) {
+            db.query("UPDATE devices SET idpk = ? WHERE id = ?").run(m.idpk, ws.data.deviceId);
+            if (was.idpk) audit(was.owner_id, "device_key_changed", `${was.name}: its encryption key changed (other devices will ask you to confirm the new one)`, ws.data.ip);
+          }
+        }
         if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
         if (!protocolOk(m.protocol, config.minDaemonProtocol)) { // too old to talk to: tell it why and what to update to
           ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION }));

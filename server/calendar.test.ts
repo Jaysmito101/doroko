@@ -7,6 +7,7 @@ process.env.DOROKO_DATA ??= mkdtempSync(join(tmpdir(), "doroko-cal-"));
 const { db } = await import("./db.ts");
 const cal = await import("./calendar.ts");
 const { nextAfter, validateEventInput, validateHandover, CAL_LIMITS } = await import("../shared/calendar.ts");
+const { initiateKeyExchange } = await import("../shared/pqc.ts");
 
 const A = { userId: 951, username: "cal-a", csrf: "c", idHash: "h1" }, B = { userId: 952, username: "cal-b", csrf: "c", idHash: "h2" };
 const T = "0123456789abcdef";
@@ -152,47 +153,53 @@ describe("devices using the calendar for their agents", () => {
   });
 });
 
-describe("agents messaging agents on another device", () => {
-  const remoteAnswer = (c: Call) => c.method === "ws.list" ? { ok: true, result: [{ id: "w1", name: "backend" }] }
-    : c.method === "chat.threads" ? { ok: true, result: [{ id: T, title: "Auth work", agent: "codex", ws: "w1", turns: 2 }, { id: "1".repeat(16), title: "Gone", agent: "codex", ws: "w1", turns: 1, handedOver: { dev: "x" } }] }
-    : c.method === "chat.send" ? { ok: true, result: { id: T, turn: "aaaaaaaaaaaa" } } : { ok: true, result: null };
-  test("a dry run describes the target and queues nothing; a real one queues a job for THAT device with the sender named by the server", async () => {
-    answer = remoteAnswer;
-    const dry: any = await cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "check the migration", thread: T, dry: true });
-    expect(dry).toEqual({ device: "server", workspace: "backend", agent: "codex", thread: T, title: "Auth work" });
-    expect((await jobs()).length).toBe(0);
-    const r: any = await cal.deviceRequest("cal-d1", "agent.send", { device: "SERVER", message: "check the migration", thread: T });
-    expect(r).toMatchObject({ queued: true, device: "server", thread: T });
-    const [job] = await jobs();
-    expect(job).toMatchObject({ kind: "task", target: { dev: "cal-d2", ws: "w1", agent: "codex", thread: T } });
-    expect(job.prompt).toMatch(/^\[Sent by an agent on "laptop" and approved by the person there\./);
-    expect(job.prompt).toContain("check the migration");
-    await settle();
-    expect(sent()[0]).toMatchObject({ dev: "cal-d2" });
+describe("encrypted channels between devices (the server only relays)", () => {
+  const hs = initiateKeyExchange();
+  const open = { to: "cal-d2", offer: hs.offer, sig: "a".repeat(128) };
+  const env = { sid: "0123456789abcdef", seq: 1, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(40) };
+  const relayed = () => calls.filter((c) => c.method === "peer.open" || c.method === "peer.rpc");
+  test("peer.key tells a device another device's id, name and public key, within the account only", async () => {
+    db.query("UPDATE devices SET idpk = ? WHERE id = 'cal-d2'").run("b".repeat(64));
+    expect(await cal.deviceRequest("cal-d1", "peer.key", { name: "SERVER" })).toEqual({ id: "cal-d2", name: "server", idpk: "b".repeat(64) });
+    expect(await cal.deviceRequest("cal-d2", "peer.key", { id: "cal-d1" })).toMatchObject({ id: "cal-d1", name: "laptop" });
+    await expect(cal.deviceRequest("cal-d1", "peer.key", { name: "other" })).rejects.toThrow(/no such device/);   // another account's device
+    await expect(cal.deviceRequest("cal-d1", "peer.key", { id: "cal-x" })).rejects.toThrow(/no such device/);
+    await expect(cal.deviceRequest("cal-d1", "peer.key", {})).rejects.toThrow(/no such device/);
   });
-  test("a new conversation needs a real workspace and a real agent; the target's workspace and agent come from the device, not the sender, for an existing one", async () => {
-    answer = remoteAnswer;
-    expect(await cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", ws: "w1", agent: "claude-code", dry: true })).toMatchObject({ workspace: "backend", agent: "claude-code", thread: null });
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", ws: "nope", agent: "codex" })).rejects.toThrow(/no workspace/);
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", ws: "w1", agent: "bash" })).rejects.toThrow(/agent/);
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: "2".repeat(16) })).rejects.toThrow(/no such conversation/);
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: "1".repeat(16) })).rejects.toThrow(/handed over/);
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: "zz" })).rejects.toThrow(/invalid conversation/);
-    expect((await jobs()).length).toBe(0);
+  test("peer.open and peer.rpc forward opaque blobs to the target with the SERVER's word on who sent them, and keep a record that a channel was opened, never what is in it", async () => {
+    answer = (c) => c.method === "peer.open" ? { ok: true, result: { answer: "opaque", sig: "s" } } : c.method === "peer.rpc" ? { ok: true, result: { sid: "x", env: "reply" } } : { ok: true, result: null };
+    const before = (db.query("SELECT COUNT(*) AS n FROM audit WHERE event = 'peer_channel_opened'").get() as any).n;
+    expect(await cal.deviceRequest("cal-d1", "peer.open", { ...open, from: "cal-x" })).toEqual({ answer: "opaque", sig: "s" }); // a claimed "from" is ignored
+    expect(await cal.deviceRequest("cal-d1", "peer.rpc", { to: "cal-d2", env })).toEqual({ sid: "x", env: "reply" });
+    const [o, r] = relayed();
+    expect(o).toMatchObject({ dev: "cal-d2", method: "peer.open", params: { from: "cal-d1", offer: hs.offer, sig: "a".repeat(128) } });
+    expect(r).toMatchObject({ dev: "cal-d2", method: "peer.rpc", params: { from: "cal-d1", env } });
+    expect((db.query("SELECT COUNT(*) AS n FROM audit WHERE event = 'peer_channel_opened'").get() as any).n).toBe(before + 1);
+    expect((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened' ORDER BY id DESC LIMIT 1").get() as any).detail).toBe("laptop opened an encrypted channel to server");
   });
-  test("only the owner's OTHER online devices; nothing empty or oversized; and a limit per hour", async () => {
-    answer = remoteAnswer;
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "laptop", message: "hi", thread: T })).rejects.toThrow(/this device/);
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "other", message: "hi", thread: T })).rejects.toThrow(/no device named/); // another account's device
+  test("only the owner's OTHER online devices, only well-formed blobs, and limits", async () => {
+    answer = () => ({ ok: true, result: {} });
+    await expect(cal.deviceRequest("cal-d1", "peer.open", { ...open, to: "cal-d1" })).rejects.toThrow(/no such device/);
+    await expect(cal.deviceRequest("cal-d1", "peer.open", { ...open, to: "cal-x" })).rejects.toThrow(/no such device/);
+    await expect(cal.deviceRequest("cal-d1", "peer.rpc", { to: "cal-x", env })).rejects.toThrow(/no such device/);
+    await expect(cal.deviceRequest("cal-d1", "peer.open", { ...open, sig: "short" })).rejects.toThrow(/invalid channel request/);
+    await expect(cal.deviceRequest("cal-d1", "peer.open", { ...open, offer: { mlkemPk: "x" } })).rejects.toThrow(/invalid channel request/);
+    await expect(cal.deviceRequest("cal-d1", "peer.rpc", { to: "cal-d2", env: { ...env, ct: "!!" } })).rejects.toThrow(/invalid channel message/);
+    await expect(cal.deviceRequest("cal-d1", "peer.rpc", { to: "cal-d2", env: { ...env, ct: "A".repeat(400_001) } })).rejects.toThrow(/invalid channel message/);
+    expect(relayed().length).toBe(0);
     online.delete("cal-d2");
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: T })).rejects.toThrow(/offline/);
+    await expect(cal.deviceRequest("cal-d1", "peer.open", open)).rejects.toThrow(/offline/);
+    await expect(cal.deviceRequest("cal-d1", "peer.rpc", { to: "cal-d2", env })).rejects.toThrow(/offline/);
     online.add("cal-d2");
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "  ", thread: T })).rejects.toThrow(/invalid message/);
-    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "x".repeat(CAL_LIMITS.prompt), thread: T })).rejects.toThrow(/invalid message/);
+    answer = () => ({ ok: false, error: "invalid request" });
+    await expect(cal.deviceRequest("cal-d1", "peer.open", open)).rejects.toThrow(/older Doroko/);
+    answer = () => ({ ok: true, result: {} });
     let ok = 0, limited = 0;
-    for (let n = 0; n < 24; n++) { try { await cal.deviceRequest("cal-d2", "agent.send", { device: "laptop", message: "ping", ws: "w1", agent: "codex" }); ok++; } catch (e) { if (/at most 20/.test((e as Error).message)) limited++; } }
-    expect(ok).toBeLessThanOrEqual(20);
-    expect(limited).toBeGreaterThan(0);
+    for (let n = 0; n < 125; n++) { try { await cal.deviceRequest("cal-d2", "peer.open", { ...open, to: "cal-d1" }); ok++; } catch (e) { if (/at most 120/.test((e as Error).message)) limited++; } }
+    expect(ok).toBe(120); expect(limited).toBe(5);
+  });
+  test("the old plaintext requests are gone: the server cannot carry a command or a message", async () => {
+    for (const m of ["shell.remote", "agent.send"]) await expect(cal.deviceRequest("cal-d1", m, { device: "server", command: "ls", message: "hi" })).rejects.toThrow(/unknown request/);
   });
 });
 

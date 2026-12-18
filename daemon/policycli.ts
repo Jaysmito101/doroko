@@ -126,6 +126,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   allowedRoots: { type: "paths", help: "extra folders/drives the dashboard may browse (use: doroko allow / disallow)" },
   deniedPaths: { type: "paths", help: "folders hidden from the dashboard even inside allowed ones (use: doroko deny / undeny)" },
   "agents.enabled": { type: "bool", help: "agent sessions and isolated continuous development (default off)" },
+  "agents.remote": { type: "bool", help: "agents on your other devices may message agents here and run commands here, each approved by you where the agent runs (default off; commands also need the remote shell on and the device not read-only)" },
   "agents.max": { type: "int", help: "how many agents may run at once, each in its own workspace (1-8, default 3)" },
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
@@ -149,6 +150,7 @@ export function getKey(key: string): unknown {
     case "deniedPaths": return strs(readPolicy().deniedPaths);
     case "agents.enabled": return a.enabled;
     case "agents.max": return a.max;
+    case "agents.remote": return a.remote;
     case "files.write": return f.write;
     case "terminal.enabled": return terminalPolicy().enabled;
     case "desktop.enabled": return d.enabled;
@@ -188,6 +190,7 @@ export function describePolicy(): string {
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Remote shell       ${terminalPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a terminal on this device)") : "OFF (the dashboard cannot open a terminal)"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
+    `Other devices' agents  ${a.remote ? "ALLOWED to message agents here and run commands here (each approved where the agent runs; commands also need the remote shell on and the device not read-only)" : "off (agents on your other devices cannot message or run anything here)"}`,
     `Agents at once     up to ${a.max}, one per workspace (change with: doroko policy set agents.max <1-8>)`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,
