@@ -425,6 +425,17 @@ describe("remote P2P workspace file capability", () => {
   });
 });
 
+describe("agents", () => {
+  test("lists the agents (marking the running one) and rejects an unknown agent without needing approval", async () => {
+    const { s, call, mcpCall } = session();
+    const r = (await mcpCall("doroko", { action: "agents.list", input: {} })) as any;
+    expect(r.isError).toBe(false);
+    expect(r.content[0].text).toMatch(/^claude-code "[^"]+" \(.*(usable|unavailable: [^)]+)\) ← you$/m);
+    expect((await call("/agents/no-such-agent")).status).toBe(404);
+    s.close();
+  });
+});
+
 describe("conversations.rename", () => {
   test("renames the active Doroko session cleanly via MCP and validates inputs", async () => {
     const chat = await import("../agentchat.ts");
