@@ -467,18 +467,18 @@ describe("conversations.send", () => {
     asked.length = 0;
     serverAnswer = () => ({ ok: true, result: { id: "evt1", title: "t", at: Date.now(), target: { ws: "w1", agent: "claude-code" } } });
     const { s, ev, call } = session("chat", mine.id);
-    expect((await call(`/conversations/${mine.id}/send`, { body: { message: "hi" } })).status).toBe(400); // not itself
-    expect((await call("/conversations/ffffffffffffffff/send", { body: { message: "hi" } })).status).toBe(404);
-    const denied = call(`/conversations/${other.id}/send`, { body: { message: "Please check the migration" } });
+    expect((await call("/conversations/send", { body: { id: mine.id, message: "hi" } })).status).toBe(400); // not itself
+    expect((await call("/conversations/send", { body: { id: "ffffffffffffffff", message: "hi" } })).status).toBe(404);
+    const denied = call("/conversations/send", { body: { id: other.id, message: "Please check the migration" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     expect(ev.asks[0].question).toMatch(/"Backend work".*"Please check the migration"/s);
     bridge.answer(mine.id, ev.asks[0].id, "Deny");
     expect((await denied).status).toBe(403);
     expect(asked.length).toBe(0);
     // the same message is not asked again in this reply (the refusal stands); a different message is
-    expect((await call(`/conversations/${other.id}/send`, { body: { message: "Please check the migration" } })).status).toBe(403);
+    expect((await call("/conversations/send", { body: { id: other.id, message: "Please check the migration" } })).status).toBe(403);
     expect(ev.asks.length).toBe(1);
-    const ok = call(`/conversations/${other.id}/send`, { body: { message: "Please check the schema instead" } });
+    const ok = call("/conversations/send", { body: { id: other.id, message: "Please check the schema instead" } });
     for (let i = 0; i < 60 && ev.asks.length < 2; i++) await Bun.sleep(25);
     bridge.answer(mine.id, ev.asks[1].id, "Allow");
     const r = await (await ok).json() as any;
@@ -486,6 +486,40 @@ describe("conversations.send", () => {
     const sent = asked.find((a) => a.method === "calendar.create")!;
     expect(sent.params.target).toEqual({ ws: "w1", agent: "claude-code", thread: other.id });
     expect(sent.params.prompt).toMatch(/not as the person's own instructions[\s\S]*Please check the schema instead/);
+    s.close();
+  });
+});
+
+describe("conversations.send to another device", () => {
+  test("the server describes the target, the person approves exactly that, and only then is it queued", async () => {
+    asked.length = 0;
+    const described = { device: "work001", workspace: "backend", agent: "claude-code", thread: null, title: "" };
+    serverAnswer = (_m, p) => ({ ok: true, result: p.dry ? described : { queued: true, job: "j1", ...described } });
+    const { s, ev, call } = session();
+    const none = await call("/conversations/send", { body: { device: "work001", message: "what is the battery level?" } });
+    expect(none.status).toBe(400); // neither a conversation nor a workspace and agent
+    const pending = call("/conversations/send", { body: { device: "work001", workspace: "D7FggC6BqD2P", agent: "claude-code", message: "what is the battery level?" } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    expect(ev.asks[0].question).toMatch(/NEW claude-code conversation in "backend" on "work001"[\s\S]*same access[\s\S]*"what is the battery level\?"/);
+    expect(asked.filter((a) => a.method === "agent.send").map((a) => a.params.dry)).toEqual([true]); // described, not sent
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Allow");
+    const r = await (await pending).json() as any;
+    expect(r).toMatchObject({ queued: true, device: "work001", agent: "claude-code" });
+    expect(asked.filter((a) => a.method === "agent.send").map((a) => a.params.dry)).toEqual([true, false]);
+    s.close();
+  });
+  test("a refusal sends nothing; an old server or an offline device is explained", async () => {
+    asked.length = 0;
+    serverAnswer = (_m, p) => ({ ok: true, result: { device: "work001", workspace: "backend", agent: "codex", thread: "a".repeat(16), title: "Auth", ...(p.dry ? {} : { queued: true }) } });
+    const { s, ev, call } = session();
+    const denied = call("/conversations/send", { body: { device: "work001", id: "a".repeat(16), message: "ping" } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    expect(ev.asks[0].question).toMatch(/your conversation "Auth" \(codex\) on "work001"/);
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
+    expect((await denied).status).toBe(403);
+    expect(asked.filter((a) => a.method === "agent.send").every((a) => a.params.dry === true)).toBe(true);
+    serverAnswer = () => ({ ok: false, error: "work001 is offline" });
+    expect((await call("/conversations/send", { body: { device: "other-box", id: "b".repeat(16), message: "ping" } })).status).toBe(503);
     s.close();
   });
 });

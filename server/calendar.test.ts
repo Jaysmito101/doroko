@@ -152,6 +152,50 @@ describe("devices using the calendar for their agents", () => {
   });
 });
 
+describe("agents messaging agents on another device", () => {
+  const remoteAnswer = (c: Call) => c.method === "ws.list" ? { ok: true, result: [{ id: "w1", name: "backend" }] }
+    : c.method === "chat.threads" ? { ok: true, result: [{ id: T, title: "Auth work", agent: "codex", ws: "w1", turns: 2 }, { id: "1".repeat(16), title: "Gone", agent: "codex", ws: "w1", turns: 1, handedOver: { dev: "x" } }] }
+    : c.method === "chat.send" ? { ok: true, result: { id: T, turn: "aaaaaaaaaaaa" } } : { ok: true, result: null };
+  test("a dry run describes the target and queues nothing; a real one queues a job for THAT device with the sender named by the server", async () => {
+    answer = remoteAnswer;
+    const dry: any = await cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "check the migration", thread: T, dry: true });
+    expect(dry).toEqual({ device: "server", workspace: "backend", agent: "codex", thread: T, title: "Auth work" });
+    expect((await jobs()).length).toBe(0);
+    const r: any = await cal.deviceRequest("cal-d1", "agent.send", { device: "SERVER", message: "check the migration", thread: T });
+    expect(r).toMatchObject({ queued: true, device: "server", thread: T });
+    const [job] = await jobs();
+    expect(job).toMatchObject({ kind: "task", target: { dev: "cal-d2", ws: "w1", agent: "codex", thread: T } });
+    expect(job.prompt).toMatch(/^\[Sent by an agent on "laptop" and approved by the person there\./);
+    expect(job.prompt).toContain("check the migration");
+    await settle();
+    expect(sent()[0]).toMatchObject({ dev: "cal-d2" });
+  });
+  test("a new conversation needs a real workspace and a real agent; the target's workspace and agent come from the device, not the sender, for an existing one", async () => {
+    answer = remoteAnswer;
+    expect(await cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", ws: "w1", agent: "claude-code", dry: true })).toMatchObject({ workspace: "backend", agent: "claude-code", thread: null });
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", ws: "nope", agent: "codex" })).rejects.toThrow(/no workspace/);
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", ws: "w1", agent: "bash" })).rejects.toThrow(/agent/);
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: "2".repeat(16) })).rejects.toThrow(/no such conversation/);
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: "1".repeat(16) })).rejects.toThrow(/handed over/);
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: "zz" })).rejects.toThrow(/invalid conversation/);
+    expect((await jobs()).length).toBe(0);
+  });
+  test("only the owner's OTHER online devices; nothing empty or oversized; and a limit per hour", async () => {
+    answer = remoteAnswer;
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "laptop", message: "hi", thread: T })).rejects.toThrow(/this device/);
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "other", message: "hi", thread: T })).rejects.toThrow(/no device named/); // another account's device
+    online.delete("cal-d2");
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "hi", thread: T })).rejects.toThrow(/offline/);
+    online.add("cal-d2");
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "  ", thread: T })).rejects.toThrow(/invalid message/);
+    await expect(cal.deviceRequest("cal-d1", "agent.send", { device: "server", message: "x".repeat(CAL_LIMITS.prompt), thread: T })).rejects.toThrow(/invalid message/);
+    let ok = 0, limited = 0;
+    for (let n = 0; n < 24; n++) { try { await cal.deviceRequest("cal-d2", "agent.send", { device: "laptop", message: "ping", ws: "w1", agent: "codex" }); ok++; } catch (e) { if (/at most 20/.test((e as Error).message)) limited++; } }
+    expect(ok).toBeLessThanOrEqual(20);
+    expect(limited).toBeGreaterThan(0);
+  });
+});
+
 describe("agents reading other conversations", () => {
   test("only on the owner's other online devices, listed or read as a transcript, and nothing else", async () => {
     answer = (c) => c.method === "chat.threads" ? { ok: true, result: [{ id: T, title: "Auth", agent: "codex", ws: "w1", turns: 2, updatedAt: 5, extra: "x" }, { id: "0".repeat(16), title: "Empty", agent: "codex", ws: "w1", turns: 0, updatedAt: 6 }] }
