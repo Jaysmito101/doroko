@@ -488,21 +488,44 @@ async function handleApi(c: Ctx): Promise<Response> {
     const b = await readJson(req);
     if (typeof b?.token !== "string" || b.token.length > 100 || !validName(b.name) || !validOs(b.os) || !validOs(b.arch))
       return err(400, "invalid request");
+    if (b.hw !== undefined && (typeof b.hw !== "string" || !/^[0-9a-f]{64}$/.test(b.hw))) return err(400, "invalid request");
+    const hw: string = b.hw ?? "";
     const th = sha256(b.token), now = Date.now();
-    const deviceId = token(12), secret = token(32);
-    const ok = db.transaction(() => {
+    // Re-running the install on a machine that is already set up renews that device instead of adding a second one:
+    //   kept     the installer proved the device's current identity (same account): it keeps its id and secret
+    //   renewed  no working identity, but this account has an OFFLINE device from the same machine (hw): same id, new secret
+    //            (never an online one: that is another live machine, e.g. a cloned VM, and must not be knocked off)
+    //   new      otherwise
+    // Matching is only ever within the account that issued the token, and the token is consumed in every case.
+    const current = authDevice(req);
+    type Out = { userId: number; deviceId: string; secret?: string; how: "kept" | "renewed" | "new" };
+    const out = db.transaction((): Out | null => {
       // Atomic single-use consume: a token can never be redeemed twice.
       const r = db.query("UPDATE enroll_tokens SET used = 1 WHERE hash = ? AND used = 0 AND expires_at > ?").run(th, now);
-      if (r.changes !== 1) return false;
+      if (r.changes !== 1) return null;
       const t = db.query<{ user_id: number }, [string]>("SELECT user_id FROM enroll_tokens WHERE hash = ?").get(th)!;
-      db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES (?,?,?,?,?,?,?)")
-        .run(deviceId, t.user_id, b.name, b.os, b.arch, sha256(secret), now);
-      return true;
+      const mine = current ? db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(current) : null;
+      if (current && mine?.owner_id === t.user_id) {
+        db.query("UPDATE devices SET name = ?, os = ?, arch = ?, hw = CASE WHEN ? = '' THEN hw ELSE ? END WHERE id = ?").run(b.name, b.os, b.arch, hw, hw, current);
+        return { userId: t.user_id, deviceId: current, how: "kept" };
+      }
+      const secret = token(32);
+      if (hw) {
+        const same = db.query<{ id: string }, [number, string]>("SELECT id FROM devices WHERE owner_id = ? AND hw = ? ORDER BY last_seen DESC, created_at DESC").all(t.user_id, hw)
+          .find((d) => !conns.has(d.id));
+        if (same) {
+          db.query("UPDATE devices SET secret_hash = ?, name = ?, os = ?, arch = ? WHERE id = ?").run(sha256(secret), b.name, b.os, b.arch, same.id);
+          return { userId: t.user_id, deviceId: same.id, secret, how: "renewed" };
+        }
+      }
+      const deviceId = token(12);
+      db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at, hw) VALUES (?,?,?,?,?,?,?,?)")
+        .run(deviceId, t.user_id, b.name, b.os, b.arch, sha256(secret), now, hw);
+      return { userId: t.user_id, deviceId, secret, how: "new" };
     })();
-    if (!ok) return err(401, "invalid or expired token");
-    const owner = db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(deviceId);
-    if (owner) audit(owner.owner_id, "device_enrolled", `${b.name} (${b.os}/${b.arch})`, ip);
-    return json({ deviceId, secret });
+    if (!out) return err(401, "invalid or expired token");
+    audit(out.userId, out.how === "new" ? "device_enrolled" : "device_reenrolled", `${b.name} (${b.os}/${b.arch})${out.how === "new" ? "" : `: ${out.how} existing device`}`, ip);
+    return json(out.how === "kept" ? { deviceId: out.deviceId, kept: true } : { deviceId: out.deviceId, secret: out.secret, ...(out.how === "renewed" ? { renewed: true } : {}) });
   }
 
   // Lets a device ask "does the server still recognise me?" (a failed WebSocket upgrade can't say why it failed).

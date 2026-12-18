@@ -39,7 +39,9 @@ BIN="$DIR/doroko"
 LINKDIR="$HOME/.local/bin"
 LINK="$LINKDIR/doroko"
 [ -f "$DIR/config.json" ] || [ -n "$TOKEN" ] || die "not enrolled yet: generate an install command from the dashboard (it includes a one-time token)."
-if [ -f "$DIR/config.json" ] && [ -z "$TOKEN" ]; then ok "existing installation found: updating"; else ok "new installation"; fi
+if [ -f "$DIR/config.json" ] && [ -z "$TOKEN" ]; then ok "existing installation found: updating"
+elif [ -f "$DIR/config.json" ]; then ok "existing installation found: updating (this device is kept, not added again)"
+else ok "new installation"; fi
 
 step "Preparing a private install folder"
 mkdir -p "$DIR"; chmod 700 "$DIR"

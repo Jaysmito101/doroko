@@ -20,7 +20,7 @@ const EVENTS: Record<string, [string, Tone]> = {
   password_changed: ["Password changed", "warn"], totp_enabled: ["Two-factor enabled", "ok"], totp_disabled: ["Two-factor disabled", "danger"],
   password_setup_completed: ["Password setup completed", "ok"], user_created: ["User created", "neutral"], user_removed: ["User removed", "danger"], user_password_reset: ["Password reset link created", "warn"],
   recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
-  enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_renamed: ["Device renamed", "neutral"],
+  enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_reenrolled: ["Device re-installed", "ok"], device_renamed: ["Device renamed", "neutral"],
   device_removed: ["Device removed", "danger"], device_uninstalled: ["Device uninstalled", "danger"], device_action: ["Device action", "neutral"],
   update_signature_failed: ["Update signature rejected", "danger"], update_success: ["Daemon updated", "ok"],
   update_rollback: ["Daemon rolled back", "warn"], release_key_changed: ["Release keys updated", "warn"],

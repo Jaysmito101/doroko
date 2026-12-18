@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { HEARTBEAT_MS, parseServerMsg, type DesktopDeviceMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
+import { machineHash } from "./hwid.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
@@ -28,20 +29,33 @@ async function enroll(serverArg: string) {
   const server = checkServer(serverArg).origin;
   const tok = process.env.DOROKO_TOKEN; // via env, never argv (argv is visible to other local users)
   if (!tok) throw new Error("DOROKO_TOKEN not set");
+  // Already set up for this server: prove that identity, so the server keeps this device instead of adding a duplicate.
+  // (A different server, or a broken config, is a fresh enrollment.) The machine hash lets it find this machine's device even
+  // when the config was lost. An older server ignores both and simply adds a device, as before.
+  let prev: Config | null = null;
+  try { if (enrolled()) { const c = loadConfig(); if (new URL(c.server).origin === server) prev = c; } } catch {}
+  const hw = machineHash(server);
   const res = await fetch(`${server}/api/enroll/redeem`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token: tok, name: hostname().slice(0, 64) || "device", os: platform(), arch: arch() }),
+    headers: { "content-type": "application/json", ...(prev ? { authorization: `Bearer ${prev.deviceId}.${prev.secret}` } : {}) },
+    body: JSON.stringify({ token: tok, name: hostname().slice(0, 64) || "device", os: platform(), arch: arch(), ...(hw ? { hw } : {}) }),
     redirect: "error",
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new Error(`enrollment rejected (${res.status})`);
-  const { deviceId, secret } = (await res.json()) as { deviceId: string; secret: string };
+  const r = (await res.json()) as { deviceId?: unknown; secret?: unknown; kept?: unknown; renewed?: unknown };
+  const ID = /^[A-Za-z0-9_-]{1,64}$/, SECRET = /^[A-Za-z0-9_-]{20,100}$/;
+  rmSync(join(configDir(), "status.json"), { force: true }); // the server accepted this machine: clear any old "removed" marker
+  if (r.kept === true) {
+    if (!prev || r.deviceId !== prev.deviceId) throw new Error("the server answered for a different device; nothing was changed");
+    console.log(`already enrolled with ${server}: kept this device (no duplicate added)`);
+    return;
+  }
+  if (typeof r.deviceId !== "string" || !ID.test(r.deviceId) || typeof r.secret !== "string" || !SECRET.test(r.secret)) throw new Error("the server sent an invalid enrollment");
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(configPath(), JSON.stringify({ server, deviceId, secret } satisfies Config), { mode: 0o600 });
+  writeFileSync(configPath(), JSON.stringify({ server, deviceId: r.deviceId, secret: r.secret } satisfies Config), { mode: 0o600 });
   try { chmodSync(configPath(), 0o600); } catch {}
-  rmSync(join(configDir(), "status.json"), { force: true }); // a fresh enrollment clears any old "removed" marker
-  console.log("enrolled with " + server);
+  console.log(r.renewed === true ? `enrolled with ${server}: renewed this machine's existing device (no duplicate added)` : "enrolled with " + server);
 }
 
 // After this many failed connection attempts in a row the process restarts itself. In the field a long-running

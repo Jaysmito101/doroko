@@ -160,7 +160,7 @@ function Install-Doroko {
   if (-not $enrolled -and -not $Token) {
     throw 'Not enrolled yet: generate an install command from the dashboard (it includes a one-time token).'
   }
-  Ok ($(if ($enrolled -and -not $Token) { 'existing installation found: updating' } else { 'new installation' }))
+  Ok ($(if ($enrolled -and -not $Token) { 'existing installation found: updating' } elseif ($enrolled) { 'existing installation found: updating (this device is kept, not added again)' } else { 'new installation' }))
 
   Step 'Preparing a private install folder'
   New-Item -ItemType Directory -Force -Path $Dir | Out-Null

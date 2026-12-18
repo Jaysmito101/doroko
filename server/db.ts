@@ -86,4 +86,7 @@ for (const sql of [
   "ALTER TABLE users ADD COLUMN recovery TEXT NOT NULL DEFAULT '[]'", // JSON array of sha256 hashes of unused recovery codes
   "ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE sessions ADD COLUMN ua TEXT NOT NULL DEFAULT ''",
+  // salted hash of the machine (and OS account) a device runs on: re-running the install there renews that device instead of adding one
+  "ALTER TABLE devices ADD COLUMN hw TEXT NOT NULL DEFAULT ''",
 ]) { try { db.run(sql); } catch {} }
+db.run("CREATE INDEX IF NOT EXISTS devices_owner_hw ON devices (owner_id, hw)");
