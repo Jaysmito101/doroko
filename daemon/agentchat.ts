@@ -158,7 +158,7 @@ export function rename(id: string, title: string) {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  t.title = title; t.rev++; save(t);
+  t.title = title; t.rev++; save(t); notify(t.ws, "chat");
   return summary(t);
 }
 

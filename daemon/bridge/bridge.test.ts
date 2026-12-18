@@ -36,9 +36,9 @@ const connect = (protocol = 19) => uplink.connect({ protocol, send: (m: any) => 
 connect();
 
 type Ev = { asks: any[]; settled: any[]; notices: any[]; progress: any[]; scheduled: any[]; media: any[] };
-function session(mode: "chat" | "run" = "chat") {
+function session(mode: "chat" | "run" = "chat", threadId = "0123456789abcdef") {
   const ev: Ev = { asks: [], settled: [], notices: [], progress: [], scheduled: [], media: [] };
-  const s = bridge.open({ logger: log, mode, ws: "w1", cwd: proj, agent: "claude-code", ...(mode === "chat" ? { thread: "0123456789abcdef" } : {}), hooks: mode === "chat" ? {
+  const s = bridge.open({ logger: log, mode, ws: "w1", cwd: proj, agent: "claude-code", ...(mode === "chat" ? { thread: threadId } : {}), hooks: mode === "chat" ? {
     ask: (a: any) => ev.asks.push(a), settle: (...a: any[]) => ev.settled.push(a), notice: (n: any) => ev.notices.push(n), progress: (p: any) => ev.progress.push(p), scheduled: (x: any) => ev.scheduled.push(x), media: (m: any) => ev.media.push(m),
   } : {} });
   const call = (path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) => fetch(s.url + path, {
@@ -421,6 +421,28 @@ describe("remote P2P workspace file capability", () => {
     const run = session("run");
     expect((await run.call("/remote/tree?device=other-box&ws=proj")).status).toBe(409);
     run.s.close();
+    s.close();
+  });
+});
+
+describe("conversations.rename", () => {
+  test("renames the active Doroko session cleanly via MCP and validates inputs", async () => {
+    const chat = await import("../agentchat.ts");
+    const up = "aabbccddeeff0011";
+    const bundle = Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [] }), "utf8").toString("base64");
+    chat.importChunk(up, 0, 1, bundle);
+    const created = chat.importThread(log, {
+      ws: "w1", upload: up, agent: "claude-code",
+      from: { agent: "claude-code", device: "d1", workspace: "proj", title: "Old title" },
+    });
+    const { s, call, mcpCall } = session("chat", created.id);
+
+    const r = (await mcpCall("doroko", { action: "conversations.rename", input: { title: "  Auth refactor \n" } })) as any;
+    expect(r.isError).toBe(false);
+    expect(JSON.parse(r.content[0].text)).toEqual({ id: created.id, title: "Auth refactor" });
+    expect(chat.list("w1").find((t) => t.id === created.id)?.title).toBe("Auth refactor");
+
+    expect((await call("/conversations/rename", { body: { title: "   " } })).status).toBe(400);
     s.close();
   });
 });
