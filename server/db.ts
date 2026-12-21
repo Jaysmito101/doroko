@@ -53,6 +53,22 @@ db.run(`CREATE TABLE IF NOT EXISTS device_logs (
   msg TEXT NOT NULL,
   PRIMARY KEY (device_id, seq)
 ) WITHOUT ROWID`);
+// Account keys (shared/account.ts): the public root, the root encrypted with the owner's recovery code (unreadable here), the
+// credentials it signed (public keys) and its signed revocation list. Devices and browsers verify all of it themselves.
+db.run(`CREATE TABLE IF NOT EXISTS account_keys (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  root_pk TEXT NOT NULL,
+  wrapped TEXT NOT NULL,
+  revoked TEXT,
+  created_at INTEGER NOT NULL
+)`);
+db.run(`CREATE TABLE IF NOT EXISTS account_creds (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  pk TEXT NOT NULL,
+  cred TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, pk)
+)`);
 db.run(`CREATE TABLE IF NOT EXISTS github_connections (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

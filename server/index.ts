@@ -16,6 +16,7 @@ import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
 import { iceFor } from "./turn.ts";
+import { handleAccountKey } from "./accountkey.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
@@ -184,7 +185,7 @@ function handleDesktop(dash: ServerWebSocket<DashData>, message: DashDesktopMsg)
       return sendDesktopError(dash, message.session, "Close the active remote desktop session before opening another.");
     const timer = setTimeout(() => endDesktop(message.session, "Remote desktop stopped after 15 minutes. Start a new session to continue."), 15 * 60_000);
     desktopTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash, timer });
-    if (!sendDesktopToDevice(message.dev, { t: "desktop", session: message.session, action: "open", monitor: message.monitor, sdp: message.sdp })) {
+    if (!sendDesktopToDevice(message.dev, { t: "desktop", session: message.session, action: "open", monitor: message.monitor, sdp: message.sdp, ...(message.client ? { client: message.client } : {}) })) {
       endDesktop(message.session);
       return sendDesktopError(dash, message.session, "The device disconnected before the direct connection could start.");
     }
@@ -211,7 +212,7 @@ function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMs
     terminalTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash });
     const forwarded = sendTerminalToDevice(message.dev, {
       t: "terminal", session: message.session, action: "open", shell: message.shell, cols: message.cols, rows: message.rows,
-      e2e: message.e2e,
+      e2e: message.e2e, ...(message.client ? { client: message.client } : {}),
     });
     if (!forwarded) {
       terminalTunnels.delete(message.session);
@@ -564,6 +565,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
   // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
   if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
+  if (path.startsWith("/api/account/key")) { const r = await handleAccountKey(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
     for (const deviceId of revalidate()) pushWatch(deviceId);
     for (const deviceId of deviceIds) {

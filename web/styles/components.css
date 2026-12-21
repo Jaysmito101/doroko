@@ -273,3 +273,7 @@
   .palette-x { display: none; }
 }
 .palette-group { padding: 8px var(--sp-3) 2px; text-transform: uppercase; letter-spacing: .04em; }
+
+/* Account key (web/accountkeyui.tsx) */
+.row-end { display: flex; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
+.recovery-code { padding: var(--sp-3); border: 1px solid var(--border-strong); border-radius: var(--r-2); background: var(--surface-2); font-size: var(--fs-md); letter-spacing: .04em; text-align: center; word-break: break-all; user-select: all; }

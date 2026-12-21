@@ -2,6 +2,7 @@
 import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
 import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
+import { isClientProof, type ClientProof } from "./account.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
@@ -71,14 +72,14 @@ export type ServerMsg =
 
 export type TerminalInputChunk = { encoding: "utf8" | "binary"; data: string };
 export type TerminalServerMsg =
-  | { t: "terminal"; session: string; action: "open"; shell: string; cols: number; rows: number; e2e: PqOffer }
+  | { t: "terminal"; session: string; action: "open"; shell: string; cols: number; rows: number; e2e: PqOffer; client?: ClientProof }
   | { t: "terminal"; session: string; action: "input"; data: string }
   | { t: "terminal"; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; session: string; action: "close" };
 export type DesktopServerMsg =
-  | { t: "desktop"; session: string; action: "open"; monitor: string; sdp: string }
+  | { t: "desktop"; session: string; action: "open"; monitor: string; sdp: string; client?: ClientProof }
   | { t: "desktop"; session: string; action: "close" };
 
 export const MAX_DESKTOP_SDP_BYTES = 48 * 1024;
@@ -133,7 +134,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
       if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
         && Number.isInteger(m.cols) && Number.isInteger(m.rows)
         && isPqOffer(m.e2e))
-        return { t: "terminal", session, action: "open", shell: m.shell, cols: termCols(m.cols), rows: termRows(m.rows), e2e: m.e2e };
+        return { t: "terminal", session, action: "open", shell: m.shell, cols: termCols(m.cols), rows: termRows(m.rows), e2e: m.e2e, ...(isClientProof(m.client) ? { client: m.client } : {}) };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", session, action: "input", data: m.data };
       if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
@@ -147,7 +148,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     if (m?.t === "desktop" && validDesktopSession(m.session)) {
       if (m.action === "open" && typeof m.monitor === "string" && m.monitor.length > 0 && m.monitor.length <= 128
         && validDesktopSdp(m.sdp))
-        return { t: "desktop", session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp };
+        return { t: "desktop", session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp, ...(isClientProof(m.client) ? { client: m.client } : {}) };
       if (m.action === "close") return { t: "desktop", session: m.session, action: "close" };
     }
     if (m?.t === "rpc" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && m.method.length < 64)
@@ -244,14 +245,14 @@ export type DashSubMsg = { t: "sub"; items: DashSub[] };
 export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
 export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; csrf: string; body: unknown };
 export type DashTerminalMsg =
-  | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number; e2e: PqOffer }
+  | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number; e2e: PqOffer; client?: ClientProof }
   | { t: "terminal"; dev: string; session: string; action: "input"; data: string }
   | { t: "terminal"; dev: string; session: string; action: "input-batch"; chunks: TerminalInputChunk[] }
   | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; dev: string; session: string; action: "close" };
 export type DashDesktopMsg =
-  | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string }
+  | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string; client?: ClientProof }
   | { t: "desktop"; dev: string; session: string; action: "close" };
 export type DashE2eOpenMsg = { t: "e2e_open" } & PqOffer;
 export type DashE2eMsg = { t: "e2e" } & PqEnvelope;
@@ -291,7 +292,7 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       if (m.action === "open" && typeof m.shell === "string" && /^[a-z0-9_-]{1,24}$/.test(m.shell)
         && Number.isInteger(m.cols) && Number.isInteger(m.rows)
         && isPqOffer(m.e2e))
-        return { t: "terminal", dev, session, action: "open", shell: m.shell, cols: termCols(m.cols), rows: termRows(m.rows), e2e: m.e2e };
+        return { t: "terminal", dev, session, action: "open", shell: m.shell, cols: termCols(m.cols), rows: termRows(m.rows), e2e: m.e2e, ...(isClientProof(m.client) ? { client: m.client } : {}) };
       if (m.action === "input" && typeof m.data === "string" && m.data.length > 0 && m.data.length <= 4096)
         return { t: "terminal", dev, session, action: "input", data: m.data };
       if (m.action === "input-batch" && validTerminalInputBatch(m.chunks))
@@ -305,7 +306,7 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
     if (m?.t === "desktop" && typeof m.dev === "string" && ID_RE.test(m.dev) && validDesktopSession(m.session)) {
       if (m.action === "open" && typeof m.monitor === "string" && m.monitor.length > 0 && m.monitor.length <= 128
         && validDesktopSdp(m.sdp))
-        return { t: "desktop", dev: m.dev, session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp };
+        return { t: "desktop", dev: m.dev, session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp, ...(isClientProof(m.client) ? { client: m.client } : {}) };
       if (m.action === "close") return { t: "desktop", dev: m.dev, session: m.session, action: "close" };
     }
     if (m?.t === "sub" && Array.isArray(m.items) && m.items.length <= MAX_WATCH) {

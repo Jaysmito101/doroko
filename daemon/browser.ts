@@ -2,6 +2,7 @@ import { VideoSender, startVideoEncoder, type VideoOutput } from "./video.ts";
 import type { Tier } from "../shared/desktopquality.ts";
 import { validDesktopSdp, type TerminalDeviceMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { authFor } from "./dashauth.ts";
+import { requireClient } from "./account.ts";
 import { acceptKeyExchange, type PqSession, type PqAnswer, type PqEnvelope } from "../shared/pqc.ts";
 import { Cdp, findBrowser, findBrowsers, launch, type Launched } from "./browsercdp.ts";
 import type { Logger } from "./log.ts";
@@ -363,6 +364,7 @@ export async function openBrowser(logger: Logger, msg: Extract<TerminalServerMsg
   if (!browserPolicy().enabled) return fail(send, msg.session, "The remote browser is turned off on this device. Turn it on there with: doroko browser on");
   if (ownerPolicy().readOnly) return fail(send, msg.session, "The remote browser is disabled while this device is read-only.");
   if (!msg.e2e) return fail(send, msg.session, "The remote browser needs an encrypted session: reload the dashboard and try again.");
+  try { requireClient(msg.client, "terminal", msg.e2e); } catch (e) { return fail(send, msg.session, (e as Error).message); }
   if (sessions.size > 0 || opening) return fail(send, msg.session, "This device already has a remote browser open. Close it first.");
   if (!findBrowser()) return fail(send, msg.session, "No Chromium-based browser was found on this device. Install Microsoft Edge, Google Chrome or Chromium there (or set DOROKO_BROWSER_PATH).");
   opening = true;

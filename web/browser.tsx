@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { proofFor } from "./accountkey.ts";
 import { validDesktopSdp } from "../shared/protocol.ts";
 import { parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
 import { chooseVideoQuality, createVideoReceiver, makeVideoOffer, reportVideoStats, videoQualityOptions } from "./video.ts";
@@ -100,9 +101,13 @@ export function BrowserPage() {
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     const kx = initiateKeyExchange();
     run.current = { id, dev: device.id, kx, tx: Promise.resolve(), rx: Promise.resolve(), vp: { w: 1024, h: 700 } };
-    if (!sendTerminal({ t: "terminal", dev: device.id, session: id, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer })) {
-      run.current = null; setView("error"); setError("The dashboard connection is reconnecting. Try again in a moment.");
-    }
+    const dev = device.id;
+    void proofFor(dev, "terminal", kx.offer).then((client) => {
+      if (run.current?.id !== id) return;
+      if (!sendTerminal({ t: "terminal", dev, session: id, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer, ...(client ? { client } : {}) })) {
+        run.current = null; setView("error"); setError("The dashboard connection is reconnecting. Try again in a moment.");
+      }
+    });
   };
 
   const size = () => {

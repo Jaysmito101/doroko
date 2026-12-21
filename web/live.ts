@@ -4,6 +4,7 @@ import { authenticate, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { closeAllChannels, configureRtc, rtcRequest, RtcUnsupported } from "./rtcrpc.ts";
+import { currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
 /** Events pages use to reload device and workspace data. */
@@ -271,7 +272,9 @@ async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
     const kx = initiateKeyExchange();
     let ans: any;
     try {
-      ans = await rawDashRpc(deviceId, "e2e.open", kx.offer, 20_000);
+      const client = await proofFor(deviceId, "rpc", kx.offer); // this browser's account credential, when it has one
+      const revoked = client ? await currentRevocations() : undefined; // and the newest revocations, for a device that missed them
+      ans = await rawDashRpc(deviceId, "e2e.open", { ...kx.offer, ...(client ? { client } : {}), ...(revoked ? { revoked } : {}) }, 20_000);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (/invalid rpc|unknown method|invalid request/i.test(msg)) {

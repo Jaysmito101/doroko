@@ -7,6 +7,7 @@ import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, S
 import { href } from "./router.ts";
 import { AdminUsers } from "./adminusers.tsx";
 import { clearChatCache } from "./chats-cache.ts";
+import { AccountKeySection } from "./accountkeyui.tsx";
 import { closeAllChannels } from "./rtcrpc.ts";
 import { forgetConversations } from "./chat/thread.tsx";
 
@@ -251,6 +252,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
         {data && <>
           <Appearance />
           <EncryptedDashboard />
+          <AccountKeySection />
           <DeviceKeys />
           <Notifications />
           <Password />

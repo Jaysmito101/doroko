@@ -9,7 +9,7 @@ import type { PqAnswer, PqOffer } from "./pqc.ts";
  * The signed text binds the exchange's kind, the device's id, the session and both halves of the handshake: a signature made for one session
  * or device is worthless for any other.
  */
-export type DeviceAuth = { idpk: string; sig: string };
+export type DeviceAuth = { idpk: string; sig: string; cred?: import("./account.ts").AccountCred };
 export type HandshakeKind = "terminal" | "rpc";
 
 export const isDeviceAuth = (v: unknown): v is DeviceAuth =>

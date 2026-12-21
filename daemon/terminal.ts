@@ -8,6 +8,7 @@ import { validTerminalInputBatch, type TerminalDeviceMsg, type TerminalServerMsg
 import { SHELL_ID as BROWSER, handleBrowserMessage, isBrowserSession, openBrowser } from "./browser.ts";
 import { authFor } from "./dashauth.ts";
 import { ShellRtcConnection } from "./shellrtc.ts";
+import { requireClient } from "./account.ts";
 
 type Shell = { id: string; label: string; exe: string; args: string[] };
 type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void; rtc?: ShellRtcConnection; pendingOutput: string[]; pendingBytes: number };
@@ -166,6 +167,7 @@ async function openSession(logger: Logger, msg: Extract<TerminalServerMsg, { act
   if (!terminalPolicy().enabled) return fail(send, msg.session, "The remote shell is turned off on this device. Turn it on there with: doroko terminal on");
   if (ownerPolicy().readOnly) return fail(send, msg.session, "Dashboard shell access is disabled while this device is read-only.");
   if (!msg.e2e) return fail(send, msg.session, "Remote shell requires a post-quantum E2E session. Update the dashboard and try again.");
+  try { requireClient(msg.client, "terminal", msg.e2e); } catch (e) { return fail(send, msg.session, (e as Error).message); }
   if (sessions.has(msg.session) || opening.has(msg.session)) return fail(send, msg.session, "That terminal session already exists.");
   if (sessions.size + opening.size >= MAX_SESSIONS) return fail(send, msg.session, "This device already has the maximum number of remote shells open.");
   const shell = detectedShells().find((item) => item.id === msg.shell);

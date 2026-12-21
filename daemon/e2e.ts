@@ -2,6 +2,7 @@ import { acceptKeyExchange, type PqAnswer, type PqEnvelope, type PqOffer, type P
 import type { RpcResponse } from "../shared/rpc.ts";
 import type { DeviceAuth } from "../shared/dashauth.ts";
 import { authFor } from "./dashauth.ts";
+import { requireClient, revoke } from "./account.ts";
 
 /**
  * Per-daemon ephemeral post-quantum E2E sessions (ML-KEM-768 + X25519 + AES-256-GCM).
@@ -25,7 +26,9 @@ function prune(now = Date.now()) {
   }
 }
 
-export async function openSession(offer: PqOffer): Promise<PqAnswer & { auth?: DeviceAuth }> {
+export async function openSession(offer: PqOffer, client?: unknown, revoked?: unknown): Promise<PqAnswer & { auth?: DeviceAuth }> {
+  if (revoked) try { revoke(revoked); } catch { /* not for this device's account, or not newer: ignored */ }
+  requireClient(client, "rpc", offer); // a device with an account key: only its account's trusted browsers
   prune();
   const { answer, session } = await acceptKeyExchange(offer);
   sessions.set(answer.sid, { session, at: Date.now() });

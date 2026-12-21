@@ -8,6 +8,7 @@ import { isPqEnvelope, isPqOffer } from "./pqc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
 import { RTC_ID, validIceServers } from "./rtcrpc.ts";
+import { isAccountCred, isClientProof, isRevocations } from "./account.ts";
 
 export type RpcParams = Record<string, unknown>;
 
@@ -627,7 +628,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "workspace.notes.delete":
       return typeof p.ws === "string" && ID.test(p.ws) && typeof p.id === "string" && HEX16.test(p.id) ? { ws: p.ws, id: p.id } : null;
-    case "e2e.open": return isPqOffer(p) ? { mlkemPk: p.mlkemPk, x25519Pk: p.x25519Pk, nonce: p.nonce } : null;
+    case "e2e.open": {
+      const x = p as { client?: unknown; revoked?: unknown };
+      return isPqOffer(p) ? { mlkemPk: p.mlkemPk, x25519Pk: p.x25519Pk, nonce: p.nonce, ...(isClientProof(x.client) ? { client: x.client } : {}), ...(isRevocations(x.revoked) ? { revoked: x.revoked } : {}) } : null;
+    }
+    // ---- the account key (shared/account.ts): only from a dashboard's direct channel ----
+    case "account.status": return {};
+    case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}) } : null;
+    case "account.revoke": return isRevocations(p.revoked) ? { revoked: p.revoked } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;
     case "rtc.open": { // the tab's direct channel (shared/rtcrpc.ts); only ever accepted inside an authenticated E2E session
       const ice = validIceServers(p.ice);

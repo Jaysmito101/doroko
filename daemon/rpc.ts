@@ -25,6 +25,7 @@ import { tunnelPolicy } from "./policy.ts";
 import * as desktop from "./desktop.ts";
 import * as e2e from "./e2e.ts";
 import * as rtcrpc from "./rtcrpc.ts";
+import * as account from "./account.ts";
 import * as p2p from "./p2p.ts";
 import { type PqEnvelope, type PqOffer } from "../shared/pqc.ts";
 import * as tools from "./bridge/toolstore.ts";
@@ -55,12 +56,25 @@ const PRIVATE_CONTENT = new Set(["peer.open", "peer.rpc", "notes.query", "tools.
 export type Via = "server" | "e2e" | "rtc";
 /** Methods only a direct dashboard channel may call through another transport than itself. */
 const E2E_ONLY = new Set(["rtc.open"]);
+/** Only a dashboard's direct channel (an account's trusted browser, once a root is pinned) may change which account owns this device. */
+const RTC_ONLY = new Set(["account.pin", "account.revoke", "account.status"]);
+/**
+ * What the server may ask on its own once this device has an account key: setting up dashboard sessions, its relays between the owner's
+ * devices, and the agent queue and handovers. Everything else (files, git, shell, settings) needs one of the account's browsers.
+ */
+const SERVER_ALLOWED = new Set(["e2e.open", "e2e.rpc", "peer.open", "peer.rpc", "peer.key", "remote.fs", "remote.p2p", "notes.query", "agent.status", "ws.list",
+  "chat.send", "chat.stop", "chat.thread", "chat.threads", "chat.transcript", "chat.export", "chat.import.chunk", "chat.import", "chat.handedover"]);
+
+/** After the account key changes, sessions opened under the old rules end (the browsers that may still connect reconnect at once). */
+function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.closeAll(); terminal.closeAll(); }, 1500); }
 
 /** Entry point for every request. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server"): Promise<RpcResponse> {
   if (via === "e2e" && !E2E_ONLY.has(method)) return { ok: false, error: "use the direct connection" }; // the server negotiates; it does not carry requests
   if (via !== "e2e" && E2E_ONLY.has(method)) return { ok: false, error: "invalid request" };
   if (via === "rtc" && (method.startsWith("peer.") || method.startsWith("e2e.") || method.startsWith("rtc."))) return { ok: false, error: "not available from the dashboard" };
+  if (via !== "rtc" && RTC_ONLY.has(method)) return { ok: false, error: "invalid request" };
+  if (via === "server" && !SERVER_ALLOWED.has(method) && account.pinned()) { logger.warn(`rpc refused (server, account key): ${method.slice(0, 40)}`); return { ok: false, error: "this device only takes that from its account's trusted browsers" }; }
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
   if (method === "rtc.open") {
@@ -68,7 +82,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.open") {
-    try { return { ok: true, result: await e2e.openSession(p as PqOffer) }; }
+    try { return { ok: true, result: await e2e.openSession(p as PqOffer, (p as { client?: unknown }).client, (p as { revoked?: unknown }).revoked) }; }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.rpc") {
@@ -179,6 +193,9 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agent.run": return agentrun.start(logger, p.ws as string, p.agent as string, p.prompt as string, { model: p.model as string | undefined, effort: p.effort as string | undefined });
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
+    case "account.status": return account.status();
+    case "account.pin": { const r = account.pin(p.cred, p.revoked); logger.info(`account key pinned: ${r.fingerprint}`); endSessionsSoon(); return r; }
+    case "account.revoke": { const r = account.revoke(p.revoked); endSessionsSoon(); return r; }
     case "agent.list": return agentrun.list();
     case "agent.status": return agentlock.active(typeof p.ws === "string" ? p.ws : undefined);
     case "chat.send": return p.steer ? chat.steer(logger, p as any) : p.queue ? chat.enqueue(logger, p as any) : chat.send(logger, p as any);

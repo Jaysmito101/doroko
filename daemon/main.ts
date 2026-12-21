@@ -471,6 +471,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko expose [port]      let your other devices reach 127.0.0.1:<port> here through a tunnel (no argument: list); unexpose <port> to stop
   doroko tunnel add <device> <port> [local]   open localhost:<local> here that reaches <port> on another of your devices (also: tunnel list | remove <local>)
   doroko fingerprint        this device's encryption key fingerprint (compare it with what another device shows before trusting it)
+  doroko account            which account key this device belongs to (compare its fingerprint with Account in the dashboard)
+  doroko account reset      forget it (the next trusted browser of an account sets it again); only possible here, on the device
   doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
@@ -537,6 +539,23 @@ async function main() {
     }
     case "fingerprint": {
       console.log(`This device's encryption key (used for the encrypted channels between your devices):\n  ${fingerprint(peerruntime.identity().publicHex)}\nOn another device, \`doroko peers\` shows the key it remembers for this one: the two must match.`);
+      return;
+    }
+    case "account": {
+      const account = await import("./account.ts");
+      if (rest[0] === "reset") {
+        if (!account.hasState()) { console.log("This device has no account key."); return; }
+        if (!rest.includes("--yes") && !rest.includes("-y") && !confirm("Forget this device's account key? Until a trusted browser of an account sets one again, any signed-in dashboard of its owner can reach it. Continue?")) { console.log("cancelled"); return; }
+        account.reset();
+        console.log("Account key forgotten. Restart the daemon (doroko restart) so open sessions end.");
+        return;
+      }
+      const s = account.status();
+      console.log(s.acct
+        ? `This device belongs to the account key:
+  ${s.fingerprint}
+In the dashboard, Account shows your account key's fingerprint: the two must match. Only browsers trusted for it can reach this device.`
+        : "This device has no account key yet: any signed-in dashboard of its owner can reach it. Set one up in the dashboard (Account → Account key), then authorize this device.");
       return;
     }
     case "peers": {

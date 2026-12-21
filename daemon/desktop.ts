@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { requireClientSdp } from "./account.ts";
 import screenshot from "screenshot-desktop";
 import type { Logger } from "./log.ts";
 import { remoteDesktopPolicy } from "./policy.ts";
@@ -253,6 +254,7 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
   if (!remoteDesktopPolicy().enabled) return sendError(send, message.session, "Remote desktop is disabled on this device. Enable it locally with `doroko desktop on`.");
   if (current || opening.size) return sendError(send, message.session, "This device already has an active remote desktop session.");
   if (!validDesktopSdp(message.sdp)) return sendError(send, message.session, "The browser offer is invalid or does not request a secure H.264 video track.");
+  try { requireClientSdp(message.client, "desktop", message.sdp); } catch (e) { return sendError(send, message.session, (e as Error).message); }
   opening.add(message.session);
   try {
     const displays = await discover();

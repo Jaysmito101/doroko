@@ -1,6 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import type { PqAnswer, PqOffer } from "../shared/pqc.ts";
 import { handshakeText, isDeviceAuth, type HandshakeKind } from "../shared/dashauth.ts";
+import { checkDeviceAccount } from "./accountkey.ts";
 
 /**
  * What this browser remembers about each device's encryption key, so a server relaying the key exchange cannot impersonate a device.
@@ -73,5 +74,7 @@ export async function authenticate(a: { deviceId: string; deviceName: string; ki
     if (!yes) return { ok: false, message: "You did not confirm the device's key, so the session was not used." };
     remember(a.deviceId, a.deviceName, v.idpk!);
   }
+  try { await checkDeviceAccount(a.deviceId, v.idpk, (a.auth as { cred?: unknown }).cred); } // and it must be one of this account's devices
+  catch (e) { return { ok: false, message: (e as Error).message }; }
   return { ok: true, verified: true };
 }

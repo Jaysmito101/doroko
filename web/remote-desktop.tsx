@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { proofForSdp } from "./accountkey.ts";
 import { api, rpc, toast, useLoad } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { href } from "./router.ts";
@@ -302,7 +303,8 @@ export function RemoteDesktopPage() {
 
     try {
       const sdp = await makeVideoOffer(pc);
-      const message = { t: "desktop", dev: deviceId, session: id, action: "open", monitor: monitorId, sdp } as const;
+      const client = await proofForSdp(deviceId, "desktop", sdp);
+      const message = { t: "desktop", dev: deviceId, session: id, action: "open", monitor: monitorId, sdp, ...(client ? { client } : {}) } as const;
       let sent = false;
       for (let attempt = 0; attempt < 40 && active.current === run; attempt++) {
         if (liveActive() && sendDesktop(message)) { sent = true; break; }

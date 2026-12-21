@@ -1,4 +1,5 @@
 import { Terminal } from "@xterm/xterm";
+import { proofFor } from "./accountkey.ts";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -482,12 +483,15 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     e2eRef.current = e2e;
     sessionRef.current = id; setSession(id); setState("connecting");
     fit.current?.fit();
-    if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "open", shell: shellId, cols: termCols(screen.cols), rows: termRows(screen.rows), e2e: e2e.kx!.offer })) {
-      e2eRef.current = null;
-      disposeShellE2E(e2e);
-      sessionRef.current = ""; setSession(""); setState("error");
-      screen.write("\r\n[Dashboard connection is reconnecting. Try opening the shell again.]\r\n");
-    }
+    void proofFor(devId, "terminal", e2e.kx!.offer).then((client) => {
+      if (sessionRef.current !== id) return;
+      if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "open", shell: shellId, cols: termCols(screen.cols), rows: termRows(screen.rows), e2e: e2e.kx!.offer, ...(client ? { client } : {}) })) {
+        e2eRef.current = null;
+        disposeShellE2E(e2e);
+        sessionRef.current = ""; setSession(""); setState("error");
+        screen.write("\r\n[Dashboard connection is reconnecting. Try opening the shell again.]\r\n");
+      }
+    });
   };
 
   const closeShell = () => {
