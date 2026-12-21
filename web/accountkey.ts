@@ -55,12 +55,12 @@ async function newKey(extractable: boolean) {
 }
 const sign = async (key: CryptoKey, text: string) => hex(await crypto.subtle.sign({ name: "Ed25519" } as any, key, enc.encode(text)));
 
-/** This browser's own key (made once). */
-async function clientKey(): Promise<{ priv: CryptoKey; pk: string }> {
+/** Re-enrollment needs a fresh key if the previous one was revoked. */
+async function clientKey(revoked?: Revocations | null): Promise<{ priv: CryptoKey; pk: string }> {
   const s = await me();
-  if (s.client && s.clientPk) return { priv: s.client, pk: s.clientPk };
+  if (s.client && s.clientPk && !revoked?.revoked.includes(s.clientPk)) return { priv: s.client, pk: s.clientPk };
   const k = await newKey(false);
-  await store({ ...s, client: k.priv, clientPk: k.pk });
+  await store({ ...s, client: k.priv, clientPk: k.pk, cred: undefined });
   return k;
 }
 const browserLabel = () => {
@@ -196,7 +196,7 @@ export async function trustWithRecoveryCode(code: string): Promise<void> {
   const probe = await sign(root, "doroko-probe"); // the decrypted key must be the account's root, not something the server swapped in
   const { verifySig } = await import("../shared/account.ts");
   if (!verifySig(k.rootPk, "doroko-probe", probe)) { codeBytes.fill(0); throw new Error("The stored key does not match the account's public key; it was not used."); }
-  await trustHere(root, k.rootPk);
+  await trustHere(root, k.rootPk, k.revoked);
   try { // the inbox key: this browser can read notices too (an account made before inbox keys gets one now)
     if (k.inbox && inboxValid(k.inbox.record, k.rootPk)) await keepInbox(await unwrapInbox(k.inbox, k.rootPk, codeBytes), k.inbox.record.pub);
     else if (!k.inbox) {
@@ -207,8 +207,8 @@ export async function trustWithRecoveryCode(code: string): Promise<void> {
   } finally { codeBytes.fill(0); server = undefined; }
 }
 
-async function trustHere(root: CryptoKey, rootPk: string) {
-  const c = await clientKey();
+async function trustHere(root: CryptoKey, rootPk: string, revoked?: Revocations | null) {
+  const c = await clientKey(revoked);
   const cred = await signCred(root, rootPk, { kind: "client", pk: c.pk, label: browserLabel().slice(0, 64), iat: Date.now() });
   const r = await api!("/api/account/key/creds", "POST", { cred });
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save this browser's credential");
@@ -348,7 +348,7 @@ const isApprovalRequest = (v: unknown): v is ApprovalRequest => {
 export async function requestApproval(signal: AbortSignal): Promise<{ code: string; done: Promise<void> }> {
   const k = await serverKey(true);
   if (!k.rootPk) throw new Error("This account has no account key yet.");
-  const rootPk = k.rootPk, client = await clientKey(), box = generateInboxKey();
+  const rootPk = k.rootPk, client = await clientKey(k.revoked), box = generateInboxKey();
   signal.throwIfAborted();
   const r = await api!<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label: browserLabel().slice(0, 64) });
   if (!r.ok || !r.data.id || !/^[0-9a-f]{32}$/.test(r.data.id)) throw new Error(r.data?.error ?? "Could not ask for approval.");
@@ -410,7 +410,7 @@ export async function approveBrowser(req: ApprovalRequest, code: string) {
   if (!isApprovalRequest(req) || normalizePairCode(code) !== normalizePairCode(browserPairCode(rootPk, req.id, req.pk, req.box))) {
     throw new Error("The code does not match this request. Check the code shown in the new browser.");
   }
-  if (k.revoked?.revoked.includes(req.pk)) throw new Error("This browser key was revoked.");
+  if (k.revoked?.revoked.includes(req.pk)) throw new Error("The requesting browser's key was revoked. Reload that browser and request a new code.");
   const cred = await signCred(root, rootPk, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() });
   const s = await me();
   let inbox: { secret: InboxSecret; record: InboxRecord } | undefined;
