@@ -4,7 +4,7 @@
 
 /* ---- navigation: bottom bar on phones, sidebar on desktop ---- */
 .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; background: var(--surface); border-top: 1px solid var(--border); padding-bottom: var(--sab); }
-.nav .nav-brand, .nav .nav-foot { display: none; }
+.nav .nav-brand, .nav .nav-foot, .nav .nav-toggle { display: none; }
 .nav-link { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: var(--nav-h); font-size: 11px; font-weight: 500; color: var(--text-3); }
 .nav-link[aria-current="page"] { color: var(--accent); }
 .nav-label-long { display: none; }
@@ -66,6 +66,7 @@
   .nav-link[aria-current="page"] { background: var(--surface-3); color: var(--text); }
   .nav-link:hover { background: var(--surface-2); color: var(--text); }
   .nav-search { width: 100%; font-size: var(--fs-sm); text-align: left; } .nav-kbd { display: inline-block; margin-left: auto; padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--r-1); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-3); }
+  .nav .nav-toggle { display: flex; margin-top: auto; } .nav .nav-toggle + .nav-foot { margin-top: 0; }
   .nav .nav-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 10px; border-top: 1px solid var(--border); color: var(--text-2); font-size: var(--fs-sm); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); }
   .page { padding: var(--sp-5) var(--sp-5) var(--sp-6); }
@@ -108,3 +109,15 @@
 .connecting p { margin: 0; }
 .connecting-spin { width: 22px; height: 22px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; }
 @media (prefers-reduced-motion: no-preference) { .connecting-spin { animation: connecting-turn .8s linear infinite; } @keyframes connecting-turn { to { transform: rotate(360deg); } } }
+
+/* desktop side panel as an icon rail (the default); the toggle at its foot opens it to icons with names */
+@media (min-width: 900px) {
+  .app.nav-icons { grid-template-columns: 60px minmax(0, 1fr); }
+  .nav-icons .nav { padding-left: 8px; padding-right: 8px; align-items: center; }
+  .nav-icons .nav .nav-brand { padding: 4px 0 18px; } .nav-icons .nav-brand-text { display: none; }
+  .nav-icons .nav-link { width: 40px; justify-content: center; padding: 0; }
+  .nav-icons .nav-link > span:not(.nav-ico), .nav-icons .nav-kbd { display: none; }
+  .nav-icons .nav-toggle { margin-bottom: 4px; }
+  .nav-icons .nav .nav-foot { justify-content: center; padding: 10px 0; width: 100%; } .nav-icons .nav-foot .truncate { display: none; }
+  .nav-link .nav-badge { right: -4px; }
+}

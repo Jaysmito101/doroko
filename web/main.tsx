@@ -11,6 +11,7 @@ import { href, useRoute } from "./router.ts";
 import { SharedAssetsPage } from "./shared-assets.tsx";
 import { PasswordSetupPage } from "./setup.tsx";
 import { chordTarget, isTyping } from "./shortcuts.ts";
+import { useFlag } from "./prefs.ts";
 import { applyTheme } from "./theme.ts";
 import { useLiveConnection } from "./live.ts";
 import { ErrorBoundary, Sheet } from "./ui.tsx";
@@ -105,6 +106,8 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const online = useOnline();
   const { connected, everConnected } = useLiveConnection();
   const [searching, setSearching] = useState(false);
+  const [wide, setWide] = useFlag("nav-wide", false); // desktop: icons only (default) or icons with names
+  const tip = (t: string) => (wide ? {} : { title: t });
   const parts = useRef(route.parts);
   parts.current = route.parts;
   useEffect(() => {
@@ -125,19 +128,20 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     return () => removeEventListener("keydown", key);
   }, []);
   return (
-    <div class="app">
+    <div class={"app" + (wide ? "" : " nav-icons")}>
       <nav class="nav" aria-label="Main">
-        <div class="brand nav-brand"><Logo size={24} />Doroko</div>
-        <a class="nav-link" href={href([])} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
-        <a class="nav-link" href={href(["devices"])} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onBrowser && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
-        <a class="nav-link" href={href(["calendar"])} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
-        <a class="nav-link" href={href(["terminal"])} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
-        <a class="nav-link nav-wide" href={href(["browser"])} aria-current={onBrowser ? "page" : undefined}><Icon name="globe" size={20} /><span>Browser</span></a>
-        <a class="nav-link nav-wide" href={href(["desktop"])} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
-        <a class="nav-link nav-wide" href={href(["shares"])} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
-        <a class="nav-link nav-wide" href={href(["account"])} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
-        <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
+        <div class="brand nav-brand"><Logo size={24} /><span class="nav-brand-text">Doroko</span></div>
+        <a class="nav-link" href={href([])} {...tip("Chats")} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
+        <a class="nav-link" href={href(["devices"])} {...tip("Devices")} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onBrowser && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href(["calendar"])} {...tip("Calendar")} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
+        <a class="nav-link" href={href(["terminal"])} {...tip("Remote shell")} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
+        <a class="nav-link nav-wide" href={href(["browser"])} {...tip("Browser")} aria-current={onBrowser ? "page" : undefined}><Icon name="globe" size={20} /><span>Browser</span></a>
+        <a class="nav-link nav-wide" href={href(["desktop"])} {...tip("Desktop")} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
+        <a class="nav-link nav-wide" href={href(["shares"])} {...tip("Shared assets")} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
+        <a class="nav-link nav-wide" href={href(["account"])} {...tip("Account")} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
+        <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" {...tip("Search (Ctrl+K)")} onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
+        <button type="button" class="nav-link nav-toggle" aria-pressed={wide} aria-label={wide ? "Collapse the side panel to icons" : "Expand the side panel"} title={wide ? "Collapse" : "Expand"} onClick={() => setWide(!wide)}><Icon name={wide ? "chevron-left" : "chevron-right"} size={20} /><span>Collapse</span></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
       <main class="main">{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting to Doroko… live updates are paused.</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
