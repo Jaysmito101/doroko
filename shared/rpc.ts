@@ -3,7 +3,7 @@
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
-import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
+import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
 import { isPqEnvelope, isPqOffer } from "./pqc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
@@ -631,6 +631,31 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "e2e.open": {
       const x = p as { client?: unknown; revoked?: unknown };
       return isPqOffer(p) ? { mlkemPk: p.mlkemPk, x25519Pk: p.x25519Pk, nonce: p.nonce, ...(isClientProof(x.client) ? { client: x.client } : {}), ...(isRevocations(x.revoked) ? { revoked: x.revoked } : {}) } : null;
+    }
+    // ---- this device's calendar and agent queue (daemon/schedule.ts) ----
+    case "schedule.list": return {};
+    case "schedule.save": {
+      const ev = validateEventInput({ ...p, target: { ...(isObj(p.target) ? p.target : {}), dev: "self" } });
+      if (!ev) return null;
+      if (p.id !== undefined && (typeof p.id !== "string" || !HEX16.test(p.id))) return null;
+      let context: { dev: string; thread: string; title: string; text: string } | undefined;
+      if (p.context !== undefined) {
+        const c = isObj(p.context) ? p.context : null;
+        if (!c || typeof c.dev !== "string" || !ID.test(c.dev) || typeof c.thread !== "string" || !HEX16.test(c.thread) || typeof c.title !== "string" || c.title.length > 120 || CTRL.test(c.title)
+          || typeof c.text !== "string" || !c.text || c.text.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(c.text)) return null;
+        context = { dev: c.dev, thread: c.thread, title: c.title, text: c.text };
+      }
+      const { dev: _d, ...target } = ev.target;
+      return { ...(p.id ? { id: p.id } : {}), title: ev.title, notes: ev.notes, prompt: ev.prompt, target, at: ev.at, ...(ev.every ? { every: ev.every } : {}), enabled: ev.enabled, ...(context ? { context } : {}) };
+    }
+    case "schedule.delete": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
+    case "schedule.job": return typeof p.id === "string" && HEX16.test(p.id) && (p.action === "cancel" || p.action === "retry" || p.action === "top") ? { id: p.id, action: p.action } : null;
+    case "schedule.enqueue": { // a handover's briefing, or "run now"
+      const target = validTarget({ ...(isObj(p.target) ? p.target : {}), dev: "self" });
+      if (!target || (p.kind !== "task" && p.kind !== "handover") || typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > CAL_LIMITS.prompt || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
+      if (typeof p.title !== "string" || p.title.length > 120 || CTRL.test(p.title)) return null;
+      const { dev: _d, ...t } = target;
+      return { kind: p.kind, title: p.title, prompt: p.prompt.trim(), target: t, ...(p.priority === 10 ? { priority: 10 } : {}) };
     }
     // ---- the account key (shared/account.ts): only from a dashboard's direct channel ----
     case "account.status": return {};

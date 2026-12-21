@@ -8,18 +8,17 @@ import { renameRetrying } from "./atomicfile.ts";
 import * as fsx from "./fs.ts";
 import type { Logger } from "./log.ts";
 import { resolveIn } from "./policy.ts";
-import { request } from "./uplink.ts";
 import * as workspaces from "./workspaces.ts";
 
 /**
  * Direct peer-to-peer workspace file access and transfer over WebRTC DataChannels (`werift`),
- * with automatic chunked server-relay fallback when peers cannot reach each other directly.
+ * with an automatic chunked fallback over the encrypted device-to-device channel when peers cannot reach each other directly.
  *
  * Security boundaries:
  *   - Every remote operation resolves a registered workspace id/name on the target device (`resolveWorkspace`)
  *     and re-validates every file path with `relPath` + `resolveIn(..., { forRead: true })` (no secrets, no `.git`, no symlinks).
  *   - Strictly read-only on the peer device.
- *   - Streams binary chunks to disk via a hash-verified temporary file (no size limit over P2P, 20 MiB relay fallback).
+ *   - Streams binary chunks to disk via a hash-verified temporary file (no size limit over P2P, 20 MiB over the fallback).
  */
 
 export const MAX_RELAY_FILE = 100 * 1024 * 1024;
@@ -100,7 +99,8 @@ export type RemoteFsParams =
   | { op: "read"; ws: string; path: string; from?: number; lines?: number }
   | { op: "chunk"; ws: string; path: string; offset?: number };
 
-export function executeRemoteFs(p: RemoteFsParams): unknown {
+/** `chunkMax`: the largest piece a "chunk" read returns (smaller over the device-to-device channel, whose messages are capped). */
+export function executeRemoteFs(p: RemoteFsParams, chunkMax = RELAY_CHUNK): unknown {
   const w = workspaces.resolveWorkspace(p.ws);
   switch (p.op) {
     case "tree": {
@@ -156,9 +156,9 @@ export function executeRemoteFs(p: RemoteFsParams): unknown {
       const full = resolveIn(w.path, rel, { forRead: true });
       const st = statSync(full);
       if (!st.isFile()) throw new Error("not a file");
-      if (st.size > MAX_RELAY_FILE) throw new Error(`file (${st.size} bytes) exceeds 20 MiB server-relay limit`);
+      if (st.size > MAX_RELAY_FILE) throw new Error(`file (${st.size} bytes) exceeds the 20 MiB limit of the fallback channel`);
       const offset = Math.max(0, p.offset ?? 0);
-      const want = Math.max(0, Math.min(RELAY_CHUNK, st.size - offset));
+      const want = Math.max(0, Math.min(chunkMax, st.size - offset));
       const buf = Buffer.alloc(want);
       const fd = openSync(full, "r");
       let n = 0;
@@ -339,7 +339,15 @@ export type Progress = (received: number, total: number) => void;
 
 export type SignalFn = (device: string, offerSdp: string) => Promise<{ sdp: string }>;
 
-const defaultSignal: SignalFn = (device, sdp) => request<{ sdp: string }>("remote.p2p", { device, sdp }, 15_000);
+/**
+ * Requests to the other device over the end-to-end encrypted, account-checked channel (daemon/peer.ts): the direct channel's WebRTC setup
+ * (so its DTLS fingerprints come from the authenticated device, never from the server) and the fallback when no direct path exists.
+ */
+async function viaPeer<T>(device: string, op: Record<string, unknown>): Promise<T> {
+  const { node } = await import("./peerruntime.ts");
+  return (await node().connect({ name: device })).call<T>({ op: "query", ...op } as never);
+}
+const defaultSignal: SignalFn = (device, sdp) => viaPeer<{ sdp: string }>(device, { q: "p2p", sdp });
 
 async function openClient(device: string, signal: SignalFn, logger?: Logger): Promise<PeerClient> {
   const key = device.toLowerCase();
@@ -542,11 +550,7 @@ async function pullViaRelay(
 
   try {
     for (;;) {
-      const part = await request<{ path: string; size: number; offset: number; bytes: number; done: boolean; data: string }>(
-        "remote.fs",
-        { device, op: "chunk", ws, path: remotePath, offset },
-        30_000,
-      );
+      const part = await viaPeer<{ path: string; size: number; offset: number; bytes: number; done: boolean; data: string }>(device, { q: "fs", fs: { op: "chunk", ws, path: remotePath, offset } });
       onProgress?.(offset, part.size);
       if (part.data) {
         const buf = Buffer.from(part.data, "base64");
@@ -572,7 +576,7 @@ async function pullViaRelay(
 }
 
 // ---------------- public peer operations ----------------
-/** Run a small workspace read/tree/find on a peer device (P2P when open/connectable, otherwise clean server relay). */
+/** Run a small workspace read/tree/find on a peer device (P2P when open/connectable, otherwise the encrypted device-to-device channel). */
 export async function remoteQuery<T = unknown>(
   device: string,
   params: Exclude<RemoteFsParams, { op: "chunk" }>,
@@ -583,7 +587,7 @@ export async function remoteQuery<T = unknown>(
     const data = await sendRpcOnPeer<T>(client, params as Record<string, unknown>);
     return { transport: "p2p", data };
   } catch {
-    const data = await request<T>("remote.fs", { device, ...params }, 20_000);
+    const data = await viaPeer<T>(device, { q: "fs", fs: params });
     return { transport: "relay", data };
   }
 }

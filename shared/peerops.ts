@@ -2,7 +2,8 @@
  * What one of the person's devices may ask another over the end-to-end encrypted peer channel (daemon/peer.ts). The server relays only
  * ciphertext, so it cannot check any of this: the RECEIVING device validates every request itself, after decrypting it.
  */
-import { AGENT_IDS } from "./calendar.ts";
+import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
+import { validNotesQuery, validateRpc } from "./rpc.ts";
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
@@ -12,7 +13,23 @@ export const PEER_LIMITS = { command: 1200, message: 4000, timeoutMax: 120, time
 
 export type ShellOp = { op: "shell"; command: string; timeout: number; shell?: string; ws?: string; dry?: boolean };
 export type SendOp = { op: "send"; message: string; thread?: string; ws?: string; agent?: string; model?: string; effort?: string; dry?: boolean };
-export type PeerOp = ShellOp | SendOp;
+/**
+ * Reads another of the person's devices answers for an agent here (the person approved it on THIS device): its workspaces, its conversations
+ * (list, or one as a transcript), its notes, a workspace file operation, or the WebRTC setup of a direct file channel. Over this channel the
+ * server only relays ciphertext; it used to carry these itself.
+ */
+export type QueryOp = { op: "query"; dry?: boolean } & (
+  | { q: "workspaces" }
+  | { q: "conversations"; limit: number }
+  | { q: "transcript"; thread: string; max: number }
+  | { q: "notes"; query: Record<string, unknown> }
+  | { q: "fs"; fs: Record<string, unknown> }
+  | { q: "p2p"; sdp: string });
+/** A task for an agent on the receiving device's own calendar (daemon/schedule.ts). */
+export type ScheduleOp = { op: "schedule"; prompt: string; at: number; every?: number; title?: string; ws: string; agent: string; model?: string; effort?: string; dry?: boolean };
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp;
+/** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
+export const PEER_FS_CHUNK = 192 * 1024;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -27,6 +44,32 @@ export function validPeerOp(v: unknown): PeerOp | null {
     const ws = v.ws === undefined ? undefined : typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
     if (command === null || timeout === null || shell === null || ws === null) return null;
     return { op: "shell", command, timeout, ...(shell ? { shell } : {}), ...(ws ? { ws } : {}), ...dry };
+  }
+  if (v.op === "query") {
+    switch (v.q) {
+      case "workspaces": return { op: "query", q: "workspaces", ...dry };
+      case "conversations": { const limit = v.limit === undefined ? 20 : typeof v.limit === "number" && Number.isInteger(v.limit) && v.limit >= 1 && v.limit <= 50 ? v.limit : null; return limit === null ? null : { op: "query", q: "conversations", limit, ...dry }; }
+      case "transcript": {
+        const max = typeof v.max === "number" && Number.isInteger(v.max) && v.max >= 1000 && v.max <= CAL_LIMITS.context ? v.max : null;
+        return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...dry } : null;
+      }
+      case "notes": { const query = validNotesQuery(v.query); return query ? { op: "query", q: "notes", query: query as Record<string, unknown>, ...dry } : null; }
+      case "fs": { const fs = validateRpc("remote.fs", v.fs); return fs ? { op: "query", q: "fs", fs, ...dry } : null; }
+      case "p2p": { const p = validateRpc("remote.p2p", { sdp: v.sdp }); return p && typeof p.sdp === "string" ? { op: "query", q: "p2p", sdp: p.sdp, ...dry } : null; }
+      default: return null;
+    }
+  }
+  if (v.op === "schedule") {
+    const prompt = typeof v.prompt === "string" && v.prompt.trim().length >= 1 && v.prompt.length <= CAL_LIMITS.prompt && !CTRL_NOT_TEXT.test(v.prompt) ? v.prompt : null;
+    const at = typeof v.at === "number" && Number.isSafeInteger(v.at) && v.at > 0 ? v.at : null;
+    const every = v.every === undefined ? undefined : typeof v.every === "number" && Number.isInteger(v.every) && v.every >= CAL_LIMITS.minEvery && v.every <= CAL_LIMITS.maxEvery ? v.every : null;
+    const title = v.title === undefined ? undefined : typeof v.title === "string" && v.title.length <= CAL_LIMITS.title && !/[\x00-\x1f\x7f]/.test(v.title) ? v.title : null;
+    const ws = typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
+    const agent = typeof v.agent === "string" && (AGENT_IDS as readonly string[]).includes(v.agent) ? v.agent : null;
+    const model = v.model === undefined ? undefined : typeof v.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(v.model) ? v.model : null;
+    const effort = v.effort === undefined ? undefined : typeof v.effort === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(v.effort) ? v.effort : null;
+    if (!prompt || !at || every === null || title === null || !ws || !agent || model === null || effort === null) return null;
+    return { op: "schedule", prompt, at, ...(every ? { every } : {}), ...(title ? { title } : {}), ws, agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...dry };
   }
   if (v.op === "send") {
     const message = typeof v.message === "string" && v.message.trim().length >= 1 && v.message.length <= PEER_LIMITS.message && !CTRL_NOT_TEXT.test(v.message) ? v.message : null;

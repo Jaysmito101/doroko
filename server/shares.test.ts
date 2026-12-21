@@ -12,10 +12,18 @@ const { handleShares, serveShare } = await import("./shares.ts");
 const A = { userId: 901, username: "share-a", csrf: "c", idHash: "h1" }, B = { userId: 902, username: "share-b", csrf: "c", idHash: "h2" };
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>';
 let device: { ok: boolean; result?: unknown; error?: string } = { ok: true, result: { mime: "image/svg+xml", size: svg.length, data: Buffer.from(svg).toString("base64") } };
-const fetchAttachment = async () => device;
+let uploads = 0;
 const body = (o: Record<string, unknown>) => ({ dev: "share-d1", task: "0123456789abcdef", proposal: "fedcba9876543210", revision: 1, attachment: "aaaaaaaaaaaaaaaa", label: "A patch", name: "flow.svg", days: 30, ...o });
-const post = (s: typeof A, path: string, b: unknown) => handleShares(new Request("http://localhost" + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }), s, path, "203.0.113.5", fetchAttachment);
-const get = (s: typeof A, path: string) => handleShares(new Request("http://localhost" + path), s, path, "203.0.113.5", fetchAttachment);
+const raw = (s: typeof A, path: string, b: unknown) => handleShares(new Request("http://localhost" + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }), s, path, "203.0.113.5");
+/** Making a link: the browser uploads the image it read from the device (here: the `device` fixture), then asks for the link. */
+const post = async (s: typeof A, path: string, b: unknown) => {
+  if (path !== "/api/shares" || !device.ok) return raw(s, path, b);
+  const got = device.result as { mime: string; data: string };
+  const upload = (++uploads).toString(16).padStart(16, "0");
+  await raw(s, "/api/shares/upload", { upload, seq: 0, total: 1, data: got.data });
+  return raw(s, path, { ...(b as object), upload, mime: got.mime });
+};
+const get = (s: typeof A, path: string) => handleShares(new Request("http://localhost" + path), s, path, "203.0.113.5");
 const view = (url: string, ip = "198.51.100.7") => serveShare(new Request(url, { headers: { "user-agent": "Mozilla/5.0 (X11; Linux) Firefox/130.0", referer: "https://github.com/x/y/pull/1" } }), new URL(url).pathname, ip)!;
 
 beforeAll(() => {
@@ -60,7 +68,8 @@ test("only images, only from your own devices, never active SVG, and unknown lin
   device = { ok: true, result: { mime: "image/svg+xml", size: 60, data: Buffer.from('<svg><script>alert(1)</script></svg>').toString("base64") } };
   expect((await post(A, "/api/shares", body({ attachment: "cccccccccccccccc" })))!.status).toBe(422);
   device = { ok: false, error: "offline" };
-  expect((await post(A, "/api/shares", body({ attachment: "dddddddddddddddd" })))!.status).toBe(409);
+  expect((await post(A, "/api/shares", body({ attachment: "dddddddddddddddd" })))!.status).toBe(400); // no uploaded image: the server does not fetch one
+  expect((await raw(A, "/api/shares/upload", { upload: "eeeeeeeeeeeeeeee", seq: 0, total: 1, data: "!!" }))!.status).toBe(400);
   expect(view("http://localhost/s/AAAAAAAAAAAAAAAAAAAAAAAAAAAA").status).toBe(404);
   expect(serveShare(new Request("http://localhost/s/short"), "/s/short", "1.1.1.1")).toBeNull();
 });

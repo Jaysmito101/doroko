@@ -82,27 +82,16 @@ describe("P2P WebRTC DataChannel workspace transfers", () => {
     expect(p2p.status().outgoing).toEqual([]);
   });
 
-  test("falls back cleanly to server-relayed chunked transfer when direct P2P signaling fails", async () => {
+  test("falls back to a chunked transfer over the encrypted device channel when direct P2P signaling fails", async () => {
     const data = randomBytes(96 * 1024);
     const dataHash = createHash("sha256").update(data).digest("hex");
     writeFileSync(join(remoteWs, "bundle.dat"), data);
 
-    // Wire mock uplink handling remote.fs chunk requests
-    uplink.connect({
-      protocol: 20,
-      send(msg: any) {
-        if (msg.t === "req" && msg.method === "remote.fs") {
-          queueMicrotask(() => {
-            try {
-              const result = p2p.executeRemoteFs(msg.params);
-              uplink.onResponse({ id: msg.id, ok: true, result });
-            } catch (e) {
-              uplink.onResponse({ id: msg.id, ok: false, error: (e as Error).message });
-            }
-          });
-        }
-      },
-    });
+    // The fallback goes over the encrypted device-to-device channel: stand in for it (the other device answers like daemon/peerhandlers.ts)
+    const { _setNode } = await import("./peerruntime.ts");
+    const { PEER_FS_CHUNK } = await import("../shared/peerops.ts");
+    let pieces = 0;
+    _setNode({ connect: async () => ({ call: async (op: any) => { expect(op).toMatchObject({ op: "query", q: "fs" }); pieces++; return p2p.executeRemoteFs(op.fs, PEER_FS_CHUNK); } }) } as any);
 
     const failingSignal: SignalFn = async () => { throw new Error("UDP blocked by corporate firewall"); };
     const dest = join(localWs, "relayed.dat");
@@ -112,6 +101,7 @@ describe("P2P WebRTC DataChannel workspace transfers", () => {
     expect(res.bytes).toBe(data.length);
     expect(res.sha256).toBe(dataHash);
     expect(readFileSync(dest).equals(data)).toBe(true);
-    uplink.connect(null);
+    expect(pieces).toBeGreaterThan(0);
+    _setNode(null);
   });
 });

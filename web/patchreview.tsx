@@ -244,7 +244,15 @@ function reportParts({ devId, task, proposal, revision }: ReportSource, days: nu
     links: async () => {
       const out = new Map<string, string>();
       for (const att of imageAtts) {
-        const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { ...owner, attachment: att.id, name: att.name });
+        // the browser reads the image from the device over its encrypted channel and uploads only that image: the server never reaches into a device
+        const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
+        const upload = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
+        const parts = Math.max(1, Math.ceil(d.data.length / 180_000));
+        for (let seq = 0; seq < parts; seq++) {
+          const u = await api<{ error?: string }>("/api/shares/upload", "POST", { upload, seq, total: parts, data: d.data.slice(seq * 180_000, (seq + 1) * 180_000) });
+          if (!u.ok) throw new Error(u.data?.error || "could not upload the image");
+        }
+        const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { ...owner, attachment: att.id, name: att.name, upload, mime: d.mime });
         if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not make a shared link");
         out.set(att.id, r.data.url);
       }

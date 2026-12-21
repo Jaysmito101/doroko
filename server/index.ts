@@ -586,10 +586,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     return r ?? err(404, "not found");
   }
   if (path === "/api/shares" || path.startsWith("/api/shares/")) {
-    const r = await handleShares(req, s, path, ip, (dev, params) => {
-      const p = validateRpc("continuous.attachment", params); // the same checks as any request to the device
-      return p ? callDevice(dev, "continuous.attachment", p, RPC_DEFAULT_TIMEOUT_MS) : Promise.resolve({ ok: false, error: "invalid request" });
-    });
+    const r = await handleShares(req, s, path, ip);
     return r ?? err(404, "not found");
   }
   if (path === "/api/calendar" || path.startsWith("/api/calendar/") || path === "/api/queue" || path.startsWith("/api/queue/") || path === "/api/handover") {

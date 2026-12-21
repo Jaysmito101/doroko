@@ -1,5 +1,5 @@
 import { hostname } from "node:os";
-import { request } from "../../uplink.ts";
+import { ask, openChannel } from "./peerutil.ts";
 import { queryNotes, type NotesQuery } from "../../workspacenotes.ts";
 import { ApiError, type Capability, type Field, type Session } from "../types.ts";
 import { approve } from "./ask.ts";
@@ -19,8 +19,7 @@ async function run(s: Session, q: NotesQuery, dev: string | undefined): Promise<
   const ok = await approve(s, `notes:${dev.toLowerCase()}`, `Let this agent read your notes on the device "${dev}"? (for the rest of this reply)`);
   if (ok === "waiting") throw new ApiError(409, "Waiting for the person to approve: repeat the same call to keep waiting.");
   if (ok === "no") throw new ApiError(403, `The person did not allow reading notes on ${dev}. Continue without them.`);
-  try { return await request<string>("notes.remote", { device: dev, query: q }); }
-  catch (e) { throw new ApiError(/not connected|too old|did not answer/.test((e as Error).message) ? 503 : 400, (e as Error).message); }
+  return ask<string>(await openChannel(dev), { op: "query", q: "notes", query: q as unknown as Record<string, unknown> }); // device to device, encrypted
 }
 
 export const notes: Capability = {

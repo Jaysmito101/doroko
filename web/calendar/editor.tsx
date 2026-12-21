@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
 import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { CAL_LIMITS, type CalEvent } from "../../shared/calendar.ts";
-import { api, rpc, toast, useLoad } from "../api.ts";
+import { rpc, toast, useLoad } from "../api.ts";
+import { deleteTask, runNow, saveTask } from "./devices.ts";
 import { useAgentChoice } from "../chat/picker.tsx";
 import { Button, Disclosure, Field, Notice, Select, Sheet } from "../ui.tsx";
 import { type Directory, type Place, TargetPicker, samePlace, targetText, usePlaceDefaults } from "./directory.tsx";
@@ -13,6 +14,8 @@ export type Draft = {
   thread: string;
   context: { dev: string; thread: string; title: string } | null;
   model?: string; effort?: string;
+  /** The task as its device holds it (when editing). */
+  orig?: CalEvent;
 };
 const QUARTER = 900_000;
 export const newDraft = (o: Partial<Draft> = {}): Draft => ({
@@ -20,7 +23,7 @@ export const newDraft = (o: Partial<Draft> = {}): Draft => ({
 });
 export const editDraft = (e: CalEvent): Draft => ({
   id: e.id, title: e.title, notes: e.notes, prompt: e.prompt, place: { dev: e.target.dev, ws: e.target.ws, agent: e.target.agent }, at: e.nextAt ?? e.at, every: e.every ? String(e.every) : "", enabled: e.enabled,
-  thread: e.target.thread ?? "", context: e.context ?? null, model: e.target.model, effort: e.target.effort,
+  thread: e.target.thread ?? "", context: e.context ?? null, model: e.target.model, effort: e.target.effort, orig: e,
 });
 
 const REPEATS = ["60", "360", "1440", "10080"];
@@ -43,21 +46,18 @@ export function EventEditor({ dir, draft, onClose, onSaved }: { dir: Directory; 
   const every = d.every ? Number(d.every) : 0, keepsModel = d.place.agent === draft.place.agent;
   const valid = !!d.prompt.trim() && !!d.place.dev && !!d.place.ws && !!d.place.agent && (!every || (every >= CAL_LIMITS.minEvery && every <= CAL_LIMITS.maxEvery));
 
-  const body = () => ({
-    title: d.title.trim(), notes: d.notes, prompt: d.prompt.trim(), at: d.at, ...(every ? { every } : {}), enabled: d.enabled,
+  const body = (enabled = d.enabled) => ({
+    ...(d.id ? { id: d.id } : {}), title: d.title.trim(), notes: d.notes, prompt: d.prompt.trim(), at: d.at, ...(every ? { every } : {}), enabled,
     target: { ...d.place, ...(choice.options.model ? choice.options : keepsModel ? { ...(d.model ? { model: d.model } : {}), ...(d.effort ? { effort: d.effort } : {}) } : {}), ...(d.thread ? { thread: d.thread } : {}) },
     ...(d.context ? { context: { dev: d.context.dev, thread: d.context.thread } } : {}),
   });
-  const act = async (what: string, done: string, path: string, method: string, data?: unknown) => {
+  /** Everything goes straight to the device that runs the task, over the tab's encrypted channel to it. */
+  const act = async (what: string, done: string, run: () => Promise<unknown>) => {
     setBusy(what);
-    try {
-      const r = await api<{ error?: string }>(path, method, data);
-      if (!r.ok) throw new Error(r.data?.error ?? "That did not work");
-      toast(done); onSaved(); onClose();
-    } catch (e) { toast((e as Error).message, true); setBusy(""); }
+    try { await run(); toast(done); onSaved(); onClose(); }
+    catch (e) { toast((e as Error).message, true); setBusy(""); }
   };
-  const self = `/api/calendar/${d.id}`;
-  const save = () => act("save", d.id ? "Saved" : d.at <= Date.now() ? "Added to the queue" : "Scheduled", d.id ? self : "/api/calendar", d.id ? "PATCH" : "POST", body());
+  const save = () => act("save", d.id ? "Saved" : d.at <= Date.now() ? "Added to the queue" : "Scheduled", () => saveTask(body(), d.orig));
 
   const quick: [string, () => number][] = [["Now", () => Date.now()], ["In 1 hour", () => Date.now() + 3600_000], ["Tomorrow 9:00", () => atNine(addDays(startOfDay(Date.now()), 1))]];
   return (
@@ -84,9 +84,9 @@ export function EventEditor({ dir, draft, onClose, onSaved }: { dir: Directory; 
         <div class="cal-actions">
           <Button primary disabled={!!busy || !valid} onClick={() => void save()}>{busy === "save" ? "Saving…" : d.id ? "Save" : "Schedule"}</Button>
           {d.id ? <>
-            <Button icon="play" disabled={!!busy} onClick={() => void act("run", "Added to the queue", `${self}/run`, "POST", {})}>Run now</Button>
-            <Button disabled={!!busy || !valid} onClick={() => void act("pause", d.enabled ? "Paused" : "Resumed", self, "PATCH", { ...body(), enabled: !d.enabled })}>{d.enabled ? "Pause" : "Resume"}</Button>
-            <Button danger ghost icon="trash" disabled={!!busy} onClick={() => { if (confirm("Delete this task? Runs still waiting in the queue are cancelled.")) void act("del", "Deleted", self, "DELETE"); }}>Delete</Button>
+            <Button icon="play" disabled={!!busy} onClick={() => void act("run", "Added to the queue", () => runNow({ title: d.title.trim() || d.prompt.split("\n")[0]!.slice(0, 60), prompt: d.prompt.trim(), target: body().target }))}>Run now</Button>
+            <Button disabled={!!busy || !valid} onClick={() => void act("pause", d.enabled ? "Paused" : "Resumed", () => saveTask(body(!d.enabled), d.orig))}>{d.enabled ? "Pause" : "Resume"}</Button>
+            <Button danger ghost icon="trash" disabled={!!busy} onClick={() => { if (confirm("Delete this task? Runs still waiting in the queue are cancelled.")) void act("del", "Deleted", () => deleteTask(d.orig!)); }}>Delete</Button>
           </> : <Button onClick={onClose}>Cancel</Button>}
         </div>
       </div>

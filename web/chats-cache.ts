@@ -1,10 +1,11 @@
 import type { ThreadSummary, Turn } from "../shared/agentchat.ts";
 
 const DB_NAME = "doroko-chats";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const KEYS = "keys";
 const CHATS = "chats";
 const THREADS = "threads"; // whole conversations, one record per device + conversation
+const SCHEDULES = "schedules"; // each device's calendar and queue (daemon/schedule.ts), for when it is offline
 const THREADS_KEEP = 200; // least recently opened ones beyond this are dropped
 const KEY_ID = "local-chat-cache";
 
@@ -25,6 +26,7 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(KEYS)) db.createObjectStore(KEYS, { keyPath: "id" });
       if (!db.objectStoreNames.contains(CHATS)) db.createObjectStore(CHATS, { keyPath: "deviceId" });
       if (!db.objectStoreNames.contains(THREADS)) db.createObjectStore(THREADS, { keyPath: "id" }).createIndex("savedAt", "savedAt");
+      if (!db.objectStoreNames.contains(SCHEDULES)) db.createObjectStore(SCHEDULES, { keyPath: "deviceId" });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open local chat cache"));
@@ -199,4 +201,27 @@ export function clearChatCache(): Promise<void> {
     const r = indexedDB.deleteDatabase(DB_NAME);
     r.onsuccess = r.onerror = r.onblocked = () => resolve();
   });
+}
+
+/** A device's calendar and queue as last seen, encrypted like the rest: shown while the device is offline. */
+export async function readCachedSchedule<T>(deviceId: string): Promise<{ value: T; savedAt: number } | null> {
+  let db: IDBDatabase | undefined;
+  try {
+    db = await openDb();
+    const record = await requestResult(db.transaction(SCHEDULES, "readonly").objectStore(SCHEDULES).get(deviceId)) as ChatRecord | undefined;
+    if (!record) return null;
+    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(record.iv) }, await cacheKey(db), record.cipher);
+    return { value: JSON.parse(new TextDecoder().decode(plaintext)) as T, savedAt: record.savedAt };
+  } catch { return null; } finally { db?.close(); }
+}
+export async function writeCachedSchedule(deviceId: string, value: unknown): Promise<void> {
+  let db: IDBDatabase | undefined;
+  try {
+    db = await openDb();
+    const key = await cacheKey(db), iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(value)));
+    const tx = db.transaction(SCHEDULES, "readwrite");
+    tx.objectStore(SCHEDULES).put({ deviceId, iv: iv.slice().buffer, cipher, savedAt: Date.now() } satisfies ChatRecord);
+    await done(tx, "Could not save the local calendar");
+  } catch { /* the live view still works */ } finally { db?.close(); }
 }

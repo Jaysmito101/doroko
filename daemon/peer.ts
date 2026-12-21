@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { acceptKeyExchange, initiateKeyExchange, isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer, type PqSession } from "../shared/pqc.ts";
-import { validPeerOp, type PeerOp, type SendOp, type ShellOp } from "../shared/peerops.ts";
+import { validPeerOp, type PeerOp, type QueryOp, type ScheduleOp, type SendOp, type ShellOp } from "../shared/peerops.ts";
 import { fingerprint, verifySignature, type Identity } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import { credValid, type AccountCred, type Revocations } from "../shared/account.ts";
@@ -85,6 +85,8 @@ export type PeerHandlers = {
   stream(peer: { id: string; name: string }, io: StreamIO): StreamHandle;
   shell(peer: { id: string; name: string }, op: ShellOp): Promise<unknown>;
   send(peer: { id: string; name: string }, op: SendOp): Promise<unknown>;
+  query(peer: { id: string; name: string }, op: QueryOp): Promise<unknown>;
+  schedule(peer: { id: string; name: string }, op: ScheduleOp): Promise<unknown>;
 };
 
 export type Contact = { id: string; name: string; fingerprint: string; firstContact: boolean };
@@ -193,8 +195,10 @@ export class PeerNode {
     const op = validPeerOp(inner);
     if (!op) return reply({ ok: false, error: "invalid request" });
     const peer = { id: entry.peerId, name: entry.name };
-    if (!op.dry && !this.allow(`${entry.peerId}:${op.op}`, op.op === "shell" ? 30 : 20)) return reply({ ok: false, error: `too many ${op.op === "shell" ? "commands" : "messages"} from "${entry.name}" in the last hour` });
-    try { return await reply({ ok: true, result: op.op === "shell" ? await this.opts.handlers.shell(peer, op) : await this.opts.handlers.send(peer, op) }); }
+    const perHour = op.op === "shell" ? 30 : op.op === "query" ? 3000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
+    if (!op.dry && !this.allow(`${entry.peerId}:${op.op}`, perHour)) return reply({ ok: false, error: `too many ${op.op === "shell" ? "commands" : op.op === "query" ? "requests" : op.op === "schedule" ? "tasks" : "messages"} from "${entry.name}" in the last hour` });
+    const h = this.opts.handlers;
+    try { return await reply({ ok: true, result: op.op === "shell" ? await h.shell(peer, op) : op.op === "send" ? await h.send(peer, op) : op.op === "query" ? await h.query(peer, op) : await h.schedule(peer, op) }); }
     catch (e) { return reply({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 400) }); }
   }
 

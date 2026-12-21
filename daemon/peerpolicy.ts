@@ -6,7 +6,7 @@ import { policyStatus } from "./policy.ts";
  * must be able to tell WHICH device to change: this one, not the device the agent works on. Changing the setting is the owner's call:
  * an agent is told to ask the person, never to do it.
  */
-export function notAllowed(what: "run commands" | "send messages to agents", key: "agents.remoteShell" | "agents.remoteMessages"): string {
+export function notAllowed(what: "run commands" | "send messages to agents" | "schedule tasks for agents", key: "agents.remoteShell" | "agents.remoteMessages"): string {
   const host = hostname();
   const st = policyStatus();
   // exactly what this daemon looked at, so "I set it" and "it is off" can be reconciled (a different user or folder, a file it cannot parse)

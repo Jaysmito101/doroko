@@ -6,7 +6,6 @@ import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type QueuedMessage, typ
 import * as bridge from "./bridge/index.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
-import { sendJob } from "./uplink.ts";
 import { hostname } from "node:os";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
@@ -510,7 +509,10 @@ function trim(t: Turn) {
   }
 }
 
-const reportJob = (job: string, turn: Turn, thread: string) => sendJob({ job, state: turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread });
+/** This device's queue (daemon/schedule.ts) learns when a reply it started has ended. */
+let jobEnded: (job: string, state: "done" | "error" | "stopped", thread: string) => void = () => {};
+export const onJobEnded = (fn: typeof jobEnded) => { jobEnded = fn; };
+const reportJob = (job: string, turn: Turn, thread: string) => jobEnded(job, turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread);
 
 export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: string } {
   load();

@@ -86,6 +86,7 @@ function run() {
   tunnels.start(); // local ports that lead to other devices (doroko tunnel add ...)
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
+  void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   let attempt = 0;
   let ws: WebSocket | null = null;
   let inflightAt = 0;

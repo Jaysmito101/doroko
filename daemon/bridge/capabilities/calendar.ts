@@ -1,21 +1,17 @@
 import { BRIDGE_LIMITS as L } from "../../../shared/bridge.ts";
 import { AGENT_IDS, CAL_LIMITS, type CalEvent, type Job } from "../../../shared/calendar.ts";
-import { request } from "../../uplink.ts";
+import * as schedule from "../../schedule.ts";
+import { ask, openChannel, trustLine } from "./peerutil.ts";
 import * as workspaces from "../../workspaces.ts";
 import { getAgentModels } from "../../agentmodels.ts";
 import { ApiError, bad, spend, type Capability } from "../types.ts";
 import { digest, preview, requireApproval } from "./ask.ts";
 import { wsName } from "./util.ts";
 
-/** The server's answer, or a clean bridge error (it may be unreachable for a moment). */
-async function server<T>(method: string, params: unknown): Promise<T> {
-  try { return await request<T>(method, params); }
-  catch (e) { throw new ApiError(/not connected|too old|did not answer/.test((e as Error).message) ? 503 : 400, (e as Error).message); }
-}
 
 export const calendar: Capability = {
   id: "calendar", base: "/calendar", section: "Plan ahead", title: "Schedule work on the calendar",
-  summary: "Put a task on the person's calendar for yourself or another agent on this device; it is queued and delivered when that agent is free.",
+  summary: "Put a task on this device's calendar for yourself or another agent here, or on another of the person's devices; it runs when that agent is free.",
   use: [
     "Waiting on something slow (a deploy, CI, a review): schedule a check instead of sleeping.",
     "Recurring work the person asked for (a nightly check).",
@@ -25,7 +21,7 @@ export const calendar: Capability = {
   rules: [
     `At most ${L.schedulesPerTurn} per reply, and ${CAL_LIMITS.agentEventsPerHour} per hour from this device.`,
     `Repeats are at least ${CAL_LIMITS.minEvery} minutes apart.`,
-    "Tasks can only target agents and workspaces on this device.",
+    "Tasks live on the device that runs them, never on the server. With \"device\" the task goes to another of the person's devices over an end-to-end encrypted channel; the person approves it here, and that device's owner must allow it there (doroko policy set agents.remoteMessages on).",
     "Handing a task to a different agent or workspace asks the person to approve it first (shown with the task text and when it runs); a task for yourself, in your own workspace, does not. Pick the agent and model from agents.list / agents.models.",
     "A task waits in the target agent's queue while that agent is busy or the device is offline, and is retried if delivery fails.",
     "By default it continues this conversation; with newThread, or another agent, it starts a fresh one and gets this conversation's transcript (shareContext) unless you turn that off.",
@@ -47,7 +43,8 @@ export const calendar: Capability = {
         { name: "effort", type: "string", max: 32, desc: "Effort level, from that model's list in agents.models." },
         { name: "workspace", type: "string", max: 64, desc: "Workspace id on this device (default: yours; GET /context shows it). Another workspace asks the person first." },
         { name: "newThread", type: "boolean", desc: "Start a fresh conversation instead of continuing this one." },
-        { name: "shareContext", type: "boolean", desc: "Give the run this conversation's transcript (default: on when it starts fresh or goes to another agent)." },
+        { name: "shareContext", type: "boolean", desc: "Give the run this conversation's transcript (default: on when it starts fresh or goes to another agent). Not for another device." },
+        { name: "device", type: "string", max: 100, desc: "Another of the person's devices, by name (devices.list). Needs \"workspace\" (its id there) and \"agent\"; always asks the person first." },
       ],
       answer: `{"id", "at", "every", "target": {"ws", "agent", "thread"?}, "context": boolean}`,
       async run(s, i) {
@@ -58,6 +55,20 @@ export const calendar: Capability = {
           at = Math.max(t, Date.now());
         }
         if (at === undefined) throw bad(`give "inMinutes" or "at"`);
+        if (i.device && i.device.toLowerCase() !== (await import("node:os")).hostname().toLowerCase()) { // another device: over the encrypted channel, to its own calendar
+          if (!i.workspace || !i.agent) throw bad(`for another device give "workspace" (its id there, from devices.list) and "agent"`);
+          const ch = await openChannel(i.device);
+          const op = { op: "schedule" as const, prompt: i.prompt, at, ...(i.every ? { every: i.every } : {}), ...(i.title ? { title: i.title } : {}), ws: i.workspace, agent: i.agent, ...(i.model ? { model: i.model } : {}), ...(i.effort ? { effort: i.effort } : {}) };
+          const where = await ask<{ device: string; workspace: string; agent: string }>(ch, { ...op, dry: true }); // that device describes the target (and refuses early)
+          const when = at - Date.now() < 90_000 ? "as soon as it is free" : `at ${new Date(at).toLocaleString()}`;
+          await requireApproval(s, `calendar-remote:${i.device.toLowerCase()}:${digest(`${i.prompt}\0${at}\0${i.every ?? ""}\0${i.workspace}\0${i.agent}`)}`,
+            `Let this ${s.agent} agent schedule a task for ${where.agent} in "${where.workspace}" on ${where.device}, ${when}${i.every ? `, repeating every ${i.every} min` : ""}?\n\n"${preview(i.prompt)}"\n\n${trustLine(ch.contact)}`,
+            "The person did not allow scheduling that task on the other device. Continue without it.");
+          spend(s, "calendar", L.schedulesPerTurn, "calendar tasks");
+          const r = await ask<{ id: string; at: number; every: number | null }>(ch, op);
+          s.hooks.scheduled?.({ id: r.id, title: i.title ?? i.prompt.split("\n")[0]!.slice(0, 60), at: r.at, ...(r.every ? { every: r.every } : {}) });
+          return { id: r.id, at: new Date(r.at).toISOString(), every: r.every, device: where.device, target: { ws: i.workspace, agent: i.agent }, context: false };
+        }
         const agent = i.agent ?? s.agent, ws = i.workspace ?? s.ws;
         const fresh = !!i.newThread || agent !== s.agent || ws !== s.ws || !s.thread;
         const share = s.thread ? (i.shareContext ?? fresh) : false;
@@ -77,10 +88,16 @@ export const calendar: Capability = {
         }
         spend(s, "calendar", L.schedulesPerTurn, "calendar tasks");
         const same = agent === s.agent;
-        const ev = await server<CalEvent>("calendar.create", {
-          title: i.title ?? "", prompt: i.prompt, at, ...(i.every ? { every: i.every } : {}),
+        let context: { dev: string; thread: string; title: string; text: string } | undefined;
+        if (share && s.thread) { // this conversation's transcript, kept with the task here (it never leaves this device)
+          const chat = await import("../../agentchat.ts");
+          const t = chat.transcript(s.thread, CAL_LIMITS.context);
+          context = { dev: "self", thread: s.thread, title: t.title.slice(0, 120), text: t.text.slice(0, CAL_LIMITS.context) };
+        }
+        const ev: CalEvent = schedule.saveEvent({
+          title: i.title ?? "", notes: "", prompt: i.prompt, at, ...(i.every ? { every: i.every } : {}), enabled: true, createdBy: "agent",
           target: { ws, agent, ...(i.model ? { model: i.model } : same && s.model && !i.effort ? { model: s.model } : {}), ...(i.effort ? { effort: i.effort } : same && s.effort && !i.model ? { effort: s.effort } : {}), ...(!fresh ? { thread: s.thread } : {}) },
-          ...(share ? { context: { thread: s.thread } } : {}),
+          ...(context ? { context } : {}),
         });
         s.hooks.scheduled?.({ id: ev.id, title: ev.title, at: ev.at, ...(ev.every ? { every: ev.every } : {}) });
         s.logger?.info(`bridge: calendar task ${ev.id} for ${new Date(ev.at).toISOString()}${ev.every ? `, every ${ev.every} min` : ""}`);
@@ -91,20 +108,20 @@ export const calendar: Capability = {
       name: "list", method: "GET", path: "",
       summary: "Upcoming tasks for this device.",
       answer: `[{"id", "title", "prompt", "at", "every", "nextAt", "enabled", "createdBy", "target"}]`,
-      run: () => server<CalEvent[]>("calendar.list", {}),
+      run: () => schedule.list().events,
     },
     {
       name: "queue", method: "GET", path: "/queue",
       summary: "This device's agent queues: what is waiting, running, or failed.",
       answer: `[{"id", "title", "state", "target", "attempts", "lastError"}]`,
-      run: async () => (await server<Job[]>("calendar.queue", {})).map(({ prompt, ...j }) => ({ ...j, prompt: prompt.slice(0, 200) })),
+      run: () => schedule.list().jobs.map(({ prompt, ...j }: Job) => ({ ...j, prompt: prompt.slice(0, 200) })),
     },
     {
       name: "cancel", method: "DELETE", path: "/{id}",
       summary: "Cancel a task (and its queued runs).",
       input: [{ name: "id", type: "id", required: true, in: "path", desc: "The task's id." }],
       answer: `{"ok": true}`,
-      run: (_s, i) => server("calendar.cancel", { id: i.id }),
+      run: (_s, i) => schedule.deleteEvent(i.id),
     },
   ],
 };

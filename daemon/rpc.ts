@@ -36,7 +36,7 @@ const MAX_ACTIVE = 4;
 const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
-  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.queue.send", "chat.compact", "chat.upload", "daemon.uninstall",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.queue.send", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
@@ -46,8 +46,8 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.stop", "chat.queue.remove", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.stop", "chat.queue.remove", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -59,14 +59,14 @@ const E2E_ONLY = new Set(["rtc.open"]);
 /** Only a dashboard's direct channel (an account's trusted browser, once a root is pinned) may change which account owns this device. */
 const RTC_ONLY = new Set(["account.pin", "account.revoke", "account.status"]);
 /**
- * What the server may ask on its own once this device has an account key: setting up dashboard sessions, its relays between the owner's
- * devices, and the agent queue and handovers. Everything else (files, git, shell, settings) needs one of the account's browsers.
+ * What the server may ask on its own: setting up a dashboard's encrypted session, relaying the encrypted channels between the owner's
+ * devices, and installing a signed release. It runs no agents, reads no files, notes or conversations: everything else needs one of the
+ * account's trusted browsers (or, between devices, the encrypted device-to-device channel).
  */
+const SERVER_ALLOWED = new Set(["daemon.update", "e2e.open", "e2e.rpc", "peer.open", "peer.rpc"]);
 /** A device not yet authorized for an account key does nothing but get authorized: the dashboard's setup and the account methods. */
 const UNPINNED_SERVER = new Set(["e2e.open", "e2e.rpc", "daemon.update"]);
 const UNPINNED_RTC = new Set(["account.status", "account.pin"]);
-const SERVER_ALLOWED = new Set(["daemon.update", "e2e.open", "e2e.rpc", "peer.open", "peer.rpc", "peer.key", "remote.fs", "remote.p2p", "notes.query", "agent.status", "ws.list",
-  "chat.send", "chat.stop", "chat.thread", "chat.threads", "chat.transcript", "chat.export", "chat.import.chunk", "chat.import", "chat.handedover"]);
 
 /** After the account key changes, sessions opened under the old rules end (the browsers that may still connect reconnect at once). */
 function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.closeAll(); terminal.closeAll(); }, 1500); }
@@ -199,6 +199,11 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
     case "account.status": return account.status();
+    case "schedule.list": return (await import("./schedule.ts")).list();
+    case "schedule.save": return (await import("./schedule.ts")).saveEvent(p as any);
+    case "schedule.delete": return (await import("./schedule.ts")).deleteEvent(p.id as string);
+    case "schedule.job": return (await import("./schedule.ts")).jobAction(p.id as string, p.action as "cancel" | "retry" | "top");
+    case "schedule.enqueue": return (await import("./schedule.ts")).enqueue(p as any);
     case "account.pin": { const r = account.pin(p.cred, p.revoked); logger.info(`account key pinned: ${r.fingerprint}`); endSessionsSoon(); return r; }
     case "account.revoke": { const r = account.revoke(p.revoked); endSessionsSoon(); return r; }
     case "agent.list": return agentrun.list();

@@ -184,7 +184,33 @@ function queueGeoLookup(ip: string) {
 export const shareUrl = (tok: string, name: string) => `${config.origin}/s/${tok}/${encodeURIComponent(safeName(name))}`;
 const trackedOpenUrl = (tok: string) => `${config.origin}/r/${tok}`;
 
-type FetchAttachment = (deviceId: string, params: { task: string; proposal: string; revision: number; attachment: string }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
+/**
+ * The image to share, uploaded by the owner's browser in pieces (it reads it from the device over its direct encrypted channel): the server
+ * never fetches anything from a device, and gets only what is being made public. Kept in memory until the link is made.
+ */
+const uploads = new Map<string, { userId: number; total: number; parts: Map<number, string>; chars: number; at: number }>();
+const UPLOAD_CHARS = Math.ceil(MAX_BYTES * 4 / 3) + 16, UPLOAD_MS = 10 * 60_000;
+function uploadPart(userId: number, b: any): Response {
+  const now = Date.now();
+  for (const [k, u] of uploads) if (now - u.at > UPLOAD_MS) uploads.delete(k);
+  if (typeof b?.upload !== "string" || !HEX16.test(b.upload) || !Number.isInteger(b.seq) || !Number.isInteger(b.total) || b.total < 1 || b.total > 64 || b.seq < 0 || b.seq >= b.total
+    || typeof b.data !== "string" || !b.data || b.data.length > 200_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b.data)) return err(400, "invalid request");
+  let u = uploads.get(b.upload);
+  if (!u) { if ([...uploads.values()].filter((x) => x.userId === userId).length >= 4) return err(429, "too many uploads at once"); u = { userId, total: b.total, parts: new Map(), chars: 0, at: now }; uploads.set(b.upload, u); }
+  if (u.userId !== userId || u.total !== b.total || u.parts.has(b.seq)) return err(400, "invalid request");
+  u.chars += b.data.length;
+  if (u.chars > UPLOAD_CHARS) { uploads.delete(b.upload); return err(413, "image is too large to share"); }
+  u.parts.set(b.seq, b.data);
+  return json({ ok: true, done: u.parts.size === u.total });
+}
+function takeUpload(userId: number, id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  const u = uploads.get(id);
+  if (!u || u.userId !== userId || u.parts.size !== u.total) return null;
+  uploads.delete(id);
+  let data = ""; for (let i = 0; i < u.total; i++) data += u.parts.get(i)!;
+  return data;
+}
 type Row = { id: string; token_sealed: string; label: string; name: string; kind: string; mime: string; size: number; created_at: number; expires_at: number; revoked: number; views: number; pixel_views: number; direct_views: number; last_view: number; device_id: string; source: string; workspace_id: string; base_branch: string; branch: string };
 
 function view(r: Row, withLog = 5) {
@@ -224,7 +250,7 @@ function servePreview(id: string, userId: number): Response {
 }
 
 /** /api/shares…: create (or reuse) a link, list them with their views, see one link's whole log, revoke. */
-export async function handleShares(req: Request, s: Session, path: string, ip: string, fetchAttachment: FetchAttachment): Promise<Response | null> {
+export async function handleShares(req: Request, s: Session, path: string, ip: string): Promise<Response | null> {
   const method = req.method;
   const preview = /^\/api\/shares\/([0-9a-f]{16})\/image$/.exec(path);
   if (preview && (method === "GET" || method === "HEAD")) {
@@ -268,6 +294,7 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
     return json(view(db.query<Row, [string]>("SELECT * FROM shares WHERE id = ?").get(shareId)!, 0));
   }
 
+  if (path === "/api/shares/upload") return uploadPart(s.userId, b);
   if (path === "/api/shares") {
     if (!hit(`share:create:${s.userId}`, 120, 3600_000)) return err(429, "too many links made; try again later");
     const { dev, workspace, task, proposal, revision, attachment, label, name, baseBranch, branch, days } = b ?? {};
@@ -294,9 +321,9 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
     }
     const counts = db.query<{ n: number; bytes: number }, [number, number]>("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
     if (counts.n >= MAX_ACTIVE) return err(409, `you have ${MAX_ACTIVE} active shared links; revoke some first`);
-    const r = await fetchAttachment(dev, { task, proposal, revision, attachment });
-    if (!r.ok) return err(r.error === "offline" ? 409 : 422, r.error === "offline" ? "device is offline" : r.error ?? "device error");
-    const got = r.result as { mime?: unknown; data?: unknown } | undefined;
+    const data = takeUpload(s.userId, b?.upload);
+    if (data === null) return err(400, "upload the image first (reload the dashboard if this keeps happening)");
+    const got = { mime: b?.mime as unknown, data } as { mime?: unknown; data?: unknown };
     if (!got || typeof got.mime !== "string" || !MIME.has(got.mime) || typeof got.data !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(got.data)) return err(422, "only images can be shared as links");
     const bytes = Buffer.from(got.data, "base64");
     if (bytes.length < 1 || bytes.length > MAX_BYTES) return err(422, "image is too large to share");

@@ -40,10 +40,10 @@ async function twoDevices() {
   const dir = (w: { name?: string; id?: string }) => { const d = [A, B].find((x) => x.id === w.id || x.name === w.name)!; return { id: d.id, name: d.name, idpk: d.identity.publicHex }; };
   const deliver = (to: () => InstanceType<typeof PeerNode>, from: string) => (_t: string, env: any) => { const e = hooks.tamper ? hooks.tamper(from, env) : env; if (!e) return; wire.push(JSON.stringify(e)); setImmediate(() => to().handleFrame(from, e)); };
   nodeA = new PeerNode({ id: A.id, identity: A.identity, pins: A.pins, logger: log,
-    handlers: { shell: async () => null, send: async () => null, stream: () => ({ onFrame() {}, onEnd() {} }) },
+    handlers: { shell: async () => null, send: async () => null, query: async () => null, schedule: async () => null, stream: () => ({ onFrame() {}, onEnd() {} }) },
     link: { lookup: async (w) => dir(w), open: async (_t, b) => { wire.push(JSON.stringify(b)); const r = await nodeB.handleOpen({ from: A.id, ...b }); wire.push(JSON.stringify(r)); return r; }, rpc: async () => { throw new Error("n/a"); }, frame: deliver(() => nodeB, A.id) } });
   nodeB = new PeerNode({ id: B.id, identity: B.identity, pins: B.pins, logger: log,
-    handlers: { shell: async () => null, send: async () => null, stream: (peer, io) => respond(log, peer, io) },
+    handlers: { shell: async () => null, send: async () => null, query: async () => null, schedule: async () => null, stream: (peer, io) => respond(log, peer, io) },
     link: { lookup: async (w) => dir(w), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); }, frame: deliver(() => nodeA, B.id) } });
   cleanup.push(() => { nodeA.closeAll(); nodeB.closeAll(); });
   return { nodeA, nodeB, wire, hooks };

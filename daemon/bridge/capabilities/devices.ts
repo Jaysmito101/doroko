@@ -1,4 +1,6 @@
 import { hostname } from "node:os";
+import * as peerruntime from "../../peerruntime.ts";
+import * as workspaces from "../../workspaces.ts";
 import { request } from "../../uplink.ts";
 import { ApiError, type Capability } from "../types.ts";
 import { approve } from "./ask.ts";
@@ -41,6 +43,14 @@ export const devices: Capability = {
       try { list = await request<Dev[]>("devices.remote", {}); }
       catch (e) { throw new ApiError(/not connected|too old|did not answer/.test((e as Error).message) ? 503 : 400, (e as Error).message); }
       if (!list.length) return "No devices.";
+      // the server knows names and who is online; workspaces come from each device over the encrypted channel (never through the server)
+      list = await Promise.all(list.map(async (d) => {
+        const self = d.self || d.name.toLowerCase() === hostname().toLowerCase();
+        if (self) return { ...d, workspaces: (await workspaces.list()).slice(0, 50).map((w) => ({ id: w.id, name: w.name })) };
+        if (!d.online) return d;
+        try { return { ...d, workspaces: (await (await peerruntime.node().connect({ name: d.name })).call<{ id: string; name: string }[]>({ op: "query", q: "workspaces" })).slice(0, 50) }; }
+        catch { return d; } // listed without workspaces (not authorized for the account key, or an older daemon)
+      }));
       return list.map((d) => {
         const head = `${one(d.name)}${d.self || d.name.toLowerCase() === hostname().toLowerCase() ? " (this device)" : ""}: ${d.os} ${d.arch}, daemon ${d.version || "unknown"}, ${d.online ? "online" : `offline, last seen ${ago(d.lastSeen)}`}`;
         return d.workspaces?.length ? `${head}\n${d.workspaces.map((w) => `  ${w.id} "${one(w.name)}"`).join("\n")}` : head;

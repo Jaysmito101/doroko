@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { ThreadSummary } from "../../shared/agentchat.ts";
-import { api, toast } from "../api.ts";
+import { toast } from "../api.ts";
+import { handover } from "../calendar/devices.ts";
 import { AGENT_NAME, type Place, TargetPicker, samePlace, useDirectory, usePlaceDefaults } from "../calendar/directory.tsx";
 import { EventEditor, newDraft } from "../calendar/editor.tsx";
 import { go, href } from "../router.ts";
@@ -29,12 +30,12 @@ export function HandoverSheet({ devId, wsId, meta, mode: initial = "move", globa
   const send = async () => {
     setBusy(true);
     try {
-      const r = await api<Moved>("/api/handover", "POST", { from: { dev: devId, thread: meta.id }, to: { ...place, ...choice.options }, note: note.trim(), ...(fork ? { fork: true } : { removeSource: remove }) });
-      if (!r.ok) throw new Error(r.data?.error ?? (fork ? "The fork failed" : "The handover failed"));
-      if (fork && !r.data.fork) throw new Error("The server cannot fork conversations yet");
-      toast(fork ? "Forked" : r.data.sourceMarked ? "Handed over" : "Handed over, but the old conversation could not be marked", !fork && !r.data.sourceMarked);
+      // device to device through this tab's encrypted channels: the server never sees the history
+      const name = (id: string) => dir.devices.find((d) => d.id === id)?.name ?? id;
+      const r = await handover({ from: { dev: devId, thread: meta.id, device: name(devId) }, to: { ...place, ...choice.options, device: name(place.dev) }, note: note.trim(), removeSource: !fork && remove, fork });
+      toast(fork ? "Forked" : r.sourceMarked ? "Handed over" : "Handed over, but the old conversation could not be marked", !fork && !r.sourceMarked);
       onClose(); onDone();
-      const at = chatRoute(global, r.data.dev, r.data.ws, r.data.thread);
+      const at = chatRoute(global, place.dev, place.ws, r.thread);
       go(at.path, at.q);
     } catch (e) { toast((e as Error).message, true); setBusy(false); }
   };
