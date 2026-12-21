@@ -5,7 +5,7 @@
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
 import { isPqEnvelope, isPqOffer } from "./pqc.ts";
-import { validDataChannelSdp } from "./protocol.ts";
+import { validDataChannelSdp, validDesktopSdp, validDesktopSession } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
 import { RTC_ID, validIceServers } from "./rtcrpc.ts";
 import { isAccountCred, isClientProof, isRevocations } from "./account.ts";
@@ -65,7 +65,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -659,6 +659,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     // ---- the account key (shared/account.ts): only from a dashboard's direct channel ----
     case "account.status": return {};
+    case "desktop.start": // remote desktop's WebRTC setup, only over a dashboard's direct channel
+      return typeof p.session === "string" && validDesktopSession(p.session) && typeof p.monitor === "string" && p.monitor.length > 0 && p.monitor.length <= 128 && validDesktopSdp(p.sdp)
+        ? { session: p.session, monitor: p.monitor, sdp: p.sdp } : null;
+    case "desktop.stop": return typeof p.session === "string" && validDesktopSession(p.session) ? { session: p.session } : null;
     case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}) } : null;
     case "account.revoke": return isRevocations(p.revoked) ? { revoked: p.revoked } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;

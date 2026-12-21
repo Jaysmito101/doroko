@@ -205,7 +205,7 @@ export function RemoteDesktopPage() {
       if (run.dc.readyState === "open") { try { run.dc.send(JSON.stringify({ t: "release" })); } catch {} }
       active.current = null;
       clearTimeout(run.timeout);
-      if (notify) sendDesktop({ t: "desktop", dev: run.deviceId, session: run.id, action: "close" });
+      if (notify) void rpc(run.deviceId, "desktop.stop", { session: run.id }).catch(() => {}); // over the direct channel to the device
       void run.pc.close();
     }
     modsRef.current = []; setMods([]);
@@ -303,15 +303,12 @@ export function RemoteDesktopPage() {
 
     try {
       const sdp = await makeVideoOffer(pc);
-      const client = await proofForSdp(deviceId, "desktop", sdp);
-      const message = { t: "desktop", dev: deviceId, session: id, action: "open", monitor: monitorId, sdp, ...(client ? { client } : {}) } as const;
-      let sent = false;
-      for (let attempt = 0; attempt < 40 && active.current === run; attempt++) {
-        if (liveActive() && sendDesktop(message)) { sent = true; break; }
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
-      if (!sent) throw new Error("The secure dashboard signaling connection is unavailable. Reconnect and try again.");
       setViewState("connecting");
+      // offer and answer travel over the tab's direct channel to the device, which the device signed and this browser's account credential
+      // opened: the server cannot swap them (and with them the DTLS fingerprints that protect the video)
+      const ans = await rpc<{ sdp: string; control: boolean }>(deviceId, "desktop.start", { session: id, monitor: monitorId, sdp });
+      if (active.current !== run) { void rpc(deviceId, "desktop.stop", { session: id }).catch(() => {}); return; }
+      await receiveSignal({ t: "desktop", session: id, event: "answer", sdp: ans.sdp, control: ans.control } as DesktopEvent);
     } catch (cause) {
       if (active.current === run) finishSession(true, "error", cause instanceof Error ? cause.message : "Could not start remote desktop.");
     }

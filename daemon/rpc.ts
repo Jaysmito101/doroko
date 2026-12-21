@@ -57,7 +57,7 @@ export type Via = "server" | "e2e" | "rtc";
 /** Methods only a direct dashboard channel may call through another transport than itself. */
 const E2E_ONLY = new Set(["rtc.open"]);
 /** Only a dashboard's direct channel (an account's trusted browser, once a root is pinned) may change which account owns this device. */
-const RTC_ONLY = new Set(["account.pin", "account.revoke", "account.status"]);
+const RTC_ONLY = new Set(["account.pin", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
 /**
  * What the server may ask on its own: setting up a dashboard's encrypted session, relaying the encrypted channels between the owner's
  * devices, and installing a signed release. It runs no agents, reads no files, notes or conversations: everything else needs one of the
@@ -199,6 +199,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
     case "account.status": return account.status();
+    case "desktop.start": return desktop.start(logger, p.session as string, p.monitor as string, p.sdp as string);
+    case "desktop.stop": return desktop.stopSession(p.session as string);
     case "schedule.list": return (await import("./schedule.ts")).list();
     case "schedule.save": return (await import("./schedule.ts")).saveEvent(p as any);
     case "schedule.delete": return (await import("./schedule.ts")).deleteEvent(p.id as string);

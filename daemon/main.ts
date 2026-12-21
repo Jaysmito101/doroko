@@ -194,7 +194,7 @@ function run() {
       else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
       else if (m.t === "watch") { /* what tabs watch now comes over their own direct channels (daemon/rtcrpc.ts): the server takes no part */ }
       else if (m.t === "terminal") terminal.handleMessage(logger, m, sendTerminal);
-      else if (m.t === "desktop") void desktop.handleMessage(logger, m, sendDesktop);
+      else if (m.t === "desktop") { /* remote desktop starts over the dashboard's direct channel (desktop.start): never from the server */ }
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
           if (sock.readyState === 1) sock.send(JSON.stringify({ t: "rpc_res", id: m.id, ...r }));

@@ -250,11 +250,11 @@ async function startCapture(target: CaptureTarget, tier: Tier, output: VideoOutp
   throw lastError;
 }
 
-async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logger: Logger, send: DesktopRun["send"]) {
+async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logger: Logger, send: DesktopRun["send"], viaChannel = false) {
   if (!remoteDesktopPolicy().enabled) return sendError(send, message.session, "Remote desktop is disabled on this device. Enable it locally with `doroko desktop on`.");
   if (current || opening.size) return sendError(send, message.session, "This device already has an active remote desktop session.");
   if (!validDesktopSdp(message.sdp)) return sendError(send, message.session, "The browser offer is invalid or does not request a secure H.264 video track.");
-  try { requireClientSdp(message.client, "desktop", message.sdp); } catch (e) { return sendError(send, message.session, (e as Error).message); }
+  if (!viaChannel) { try { requireClientSdp(message.client, "desktop", message.sdp); } catch (e) { return sendError(send, message.session, (e as Error).message); } }
   opening.add(message.session);
   try {
     const displays = await discover();
@@ -339,6 +339,31 @@ export function handleMessage(logger: Logger, message: DesktopServerMsg, send: D
     opening.delete(message.session);
     cancelled.delete(message.session);
   });
+}
+
+/**
+ * The dashboard's way to start remote desktop: over its direct channel to this device (daemon/rtcrpc.ts), which the device signed and the
+ * browser's account credential opened, so the WebRTC offer and answer (and the DTLS fingerprints in them) cannot be swapped by the server.
+ * Resolves with the answer; a failure after that ends the video connection, which the browser sees.
+ */
+export function start(logger: Logger, session: string, monitor: string, sdp: string): Promise<{ sdp: string; control: boolean }> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const send = (m: DesktopDeviceMsg) => {
+      if (settled) return;
+      if (m.t === "desktop" && m.event === "answer") { settled = true; resolve({ sdp: m.sdp, control: m.control }); }
+      else if (m.t === "desktop" && m.event === "error") { settled = true; reject(new Error(m.message)); }
+    };
+    open({ t: "desktop", session, action: "open", monitor, sdp }, logger, send as DesktopRun["send"], true).catch((e) => {
+      opening.delete(session); cancelled.delete(session);
+      if (!settled) { settled = true; reject(e instanceof Error ? e : new Error(String(e))); }
+    });
+  });
+}
+export function stopSession(session: string) {
+  if (current?.session === session) stop(current);
+  else if (opening.has(session)) cancelled.add(session);
+  return { ok: true };
 }
 
 export function closeAll() {

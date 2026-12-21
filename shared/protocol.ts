@@ -83,7 +83,7 @@ export type DesktopServerMsg =
   | { t: "desktop"; session: string; action: "close" };
 
 export const MAX_DESKTOP_SDP_BYTES = 48 * 1024;
-const validDesktopSession = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(v);
+export const validDesktopSession = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(v);
 /** Remote desktop is one encrypted H.264 video track plus, optionally, one SCTP data channel for input; reject audio and malformed SDP. */
 export function validDesktopSdp(v: unknown): v is string {
   if (typeof v !== "string" || v.length < 16 || v.length > MAX_DESKTOP_SDP_BYTES
