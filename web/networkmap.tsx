@@ -1,19 +1,13 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { api, rpc } from "./api.ts";
 import type { Device } from "./devices.tsx";
 import { href } from "./router.ts";
-import { onRtcChange, rtcRoute } from "./rtcrpc.ts";
-import { Button, Sheet } from "./ui.tsx";
+import { nameBrowser } from "./live.ts";
+import type { BrowserRoute } from "../shared/protocol.ts";
+import { Sheet } from "./ui.tsx";
 
 type Link = { id: string; name: string; via: string[]; transport: string; signaling: string; ms: number | null };
-type Browser = { id: string; name: string; tabs: number; current: boolean };
-type Point = { x: number; y: number };
-type Vertex = Point & { id: string; title: string; sub: string; color: string };
-const origin = { x: 0, y: 0 };
-const mesh = "var(--accent)";
-const rtc = "var(--ok, #29bb94)";
-const server = "var(--text-2)";
-
+type Browser = { id: string; name: string; tabs: number; current: boolean; routes?: BrowserRoute[] };
 function usePoll<T,>(key: string, read: () => Promise<T>) {
   const [snapshot, set] = useState<{ key: string; data: T | null }>();
   useEffect(() => {
@@ -43,103 +37,107 @@ export function NetworkMap({ devices, close }: { devices: Device[]; close: () =>
   const links = usePoll(JSON.stringify(online.map(d => d.id)), async () =>
     new Map(await Promise.all(online.map(async d =>
       [d.id, await rpc<Link[]>(d.id, "network.status").catch(() => null)] as const))));
-  const [, tick] = useState(0);
-  useEffect(() => onRtcChange(() => tick(n => n + 1)), []);
-  const [pan, setPan] = useState(origin);
-  const [zoom, setZoom] = useState(1);
-  const [positions, setPositions] = useState(new Map<string, Point>());
-  const drag = useRef<{ pointer: number; id?: string; offset: Point } | undefined>(undefined);
-  const width = Math.max(2.4, browsers?.length ?? 0, online.length) * 158;
-  const height = 380;
-  const nodes = new Map<string, Vertex>();
-  function add(id: string, title: string, sub: string, color: string, x: number, y: number) {
-    const node = { id, title, sub, color, x, y, ...positions.get(id) };
-    nodes.set(id, node);
-    return node;
+  const current = browsers?.find(b => b.current);
+  const [alias, setAlias] = useState<{ id: string; name: string }>();
+  const [error, setError] = useState("");
+  const nodes = new Map<string, { name: string; detail: string; device?: string }>();
+  nodes.set("server", { name: "Doroko", detail: "Server" });
+  for (const b of browsers ?? []) {
+    nodes.set("b:" + b.id, {
+      name: alias?.id === b.id ? alias.name : b.name,
+      detail: (b.current ? "You · " : "") + b.tabs + (b.tabs === 1 ? " tab" : " tabs") + " · " + b.id.slice(0, 5),
+    });
   }
-  const hub = add("server", "Doroko", "Server", server, 0, 0);
-  const rowX = (index: number, count: number) => (index - (count - 1) / 2) * 158;
-  const clients = browsers?.map((b, i) => add(b.id, b.name + (b.current ? " · You" : ""),
-    b.tabs + (b.tabs === 1 ? " tab" : " tabs"), b.current ? rtc : server, rowX(i, browsers.length), -127));
-  const me = clients?.[browsers?.findIndex(b => b.current) ?? -1];
-  const machines = online.map((d, i) => add(d.id, d.name, d.os + " · Online", mesh, rowX(i, online.length), 120));
-  const edges = [];
-  const details = [];
-  const names = new Map(devices.map(d => [d.id, d.name]));
-  const seen = new Set<string>();
-  for (const node of nodes.values()) {
-    if (node === hub) continue;
-    edges.push(<line x1={hub.x} y1={hub.y} x2={node.x} y2={node.y} stroke={server} opacity=".6" strokeDasharray="5 5" />);
+  for (const d of online) nodes.set("d:" + d.id, { name: d.name, detail: d.os, device: d.id });
+  const edges = new Map<string, { a: string; b: string; kind: string; labels: Set<string> }>();
+  function connect(a: string, b: string, kind: string, label: string) {
+    if (a === b || !nodes.has(a) || !nodes.has(b)) return;
+    const key = JSON.stringify([a,b].sort());
+    const edge = edges.get(key) ?? { a, b, kind, labels: new Set<string>() };
+    if (edge.kind !== kind) edge.kind = "mixed";
+    edge.labels.add(label);
+    edges.set(key, edge);
   }
-  for (const [i, source] of machines.entries()) {
-    const route = rtcRoute(source.id);
-    if (me && route && route !== "connecting") {
-      const bend = source.x <= 0 ? -155 : 155;
-      edges.push(<path d={`M${me.x},${me.y} Q${bend * 2},0 ${source.x},${source.y}`} stroke={rtc} fill="none" />);
-      details.push(<div style={{ color: rtc }}>This tab → {source.title} · {route === "relay" ? "TURN relay" : "Direct WebRTC"}</div>);
-    }
-    const outgoing = links?.get(source.id);
-    if (!outgoing?.length) details.push(<div>{source.title} · {outgoing === undefined ? "Checking…" : outgoing === null ? "Status unavailable" : "No outgoing mesh links"}</div>);
-    for (const link of outgoing ?? []) {
-      // A relayed route is listed below. Only draw confirmed direct mesh hops.
-      const target = link.via.length ? undefined : nodes.get(link.id);
-      const pair = JSON.stringify([source.id, link.id].sort());
-      if (target && !seen.has(pair)) {
-        seen.add(pair);
-        const depth = Math.abs(i - machines.indexOf(target)) * 45 + 38;
-        edges.push(<path d={`M${source.x},${source.y} Q${(source.x + target.x)/2},${Math.max(source.y,target.y) + depth} ${target.x},${target.y}`} stroke={mesh} fill="none" />);
-      }
-      details.push(<div class="row">
-        <div class="grow"><strong>{[source.title, ...link.via.map(id => names.get(id) ?? id), names.get(link.id) ?? link.name].join(" → ")}</strong>
-          <div class="small">{link.transport} · Setup via {link.signaling}</div></div>
-        <span>{link.ms == null ? "Awaiting ping" : link.ms === 0 ? "<1 ms" : link.ms + " ms"}</span>
-      </div>);
+  for (const id of nodes.keys()) connect("server", id, "server", "Server");
+  for (const b of browsers ?? []) for (const r of b.routes ?? []) {
+    connect("b:" + b.id, "d:" + r.dev, r.kind,
+      r.kind === "direct" ? "Direct" : r.kind === "relay" ? "TURN relay" : "Checking route…");
+  }
+  const mesh = new Set<string>();
+  const name = (id: string) => nodes.get(id)?.name ?? id.slice(2);
+  for (const [source, routes] of links ?? []) for (const r of routes ?? []) {
+    const path = [source, ...r.via, r.id].map(id => "d:" + id);
+    const latency = r.ms == null ? "Awaiting ping" : r.ms === 0 ? "<1 ms" : r.ms + " ms";
+    if (r.via.length) mesh.add(path.map(name).join(" → ") + " · " + latency);
+    for (let i = 1; i < path.length; i++) {
+      connect(path[i-1]!, path[i]!, "peer", r.via.length ? "Mesh hop" :
+        r.transport + " · " + name(path[0]!) + " → " + latency + " · Setup via " + r.signaling);
     }
   }
-  function scale(factor: number) {
-    setZoom(z => Math.max(.25, Math.min(12, z * factor)));
-  }
+  const width = Math.max(286, nodes.size * 45);
+  const height = nodes.size < 2 ? 80 : width + 26;
+  const points = new Map([...nodes.keys()].map((id, i) => {
+    const angle = i * 2 * Math.PI / nodes.size;
+    return [id, { x: width / 2 + (width / 2 - 56) * Math.sin(angle),
+      y: height / 2 - (height / 2 - 38) * Math.cos(angle) }];
+  }));
+  const offline = devices.filter(d => !d.online);
+  const unavailable = online.filter(d => links?.get(d.id) === null);
   return <Sheet title="Network map" large scrollable onClose={close}>
-    <div class="stack tight">
-      <div class="cluster">
-        <span class="small grow">{online.length}/{devices.length} devices online · {browsers == null ? browsers === null ? "Browser status unavailable" : "Checking browsers…" : browsers.length + (browsers.length === 1 ? " browser" : " browsers")}</span>
-        <Button sm aria-label="Zoom out" onClick={() => scale(.8)}>−</Button>
-        <Button sm aria-label="Zoom in" onClick={() => scale(1.25)}>+</Button>
-        <Button sm onClick={() => { setPan(origin); setZoom(1); setPositions(new Map()); }}>Reset</Button>
-      </div>
-      <svg viewBox={`${pan.x-width/zoom/2} ${pan.y-height/zoom/2} ${width/zoom} ${height/zoom}`}
-        aria-label="Drag nodes to arrange them or drag the background to pan"
-        style={{ width: "100%", height: "clamp(250px, 45dvh, 420px)", touchAction: "none", cursor: "grab", userSelect: "none",
-          border: "1px solid var(--border)", borderRadius: 10, background: "radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 18px 18px" }}
-        onWheel={e => { e.preventDefault(); scale(e.deltaY < 0 ? 1.1 : 1/1.1); }}
-        onPointerDown={e => {
-          if (drag.current || e.button !== 0) return;
-          const svg = e.currentTarget;
-          const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM()!.inverse());
-          const node = nodes.get((e.target as Element).closest("[data-node]")?.getAttribute("data-node") ?? "");
-          svg.setPointerCapture(e.pointerId);
-          drag.current = { pointer: e.pointerId, id: node?.id, offset: node ? { x: node.x-p.x, y: node.y-p.y } : p };
-        }}
-        onLostPointerCapture={e => { if (drag.current?.pointer === e.pointerId) drag.current = undefined; }}
-        onPointerMove={e => {
-          const d = drag.current;
-          if (!d || d.pointer !== e.pointerId) return;
-          const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(e.currentTarget.getScreenCTM()!.inverse());
-          if (d.id) setPositions(new Map(positions).set(d.id, { x: p.x+d.offset.x, y: p.y+d.offset.y }));
-          else setPan({ x: pan.x+d.offset.x-p.x, y: pan.y+d.offset.y-p.y });
-        }}>
-        <g strokeWidth="2">{edges}</g>
-        {[...nodes.values()].map(n => <g key={n.id} data-node={n.id} transform={`translate(${n.x} ${n.y})`} textAnchor="middle">
-          <title>{n.title} · {n.sub}</title>
-          <rect x="-69" y="-28" width="138" height="56" rx="11" fill="var(--surface-2)" stroke={n.color} />
-          <text y="-4" fontSize="14" fontWeight="600" fill="var(--text)">{n.title.length > 15 ? n.title.slice(0,14)+"…" : n.title}</text>
-          <text y="15" fontSize="12" fill={n.color}>{n.sub}</text>
-        </g>)}
-      </svg>
-      <div class="cluster small"><span>┄ Server</span><span style={{ color: mesh }}>━ Mesh</span><span style={{ color: rtc }}>━ This tab’s WebRTC</span></div>
-      <div class="small">Drag nodes or pan the map · Refreshes every 10s</div>
-      {details}
-      <div class="cluster">{online.map(d => <a href={href(["d", d.id])} onClick={close}>{d.name} ↗</a>)}</div>
+    <div class="network">
+      <div class="cluster"><strong class="grow">{online.length} of {devices.length} devices online</strong>
+        <span class="small">Updates every 10s</span></div>
+      <section class="net-stage">
+        <h3>{nodes.size} nodes · {edges.size} links</h3>
+        <div class="net-scroll">
+          <div class="net-graph" style={{ minWidth: width, height }}>
+            <svg aria-hidden="true">
+              {[...edges].map(([key, edge]) => {
+                const a = points.get(edge.a)!, b = points.get(edge.b)!;
+                return <line key={key} data-route={edge.kind} x1={a.x/width*100+"%"} y1={a.y}
+                  x2={b.x/width*100+"%"} y2={b.y} stroke="currentColor"/>;
+              })}
+            </svg>
+            {[...nodes].map(([id, node]) => {
+              const point = points.get(id)!;
+              return <a key={id} class="net-node" data-kind={id === "server" ? "server" : node.device ? "device" : "browser"} style={{ left: point.x/width*100+"%", top: point.y }}
+                href={node.device ? href(["d", node.device]) : undefined} onClick={node.device ? close : undefined}
+                title={node.name + " · " + node.detail}>
+                <strong>{node.name}</strong><span>{node.detail}</span>
+              </a>;
+            })}
+          </div>
+        </div>
+        <div class="net-key small"><span data-route="server">Server</span><span data-route="direct">Peer</span>
+          <span data-route="relay">TURN relay</span></div>
+      </section>
+      <section class="net-routes">
+        <h3>Routes</h3>
+        {browsers == null && <p class="small">{browsers === null ? "Browser status unavailable" : "Checking browsers…"}</p>}
+        {links == null && <p class="small">{links === null ? "Routes unavailable" : "Checking routes…"}</p>}
+        {!!unavailable.length && <p class="small">Routes unavailable · {unavailable.map(d => d.name).join(", ")}</p>}
+        {links && browsers && ![...edges.values()].some(e => e.kind !== "server") && <p class="small">No peer routes reported</p>}
+        {[...edges].filter(([,e]) => e.kind !== "server").map(([key,e]) =>
+          <div class="net-row" key={key}><strong>{name(e.a)} ↔ {name(e.b)}</strong>
+            <div class="small">{[...e.labels].join(" / ")}</div></div>)}
+        {[...mesh].map(route => <div class="net-row small" key={route}>{route}</div>)}
+        {!!offline.length && <p class="small">Offline · {offline.map(d => d.name).join(", ")}</p>}
+      </section>
+      {current && <form key={current.id} onSubmit={e => {
+        e.preventDefault();
+        const value = String(new FormData(e.currentTarget).get("name")).trim();
+        if (!value) return;
+        try {
+          nameBrowser(current.id, value);
+          setAlias({ id: current.id, name: value });
+          setError("");
+        } catch { setError("Could not save this name in browser storage."); }
+      }}>
+        <label for="browser-name">This browser’s map name</label>
+        <div class="cluster"><input class="grow" id="browser-name" name="name" required maxLength={64} defaultValue={current.name}/>
+          <button class="btn btn-primary" type="submit">Save</button></div>
+        {error && <p role="alert">{error}</p>}
+      </form>}
     </div>
   </Sheet>;
 }

@@ -18,9 +18,9 @@ import { handlePair } from "./pair.ts";
 import { handleAccountKey } from "./accountkey.ts";
 import { pruneLogs } from "./logs.ts";
 import { slog } from "./slog.ts";
-import {
-  getSession, destroySession, csrfOk, clearCookie, type Session,
-} from "./auth.ts";
+import { authenticateRequest, authorized, type Session } from "./auth.ts";
+import { socketText } from "../shared/identity.ts";
+import { verifySig } from "../shared/account.ts";
 import { broadcastCal, broadcastOnline, closeDash, connectedBrowsers, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DesktopServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
@@ -188,17 +188,8 @@ function failPending(deviceId: string) {
   for (const [id, p] of pending) if (p.deviceId === deviceId) { clearTimeout(p.timer); pending.delete(id); p.resolve({ ok: false, error: "device disconnected" }); }
 }
 
-function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
-  const row = db.query<{ user_id: string; csrf: string; created_at: number; last_seen: number }, [string]>(
-    "SELECT s.user_id, s.csrf, s.created_at, s.last_seen FROM sessions s WHERE s.id_hash = ? AND s.client_pk IS NOT NULL").get(dash.data.idHash);
-  const now = Date.now();
-  if (!row || row.user_id !== dash.data.userId) return null;
-  if (now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
-    db.query("DELETE FROM sessions WHERE id_hash = ?").run(dash.data.idHash);
-    return null;
-  }
-  if (now - row.last_seen > 15_000) db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, dash.data.idHash);
-  return { userId: row.user_id, csrf: row.csrf, idHash: dash.data.idHash };
+function dashboardPrincipal(dash: ServerWebSocket<DashData>): Session | null {
+  return authorized(dash.data.root, dash.data.principalId);
 }
 
 type DashboardRpcReply = { status: number; result?: unknown; error?: string };
@@ -238,7 +229,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
-  if (["/api/account/sessions/revoke"].includes(pathname)) return method === "POST";
   return false;
 }
 
@@ -248,7 +238,7 @@ async function dashboardApi(
 ): Promise<DashboardApiReply> {
   if (!dashboardApiAllowed(m.path, m.method)) return { status: 404, data: { error: "not found" } };
   const url = new URL(m.path, config.origin);
-  const headers = new Headers({ origin: config.origin, "x-csrf-token": m.csrf });
+  const headers = new Headers({ origin: config.origin });
   const hasBody = m.body !== undefined && m.method !== "GET";
   if (hasBody) headers.set("content-type", "application/json");
   const req = new Request(url, {
@@ -347,13 +337,6 @@ const scripts = {
 
 // ---------- routes ----------
 type Ctx = { req: Request; url: URL; ip: string; session?: Session };
-function needAuth(c: Ctx): Session | Response {
-  const s = c.session ?? getSession(c.req);
-  if (!s) return err(401, "unauthorized");
-  if (c.req.method !== "GET" && !csrfOk(c.req, s)) return err(403, "bad csrf token");
-  return s;
-}
-
 async function handleApi(c: Ctx): Promise<Response> {
   const { req, url, ip } = c;
   const path = url.pathname;
@@ -443,17 +426,20 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ ok: true });
   }
 
-  const s = needAuth(c);
-  if (s instanceof Response) return s;
+  const s = c.session ?? await authenticateRequest(req);
+  if (!s) return err(401, "unauthorized");
 
-  if (path === "/api/me" && method === "GET") return json({ accountId: s.userId, csrf: s.csrf });
   // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
   if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
-  if (path.startsWith("/api/account/key")) { const r = await handleAccountKey(req, s, path, ip); if (r) return r; }
+  if (path.startsWith("/api/account/key")) {
+    const r = await handleAccountKey(req, s, path, ip);
+    if (r?.ok && path.endsWith("/revocations")) for (const d of revalidate()) pushWatch(d);
+    if (r) return r;
+  }
   if (path === "/api/account/turn" || path === "/api/account/turn/delete") { const r = await handleTurn(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/account/pair/")) { const r = await handlePair(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/account")) {
-    const r = await handleAccount(req, s, path, ip);
+    const r = await handleAccount(req, s, path);
     return r ?? err(404, "not found");
   }
   if (path === "/api/shares" || path.startsWith("/api/shares/")) {
@@ -464,12 +450,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     const r = await handleCalendar(req, s, path, ip);
     return r ?? err(404, "not found");
   }
-  if (path === "/api/logout" && method === "POST") {
-    destroySession(s.idHash);
-    audit(s.userId, "logout", "", ip);
-    return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
-  }
-  if (path === "/api/network/browsers" && method === "GET") return json(connectedBrowsers(s.userId, s.idHash));
+  if (path === "/api/network/browsers" && method === "GET") return json(connectedBrowsers(s.userId, s.principalId));
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [string]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
@@ -552,13 +533,11 @@ const server = Bun.serve<WsData>({
       }
 
       if (path === "/ws/dashboard") {
-        // Browsers always send Origin on websocket upgrades, and cookies alone must never be enough (cross-site websocket hijacking).
         if (req.headers.get("origin") !== config.origin) return respond("bad origin", 403);
         if (!peek(`dashws:${ip}`, 60, 60_000)) return respond("too many attempts", 429);
         hit(`dashws:${ip}`, 60, 60_000);
-        const sess = getSession(req);
-        if (!sess) return respond("unauthorized", 401);
-        const data: DashData = { kind: "dash", userId: sess.userId, idHash: sess.idHash, ip, subs: new Set() };
+        const data: DashData = { kind: "dash", userId: "", principalId: "", root: "", challenge: token(),
+          ua: (req.headers.get("user-agent") ?? "").slice(0, 200), ip, subs: new Set() };
         return srv.upgrade(req, { data }) ? undefined : respond("upgrade failed", 400);
       }
 
@@ -567,7 +546,7 @@ const server = Bun.serve<WsData>({
         if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && req.headers.get("origin") !== config.origin)
           return err(403, "bad origin");
         const res = await handleApi(c);
-        if ((res.status === 429 || res.status === 403 || res.status >= 500 || (res.status === 401 && path !== "/api/me")) )
+        if ((res.status === 429 || res.status === 403 || res.status >= 500 || res.status === 401) )
           slog("http", { method: req.method, path, status: res.status, ip }); // path only: no query string, no body, no headers
         return res;
       }
@@ -615,33 +594,45 @@ const server = Bun.serve<WsData>({
     idleTimeout: Math.ceil((HEARTBEAT_MS * 3) / 1000) + 5,
     sendPings: true,
     open(ws) {
-      if (ws.data.kind === "dash") return openDash(ws as ServerWebSocket<DashData>);
+      if (ws.data.kind === "dash") {
+        const data = ws.data;
+        ws.send(JSON.stringify({ t: "challenge", nonce: data.challenge }));
+        setTimeout(() => { if (!data.e2e && ws.readyState === 1) ws.close(4002, "handshake timeout"); }, 10_000);
+        return;
+      }
       if (!requireSignedDaemons) activateDevice(ws as ServerWebSocket<DeviceData>);
       else ws.data.helloTimer = setTimeout(() => { try { ws.close(4002, "daemon signature verification timeout"); } catch {} }, 10_000);
     },
     message(ws, raw) {
       if (ws.data.kind === "dash") {
         const dash = ws as ServerWebSocket<DashData>;
-        const session = refreshDashSession(dash);
-        if (!session) {
-          for (const d of closeDash(dash)) pushWatch(d);
-          dash.close(4003, "session ended");
-          return;
-        }
         const m = parseDashMsg(raw);
         if (!m) { dash.close(1008, "protocol error"); return; }
-        const dispatchDash = (msg: DashMsg) => {
+        const nonce = dash.data.challenge;
+        if (nonce) {
+          delete dash.data.challenge;
+          if (m.t !== "e2e_open") { dash.close(1008, "signed handshake required"); return; }
+          const { root, pk, sig } = m;
+          const owner = authorized(root, pk);
+          if (!owner || !verifySig(pk, socketText(config.origin, nonce, root, pk, m), sig)) {
+            dash.close(4003, "browser authorization failed");
+            return;
+          }
+          Object.assign(dash.data, owner, { root });
+        }
+        const dispatchDash = (msg: DashMsg, session: Session) => {
           if (msg.t === "terminal") {
-            if (!hit(`terminal:${dash.data.idHash}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
+            if (!hit(`terminal:${dash.data.principalId}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
             dash.close(1008, "Use the direct device channel");
             return;
           }
           if (msg.t === "desktop") {
-            if (!hit(`desktop:${dash.data.idHash}`, 120, 10_000)) { dash.close(1008, "slow down"); return; }
+            if (!hit(`desktop:${dash.data.principalId}`, 120, 10_000)) { dash.close(1008, "slow down"); return; }
             handleDesktop(dash, msg);
             return;
           }
-          if (!hit(`dash:${dash.data.idHash}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
+          if (!hit(`dash:${dash.data.principalId}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
+          if (msg.t === "network") { dash.data.network = msg; return; }
           if (msg.t === "sub") { for (const d of onDashMessage(dash, msg)) pushWatch(d); return; }
           if (msg.t === "rpc") {
             void dashboardRpc(session.userId, msg.dev, msg.method, msg.params).then((r) => {
@@ -671,6 +662,8 @@ const server = Bun.serve<WsData>({
           dash.data.e2ePending = true;
           void acceptKeyExchange(m).then(({ answer, session: pq }) => {
             if (ws.readyState !== 1) return;
+            if (!dashboardPrincipal(dash)) { dash.close(4003, "browser revoked"); return; }
+            openDash(dash);
             dash.data.e2e = pq;
             dash.data.e2ePending = false;
             sendDash(dash, { t: "e2e_open", ...answer });
@@ -685,9 +678,9 @@ const server = Bun.serve<WsData>({
               const innerRaw = await pq.decrypt<unknown>("c", m);
               const inner = parseDashMsg(JSON.stringify(innerRaw));
               if (!inner || inner.t === "e2e" || inner.t === "e2e_open") { dash.close(1008, "invalid e2e payload"); return; }
-              const fresh = refreshDashSession(dash);
+              const fresh = dashboardPrincipal(dash);
               if (!fresh) { dash.close(4003, "session ended"); return; }
-              dispatchDash(inner);
+              dispatchDash(inner, fresh);
             } catch {
               try { dash.close(1008, "bad e2e message"); } catch {}
             }

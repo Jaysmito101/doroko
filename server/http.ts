@@ -10,7 +10,7 @@ export const SEC_HEADERS: Record<string, string> = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Resource-Policy": "same-origin",
   "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-  ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
+  ...(config.https ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
 };
 export function respond(body: BodyInit | null, status = 200, extra: Record<string, string> = {}) {
   return new Response(body, { status, headers: { ...SEC_HEADERS, ...extra } });

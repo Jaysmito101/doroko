@@ -401,7 +401,7 @@ export function serveShare(req: Request, path: string, ip: string): Response | n
       "Cross-Origin-Resource-Policy": "cross-origin",
       "Referrer-Policy": "no-referrer",
       ...noCacheHeaders,
-      ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
+      ...(config.https ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
     },
   });
 }
@@ -426,7 +426,7 @@ export function serveTrackedOpen(req: Request, path: string, ip: string): Respon
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     ...noCacheHeaders,
-    ...(config.secureCookies ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
+    ...(config.https ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
   } });
 }
 

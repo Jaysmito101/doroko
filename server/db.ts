@@ -10,13 +10,6 @@ db.run("PRAGMA journal_mode = WAL");
 db.run("PRAGMA foreign_keys = ON");
 db.run("PRAGMA secure_delete = ON");
 
-db.run(`CREATE TABLE IF NOT EXISTS sessions (
-  id_hash TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
-  csrf TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL
-)`);
 db.run(`CREATE TABLE IF NOT EXISTS enroll_tokens (
   hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
@@ -63,10 +56,7 @@ db.run(`CREATE TABLE IF NOT EXISTS account_creds (
 for (const sql of [
   "ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE devices ADD COLUMN log_floor INTEGER NOT NULL DEFAULT 0", // entries up to this seq were cleared on purpose: never ask the device to re-send them
-  "ALTER TABLE sessions ADD COLUMN client_pk TEXT",
   "ALTER TABLE account_keys ADD COLUMN locator TEXT",
-  "ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
-  "ALTER TABLE sessions ADD COLUMN ua TEXT NOT NULL DEFAULT ''",
   // salted hash of the machine (and OS account) a device runs on: re-running the install there renews that device instead of adding one
   "ALTER TABLE devices ADD COLUMN hw TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE enroll_tokens ADD COLUMN device_id TEXT",

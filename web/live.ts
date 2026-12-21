@@ -1,15 +1,34 @@
+import { browserSigner } from "./accountkey.ts";
+import { socketText } from "../shared/identity.ts";
 import { useEffect, useState } from "preact/hooks";
 import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
 import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
-import { closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, setWatch } from "./rtcrpc.ts";
+import { browserRoutes, onRtcChange, closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, setWatch } from "./rtcrpc.ts";
 import { currentInbox, currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
 /** Events pages use to reload device and workspace data. */
 export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "inbox_read" | "cal" }>;
 
+const nameKey = (pk: string) => "doroko.browserName." + pk;
+let browserPk = "";
+function reportNetwork() {
+  if (!sock || !open || !browserPk) return;
+  let name = "";
+  try { name = localStorage.getItem(nameKey(browserPk)) ?? ""; } catch {}
+  sendObj(sock, { t: "network", name: name.slice(0, 64), routes: browserRoutes().slice(0, 128) });
+}
+export function nameBrowser(pk: string, name: string) {
+  localStorage.setItem(nameKey(pk), name.trim());
+  reportNetwork();
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", e => { if (e.key === nameKey(browserPk)) reportNetwork(); });
+  let timer: ReturnType<typeof setTimeout>;
+  onRtcChange(() => { clearTimeout(timer); timer = setTimeout(reportNetwork, 200); });
+}
 let sock: WebSocket | null = null;
 let open = false;
 let retry = 0;
@@ -137,16 +156,25 @@ function connect() {
     wsRx = wsRx.then(step, step);
   };
 
-  s.onopen = () => {
-    if (sock !== s) return;
-    try {
-      pendingKx = initiateKeyExchange();
-      s.send(JSON.stringify({ t: "e2e_open", ...pendingKx.offer }));
-    } catch {
-      try { s.close(1008, "e2e init failed"); } catch {}
-    }
-  };
+  let challenged = false;
   s.onmessage = (m) => {
+    if (!challenged) {
+      challenged = true;
+      void (async () => {
+        const { t, nonce } = JSON.parse(String(m.data));
+        if (t !== "challenge" || typeof nonce !== "string") throw new Error("Invalid challenge");
+        const signer = await browserSigner();
+        if (!signer) { s.close(4003, "signed out"); return; }
+        const { root, pk } = signer;
+        if (sock !== s) return;
+        browserPk = pk;
+        pendingKx = initiateKeyExchange();
+        const offer = pendingKx.offer;
+        const sig = await signer.sign(socketText(location.origin, nonce, root, pk, offer));
+        if (sock === s && s.readyState === 1) s.send(JSON.stringify({ t: "e2e_open", ...offer, root, pk, sig }));
+      })().catch(() => s.close(1008, "handshake failed"));
+      return;
+    }
     const e = parseDashEvent(String(m.data));
     if (!e) { try { s.close(1008, "invalid dashboard frame"); } catch {} return; }
     if (e.t === "e2e_open") {
@@ -160,6 +188,7 @@ function connect() {
         handshakeFinishing = false;
         open = true; everOpen = true; emitConn();
         retry = 0;
+        reportNetwork();
         sendSubs();
         flushRpc();
         for (const env of earlyEncrypted) receiveEncrypted(env, pq);
@@ -338,7 +367,7 @@ configureRtc({
   onChange: (dev, ws, kind) => { if (kind === "fs" || kind === "git" || kind === "chat" || kind === "continuous" || kind === "notes") listeners.forEach((f) => f({ t: "changed", dev, ws, ev: kind })); },
   signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
   ice: async () => {
-    const r = await dashboardApi<{ iceServers?: RtcIceServer[] }>("/api/ice", "GET", undefined, "");
+    const r = await dashboardApi<{ iceServers?: RtcIceServer[] }>("/api/ice", "GET", undefined);
     return r.ok && Array.isArray(r.data?.iceServers) ? r.data.iceServers : [];
   },
 });
@@ -370,10 +399,10 @@ async function relayRequest<T>(deviceId: string, sess: PqSession, method: string
 }
 
 export type DashboardApiResult<T> = { ok: boolean; status: number; data: T };
-export function dashboardApi<T = any>(path: string, method: string, body: unknown, csrf: string): Promise<DashboardApiResult<T>> {
+export function dashboardApi<T = any>(path: string, method: string, body: unknown): Promise<DashboardApiResult<T>> {
   requestSeq = (requestSeq + 1) % 0x7fffffff;
   const id = `${Date.now().toString(36)}_${requestSeq.toString(36)}`;
-  const reqBody = { t: "api", id, path, method, csrf, body };
+  const reqBody = { t: "api", id, path, method, body };
   const payload = JSON.stringify(reqBody);
   if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES)
     return Promise.reject(new Error("dashboard request is too large"));

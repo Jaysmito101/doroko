@@ -1,6 +1,5 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { api } from "./api.ts";
 import { localState, serverKey } from "./accountkey.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import { Logo } from "./icons.tsx";
@@ -25,7 +24,6 @@ export function KeyGate({ children, onLogout }: { children: ComponentChildren; o
   if (state === "ok") return <>{children}</>;
   // Checking: the same plain loader the app shows next, so a refresh never flashes the setup screen
   if (state === "loading") return <div class="connecting" role="status" aria-label="Loading"><Logo size={40} /><span class="connecting-spin" aria-hidden="true" /></div>;
-  const logout = async () => { await api("/api/logout", "POST"); onLogout(); };
   return (
     <div class="keygate">
       <div class="keygate-in">
@@ -35,7 +33,7 @@ export function KeyGate({ children, onLogout }: { children: ComponentChildren; o
           <p class="faint small">Approve this browser from one that already holds your account key, or use your recovery code.</p>
           <AccountKeySection onReady={() => void check()} />
         </>}
-        <Button ghost sm icon="logout" onClick={() => void logout()}>Sign out</Button>
+        <Button ghost sm icon="logout" onClick={onLogout}>Sign out</Button>
       </div>
     </div>
   );

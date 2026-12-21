@@ -9,7 +9,7 @@ const cal = await import("./calendar.ts");
 const { nextAfter, validateEventInput } = await import("../shared/calendar.ts");
 const { initiateKeyExchange } = await import("../shared/pqc.ts");
 
-const A = { userId: "951", csrf: "c", idHash: "h1" }, B = { userId: "952", csrf: "c", idHash: "h2" };
+const A = { userId: "951", principalId: "h1" }, B = { userId: "952", principalId: "h2" };
 const T = "0123456789abcdef";
 type Call = { dev: string; method: string; params: any };
 let calls: Call[] = [], notices: any[] = [], online = new Set<string>();

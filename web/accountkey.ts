@@ -505,3 +505,15 @@ export async function githubKey() {
   const namespace = hex(await crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(state.inboxPub))));
   return { key, namespace };
 }
+
+export async function browserSigner() {
+  const { client, cred } = await me();
+  if (!client || !cred) return;
+  return { root: cred.acct, pk: cred.pk, sign: (text: string) => sign(client, text) };
+}
+
+export async function clearIdentity() {
+  await store({ id: "me" });
+  server = undefined;
+
+}

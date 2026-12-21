@@ -1,7 +1,10 @@
+import { clearIdentity } from "./accountkey.ts";
+import { clearChatCache } from "./chats-cache.ts";
+import { closeAllChannels } from "./rtcrpc.ts";
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AccountPage } from "./account.tsx";
-import { api, setCsrf, useToasts } from "./api.ts";
+import { restoreAccount, useToasts } from "./api.ts";
 import { DevicePage, DevicesPage } from "./devices.tsx";
 import { Icon, Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
@@ -169,22 +172,22 @@ function App() {
   const [ready, setReady] = useState(false);
   const [backup, setBackup] = useState("");
   const created = async (code: string) => {
-    const r = await api("/api/me");
-    if (!r.ok) throw new Error("Session unavailable");
-    setCsrf(r.data.csrf);
+    const account = await restoreAccount();
+    if (!account) throw new Error("Browser authorization failed");
     setBackup(code);
-    setUser(r.data.accountId);
+    setUser(account);
   };
   useEffect(() => {
-    void api("/api/me").then(r => {
-      if (r.ok) { setCsrf(r.data.csrf); setUser(r.data.accountId); }
-      else if (r.status !== 401) { setOffline(true); return; }
+    const channel = new BroadcastChannel("doroko-identity");
+    channel.onmessage = () => location.reload();
+    void restoreAccount().then(account => {
+      setUser(account);
       setReady(true);
     }).catch(() => setOffline(true));
 
-    const un = () => { setBackup(""); setCsrf(""); setUser(null); };
+    const un = () => { setBackup(""); setUser(null); };
     addEventListener("doroko:unauth", un);
-    return () => removeEventListener("doroko:unauth", un);
+    return () => { channel.close(); removeEventListener("doroko:unauth", un); };
   }, []);
   useEffect(() => {
     if (!offline) return;
@@ -192,10 +195,19 @@ function App() {
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
   }, [offline]);
-  if (offline) return <main class="main"><h1>Doroko</h1><p>Offline. Reconnect to verify your session and access your devices.</p>
+  if (offline) return <main class="main"><h1>Doroko</h1><p>Offline. Reconnect to verify your identity and access your devices.</p>
     <button onClick={() => location.reload()}>Retry</button></main>;
   if (!ready) return null;
-  const out = () => { setBackup(""); setCsrf(""); setUser(null); location.hash = ""; };
+  const out = async () => {
+    if (!confirm("Forget this browser’s keys? You’ll need your recovery code or another owner browser to sign in again.")) return;
+    await clearIdentity();
+    closeAllChannels();
+    await clearChatCache();
+    const channel = new BroadcastChannel("doroko-identity");
+    channel.postMessage("logout");
+    channel.close();
+    location.replace("/");
+  };
   return user ? <KeyGate onLogout={out}>
     <Shell user={user} onLogout={out} />
     {backup && <aside class="toasts"><div class="toast" style={{ pointerEvents: "auto", maxWidth: "min(440px, 100%)" }}>

@@ -164,13 +164,17 @@ export function DevicesPage() {
         )}
         {!!data?.length && !source && !shared.loading && <p class="small">Shared settings need an online device with mesh sync enabled.</p>}
         {selected && source && prefs.has(selected.id) && <SharedDeviceEditor key={selected.id} device={selected} pref={prefs.get(selected.id)!} source={source} close={() => setEditing(undefined)} reload={shared.reload} />}
-        <div class="grid">
+        {!!devices.length && <div class="fleet">
+          <div><span class="eyebrow">Devices online</span><strong>{online.length} <small>/ {devices.length}</small></strong></div>
+          <div class="fleet-meter" aria-hidden="true"><i style={{width: online.length / devices.length * 100 + "%"}} /></div>
+        </div>}
+        <div class="grid machines">
           {devices.map((d) => (
-            <div class="stack tight" key={d.id}>
+            <div class="stack tight machine" data-up={String(!!d.online)} key={d.id}>
             <a class="card card-tap" href={href(["d", d.id])} key={d.id}>
               <div class="row">
                 <div class="grow stack tight">
-                  <div class="card-title row"><span class="cluster"><Dot on={d.online} />{prefs.get(d.id)?.favorite && "★ "}{d.name}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
+                  <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{prefs.get(d.id)?.favorite && "★ "}{d.name}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
                     {d.freshness === "outdated" && <Badge tone="warn">Update available</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>

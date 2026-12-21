@@ -1,5 +1,5 @@
 import { prepareIdentity } from "../web/accountkey.ts";
-import { creationText, identityText } from "../shared/identity.ts";
+import { signedRequest, creationText, identityText } from "../shared/identity.ts";
 
 const sign = async (key: CryptoKey, text: string) =>
   Buffer.from(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(text))).toString("hex");
@@ -19,9 +19,11 @@ export async function testIdentity(origin: string) {
     } : undefined };
     const response = await post("finish", body);
     if (!response.ok) throw new Error(await response.text());
-    const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
-    const { csrf } = await (await fetch(origin + "/api/me", { headers: { cookie } })).json();
-    return { cookie, csrf, code, replay: () => post("finish", body) };
+    if (response.headers.has("set-cookie")) throw new Error("Unexpected cookie");
+    const signer = { root: rootPk, pk: cred.pk, sign: (text: string) => sign(client.priv, text) };
+    const request = (url: string, init?: RequestInit) => signedRequest(new Request(url, init), signer);
+    const signedFetch = async (url: string, init?: RequestInit) => fetch(await request(url, init));
+    return { signer, signedFetch, request, code, replay: () => post("finish", body) };
   }
   return { ...await login(true), login };
 }

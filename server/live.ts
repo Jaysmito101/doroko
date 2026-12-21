@@ -1,38 +1,37 @@
 import type { ServerWebSocket } from "bun";
-import { MAX_WATCH, type DashEvent, type DashSubMsg } from "../shared/protocol.ts";
+import { MAX_WATCH, type BrowserRoute, type DashEvent, type DashSubMsg } from "../shared/protocol.ts";
 import type { PqSession } from "../shared/pqc.ts";
-import { config } from "./config.ts";
+import { authorized } from "./auth.ts";
 import { db } from "./db.ts";
 
 /**
  * The authenticated dashboard websocket carries dashboard API and RPC requests/responses alongside live change hints.
  * Workspace watch events remain content-free; device results only go to the dashboard socket that made the request.
  */
-export type DashData = { kind: "dash"; userId: string; idHash: string; ip: string; subs: Set<string>; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
+export type DashData = { kind: "dash"; network?: { name: string; routes: BrowserRoute[] }; root: string; ua: string; challenge?: string; userId: string; principalId: string; ip: string; subs: Set<string>; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
 type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
 const socks = new Set<Sock>();
-const connectionIds = new WeakMap<Sock, string>();
+
 
 export function connectedBrowsers(userId: string, current: string) {
-  const groups = new Map<string, { id: string; name: string; tabs: number; current: boolean }>();
-  const session = db.query<{ client_pk: string; ua: string }, [string, string]>(
-    "SELECT client_pk, ua FROM sessions WHERE id_hash = ? AND user_id = ? AND client_pk IS NOT NULL");
+  const groups = new Map<string, { id: string; name: string; tabs: number; current: boolean; routes: BrowserRoute[] }>();
   for (const socket of socks) {
     if (socket.data.userId !== userId || !socket.data.e2e || socket.readyState !== 1) continue;
-    const row = session.get(socket.data.idHash, userId);
-    if (!row) continue;
-    let group = groups.get(row.client_pk);
+    let group = groups.get(socket.data.principalId);
     if (!group) {
-      const ua = row.ua;
-      const name = /Edg(A|iOS)?\//.test(ua) ? "Edge" : /Firefox|FxiOS/.test(ua) ? "Firefox" :
-        /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Browser";
-      group = { id: connectionIds.get(socket)!, name, tabs: 0, current: false };
-      groups.set(row.client_pk, group);
+      const id = socket.data.principalId;
+      const cred = db.query<{ label: string }, [string, string]>(
+        "SELECT json_extract(cred, '$.label') AS label FROM account_creds WHERE user_id=? AND pk=?"
+      ).get(userId, id);
+      group = { id, name: cred?.label || "Browser", tabs: 0, current: id === current, routes: [] };
+      groups.set(id, group);
     }
     group.tabs++;
-    group.current ||= socket.data.idHash === current;
+    const report = socket.data.network;
+    if (report?.name) group.name = report.name;
+    if (report) group.routes.push(...report.routes);
   }
   return [...groups.values()];
 }
@@ -65,7 +64,7 @@ export function watchedFor(dev: string): string[] {
 export function openDash(ws: Sock) {
   const mine = [...socks].filter((s) => s.data.userId === ws.data.userId);
   while (mine.length >= MAX_SOCKS_PER_USER) mine.shift()!.close(4000, "too many tabs"); // oldest goes
-  connectionIds.set(ws, crypto.randomUUID());
+
   socks.add(ws);
 }
 
@@ -106,13 +105,11 @@ export function relayChange(dev: string, ws: string, ev: "fs" | "git" | "chat" |
   for (const s of socks) if (s.data.subs.has(k)) sendDash(s, { t: "changed", dev, ws, ev });
 }
 
-/** Drop sockets whose session has ended (logout, expiry, key revocation, user removed). Does not extend the session. */
+/** Remove revoked browsers even if they only receive events. */
 export function revalidate(): string[] {
   const touched: string[] = [];
-  const now = Date.now();
   for (const s of [...socks]) {
-    const row = db.query<{ created_at: number; last_seen: number }, [string]>("SELECT created_at, last_seen FROM sessions WHERE id_hash = ?").get(s.data.idHash);
-    if (!row || now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
+    if (!authorized(s.data.root, s.data.principalId)) {
       touched.push(...closeDash(s));
       try { s.close(4003, "session ended"); } catch {}
     }

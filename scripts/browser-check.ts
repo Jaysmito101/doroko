@@ -37,12 +37,12 @@ const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Do
   : process.platform === "darwin" ? join(home, "Library", "Application Support", "Doroko") : join(home, ".config", "doroko");
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ browser: { enabled: true } }));
-const { cookie, csrf, code: recoveryCode } = await testIdentity(B);
-const en = await (await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
+const { signer, signedFetch, code: recoveryCode } = await testIdentity(B);
+const en = await (await signedFetch(B + "/api/enroll", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
 let online = false;
-for (let i = 0; i < 80 && !online; i++) { const d = await (await fetch(B + "/api/devices", { headers: { cookie } })).json(); online = !!d[0]?.online; if (!online) await Bun.sleep(150); }
+for (let i = 0; i < 80 && !online; i++) { const d = await (await signedFetch(B + "/api/devices")).json(); online = !!d[0]?.online; if (!online) await Bun.sleep(150); }
 ok(online, "the device connects");
 
 // a web app that runs on the device: a red page with a button that turns it green and a field whose text it shows

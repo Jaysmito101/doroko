@@ -11,7 +11,6 @@ const server = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   fetch(req) {
     const path = new URL(req.url).pathname;
-    if (path === "/api/me") return Response.json({}, { status: 401 });
     if (!/^\/[a-zA-Z0-9._-]*$/.test(path)) return new Response(null, { status: 404 });
     return new Response(Bun.file("dist/web" + (path === "/" ? "/index.html" : path)), { headers: SEC_HEADERS });
   },

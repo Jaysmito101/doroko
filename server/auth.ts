@@ -1,57 +1,36 @@
 import { db } from "./db.ts";
 import { config } from "./config.ts";
-import { sha256, token, safeEqual } from "./crypto.ts";
+import { verifySig } from "../shared/account.ts";
+import { requestText } from "../shared/identity.ts";
 
-export const COOKIE = config.secureCookies ? "__Host-doroko_sid" : "doroko_sid";
-export type Session = { userId: string; csrf: string; idHash: string };
+export type Session = { userId: string; principalId: string };
+export const challenges = new Map<string, number>();
 
-export function createSession(userId: string, clientPk: string, ip = "", ua = ""): { sid: string; csrf: string } {
-  const sid = token(32), csrf = token(32), now = Date.now();
-  db.query("INSERT INTO sessions (id_hash, user_id, csrf, created_at, last_seen, ip, ua, client_pk) VALUES (?,?,?,?,?,?,?,?)")
-    .run(sha256(sid), userId, csrf, now, now, ip.slice(0, 64), ua.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200), clientPk);
-  return { sid, csrf };
+// Only registration accepts a new credential. All subsequent proofs require its
+// registered public key and the account's latest revocation state.
+export function authorized(root: string, pk: string): Session | null {
+  const row = db.query<{ user_id: string }, [string, string]>(`
+    SELECT a.user_id FROM account_keys a JOIN account_creds c ON a.user_id=c.user_id
+    WHERE a.root_pk=? AND c.pk=? AND json_extract(c.cred, '$.kind')='client'
+      AND NOT EXISTS (
+      SELECT 1 FROM json_each(a.revoked, '$.revoked') WHERE value=c.pk
+    )`).get(root, pk);
+  return row ? { userId: row.user_id, principalId: pk } : null;
 }
 
-export function getSession(req: Request): Session | null {
-  const sid = parseCookie(req.headers.get("cookie") ?? "")[COOKIE];
-  if (!sid || sid.length > 100) return null;
-  const idHash = sha256(sid), now = Date.now();
-  const row = db.query<{ user_id: string; csrf: string; created_at: number; last_seen: number }, [string]>(
-    `SELECT s.user_id, s.csrf, s.created_at, s.last_seen
-     FROM sessions s WHERE s.id_hash = ? AND s.client_pk IS NOT NULL`).get(idHash);
-  if (!row) return null;
-  if (now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
-    db.query("DELETE FROM sessions WHERE id_hash = ?").run(idHash);
-    return null;
-  }
-  db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, idHash);
-  return { userId: row.user_id, csrf: row.csrf, idHash };
-}
-
-export const destroySession = (idHash: string) => db.query("DELETE FROM sessions WHERE id_hash = ?").run(idHash);
-
-export function csrfOk(req: Request, s: Session): boolean {
-  const h = req.headers.get("x-csrf-token") ?? "";
-  return safeEqual(h, s.csrf);
-}
-
-export function sessionCookie(sid: string): string {
-  const base = `${COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${config.sessionAbsoluteMs / 1000}`;
-  return config.secureCookies ? base + "; Secure" : base;
-}
-export const clearCookie = () => `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0` + (config.secureCookies ? "; Secure" : "");
-
-function parseCookie(h: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of h.split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
-  }
-  return out;
+export async function authenticateRequest(req: Request) {
+  const match = /^Doroko ([a-f0-9]{64})\.([a-f0-9]{64})\.([\w-]{43})\.([a-f0-9]{128})$/.exec(req.headers.get("authorization") ?? "");
+  if (!match) return null;
+  const root = match[1]!, pk = match[2]!, nonce = match[3]!, sig = match[4]!;
+  const expiry = challenges.get(nonce);
+  challenges.delete(nonce);
+  if (!expiry || expiry <= Date.now()) return null;
+  const { pathname, search } = new URL(req.url);
+  const digest = new Bun.CryptoHasher("sha256").update(await req.clone().arrayBuffer()).digest("hex");
+  const text = requestText(config.origin, nonce, root, pk, req.method, pathname + search, digest);
+  return verifySig(pk, text, sig) ? authorized(root, pk) : null;
 }
 
 setInterval(() => {
-  const now = Date.now();
-  db.query("DELETE FROM sessions WHERE created_at < ? OR last_seen < ?").run(now - config.sessionAbsoluteMs, now - config.sessionIdleMs);
-  db.query("DELETE FROM enroll_tokens WHERE expires_at < ?").run(now);
+  db.query("DELETE FROM enroll_tokens WHERE expires_at < ?").run(Date.now());
 }, 60_000).unref();

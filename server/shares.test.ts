@@ -9,7 +9,7 @@ process.env.DOROKO_DATA ??= dir;
 const { db } = await import("./db.ts");
 const { handleShares, serveShare } = await import("./shares.ts");
 
-const A = { userId: "901", csrf: "c", idHash: "h1" }, B = { userId: "902", csrf: "c", idHash: "h2" };
+const A = { userId: "901", principalId: "h1" }, B = { userId: "902", principalId: "h2" };
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>';
 let device: { ok: boolean; result?: unknown; error?: string } = { ok: true, result: { mime: "image/svg+xml", size: svg.length, data: Buffer.from(svg).toString("base64") } };
 let uploads = 0;

@@ -2,31 +2,38 @@ import { githubApi } from "./githubvault.ts";
 import { noteDeviceNames } from "./devicekeys.ts";
 import { dashboardApi, dashboardRpc, devicePairRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { configureAccountKey } from "./accountkey.ts";
+import { browserSigner, configureAccountKey } from "./accountkey.ts";
 
-let csrf = "";
+
 configureAccountKey((path, method, body) => api(path, method, body), (dev, method, params) => rpc(dev, method, params), devicePairRpc);
-export const setCsrf = (c: string) => { csrf = c; };
+
 
 export type ApiResult<T> = { ok: boolean; status: number; data: T };
 
-/** Authenticated dashboard APIs use the shared socket; identity, session bootstrap and logout use HTTP. */
+export async function restoreAccount(): Promise<string | null> {
+  const signer = await browserSigner();
+  if (!signer) return null;
+  // Same canonical account ID as identity registration. KeyGate waits for
+  // the authenticated socket before mounting any account content.
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signer.root));
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+}
+
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
   if (path.startsWith("/api/github/")) return githubApi(path, method, body, api, rpc) as Promise<ApiResult<T>>;
-  if (!path.startsWith("/api/identity/") && path !== "/api/me" && path !== "/api/logout") {
-    const r = await dashboardApi<T>(path, method, body, csrf);
+  if (!path.startsWith("/api/identity/")) {
+    const r = await dashboardApi<T>(path, method, body);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
     if (path === "/api/devices" && r.ok && Array.isArray(r.data)) noteDeviceNames(r.data as { id: string; name: string }[]); // so a first-contact question can name the device
     return r;
   }
   const res = await fetch(path, {
     method,
-    credentials: "same-origin",
-    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-csrf-token": csrf } : {}) },
+    credentials: "omit",
+    headers: { "content-type": "application/json" },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith("/api/identity/") && path !== "/api/me") window.dispatchEvent(new Event("doroko:unauth"));
   return { ok: res.ok, status: res.status, data: data as T };
 }
 

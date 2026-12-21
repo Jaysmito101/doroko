@@ -243,7 +243,7 @@ export const validOs = (v: unknown): v is string => short(v, 32);
 export type DashSub = { dev: string; ws: string };
 export type DashSubMsg = { t: "sub"; items: DashSub[] };
 export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
-export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; csrf: string; body: unknown };
+export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body: unknown };
 export type DashTerminalMsg =
   | { t: "terminal"; dev: string; session: string; action: "open"; shell: string; cols: number; rows: number; e2e: PqOffer; client?: ClientProof }
   | { t: "terminal"; dev: string; session: string; action: "input"; data: string }
@@ -254,9 +254,10 @@ export type DashTerminalMsg =
 export type DashDesktopMsg =
   | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string; client?: ClientProof }
   | { t: "desktop"; dev: string; session: string; action: "close" };
-export type DashE2eOpenMsg = { t: "e2e_open" } & PqOffer;
+export type DashE2eOpenMsg = { t: "e2e_open"; root: string; pk: string; sig: string } & PqOffer;
 export type DashE2eMsg = { t: "e2e" } & PqEnvelope;
-export type DashMsg = DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashDesktopMsg | DashE2eOpenMsg | DashE2eMsg;
+export type BrowserRoute = { dev: string; kind: "direct" | "relay" | "connecting" };
+export type DashMsg = { t: "network"; name: string; routes: BrowserRoute[] } | DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashDesktopMsg | DashE2eOpenMsg | DashE2eMsg;
 export type DashEvent =
   | { t: "online"; dev: string; online: boolean }
   | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
@@ -309,6 +310,12 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
         return { t: "desktop", dev: m.dev, session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp, ...(isClientProof(m.client) ? { client: m.client } : {}) };
       if (m.action === "close") return { t: "desktop", dev: m.dev, session: m.session, action: "close" };
     }
+    if (m?.t === "network" && typeof m.name === "string" && m.name.length <= 64 &&
+      Array.isArray(m.routes) && m.routes.length <= 128 &&
+      m.routes.every((r: BrowserRoute) => typeof r?.dev === "string" && ID_RE.test(r.dev) &&
+        ["direct", "relay", "connecting"].includes(r.kind))) {
+      return { t: "network", name: m.name.trim(), routes: m.routes.map(({ dev, kind }: BrowserRoute) => ({ dev, kind })) };
+    }
     if (m?.t === "sub" && Array.isArray(m.items) && m.items.length <= MAX_WATCH) {
       const items: DashSub[] = [];
       for (const i of m.items) {
@@ -323,10 +330,11 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       return { t: "rpc", id: m.id, dev: m.dev, method: m.method, params: m.params };
     if (m?.t === "api" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
       && typeof m.path === "string" && m.path.startsWith("/api/") && m.path.length <= MAX_DASH_REQUEST_BYTES && !/[\x00-\x1f\x7f#]/.test(m.path)
-      && (m.method === "GET" || m.method === "POST" || m.method === "PUT" || m.method === "PATCH" || m.method === "DELETE")
-      && typeof m.csrf === "string" && m.csrf.length <= 128)
-      return { t: "api", id: m.id, path: m.path, method: m.method, csrf: m.csrf, body: m.body };
-    if (m?.t === "e2e_open" && isPqOffer(m)) return { t: "e2e_open", mlkemPk: m.mlkemPk, x25519Pk: m.x25519Pk, nonce: m.nonce };
+      && (m.method === "GET" || m.method === "POST" || m.method === "PUT" || m.method === "PATCH" || m.method === "DELETE"))
+      return { t: "api", id: m.id, path: m.path, method: m.method, body: m.body };
+    if (m?.t === "e2e_open" && typeof m.root === "string" && typeof m.pk === "string" && typeof m.sig === "string"
+        && /^[a-f0-9]{64}$/.test(m.root) && /^[a-f0-9]{64}$/.test(m.pk) && /^[a-f0-9]{128}$/.test(m.sig)
+        && isPqOffer(m as unknown)) return { t: "e2e_open", root: m.root, pk: m.pk, sig: m.sig, mlkemPk: m.mlkemPk, x25519Pk: m.x25519Pk, nonce: m.nonce };
     if (m?.t === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES)) return { t: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
   } catch { return null; }
   return null;

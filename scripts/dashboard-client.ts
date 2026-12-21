@@ -1,3 +1,4 @@
+import { type BrowserSigner, socketText } from "../shared/identity.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { handshakeText, isDeviceAuth } from "../shared/dashauth.ts";
 import { parseDashEvent, type DashEvent } from "../shared/protocol.ts";
@@ -15,7 +16,7 @@ type Kx = ReturnType<typeof initiateKeyExchange>;
 const unhex = (value: string) => Uint8Array.from(value.match(/.{2}/g) ?? [], (pair) => parseInt(pair, 16));
 
 /** Small protocol client for integration/UI scripts; every dashboard frame and device RPC uses the production E2E path. */
-export function createEncryptedDashboardClient(base: string, cookie: string, deviceKey: (deviceId: string) => string | undefined) {
+export function createEncryptedDashboardClient(base: string, signer: BrowserSigner, deviceKey: (deviceId: string) => string | undefined) {
   let socket: WebSocket | undefined;
   let ready: Promise<void> | undefined;
   let resolveReady: (() => void) | undefined;
@@ -66,9 +67,18 @@ export function createEncryptedDashboardClient(base: string, cookie: string, dev
     const kx = initiateKeyExchange();
     outerKx = kx;
     ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
-    socket = new WebSocket(base.replace(/^http/, "ws") + "/ws/dashboard", { headers: { origin: base, cookie } } as any);
-    socket.onopen = () => socket?.send(JSON.stringify({ t: "e2e_open", ...kx.offer }));
+    socket = new WebSocket(base.replace(/^http/, "ws") + "/ws/dashboard", { headers: { origin: base } } as any);
+    const ws = socket;
+    let challenged = false;
     socket.onmessage = (message) => {
+      if (!challenged) {
+        challenged = true;
+        const { nonce } = JSON.parse(String(message.data));
+        const { root, pk } = signer;
+        void signer.sign(socketText(base, nonce, root, pk, kx.offer)).then(sig =>
+          ws.send(JSON.stringify({ t: "e2e_open", ...kx.offer, root, pk, sig })));
+        return;
+      }
       const event = parseDashEvent(String(message.data));
       if (!event) { socket?.close(1008, "invalid dashboard frame"); failAll(new Error("invalid dashboard frame")); return; }
       if (event.t === "e2e_open") {
@@ -250,11 +260,11 @@ export function createEncryptedDashboardClient(base: string, cookie: string, dev
     return { status: 422, data: { error: "e2e handshake failed" } };
   };
 
-  const api = async (path: string, method: string, csrf: string, body?: unknown): Promise<Reply> => {
+  const api = async (path: string, method: string, body?: unknown): Promise<Reply> => {
     await connect();
     seq = (seq + 1) % 0x7fffffff;
     const id = `${Date.now().toString(36)}_${seq.toString(36)}`;
-    const result = await requestMessage(id, { t: "api", id, path, method, csrf, ...(body !== undefined ? { body } : {}) }, 70_000) as Extract<DashEvent, { t: "api_res" }>;
+    const result = await requestMessage(id, { t: "api", id, path, method, ...(body !== undefined ? { body } : {}) }, 70_000) as Extract<DashEvent, { t: "api_res" }>;
     return { status: result.status, data: result.data };
   };
 

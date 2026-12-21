@@ -1,6 +1,6 @@
 import { credValid, verifySig } from "../shared/account.ts";
 import { creationText, identityText } from "../shared/identity.ts";
-import { createSession, sessionCookie } from "./auth.ts";
+import { challenges } from "./auth.ts";
 import { isInbox, isWrapped } from "./accountkey.ts";
 import { audit } from "./audit.ts";
 import { config } from "./config.ts";
@@ -12,7 +12,7 @@ import { hit } from "./ratelimit.ts";
 
 db.run("CREATE UNIQUE INDEX IF NOT EXISTS identity_locator ON account_keys(locator)");
 
-const challenges = new Map<string, number>();
+
 const hex = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
 type Key = { user_id: string; root_pk: string; wrapped: string; inbox: string | null; revoked: string | null };
 const byRoot = (root: string) => db.query<Key, [string]>("SELECT * FROM account_keys WHERE root_pk=?").get(root);
@@ -27,11 +27,12 @@ export async function identity(req: Request, path: string, ip: string) {
     if (!hit("pair-ip:" + ip, 180, 60_000)) return err(429, "Too many requests");
     const key = byRoot(b.rootPk);
     if (!key) return err(404, "Unknown identity");
-    // Requester capability only. Approval routes always require a dashboard session.
-    return await handlePair(req, { userId: key.user_id, idHash: sha256(b.secret), csrf: "" },
+    // Requester capability only. Approval routes always require an authenticated browser.
+    return await handlePair(req, { userId: key.user_id, principalId: sha256(b.secret) },
       "/api/account/pair/" + action, ip, b) ?? err(404, "Unknown request");
   }
-  if (!hit("identity:" + ip, 90, 60_000)) return err(429, "Too many attempts");
+  const limit = action === "challenge" ? hit("challenge:" + ip, 80, 10_000) : hit("identity:" + ip, 90, 60_000);
+  if (!limit) return err(429, "Too many attempts");
   if (action === "recover") {
     if (!hex(b.locator)) return err(400, "Invalid locator");
     const key = db.query<Key, [string]>("SELECT * FROM account_keys WHERE locator=?").get(b.locator);
@@ -75,9 +76,7 @@ export async function identity(req: Request, path: string, ip: string) {
     if (db.query("SELECT 1 FROM account_creds WHERE user_id=? LIMIT 1 OFFSET 199").get(uid)) return err(409, "Credential limit reached");
     db.query("INSERT INTO account_creds(user_id,pk,cred,at) VALUES(?,?,?,?)").run(uid, cred.pk, JSON.stringify(cred), now);
   }
-  const { sid } = createSession(uid, cred.pk, ip, req.headers.get("user-agent") ?? "");
-
   if (create) audit(uid, "account_key_created", cred.label, ip);
   audit(uid, "login", cred.label, ip);
-  return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(sid) });
+  return json({ ok: true });
 }

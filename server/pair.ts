@@ -31,14 +31,14 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
     if (!hit(`pair:${s.userId}`, 10, 15 * 60_000)) return err(429, "too many requests; try again later");
     if (typeof b?.pk !== "string" || !/^[0-9a-f]{64}$/.test(b.pk) || !isInboxPublic(b?.box) || typeof b?.label !== "string" || b.label.length > 64 || /[\x00-\x1f\x7f|]/.test(b.label)) return err(400, "invalid request");
     if ([...reqs.values()].filter((r) => r.userId === s.userId).length >= 3) return err(409, "too many browsers waiting; finish or cancel one first");
-    const r: Req = { id: randomBytes(16).toString("hex"), userId: s.userId, session: s.idHash, pk: b.pk, box: { mlkem: b.box.mlkem, x25519: b.box.x25519 }, label: b.label, at: Date.now() };
+    const r: Req = { id: randomBytes(16).toString("hex"), userId: s.userId, session: s.principalId, pk: b.pk, box: { mlkem: b.box.mlkem, x25519: b.box.x25519 }, label: b.label, at: Date.now() };
     reqs.set(r.id, r);
     audit(s.userId, "browser_pair_requested", b.label, ip);
     return json({ id: r.id });
   }
   if (path === "/api/account/pair/status") {
     const r = mine(b?.id);
-    return r?.session === s.idHash ? json({ challenge: r.challenge, answer: r.answer ?? null }) : err(404, "this request expired; start again");
+    return r?.session === s.principalId ? json({ challenge: r.challenge, answer: r.answer ?? null }) : err(404, "this request expired; start again");
   }
   if (path === "/api/account/pair/challenge") {
     const r = mine(b?.id);
@@ -50,7 +50,7 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
   }
   if (path === "/api/account/pair/proof") {
     const r = mine(b?.id);
-    if (!r || r.session !== s.idHash || !r.challenge || r.proof) return err(409, "Start a new request.");
+    if (!r || r.session !== s.principalId || !r.challenge || r.proof) return err(409, "Start a new request.");
     if (typeof b.proof !== "string" || !/^04[0-9a-f]{192}$/.test(b.proof)) return err(400, "Invalid proof.");
     r.proof = b.proof;
     return json({ ok: true });
@@ -69,7 +69,7 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
   }
   if (path === "/api/account/pair/cancel") {
     const r = mine(b?.id);
-    if (r?.session === s.idHash) reqs.delete(r.id);
+    if (r?.session === s.principalId) reqs.delete(r.id);
     return json({ ok: true });
   }
   return null;

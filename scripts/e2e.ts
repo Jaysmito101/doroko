@@ -80,16 +80,16 @@ Bun.spawnSync([process.execPath, "build", "--compile", join(root, "scripts", "fa
 const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
 const dEnv = { ...process.env, [pathKey]: fakeBin + (process.platform === "win32" ? ";" : ":") + (process.env[pathKey] ?? ""), USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
 
-let cookie = "", csrf = "";
+let auth: Awaited<ReturnType<typeof testIdentity>> | undefined;
 let dashboard: ReturnType<typeof createEncryptedDashboardClient> | undefined;
 async function call(path: string, method = "GET", body?: unknown, hdr: Record<string, string> = {}) {
-  const r = await fetch(B + path, { method, headers: { origin: B, cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-csrf-token": csrf } : {}), ...hdr }, body: body !== undefined ? JSON.stringify(body) : undefined });
-  const sc = r.headers.get("set-cookie"); if (sc) cookie = sc.split(";")[0]!;
+  const send = auth?.signedFetch ?? fetch;
+  const r = await send(B + path, { method, headers: { origin: B, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...hdr }, body: body !== undefined ? JSON.stringify(body) : undefined });
   return { status: r.status, data: (await r.json().catch(() => ({}))) as any };
 }
 let devId = "";
 const dashboardClient = () => {
-  dashboard ??= createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+  dashboard ??= createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
   return dashboard;
 };
 const rpcTo = (id: string, method: string, params: any = {}) => dashboardClient().rpc(id, method, params);
@@ -122,11 +122,11 @@ try {
   }
   ok((await call("/api/login", "POST", { username: "tester", password: "x" })).status === 401, "bad password rejected");
   const owner = await testIdentity(B);
-  ({ cookie, csrf } = owner);
+  auth = owner;
   ok((await owner.replay()).status === 403, "signed challenge cannot be replayed");
   ok((await call("/api/enroll", "POST", {}, { origin: "http://evil.example" })).status === 403, "foreign Origin rejected");
-  const noCsrf = await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie } });
-  ok(noCsrf.status === 403, "missing CSRF token rejected");
+  const unsigned = await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B } });
+  ok(unsigned.status === 401, "unsigned request rejected");
 
   // ---- enroll + connect daemon ----
   const en = await call("/api/enroll", "POST", { platform: "linux" });
@@ -664,7 +664,7 @@ try {
   // ---- identity and sessions ----
   dashboard?.close();
   dashboard = undefined;
-  ({ cookie, csrf } = await owner.login());
+  await owner.login();
   ok((await call("/api/account/password", "POST", {})).status === 404, "password changes retired");
   const acc = await call("/api/account");
   ok(acc.status === 200 && acc.data.sessions.length >= 1, "account + sessions");
@@ -741,8 +741,8 @@ try {
         env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: String(PROTOCOL_VERSION + 1), DOROKO_ALLOW_UNSIGNED_DAEMONS: "1" } as any });
       procs.push(srv2);
       for (let i = 0; i < 60; i++) { try { await fetch(B2); break; } catch { await Bun.sleep(150); } }
-      const { cookie: ck2, csrf: cs2 } = await testIdentity(B2);
-      const en2 = await (await fetch(B2 + "/api/enroll", { method: "POST", headers: { origin: B2, cookie: ck2, "x-csrf-token": cs2, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
+      const { signedFetch } = await testIdentity(B2);
+      const en2 = await (await signedFetch(B2 + "/api/enroll", { method: "POST", headers: { origin: B2, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
       const tok2 = /DOROKO_TOKEN='([^']+)'/.exec(en2.command)![1]!;
 
       const hi = join(tmp, "home-inc"); mkdirSync(hi, { recursive: true });
@@ -1001,9 +1001,8 @@ try {
     sock.onerror = () => setTimeout(() => res({ sock, msgs, closed }), 50);
   });
   const waitFor = async (f: () => boolean, ms = 6000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (f()) return true; await Bun.sleep(80); } return f(); };
-  ok((await openDash({ origin: B })).sock.readyState !== 1, "dashboard socket without a session is refused");
-  ok((await openDash({ origin: "http://evil.example", cookie })).sock.readyState !== 1, "dashboard socket from a foreign origin is refused (no cross-site websocket hijacking)");
-  ok((await openDash({ cookie })).sock.readyState !== 1, "dashboard socket without an Origin header is refused");
+  ok((await openDash({ origin: "http://evil.example" })).sock.readyState !== 1, "dashboard socket from a foreign origin is refused (no cross-site websocket hijacking)");
+  ok((await openDash({})).sock.readyState !== 1, "dashboard socket without an Origin header is refused");
   const dash = dashboardClient();
   await dash.connect();
   const dashMsgs: any[] = [];
@@ -1037,20 +1036,20 @@ try {
   await Bun.sleep(1500);
   ok(!dashMsgs.some((m) => m.t === "changed"), "subscribing to a device you do not own is ignored");
   stopDashEvents();
-  const plainDash = await openDash({ origin: B, cookie });
+  const plainDash = await openDash({ origin: B });
   plainDash.sock.send(JSON.stringify({ t: "sub", items: [] }));
   ok(await Promise.race([plainDash.closed, Bun.sleep(3000).then(() => -1)]) === 1008, "a plaintext dashboard message closes the socket");
   { // device presence is pushed too
-    const d2 = createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+    const d2 = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
     await d2.connect();
     d2.close();
   }
 
   // ---- API and RPC carried over the dashboard socket obey the same guards as the HTTP ones ----
   {
-    const dws = createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+    const dws = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
     await dws.connect();
-    const api = (path: string, method: string, csrfTok = csrf, body?: any) => dws.api(path, method, csrfTok, body);
+    const api = (path: string, method: string, body?: any) => dws.api(path, method, body);
     const rpcW = async (dev: string, method: string, params: any = {}) => {
       const result = await dws.rpc(dev, method, params);
       return result.status === 200 ? { ok: true, result: result.data.result } : { ok: false, error: result.data.error };
@@ -1058,8 +1057,7 @@ try {
     ok((await api("/api/devices", "GET")).status === 200, "(the socket can list devices, as the page does)");
     ok((await api("/api/logout", "POST")).status === 404, "the socket cannot log you out (endpoint not on its allowlist)");
     ok((await api("/api/devices/x/../../logout", "POST")).status === 404, "a path that normalises to a forbidden endpoint is refused too");
-    ok((await api("/api/login", "POST", csrf, { username: "x", password: "y" })).status === 404, "the socket cannot be used to log in as someone else");
-    ok((await api("/api/enroll", "POST", "not-the-csrf-token", {})).status === 403, "a state-changing call with a wrong CSRF token is refused");
+    ok((await api("/api/login", "POST", { username: "x", password: "y" })).status === 404, "the socket cannot be used to log in as someone else");
     ok((await api("/api/devices", "DELETE")).status === 404, "a method that is not allowed for an allowed path is refused");
     ok((await rpcW("someoneelsesdevice", "git.status", { ws: "x" })).ok === false, "an rpc to a device you do not own fails");
     const badRpc = await rpcW(devId, "shell.bogus", { cmd: "id" });
@@ -1084,7 +1082,7 @@ try {
   ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === PROTOCOL_VERSION, "server logs a start line with its version and protocol");
   ok(evs("device_connected").length >= 1, "server logs device connections");
   ok(evs("ws_auth_failed").length >= 1 && evs("ws_auth_failed")[0].ip, "a websocket connection with bad credentials is rejected and logged (address only)");
-  const secrets = [["the recovery code", owner.code], ["the session cookie", cookie.split("=")[1] ?? "x".repeat(40)], ["the CSRF token", csrf], ["an enrollment token", tok]] as const;
+  const secrets = [["the recovery code", owner.code], ["an enrollment token", tok]] as const;
   for (const [what, value] of secrets) ok(value.length > 8 && !serverLog.includes(value), `the server log never contains ${what}`);
 
   // ---- security audit trail ----

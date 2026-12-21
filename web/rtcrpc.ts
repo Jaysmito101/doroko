@@ -275,6 +275,10 @@ export const rtcUnsupported = (deviceId: string) => !!links.get(deviceId)?.unsup
 /** What the last failed attempt said, for status displays. */
 export const rtcStatus = (deviceId: string) => { const l = links.get(deviceId); return { open: !!l?.ch?.open, error: l?.lastError }; };
 /** "direct", "relay" (through the TURN server), or undefined while there is no open channel to the device. */
+export const browserRoutes = () => [...links.keys()].flatMap(dev => {
+  const kind = rtcRoute(dev);
+  return kind ? [{ dev, kind }] : [];
+});
 export const rtcRoute = (deviceId: string) => { const c = links.get(deviceId)?.ch; return c?.open ? c.route ?? "connecting" : undefined; };
 
 /** Network back, or the tab visible again: retry at once instead of waiting out the backoff, and check open channels are still alive. */

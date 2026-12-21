@@ -52,13 +52,13 @@ const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Do
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
 
-const { cookie, csrf, code: recoveryCode } = await testIdentity(B);
-const en = await (await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
+const { signer, signedFetch, code: recoveryCode } = await testIdentity(B);
+const en = await (await signedFetch(B + "/api/enroll", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
 let devId = "";
-for (let i = 0; i < 80 && !devId; i++) { const d = await (await fetch(B + "/api/devices", { headers: { cookie } })).json(); if (d[0]?.online) devId = d[0].id; else await Bun.sleep(150); }
-const dashboard = createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+for (let i = 0; i < 80 && !devId; i++) { const d = await (await signedFetch(B + "/api/devices")).json(); if (d[0]?.online) devId = d[0].id; else await Bun.sleep(150); }
+const dashboard = createEncryptedDashboardClient(B, signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
 const rpc = async (method: string, params: any = {}) => (await dashboard.rpc(devId, method, params)).data.result;
 const ws = (await rpc("ws.add", { path: repo })).id;
 const base = `#/d/${devId}/w/${ws}`;

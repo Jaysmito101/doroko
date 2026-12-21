@@ -1,3 +1,5 @@
+import { initiateKeyExchange } from "../shared/pqc.ts";
+import { socketText } from "../shared/identity.ts";
 import { testIdentity } from "./test-identity.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,9 +20,44 @@ try {
   if (server.exitCode !== null || !(await fetch(origin)).ok) throw new Error("Server startup failed");
   const test = await testIdentity(origin);
   if ((await test.replay()).status !== 403) throw new Error("Accepted replay");
+  const offer = initiateKeyExchange().offer;
+  const { root: acct, pk, sign } = test.signer;
+  let captured = "";
+  async function handshake(replay: boolean) {
+    const ws = new WebSocket(origin.replace("http:", "ws:") + "/ws/dashboard", { headers: { origin } } as any);
+    return await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => { ws.close(); reject(new Error("Handshake timed out")); }, 5000);
+      ws.onclose = e => { clearTimeout(timer); resolve(String(e.code)); };
+      ws.onmessage = async event => {
+        const m = JSON.parse(String(event.data));
+        if (m.t === "challenge") {
+          if (!replay) {
+            const sig = await sign(socketText(origin, m.nonce, acct, pk, offer));
+            captured = JSON.stringify({ t: "e2e_open", ...offer, root: acct, pk, sig });
+          }
+          ws.send(captured);
+        } else {
+          clearTimeout(timer);
+          resolve(m.t);
+          ws.close();
+        }
+      };
+    });
+  }
+  if (await handshake(false) !== "e2e_open" || await handshake(true) !== "4003") throw new Error("Socket proof replay");
+  console.log("PASS socket accepts signed offer once");
+  const req = await test.request(origin + "/api/account");
+  if (!(await fetch(req.clone())).ok || (await fetch(req)).status !== 401) throw new Error("HTTP replay");
+  for (const change of [{ method: "PUT" }, { body: "changed" }, { target: "/api/devices" }, { target: "/api/account?q=1" }]) {
+    const signed = await test.request(origin + "/api/account", { method: "POST", headers: { origin }, body: "{}" });
+    const r = await fetch(origin + (change.target ?? "/api/account"), {
+      headers: signed.headers, method: change.method ?? "POST", body: change.body ?? "{}"
+    });
+    if (r.status !== 401) throw new Error("Accepted modified request");
+  }
   for (const path of ["login", "password/setup", "account/password", "account/key/reset", "account/totp/setup"]) {
-    const r = await fetch(origin + "/api/" + path, { method: "POST", body: "{}", headers: {
-      origin, cookie: test.cookie, "x-csrf-token": test.csrf, "content-type": "application/json"
+    const r = await test.signedFetch(origin + "/api/" + path, { method: "POST", body: "{}", headers: {
+      origin, "content-type": "application/json"
     } });
     if (r.status !== 404) throw new Error("Unexpected response from retired route " + path + " " + r.status);
   }
@@ -54,6 +91,7 @@ try {
     return { wait, click, input, evaluate };
   }
   const owner = await open();
+  await owner.click("Create new account");
   await owner.wait("!!document.querySelector('.recovery-code')");
   const code = await owner.evaluate("document.querySelector('.recovery-code').textContent");
   await owner.click("Dismiss");
@@ -67,7 +105,9 @@ try {
   console.log("PASS recover");
   await owner.evaluate("location.hash='#/account'");
   await owner.wait("document.body.innerText.includes('Copy browser pairing link')");
-  const root = await owner.evaluate("fetch('/api/account/key').then(r=>r.json()).then(k=>k.rootPk)");
+  await owner.evaluate("navigator.clipboard.writeText = async text => { window.pairLink = text }");
+  await owner.click("Copy browser pairing link");
+  const root = await owner.evaluate("window.pairLink.split('#pair=')[1]");
   const peer = await open("#pair=" + root);
   await peer.click("Pair this browser");
   await peer.wait("!!document.querySelector('.recovery-code')");
@@ -80,19 +120,24 @@ try {
   await peer.evaluate("location.hash='#/account'");
   await peer.wait("document.body.innerText.includes('Enter recovery code')");
   if (await peer.evaluate("document.body.innerText.includes('Copy browser pairing link')")) throw new Error("Unexpected owner authority");
-  await peer.click("Sign out");
-  await peer.click("Continue on this browser");
+  await peer.evaluate("location.reload()");
   await peer.wait(ready);
   console.log("PASS resume");
   await owner.evaluate("location.reload()");
   await owner.wait("document.querySelectorAll('button').length > 0 && [...document.querySelectorAll('button')].filter(b => b.textContent.trim()==='Revoke').length === 3");
   await owner.evaluate("window.confirm = () => true");
   await owner.click("Revoke");
-  await peer.wait("fetch('/api/me').then(r => r.status === 401)");
-  await peer.evaluate("location.reload()");
+  await peer.wait("document.body.innerText.includes('Continue on this browser')");
   await peer.click("Continue on this browser");
   await peer.wait("document.body.innerText.includes('invalid or revoked')");
-  console.log("PASS revoke session and deny new challenges");
+  console.log("PASS revoked browser disconnected and denied reentry");
+  await restored.evaluate("location.hash='#/account'; window.confirm = () => true");
+  await restored.click("Sign out and forget this browser");
+  await restored.wait("document.body.innerText.includes('Create new account')");
+  await restored.evaluate("location.reload()");
+  await restored.wait("document.body.innerText.includes('Create new account')");
+  if (await restored.evaluate("document.body.innerText.includes('Continue on this browser')")) throw new Error("Credential retained");
+  console.log("PASS logout clears local keys");
 } finally {
   browser?.stop();
   server.kill();

@@ -9,7 +9,7 @@
 
   /* space (4px scale), radii, sizes */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
-  --r-1: 3px; --r-2: 6px; --r-3: 8px; --r-4: 12px;
+  --r-1: 2px; --r-2: 3px; --r-3: 4px; --r-4: 6px;
   --ctl-h: 36px; --ctl-h-sm: 30px;   /* pointer devices */
   --hit: 44px;                       /* minimum touch target */
   --header-h: 52px; --topbar-h: 0px; --nav-h: 56px; --sidebar-w: 232px;

@@ -5,20 +5,12 @@ import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 import { href } from "./router.ts";
-import { clearChatCache } from "./chats-cache.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
 import { TurnRelays } from "./turnui.tsx";
-import { closeAllChannels } from "./rtcrpc.ts";
-import { forgetConversations } from "./chat/thread.tsx";
 
-type Account = { accountId: string; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
+type Account = { accountId: string };
 
-const shortUa = (ua: string) => {
-  const b = /(Edg|Chrome|Firefox|Safari)\//.exec(ua)?.[1] ?? "Browser";
-  const os = /(Windows|Android|iPhone|iPad|Mac OS X|Linux)/.exec(ua)?.[1] ?? "";
-  return `${b === "Edg" ? "Edge" : b}${os ? " on " + os.replace("Mac OS X", "macOS") : ""}`;
-};
 const clean = (s: string) => s.replace(/\s/g, "");
 
 const EVENTS: Record<string, [string, Tone]> = {
@@ -168,8 +160,6 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
     if (!r.ok) throw new Error("failed to load account");
     return r.data;
   }, []);
-  const revoke = async (id: string) => { await api("/api/account/sessions/revoke", "POST", { id }); toast("Session signed out"); reload(); };
-  const logout = async () => { await api("/api/logout", "POST"); forgetConversations(); closeAllChannels(); await clearChatCache(); onLogout(); }; // cached conversations do not outlive the session
   useEffect(() => { if (data && /[?&]v=shares/.test(location.hash)) document.getElementById("shares")?.scrollIntoView({ block: "start" }); }, [!!data]);
   return (
     <>
@@ -185,23 +175,10 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <DeviceKeys />
           <Notifications />
           <SharedLinks />
-          <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>
-            <div class="list">
-              {data.sessions.map((s) => (
-                <div class="item" key={s.id}>
-                  <div class="item-main">
-                    <div class="item-title">{shortUa(s.ua)} {s.current && <Badge tone="ok">This device</Badge>}</div>
-                    <div class="item-sub">{s.ip || "unknown ip"} · active {ago(s.lastSeen)}</div>
-                  </div>
-                  {!s.current && <Button sm danger onClick={() => revoke(s.id)}>Sign out</Button>}
-                </div>
-              ))}
-            </div>
-          </Section>
           <Section title="Security">
             <Disclosure icon="shield" title="Security activity" meta={<span class="small">last 100 events</span>}><Activity /></Disclosure>
           </Section>
-          <Button block icon="logout" onClick={logout}>Sign out</Button>
+          <Button block icon="logout" onClick={onLogout}>Sign out and forget this browser</Button>
         </>}
       </div>
     </>

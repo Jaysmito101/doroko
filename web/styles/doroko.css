@@ -1,0 +1,114 @@
+/* Prompt and cursor from the Doroko mark. */
+.brand, .top-title, .sheet-head { font-weight: 700; letter-spacing: -.025em; }
+.brand { font-family: var(--font-mono); }
+.brand::after { content: ""; width: .55em; height: 3px; background: var(--ok); align-self: center; transform: translate(-.35em,.38em); }
+.nav-icons .brand::after { display: none; }
+.top-title::before, .sheet-head > span::before {
+  content: ""; display: inline-block; width: .43em; height: .43em; margin: 0 .7em .09em 0;
+  border: solid var(--accent); border-width: 2px 2px 0 0; transform: rotate(45deg);
+}
+.eyebrow, .thread-day, .network h3 {
+  font: 600 .75rem/1.5 var(--font-mono); letter-spacing: .07em; text-transform: uppercase;
+}
+.section-head::after { content: ""; flex: 1; order: -1; height: 1px; background: var(--border-strong); }
+.section-head > :first-child { order: -2; }
+.card, .btn-primary, .composer-box { box-shadow: none; }
+.card { border-inline-color: transparent; border-radius: 0; }
+.card-tap { border-inline-start: 2px solid var(--border-strong); }
+.card-tap:focus-visible { border-inline-start-color: var(--accent); }
+@media (hover: hover) {
+  .card-tap:hover { border-inline-start-color: var(--accent); }
+}
+.badge { border-radius: var(--r-1); font-variant-numeric: tabular-nums; }
+.tab, .thread-when, .nav-link { font-family: var(--font-mono); }
+.thread.sel, .nav-link[aria-current="page"] {
+  border-radius: 0; background: linear-gradient(90deg, var(--accent-soft), transparent);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.composer-box:focus-within { box-shadow: inset 3px 0 var(--accent); border-color: var(--border-strong); }
+@media (max-width: 899px) {
+  .nav-link[aria-current="page"] {
+    background: linear-gradient(var(--accent-soft), transparent);
+    box-shadow: none; position: relative;
+  }
+  .nav-link[aria-current="page"]::after {
+    content: ""; position: absolute; top: 0; width: 24px; height: 3px; background: var(--accent);
+  }
+  .page { gap: 18px; padding-inline: 12px; }
+  .page > .card, .page > .section > .card { padding: 12px; }
+  .top, .nav { background-color: var(--surface-2); }
+}
+
+/* Network topology */
+.sheet-lg:has(.network) { height: auto; }
+.network { display: grid; gap: 24px; overflow-wrap: anywhere; }
+.network h3 { color: var(--text-2); margin: 0 0 6px; }
+.net-row { padding-block: 10px; border-top: 1px solid var(--border); }
+.network, .network > *, .network input { min-width: 0; }
+.net-scroll { overflow: auto; }
+.network form input { flex: 1 1 140px; }
+.net-graph { position: relative; }
+.net-graph svg { width: 100%; height: 100%; }
+.net-node { position: absolute; transform: translate(-50%, -50%); width: 108px; padding: 7px 4px; text-align: center; background: var(--surface); border: 1px solid var(--border-strong); color: var(--text); }
+.net-node strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; line-height: 16px; }
+.net-node span { display: block; color: var(--text-2); font-size: 10px; line-height: 14px; }
+.net-node[href]:hover { background: var(--surface-2); }
+.network [data-route] { color: var(--ok); stroke-width: 2; }
+.network [data-route="server"], .network [data-route="connecting"] { color: var(--text-2); stroke-width: 1; stroke-dasharray: 3 4; }
+.network [data-route="relay"], .network [data-route="mixed"] { color: var(--accent); stroke-dasharray: 6 3; }
+.net-key { display: flex; justify-content: center; gap: 16px; margin-top: 10px; }
+.net-key span::before { content: ""; display: inline-block; width: 16px; border-top: 2px solid; vertical-align: middle; margin-right: 5px; }
+.net-key span:not([data-route="direct"])::before { border-top-style: dashed; }
+
+/* Repeat the mark’s cursor in navigation, tabs and panel headers. */
+.nav-link[aria-current="page"] .nav-ico { color: var(--accent); }
+.tab[aria-selected="true"] { background: var(--accent-soft); }
+.tab[aria-selected="true"]::after { left: 0; right: auto; width: 22px; height: 3px; bottom: 0; }
+.sheet-head, .topbar, .top {
+  background-image: linear-gradient(100deg, var(--accent-soft), transparent 55%);
+}
+.section-head::after {
+  height: 6px;
+  background: repeating-linear-gradient(115deg, var(--border-strong) 0 1px, transparent 1px 5px);
+}
+.card {
+  border-inline: 1px solid var(--border);
+  border-radius: 3px 14px 3px 3px;
+}
+.card-tap { border-inline-start: 3px solid var(--border-strong); }
+@media (min-width: 900px) {
+  .nav-link[aria-current="page"] { border-radius: 2px 16px 16px 2px; background: var(--accent-soft); }
+  .nav-link .nav-ico { padding: 4px; }
+  .nav-link[aria-current="page"] .nav-ico { background: var(--accent); color: var(--accent-fg); border-radius: 3px 8px 3px 3px; }
+}
+
+/* Device availability and matching status rails. */
+.fleet { display: flex; align-items: center; gap: 24px; padding: 8px 0; }
+.fleet strong { display: block; font: 700 2rem/1.2 var(--font-mono); color: var(--ok); }
+.fleet small { font-size: 1rem; color: var(--text-2); }
+.fleet-meter { flex: 1; background: var(--surface-3); mask-image: repeating-linear-gradient(110deg, black 0 6px, transparent 6px 9px); }
+.fleet-meter i { display: block; height: 22px; background: var(--ok); }
+.machine { background: var(--surface); border: 1px solid var(--border); border-radius: 3px 16px 3px 3px; }
+.machine .card { flex: 1; border: none; border-left: 3px solid var(--border-strong); }
+.machine[data-up="true"] .card { border-color: var(--ok); }
+.machine[data-up="true"] .card-title svg { color: var(--ok); }
+.machine .card-title { overflow-wrap: anywhere; }
+.machine > button { align-self: flex-end; margin: 0 10px 10px; }
+
+.net-scroll {
+  background: radial-gradient(var(--border-strong) .8px, transparent 1px) center / 14px 14px var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.net-node { border-radius: 3px 10px 3px 3px; border-top: 3px solid var(--ok); }
+.net-node[data-kind="browser"] { border-top-color: var(--accent); }
+.net-node[data-kind="server"] { background: var(--text); color: var(--surface); border-color: var(--text); }
+.net-node[data-kind="server"] span { color: inherit; }
+.net-row strong { font-size: var(--fs-sm); }
+.network form { padding: 14px; background: var(--surface-2); border-left: 3px solid var(--accent); }
+.network form label { display: block; margin-bottom: 8px; }
+@media (min-width: 900px) {
+  .sheet-lg:has(.network) { width: min(1000px, 94vw); }
+  .network { grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); align-items: start; }
+  .net-routes { grid-column: 2; grid-row: 1 / 4; }
+}

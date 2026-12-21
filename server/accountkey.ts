@@ -63,10 +63,7 @@ export async function handleAccountKey(req: Request, s: Session, path: string, i
     if (!revocationsValid(x, r.root_pk)) return err(400, "not a revocation list of this account's key");
     if (revoked && x.seq <= revoked.seq) return err(409, "a newer revocation list is already stored");
     if (revoked?.revoked.some(pk => !x.revoked.includes(pk))) return err(409, "revocations are permanent");
-    db.transaction(() => {
-      db.query("UPDATE account_keys SET revoked = ? WHERE user_id = ?").run(JSON.stringify(x), s.userId);
-      db.query("DELETE FROM sessions WHERE user_id=? AND client_pk IN (SELECT value FROM json_each(?))").run(s.userId, JSON.stringify(x.revoked));
-    })();
+    db.query("UPDATE account_keys SET revoked = ? WHERE user_id = ?").run(JSON.stringify(x), s.userId);
     audit(s.userId, "account_key_revoked", `${x.revoked.length} revoked`, ip);
     return json({ ok: true });
   }
