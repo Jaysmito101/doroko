@@ -13,6 +13,29 @@ type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
 const socks = new Set<Sock>();
+const connectionIds = new WeakMap<Sock, string>();
+
+export function connectedBrowsers(userId: string, current: string) {
+  const groups = new Map<string, { id: string; name: string; tabs: number; current: boolean }>();
+  const session = db.query<{ client_pk: string; ua: string }, [string, string]>(
+    "SELECT client_pk, ua FROM sessions WHERE id_hash = ? AND user_id = ? AND client_pk IS NOT NULL");
+  for (const socket of socks) {
+    if (socket.data.userId !== userId || !socket.data.e2e || socket.readyState !== 1) continue;
+    const row = session.get(socket.data.idHash, userId);
+    if (!row) continue;
+    let group = groups.get(row.client_pk);
+    if (!group) {
+      const ua = row.ua;
+      const name = /Edg(A|iOS)?\//.test(ua) ? "Edge" : /Firefox|FxiOS/.test(ua) ? "Firefox" :
+        /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Browser";
+      group = { id: connectionIds.get(socket)!, name, tabs: 0, current: false };
+      groups.set(row.client_pk, group);
+    }
+    group.tabs++;
+    group.current ||= socket.data.idHash === current;
+  }
+  return [...groups.values()];
+}
 const key = (dev: string, ws: string) => dev + "/" + ws;
 
 const owns = (userId: string, dev: string) => !!db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(dev, userId);
@@ -42,6 +65,7 @@ export function watchedFor(dev: string): string[] {
 export function openDash(ws: Sock) {
   const mine = [...socks].filter((s) => s.data.userId === ws.data.userId);
   while (mine.length >= MAX_SOCKS_PER_USER) mine.shift()!.close(4000, "too many tabs"); // oldest goes
+  connectionIds.set(ws, crypto.randomUUID());
   socks.add(ws);
 }
 

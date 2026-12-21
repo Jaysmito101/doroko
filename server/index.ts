@@ -21,7 +21,7 @@ import { slog } from "./slog.ts";
 import {
   getSession, destroySession, csrfOk, clearCookie, type Session,
 } from "./auth.ts";
-import { broadcastCal, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
+import { broadcastCal, broadcastOnline, closeDash, connectedBrowsers, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DesktopServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
@@ -220,7 +220,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   const pathname = new URL(path, config.origin).pathname;
   if (pathname === "/api/enroll") return method === "POST";
   if (pathname === "/api/enroll/status") return method === "GET";
-  if (pathname === "/api/devices") return method === "GET";
+  if (pathname === "/api/devices" || pathname === "/api/network/browsers") return method === "GET";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
@@ -469,6 +469,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     audit(s.userId, "logout", "", ip);
     return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
   }
+  if (path === "/api/network/browsers" && method === "GET") return json(connectedBrowsers(s.userId, s.idHash));
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [string]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);

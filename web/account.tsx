@@ -1,5 +1,5 @@
 import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
-import { disableNotifications, enableNotifications, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
+import { disableNotifications, enableNotifications, notificationHelp, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
@@ -141,7 +141,7 @@ function Notifications() {
     if (on) { disableNotifications(); setOn(false); return; }
     const ok = await enableNotifications();
     setState(notificationState()); setOn(ok);
-    if (!ok) toast(notificationState() === "denied" ? "Notifications are blocked for this site in your browser settings." : "Notifications were not enabled.", true);
+    if (!ok) toast(notificationHelp(), true);
   };
   return (
     <Section title="Notifications">
@@ -150,7 +150,7 @@ function Notifications() {
           <div>
             <div class="card-title">Agent replies</div>
             <div class="faint small">
-              {state === "unsupported" ? "This browser cannot show notifications."
+              {state === "unsupported" || state === "denied" ? notificationHelp()
                 : "Notify this browser when an agent finishes while Doroko is in the background. It works while Doroko is open in a tab or window, not when the browser is closed, and some phone browsers only allow it for an installed web app. The notification never shows what was said."}
             </div>
           </div>

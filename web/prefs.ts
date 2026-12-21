@@ -35,19 +35,49 @@ export const notificationState = (): "unsupported" | "granted" | "denied" | "def
  * Notifications only work while Doroko is open in some tab or window: there is no push service behind this.
  */
 export async function enableNotifications(): Promise<boolean> {
-  if (typeof Notification === "undefined") return false;
-  const perm = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
-  const on = perm === "granted";
-  try { localStorage.setItem("doroko-pref-" + FLAG, on ? "1" : "0"); } catch { /* not remembered */ }
-  return on;
+  if (notificationState() === "unsupported") return false;
+  try {
+    const perm = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
+    if (perm !== "granted") return false;
+    localStorage.setItem("doroko-pref-" + FLAG, "1");
+    return read();
+  } catch { return false; }
 }
+
+export function notificationHelp() {
+  if (!window.isSecureContext) return "Open Doroko over HTTPS to enable notifications.";
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (ios && !matchMedia("(display-mode: standalone)").matches && !(navigator as Navigator & { standalone?: boolean }).standalone)
+    return "In Safari, tap Share → Add to Home Screen. Open Doroko from that icon and enable notifications there.";
+  switch (notificationState()) {
+    case "denied": return "Allow notifications for Doroko in your browser’s site settings and your device’s notification settings.";
+    case "unsupported": return "Open Doroko in a browser that supports notifications.";
+    case "granted": return "Allow site storage so Doroko can save your notification preference.";
+    default: return "Permission is still pending. Try again and choose Allow, or check notification permissions in site settings.";
+  }
+}
+
 export function disableNotifications() { try { localStorage.setItem("doroko-pref-" + FLAG, "0"); } catch { /* not remembered */ } }
 export const notificationsOn = () => read() && notificationState() === "granted";
 
 /** "Agent finished" from the background. The text is deliberately generic: nothing from the conversation appears on a lock screen. */
 export function notifyAgentDone(where: string) {
   if (!notificationsOn()) return;
-  try { const n = new Notification("Agent finished", { body: where ? `A reply is ready in ${where}.` : "A reply is ready.", tag: "doroko-agent" }); n.onclick = () => { window.focus(); n.close(); }; } catch { /* some browsers only allow this from a service worker */ }
+  void showBrowserNotification("Agent finished", where ? `A reply is ready in ${where}.` : "A reply is ready.", "doroko-agent");
+}
+
+export async function showBrowserNotification(title: string, body: string, tag: string, hash = location.hash) {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration("/");
+    if (registration?.active && registration.showNotification) {
+      await registration.showNotification(title, { body, tag, data: { hash } });
+      return;
+    }
+  } catch (error) { console.warn("Service worker notification failed", error); }
+  try {
+    const n = new Notification(title, { body, tag });
+    n.onclick = () => { window.focus(); location.hash = hash; n.close(); };
+  } catch (error) { console.warn("Browser notification failed", error); }
 }
 
 let focusUsers = 0;

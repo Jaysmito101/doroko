@@ -22,3 +22,15 @@ self.addEventListener("fetch", event => {
     return (await cache.match(path)) ?? fetch(request);
   })());
 });
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const target = new URL("/", self.location.origin);
+  target.hash = event.notification.data?.hash || "";
+  event.waitUntil((async () => {
+    const tabs = await self.clients.matchAll({ type: "window" });
+    const tab = tabs.find(client => client.url === target.href);
+    if (tab) return tab.focus();
+    return self.clients.openWindow(target.href);
+  })());
+});

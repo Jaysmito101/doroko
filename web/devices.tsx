@@ -133,6 +133,7 @@ export function DevicesPage() {
     if (!r.ok) throw new Error("failed to load devices");
     return r.data;
   }, [], 5000, (e) => e.t === "online");
+  const [mapping, setMapping] = useState(false);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string>();
   const online = (data ?? []).filter(d => d.online).map(d => d.id);
@@ -150,17 +151,17 @@ export function DevicesPage() {
   const selected = data?.find(d => d.id === editing);
   return (
     <>
-      <Header title="Devices"><Button primary sm icon="plus" onClick={() => setAdding(true)}>Add device</Button></Header>
+      <Header title="Devices"><Button sm icon="globe" onClick={() => setMapping(true)}>Network map</Button><Button primary sm icon="plus" onClick={() => setAdding(true)}>Add device</Button></Header>
       <div class="page page-left">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
+        {mapping && <NetworkMap devices={devices} close={() => setMapping(false)} />}
         {data?.length === 0 && (
           <Card><Empty icon="monitor" title="No devices yet">
             <p class="small">Install the Doroko daemon on a machine to manage its repos and agents from here.</p>
             <Button primary icon="plus" onClick={() => setAdding(true)}>Add your first device</Button>
           </Empty></Card>
         )}
-        {!!data?.length && <NetworkMap devices={devices} />}
         {!!data?.length && !source && !shared.loading && <p class="small">Shared settings need an online device with mesh sync enabled.</p>}
         {selected && source && prefs.has(selected.id) && <SharedDeviceEditor key={selected.id} device={selected} pref={prefs.get(selected.id)!} source={source} close={() => setEditing(undefined)} reload={shared.reload} />}
         <div class="grid">

@@ -4,7 +4,7 @@ import { openNotice } from "./accountkey.ts";
 import { ago, api, rpc, toast } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 
-import { disableNotifications, enableNotifications, notificationsOn, notificationState } from "./prefs.ts";
+import { disableNotifications, enableNotifications, notificationsOn, notificationHelp, showBrowserNotification } from "./prefs.ts";
 import { href } from "./router.ts";
 import { Button, Card, Empty, ErrorBox, Spinner } from "./ui.tsx";
 
@@ -141,10 +141,9 @@ function show(i: InboxItem) {
   toast(i.kind === "ask" ? `Agent question: ${i.body.split("\n")[0]!.slice(0, 90)}` : i.title, i.level === "error");
   if (document.hidden && notificationsOn()) {
     // Deliberately generic: nothing an agent wrote appears on a lock screen.
-    try {
-      const n = new Notification(i.kind === "ask" ? "An agent is asking you something" : "Doroko", { body: i.kind === "ask" ? `On ${i.device}. Open Doroko to answer.` : `New notification from an agent on ${i.device}.`, tag: "doroko-inbox-" + i.id });
-      n.onclick = () => { window.focus(); location.hash = threadHref(i); n.close(); };
-    } catch { /* only possible from a service worker on some browsers */ }
+    void showBrowserNotification(i.kind === "ask" ? "An agent is asking you something" : "Doroko",
+      i.kind === "ask" ? `On ${i.device}. Open Doroko to answer.` : `New notification from an agent on ${i.device}.`,
+      "doroko-inbox-" + i.id, threadHref(i));
   }
 }
 
@@ -160,7 +159,7 @@ export function Notifications() {
   const toggleNotif = async () => {
     if (notif) { disableNotifications(); setNotif(false); return; }
     const on = await enableNotifications(); setNotif(on);
-    if (!on) toast(notificationState() === "denied" ? "Notifications are blocked for this site in the browser settings" : "Notifications are not available in this browser", true);
+    if (!on) toast(notificationHelp(), true);
   };
   return (
     <>
