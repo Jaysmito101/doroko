@@ -107,6 +107,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const port = typeof p.port === "number" && Number.isInteger(p.port) && p.port >= 1 && p.port <= 65535 ? p.port : null;
       return port === null ? null : { port };
     }
+    case "network.status":
     case "tunnel.status":
     case "tunnel.killAll":
     case "agents.detect":

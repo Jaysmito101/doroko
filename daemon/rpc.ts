@@ -126,6 +126,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agents.detect": return detectAgents();
     case "agents.usage": return getAgentUsage(p.agent as string | undefined, p.refresh === true);
     case "terminal.shells": return terminal.listShells();
+    case "network.status": return peerruntime.node().network();
     case "tunnel.status": return dashboardStatus(tunnelPolicy().ports);
     case "tunnel.kill": return killTunnel(p.local as number);
     case "tunnel.unexpose": return { exposed: revokePort(p.port as number) };

@@ -196,9 +196,12 @@ describe("account keys between devices", () => {
       expect(await nodeA.connect({ name: B.name })).toBe(ch);
       await ch.call({ op: "send", message: "mesh test", thread: "0123456789abcdef" });
       expect(w.calls).toHaveLength(1);
+      expect(nodeA.network()[0]?.ms).toBeNumber();
+      expect(nodeA.network()[0]?.signaling).toBe("Server");
       revoked.push(B.identity.publicHex);
       nodeA.checkAuthorization();
       expect(nodeA.connected(B.id)).toBe(false);
+      expect(nodeA.network()).toEqual([]);
     } finally {
       nodeA.closeAll();
       nodeB.closeAll();
@@ -235,6 +238,7 @@ describe("account keys between devices", () => {
       hooks.lookup = () => { throw Error("offline"); };
       nodeA.opts.transport = { ...transport, offer: async () => { throw Error("direct blocked"); } };
       const ac = await nodeA.connect({ id: C.id });
+      expect(nodeA.network().find(l => l.id === C.id)?.via).toEqual([B.id]);
       await ac.call({ op: "send", message: "private payload", thread: "0123456789abcdef" });
       expect(w.calls[0].peer.id).toBe(w.A.id);
       expect(forwarded.join("")).toContain('"kind":"data"');
@@ -242,6 +246,7 @@ describe("account keys between devices", () => {
       bc.wire!.close();
       await Bun.sleep(150);
       expect(nodeA.connected(C.id)).toBe(false);
+      expect(nodeA.network().some(l => l.id === C.id)).toBe(false);
     } finally {
       nodeA.closeAll(); nodeB.closeAll(); nodeC.closeAll();
     }
@@ -265,6 +270,7 @@ describe("account keys between devices", () => {
       }
       expect(nodeA.overlay.find({ id: B.id })?.lan).toBe(true);
       const ch = await nodeA.connect({ name: B.name });
+      expect(nodeA.network()[0]?.signaling).toBe("LAN");
       await ch.call({ op: "send", message: "local", thread: "0123456789abcdef" });
       expect(w.calls).toHaveLength(1);
     } finally { nodeA.closeAll(); nodeB.closeAll(); }

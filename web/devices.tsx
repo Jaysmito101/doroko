@@ -1,3 +1,4 @@
+import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
@@ -110,6 +111,7 @@ export function DevicesPage() {
             <Button primary icon="plus" onClick={() => setAdding(true)}>Add your first device</Button>
           </Empty></Card>
         )}
+        {!!data?.length && <NetworkMap devices={data} />}
         <div class="grid">
           {data?.map((d) => (
             <a class="card card-tap" href={href(["d", d.id])} key={d.id}>

@@ -15,6 +15,7 @@ const CONNECT_MS = 20_000;
 export type Wire = {
   send(msg: unknown): void;
   close(): void;
+  readonly transport?: string;
   readonly open: boolean;
   onMessage(fn: (msg: unknown) => void): void;
   onClose(fn: () => void): void;
@@ -47,6 +48,14 @@ function wrap(pc: RTCPeerConnection, ch: RTCDataChannel): Wire {
   return {
     send(msg) { if (closed || ch.readyState !== "open") throw new Error("the channel to the other device closed"); for (const f of toFrames(JSON.stringify(msg), frame++)) ch.send(f); },
     close: end,
+    get transport() {
+      const pair = pc.iceTransports[0]?.connection.nominated;
+      if (!pair) return "WebRTC";
+      const { localCandidate: local, remoteCandidate: remote } = pair;
+      if (local.type === "relay" || remote.type === "relay") return "TURN relay";
+      const privateHost = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][\da-f]{2}:|fe80:)/i;
+      return privateHost.test(local.host) && privateHost.test(remote.host) ? "LAN / private" : "Direct WebRTC";
+    },
     get open() { return !closed && ch.readyState === "open"; },
     onMessage(fn) { onMsg.push(fn); },
     onClose(fn) { if (closed) fn(); else onEnd.push(fn); },

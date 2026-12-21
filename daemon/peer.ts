@@ -105,6 +105,13 @@ const PING_MS = 15_000, IDLE_CLOSE_MS = 120_000, CALL_MS = 170_000, ATTEMPTS = 3
 const rid = () => randomBytes(12).toString("base64url");
 
 export class Channel {
+  via: string[] = [];
+  signaling = "Server";
+  private sent = 0;
+  private sample?: { ms: number; at: number };
+  get latency() {
+    return this.sample && performance.now() - this.sample.at < 2 * PING_MS ? this.sample.ms : null;
+  }
   wire?: Wire;
   closed = false;
   private lastReceived = Date.now();
@@ -119,18 +126,28 @@ export class Channel {
     wire.onMessage((m) => {
       const x = m as { k?: unknown; id?: unknown; env?: unknown };
       this.lastReceived = Date.now();
+      if (x.k === "o" && this.sent && x.id === this.sent) {
+        const at = performance.now();
+        this.sample = { ms: Math.round(at - this.sent), at };
+        this.sent = 0;
+      }
       if (x.k !== "o" && x.k !== "mesh" && x.k !== "replica1") this.lastUsed = Date.now();
       if (x.k === "r" && typeof x.id === "string" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS)) { const p = this.pending.get(x.id); if (p) { this.pending.delete(x.id); p.resolve(x.env); } }
       else if (x.k === "f" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === this.sid) this.node.handleFrame(this.contact.id, x.env);
     });
     wire.onClose(() => this.lost());
+    const ping = () => {
+      this.sent = performance.now();
+      try { wire.send({ k: "p", id: this.sent }); } catch { wire.close(); this.lost(); }
+    };
     this.pinger = setInterval(() => {
       if (!this.wire?.open) return this.lost();
       if (Date.now() - this.lastReceived >= 4 * PING_MS) { this.wire.close(); this.lost(); return; }
       if (!this.node.maintained(this.contact.id) && Date.now() - this.lastUsed > IDLE_CLOSE_MS && !this.pending.size && !this.node.hasStream(this.sid)) { this.wire.close(); return; } // idle: let it go; the next use reconnects
-      try { this.wire.send({ k: "p" }); } catch { this.wire.close(); this.lost(); }
+      ping();
     }, PING_MS);
     this.pinger.unref?.();
+    ping();
   }
   private lost() {
     if (this.closed) return;
@@ -207,6 +224,12 @@ export class PeerNode {
     return !!state && peer.root === state.acct && !state.revoked?.revoked.includes(peer.idpk)
       && !state.revoked?.revoked.includes(state.cred.pk);
   }
+  network() {
+    return [...this.channels.values()].filter(c => !c.closed && c.wire?.open && this.authorized(c)).map(c => ({
+      id: c.contact.id, name: c.contact.name, via: c.via, signaling: c.signaling,
+      transport: c.via.length ? "Mesh relay" : c.wire?.transport ?? "WebRTC", ms: c.latency,
+    }));
+  }
   checkAuthorization() {
     for (const c of this.channels.values()) if (!this.authorized(c)) c.wire?.close();
     for (const [sid, e] of this.sessions) {
@@ -271,9 +294,11 @@ export class PeerNode {
     const p = (async () => {
       if (b && b.until > Date.now()) await new Promise((r) => setTimeout(r, b.until - Date.now()));
       const candidate = this.opts.account?.() && this.overlay.find(who);
-      const dial = async (link: PeerLink, path?: string[]) => {
+      const dial = async (link: PeerLink, signaling = "Server", path?: string[]) => {
         const ch = await this.handshake(who, link);
+        ch.signaling = signaling;
         if (path) {
+          ch.via = path.slice(1, -1);
           await ch.setup(link, { op: "mesh", path });
           ch.attach(this.overlay.wire(path, ch.sid));
         } else {
@@ -299,14 +324,14 @@ export class PeerNode {
         rpc: (id, env) => this.overlay.signal(id, "rpc", env, route),
       });
       if (candidate.lan) {
-        try { return await dial(via()); } catch { /* try rendezvous */ }
+        try { return await dial(via(), "LAN"); } catch { /* try rendezvous */ }
       }
       try { return await dial(this.link); }
       catch (error) {
         const route = candidate.route;
         if (!route) throw error;
-        try { return await dial(via(route)); }
-        catch { return dial(via(route), [this.opts.id, ...route.path]); }
+        try { return await dial(via(route), "Mesh"); }
+        catch { return dial(via(route), "Mesh", [this.opts.id, ...route.path]); }
       }
     })().then((ch) => {
       if (!this.authorized(ch)) { ch.wire?.close(); throw new PeerError("device authorization changed"); }
@@ -419,7 +444,7 @@ export class PeerNode {
     wire.onMessage((m) => {
       const x = m as { k?: unknown; id?: unknown; env?: unknown };
       entry.at = Date.now();
-      if (x.k === "p") { try { wire.send({ k: "o" }); } catch {} return; }
+      if (x.k === "p") { try { wire.send({ k: "o", id: typeof x.id === "number" ? x.id : undefined }); } catch {} return; }
       if (x.k === "f" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === sid) return this.handleFrame(entry.peerId, x.env);
       if (x.k !== "q" || typeof x.id !== "string" || !/^[A-Za-z0-9_-]{8,40}$/.test(x.id) || !isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) || x.env.sid !== sid) return;
       void this.serveWire(entry, wire, x.id, x.env);
