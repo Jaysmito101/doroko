@@ -1,9 +1,10 @@
+import { PairCodeField } from "./paircodefield.tsx";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { normalizePairCode } from "../shared/account.ts";
+import { validPairCode } from "../shared/pairing.ts";
 import { toast } from "./api.ts";
 import { type PairStep, pairDevice } from "./accountkey.ts";
 import { rememberDeviceKey } from "./devicekeys.ts";
-import { Button, Field, Notice, Spinner } from "./ui.tsx";
+import { Button, Notice, Spinner } from "./ui.tsx";
 
 /**
  * Pairing a device with the account, checked from both sides (web/accountkey.ts pairDevice): the device is told the account on the device
@@ -59,12 +60,10 @@ export function PairDevice({ deviceId, name, onDone }: { deviceId: string; name:
   }
   return (
     <form class="stack" onSubmit={(e) => { e.preventDefault(); void answer(); }}>
-      <p class="small">Copy the pairing code from the install output or run <code>doroko account</code> on {name} to see it again.</p>
-      <Field label="Pairing code from the device" id="device-pair-code">
-        <input id="device-pair-code" class="mono" autoComplete="off" spellcheck={false} value={code} onInput={(e) => setCode(e.currentTarget.value)} />
-      </Field>
+      <p class="small">Copy the pairing code from the install output or run <code>doroko account</code> on {name} to generate a fresh code. Each code lasts ten minutes and works once.</p>
+      <PairCodeField label="Pairing code from the device" id="device-pair-code" code={code} setCode={setCode} />
       {error && <Notice tone="warn">{error}</Notice>}
-      <Button primary block type="submit" disabled={busy || normalizePairCode(code).length !== 26}>{busy ? "Authorizing…" : "Authorize device"}</Button>
+      <Button primary block type="submit" disabled={busy || !validPairCode(code)}>{busy ? "Authorizing…" : "Authorize device"}</Button>
       {error && <Button ghost sm disabled={busy} onClick={() => void load()}>Reconnect to device</Button>}
     </form>
   );

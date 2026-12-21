@@ -1,5 +1,6 @@
-import { accountCode, browserApprovalText, browserPairCode, clientProofText, clientSdpText, credText, credValid, inboxText, inboxValid, normalizePairCode, pairingCode, revocationsText, type AccountCred, type ClientProof, type InboxRecord, type Revocations } from "../shared/account.ts";
+import { accountCode, browserApprovalText, clientProofText, clientSdpText, credText, credValid, inboxText, inboxValid, revocationsText, type AccountCred, type ClientProof, type InboxRecord, type Revocations } from "../shared/account.ts";
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
+import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 
 /**
@@ -281,9 +282,9 @@ export async function pairDevice(deviceId: string, name: string): Promise<PairSt
   return {
     step: "confirm",
     finish: async (code) => {
-      if (normalizePairCode(code) !== normalizePairCode(pairingCode(rootPk, deviceId, idpk))) {
-        throw new Error("The code does not match this device. Check the code printed on the device and try again.");
-      }
+      const check = startPair(code, deviceContext(rootPk, deviceId, idpk));
+      const { result } = await pairRpc<{ proof?: string }>(deviceId, "account.status", { challenge: check.challenge }, idpk);
+      if (!check.verify(result.proof)) throw new Error("Could not verify this device. Update Doroko and run doroko account for a fresh code.");
       const current = await rootHere();
       if (current.rootPk !== rootPk) throw new Error("The account key changed. Start pairing again.");
       if (current.k.revoked?.revoked.includes(idpk)) throw new Error("This device key was revoked.");
@@ -350,19 +351,27 @@ export async function requestApproval(signal: AbortSignal): Promise<{ code: stri
   if (!k.rootPk) throw new Error("This account has no account key yet.");
   const rootPk = k.rootPk, client = await clientKey(k.revoked), box = generateInboxKey();
   signal.throwIfAborted();
-  const r = await api!<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label: browserLabel().slice(0, 64) });
+  const label = browserLabel().slice(0, 64);
+  const r = await api!<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label });
   if (!r.ok || !r.data.id || !/^[0-9a-f]{32}$/.test(r.data.id)) throw new Error(r.data?.error ?? "Could not ask for approval.");
-  const id = r.data.id;
+  const id = r.data.id, code = newPairCode();
+  let responded = false;
   const done = (async () => {
     try {
       for (const until = Date.now() + 10 * 60_000; Date.now() < until;) {
         signal.throwIfAborted();
         await new Promise((res) => setTimeout(res, 2000));
         signal.throwIfAborted();
-        const st = await api!<{ answer?: string | null; error?: string }>("/api/account/pair/status", "POST", { id }).catch(() => null);
+        const st = await api!<{ challenge?: string; answer?: string | null; error?: string }>("/api/account/pair/status", "POST", { id }).catch(() => null);
         signal.throwIfAborted();
         if (!st || st.status >= 500) continue;
         if (!st.ok) throw new Error(st.data?.error ?? "The request expired.");
+        if (!responded && st.data.challenge) {
+          responded = true;
+          const proof = respondPair(code, browserContext(rootPk, id, client.pk, box.pub, label), st.data.challenge);
+          const sent = await api!("/api/account/pair/proof", "POST", { id, proof });
+          if (!sent.ok) throw new Error("Could not verify pairing. Start a new request.");
+        }
         if (!st.data.answer) continue;
         const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
           id?: string; cred?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
@@ -394,7 +403,7 @@ export async function requestApproval(signal: AbortSignal): Promise<{ code: stri
       void api!("/api/account/pair/cancel", "POST", { id }).catch(() => {});
     }
   })();
-  return { code: browserPairCode(rootPk, id, client.pk, box.pub), done };
+  return { code, done };
 }
 
 export async function pendingApprovals(): Promise<ApprovalRequest[]> {
@@ -405,13 +414,10 @@ export async function pendingApprovals(): Promise<ApprovalRequest[]> {
   return Array.isArray(r.data) ? r.data.filter(isApprovalRequest) : [];
 }
 
-export async function approveBrowser(req: ApprovalRequest, code: string) {
+export async function approveBrowser(req: ApprovalRequest, code: string, signal: AbortSignal) {
   const { root, rootPk, k } = await rootHere();
-  if (!isApprovalRequest(req) || normalizePairCode(code) !== normalizePairCode(browserPairCode(rootPk, req.id, req.pk, req.box))) {
-    throw new Error("The code does not match this request. Check the code shown in the new browser.");
-  }
+  if (!isApprovalRequest(req)) throw new Error("Invalid browser request.");
   if (k.revoked?.revoked.includes(req.pk)) throw new Error("The requesting browser's key was revoked. Reload that browser and request a new code.");
-  const cred = await signCred(root, rootPk, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() });
   const s = await me();
   let inbox: { secret: InboxSecret; record: InboxRecord } | undefined;
   if (k.inbox) {
@@ -422,8 +428,23 @@ export async function approveBrowser(req: ApprovalRequest, code: string) {
     }
     inbox = { secret, record };
   }
+  const check = startPair(code, browserContext(rootPk, req.id, req.pk, req.box, req.label));
+  for (const until = Date.now() + 30000; ; ) {
+    signal.throwIfAborted();
+    const reply = await api!<{ proof?: string; error?: string }>("/api/account/pair/challenge", "POST", { id: req.id, challenge: check.challenge });
+    if (!reply.ok) throw new Error(reply.data?.error ?? "Could not verify pairing.");
+    if (reply.data.proof) {
+      if (!check.verify(reply.data.proof)) throw new Error("Code mismatch. Close and reopen pairing on the new browser for a fresh code.");
+      break;
+    }
+    if (Date.now() >= until) throw new Error("No response. Start a new request on the other browser.");
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+  signal.throwIfAborted();
+  const cred = await signCred(root, rootPk, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() });
   const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox }));
   const sig = await sign(root, browserApprovalText(req.id, sealed));
+  signal.throwIfAborted();
   const r = await api!("/api/account/pair/answer", "POST", { id: req.id, sealed, sig });
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not send the approval");
   server = undefined;

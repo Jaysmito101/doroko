@@ -199,7 +199,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "agent.run": return agentrun.start(logger, p.ws as string, p.agent as string, p.prompt as string, { model: p.model as string | undefined, effort: p.effort as string | undefined });
     case "agent.poll": return agentrun.poll(p.run as string, p.from as number);
     case "agent.stop": return agentrun.stop(logger, p.run as string);
-    case "account.status": return account.status();
+    case "account.status": return typeof p.challenge === "string" ? { proof: account.pairProof(p.challenge) } : account.status();
     case "desktop.start": return desktop.start(logger, p.session as string, p.monitor as string, p.sdp as string);
     case "desktop.stop": return desktop.stopSession(p.session as string);
     case "schedule.list": return (await import("./schedule.ts")).list();

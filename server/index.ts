@@ -315,7 +315,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/account/turn") return method === "GET" || method === "POST";
   if (pathname === "/api/account/turn/delete") return method === "POST";
   if (pathname === "/api/account/pair/requests") return method === "GET";
-  if (["/api/account/pair/request", "/api/account/pair/status", "/api/account/pair/answer", "/api/account/pair/cancel"].includes(pathname)) return method === "POST";
+  if (["/api/account/pair/request", "/api/account/pair/status", "/api/account/pair/challenge", "/api/account/pair/proof", "/api/account/pair/answer", "/api/account/pair/cancel"].includes(pathname)) return method === "POST";
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";

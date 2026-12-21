@@ -11,10 +11,11 @@ import { hit } from "./ratelimit.ts";
  * Trusting a new browser from one you already trust (web/accountkey.ts), with the server as a mailbox only:
  *   1. the new browser (signed in with the password) posts its public key and a one-time encryption key;
  *   2. the user enters the verification code from the new browser in a browser holding the account root;
- *   3. it posts the new browser's credential (signed by the account root) and the inbox key, sealed to that one-time key: unreadable here.
+ *   3. the two browsers exchange a challenge and proof through this mailbox;
+ *   4. the approving browser posts the new browser's credential (signed by the account root) and the inbox key, sealed to that one-time key: unreadable here.
  * Requests live in memory for 10 minutes; nothing is stored.
  */
-type Req = { id: string; userId: number; session: string; pk: string; box: InboxPublic; label: string; at: number; answer?: string };
+type Req = { id: string; userId: number; session: string; pk: string; box: InboxPublic; label: string; at: number; challenge?: string; proof?: string; answer?: string };
 const reqs = new Map<string, Req>();
 const TTL_MS = 10 * 60_000;
 const prune = () => { const now = Date.now(); for (const [k, r] of reqs) if (now - r.at > TTL_MS) reqs.delete(k); };
@@ -37,7 +38,22 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
   }
   if (path === "/api/account/pair/status") {
     const r = mine(b?.id);
-    return r?.session === s.idHash ? json({ answer: r.answer ?? null }) : err(404, "this request expired; start again");
+    return r?.session === s.idHash ? json({ challenge: r.challenge, answer: r.answer ?? null }) : err(404, "this request expired; start again");
+  }
+  if (path === "/api/account/pair/challenge") {
+    const r = mine(b?.id);
+    if (!r || r.answer) return err(404, "Request expired.");
+    if (typeof b.challenge !== "string" || !/^04[0-9a-f]{128}$/.test(b.challenge)) return err(400, "Invalid challenge.");
+    if (r.challenge && r.challenge !== b.challenge) return err(409, "Start a new request on the other browser.");
+    r.challenge = b.challenge;
+    return json({ proof: r.proof });
+  }
+  if (path === "/api/account/pair/proof") {
+    const r = mine(b?.id);
+    if (!r || r.session !== s.idHash || !r.challenge || r.proof) return err(409, "Start a new request.");
+    if (typeof b.proof !== "string" || !/^04[0-9a-f]{192}$/.test(b.proof)) return err(400, "Invalid proof.");
+    r.proof = b.proof;
+    return json({ ok: true });
   }
   if (path === "/api/account/pair/answer") {
     const r = mine(b?.id);

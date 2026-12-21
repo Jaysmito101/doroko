@@ -658,7 +658,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { kind: p.kind, title: p.title, prompt: p.prompt.trim(), target: t, ...(p.priority === 10 ? { priority: 10 } : {}) };
     }
     // ---- the account key (shared/account.ts): only from a dashboard's direct channel ----
-    case "account.status": return {};
+    case "account.status": return p.challenge === undefined ? {} : typeof p.challenge === "string" && /^04[0-9a-f]{128}$/.test(p.challenge) ? { challenge: p.challenge } : null;
     case "desktop.start": // remote desktop's WebRTC setup, only over a dashboard's direct channel
       return typeof p.session === "string" && validDesktopSession(p.session) && typeof p.monitor === "string" && p.monitor.length > 0 && p.monitor.length <= 128 && validDesktopSdp(p.sdp)
         ? { session: p.session, monitor: p.monitor, sdp: p.sdp } : null;

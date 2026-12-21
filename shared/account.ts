@@ -113,16 +113,4 @@ export function parseAccountCode(code: string): string | null {
 }
 export const normalizePairCode = (code: string) => code.toUpperCase().replace(/[\s-]/g, "");
 
-function verificationCode(text: string): string {
-  return toB32(sha256(enc.encode(text)).subarray(0, 16)).match(/.{1,5}/g)!.join("-");
-}
-
-export function pairingCode(rootPk: string, deviceId: string, devicePk: string): string {
-  return verificationCode(JSON.stringify(["doroko-device-pair-v1", rootPk, deviceId, devicePk]));
-}
-
-export function browserPairCode(rootPk: string, id: string, clientPk: string, box: InboxPublic): string {
-  return verificationCode(JSON.stringify(["doroko-browser-pair-v1", rootPk, id, clientPk, box.mlkem, box.x25519]));
-}
-
 export const browserApprovalText = (id: string, sealed: string) => `doroko-browser-approval-v1|${id}|${sealed}`;

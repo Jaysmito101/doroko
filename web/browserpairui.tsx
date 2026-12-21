@@ -1,8 +1,9 @@
+import { PairCodeField } from "./paircodefield.tsx";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { normalizePairCode } from "../shared/account.ts";
+import { validPairCode } from "../shared/pairing.ts";
 import { approveBrowser, pendingApprovals, requestApproval, type ApprovalRequest } from "./accountkey.ts";
 import { toast } from "./api.ts";
-import { Button, Field, Notice, Sheet, Spinner } from "./ui.tsx";
+import { Button, Notice, Sheet, Spinner } from "./ui.tsx";
 
 export function RequestBrowserSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const [code, setCode] = useState("");
@@ -29,7 +30,7 @@ export function RequestBrowserSheet({ onClose, onDone }: { onClose: () => void; 
       <div class="stack">
         {error ? <><Notice tone="warn">{error}</Notice><Button primary block onClick={() => setAttempt((a) => a + 1)}>Start a new request</Button></>
           : code ? <>
-            <p class="small">In a browser that holds your account key, open <b>Account → Account key</b>, select this browser’s request, and enter this code.</p>
+            <p class="small">In a browser that holds your account key, open <b>Account → Account key</b>, select this browser’s request, and enter this code. It lasts ten minutes and works once.</p>
             <div class="mono recovery-code">{code}</div>
             <Button block icon="copy" onClick={() => void navigator.clipboard.writeText(code).then(() => toast("Copied"), () => toast("Select and copy the code", true))}>Copy pairing code</Button>
             <div class="pair-wait" role="status"><Spinner /><span class="faint small">Waiting for approval. Keep this tab open.</span></div>
@@ -67,22 +68,23 @@ export function ApproveBrowserSheet({ request, onClose, onDone }: { request: App
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [request.id]);
   const approve = async () => {
-    if (busy || normalizePairCode(code).length !== 26) return;
+    if (busy || !validPairCode(code)) return;
     setBusy(true);
     setError("");
-    try { await approveBrowser(request, code); onDone(); }
+    const cancel = pending.current = new AbortController();
+    try { await approveBrowser(request, code, cancel.signal); if (!cancel.signal.aborted) onDone(); }
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   return (
     <Sheet title={`Approve ${request.label}`} onClose={onClose}>
       <form class="stack" onSubmit={(e) => { e.preventDefault(); void approve(); }}>
         <p class="small">Use the code shown on the browser you’re signing in to. Approval gives it access to your devices and encrypted inbox.</p>
-        <Field label="Pairing code from the new browser" id="browser-pair-code">
-          <input id="browser-pair-code" class="mono" autoComplete="off" spellcheck={false} value={code} onInput={(e) => setCode(e.currentTarget.value)} />
-        </Field>
+        <PairCodeField label="Pairing code from the new browser" id="browser-pair-code" code={code} setCode={setCode} />
         {error && <Notice tone="warn">{error}</Notice>}
-        <Button primary block type="submit" disabled={busy || normalizePairCode(code).length !== 26}>{busy ? "Approving…" : "Approve browser"}</Button>
+        <Button primary block type="submit" disabled={busy || !validPairCode(code)}>{busy ? "Approving…" : "Approve browser"}</Button>
       </form>
     </Sheet>
   );

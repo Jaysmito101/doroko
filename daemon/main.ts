@@ -566,8 +566,7 @@ async function main() {
       }
       const s = account.status();
       if (!s.acct && "expect" in s && s.expect) {
-        const { pairingCode } = await import("../shared/account.ts");
-        console.log(`Waiting for account key ${fingerprint(s.expect)}.\nEnter this pairing code in the dashboard: ${pairingCode(s.expect, loadConfig().deviceId, peerruntime.identity().publicHex)}`);
+        console.log(`Waiting for account key ${fingerprint(s.expect)}.\nEnter this pairing code in the dashboard: ${account.issuePairCode(s.expect)}`);
         return;
       }
       console.log(s.acct

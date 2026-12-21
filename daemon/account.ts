@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, pairingCode, parseAccountCode, revocationsValid, type AccountCred, type InboxRecord, type Revocations } from "../shared/account.ts";
+import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, parseAccountCode, revocationsValid, type AccountCred, type InboxRecord, type Revocations } from "../shared/account.ts";
+import { newPairCode, deviceContext, respondPair } from "../shared/pairing.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 import { loadConfig } from "./config.ts";
@@ -42,6 +43,31 @@ function save(s: State) {
 export const pinned = () => state()?.acct ?? null;
 
 // ---------------- the account this device's owner said it belongs to (typed here, never from the server) ----------------
+const pairFile = () => join(configDir(), "account-pair.json");
+export function issuePairCode(acct: string) {
+  const pairing = newPairCode();
+  const tmp = pairFile() + "." + randomUUID();
+  try {
+    writeFileSync(tmp, JSON.stringify({ acct, pairing, expires: Date.now() + 600000 }), { mode: 0o600 });
+    renameSync(tmp, pairFile());
+  } finally { rmSync(tmp, { force: true }); }
+  return pairing;
+}
+
+export function pairProof(challenge: string) {
+  const acct = expected();
+  const expired = "Run doroko account on the device for a fresh pairing code.";
+  if (!acct || pinned()) throw new Error(expired);
+  // Claim the code atomically across daemon processes before responding.
+  const claimed = pairFile() + "." + randomUUID();
+  try { renameSync(pairFile(), claimed); } catch { throw new Error(expired); }
+  try {
+    const saved = JSON.parse(readFileSync(claimed, "utf8"));
+    if (saved.acct !== acct || !(saved.expires > Date.now())) throw new Error(expired);
+    return respondPair(saved.pairing, deviceContext(acct, loadConfig().deviceId, identity().publicHex), challenge);
+  } finally { rmSync(claimed, { force: true }); }
+}
+
 const expectFile = () => join(configDir(), "account-expect.json");
 export function expected(): string | null {
   try { const j = JSON.parse(readFileSync(expectFile(), "utf8")); return typeof j?.acct === "string" && /^[0-9a-f]{64}$/.test(j.acct) ? j.acct : null; } catch { return null; }
@@ -55,14 +81,13 @@ export function trust(code: string): { acct: string; fingerprint: string; pairin
   if (!acct) throw new Error("that is not an account code (copy it again from the dashboard: it has a check that catches typos)");
   const cur = state();
   if (cur && cur.acct !== acct) throw new Error("this device already belongs to another account key; to move it, first run: doroko account reset");
-  const pairing = pairingCode(acct, loadConfig().deviceId, identity().publicHex);
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
   const tmp = expectFile() + "." + randomUUID();
   try {
     writeFileSync(tmp, JSON.stringify({ v: 1, acct }), { mode: 0o600 });
     renameSync(tmp, expectFile());
   } finally { rmSync(tmp, { force: true }); }
-  return { acct, fingerprint: fingerprint(acct), pairing };
+  return { acct, fingerprint: fingerprint(acct), pairing: issuePairCode(acct) };
 }
 
 /** Pin (or refresh) this device's credential. The first one pins the root; afterwards only credentials under that same root are taken. */
@@ -108,7 +133,7 @@ export function status() {
 }
 
 /** `doroko account reset`, on the device only. */
-export function reset() { rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); cache = undefined; }
+export function reset() { rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); rmSync(pairFile(), { force: true }); cache = undefined; }
 export const hasState = () => existsSync(file()) || existsSync(expectFile());
 
 const REFUSED = "This device accepts only browsers trusted for its owner's account key. Trust this browser in Account, or (on the device) see: doroko account";
