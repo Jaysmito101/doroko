@@ -5,6 +5,7 @@ import { rpc, toast } from "./api.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
+import { forgetConversation } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
 import { groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
@@ -85,7 +86,7 @@ export function ChatsPage({ route }: { route: Route }) {
   const agents = dir.agents(dev);
   const remove = async (t: ThreadSummary) => {
     if (!confirm(`Delete “${t.title}”? The conversation is removed from its device and cannot be recovered.`)) return;
-    try { await rpc(dev, "chat.delete", { thread: t.id }); go([]); } catch (e) { toast((e as Error).message, true); }
+    try { await rpc(dev, "chat.delete", { thread: t.id }); forgetConversation(dev, t.id); go([]); } catch (e) { toast((e as Error).message, true); }
   };
   const rename = async (t: ThreadSummary) => {
     const title = prompt("Rename this conversation", t.title)?.trim();

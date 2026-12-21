@@ -6,6 +6,7 @@ import { useFlag } from "./prefs.ts";
 import { type AgentInfo, useAgentChoice } from "./chat/picker.tsx";
 import { ImportSheet } from "./chat/nativeimport.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
+import { forgetConversation } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
 import { ContinuousPatchPage } from "./patchreview.tsx";
@@ -56,7 +57,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
   const remove = async (t: ThreadSummary) => {
     if (!confirm(`Delete “${t.title}”? The conversation is removed from this device and cannot be recovered.`)) return;
     setDeleting(t.id);
-    try { await rpc(devId, "chat.delete", { thread: t.id }); if (t.id === current) go(agentPath); threads.reload(); }
+    try { await rpc(devId, "chat.delete", { thread: t.id }); forgetConversation(devId, t.id); if (t.id === current) go(agentPath); threads.reload(); }
     catch (e) { toast((e as Error).message, true); }
     setDeleting("");
   };

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { HandoverFrom, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
 import { rpc, toast } from "../api.ts";
+import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
 import { Icon } from "../icons.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
@@ -24,16 +25,43 @@ export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: {
   }
 }
 
-/** Follows one thread: loads it, then refetches only what changed, whenever the device says it did (live) or on a timer if the live connection is down. */
+/**
+ * Conversations already seen: in memory for this tab, and encrypted in IndexedDB (web/chats-cache.ts) across reloads. Opening one shows it
+ * at once; the device then sends only the turns that changed since the cached revision.
+ */
+const seen = new Map<string, CachedThread>();
+const SEEN_MAX = 30; // in memory; the browser cache keeps more
+const seenKey = (devId: string, threadId: string) => `${devId}:${threadId}`;
+function remember(devId: string, c: CachedThread) {
+  const k = seenKey(devId, c.meta.id);
+  seen.delete(k); seen.set(k, c); // newest last
+  while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value!);
+}
+/** A deleted conversation leaves both caches. */
+export function forgetConversation(devId: string, threadId: string) { seen.delete(seenKey(devId, threadId)); void removeCachedThread(devId, threadId); }
+/** Sign-out: drop this tab's copies (the browser cache is cleared separately). */
+export function forgetConversations() { seen.clear(); }
+
+const byStart = (a: Turn, b: Turn) => a.startedAt - b.startedAt;
+
+/** Follows one thread: shows the cached copy, then refetches only what changed, whenever the device says it did (live) or on a timer if the live connection is down. */
 export function useThread(devId: string, wsId: string, threadId: string) {
   useWatch(devId, wsId); // Thread views outside a workspace page still need the device's chat change hints.
   const [turns, setTurns] = useState<Turn[]>([]);
   const [meta, setMeta] = useState<ThreadSummary | null>(null);
   const [error, setError] = useState("");
   const rev = useRef(0);
+  const cur = useRef<Turn[]>([]); // the turns shown, for merging and caching outside a render
   const busy = useRef(false), again = useRef(false);
   const alive = useRef(true);
   const last = useRef(0); // when we last asked
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const show = (list: Turn[]) => { cur.current = list; setTurns(list); };
+  const persist = (c: CachedThread) => { // to disk at most every 1.5 s while a reply streams
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => void writeCachedThread(devId, c), 1500);
+  };
 
   const poll = async () => {
     if (busy.current) { again.current = true; return; }
@@ -41,21 +69,47 @@ export function useThread(devId: string, wsId: string, threadId: string) {
     try {
       do {
         again.current = false;
-        const r = await rpc<ThreadPoll>(devId, "chat.thread", { thread: threadId, rev: rev.current });
+        const from = rev.current;
+        const r = await rpc<ThreadPoll>(devId, "chat.thread", { thread: threadId, rev: from });
         if (!alive.current) return;
+        const m = new Map((from ? cur.current : []).map((t) => [t.id, t]));
+        for (const t of r.turns) m.set(t.id, t);
+        // the cached copy does not match the device (an older revision there, or turns that differ): load it all again
+        if (from && (r.rev < from || m.size !== r.total)) { rev.current = 0; again.current = true; continue; }
         rev.current = r.rev; setMeta(r.thread); setError("");
-        if (r.turns.length) setTurns((cur) => { const m = new Map(cur.map((t) => [t.id, t])); for (const t of r.turns) m.set(t.id, t); return [...m.values()].sort((a, b) => a.startedAt - b.startedAt); });
+        if (r.turns.length || !from) show([...m.values()].sort(byStart));
+        const c: CachedThread = { meta: r.thread, turns: cur.current, rev: r.rev };
+        remember(devId, c);
+        if (r.turns.length || !from) persist(c);
       } while (again.current && alive.current);
-    } catch (e) { if (alive.current) setError((e as Error).message); }
+    } catch (e) {
+      if (!alive.current) return;
+      const msg = (e as Error).message;
+      setError(msg);
+      if (/unknown thread/.test(msg)) forgetConversation(devId, threadId); // deleted on the device
+    }
     finally { busy.current = false; }
   };
 
   useEffect(() => {
-    alive.current = true; rev.current = 0; setTurns([]); setMeta(null); setError("");
-    void poll();
+    alive.current = true; rev.current = 0; cur.current = []; setError("");
+    const hit = seen.get(seenKey(devId, threadId));
+    const load = (c: CachedThread) => { rev.current = c.rev; show(c.turns); setMeta(c.meta); };
+    if (hit) { load(hit); void poll(); }
+    else {
+      setTurns([]); setMeta(null);
+      void readCachedThread(devId, threadId).then((c) => { // a few milliseconds: then only the changes are asked for
+        if (!alive.current) return;
+        if (c && !rev.current && !busy.current) { load(c); remember(devId, c); }
+        void poll();
+      });
+    }
     // The timer is the fallback for when the live hints are not arriving; with them, it only double-checks now and then.
     const t = setInterval(() => { if (!document.hidden && (!liveActive() || Date.now() - last.current > 8000)) void poll(); }, 1500);
-    return () => { alive.current = false; clearInterval(t); };
+    return () => {
+      alive.current = false; clearInterval(t);
+      if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = undefined; const c = seen.get(seenKey(devId, threadId)); if (c) void writeCachedThread(devId, c); } // a pending save is not lost on leaving
+    };
   }, [devId, wsId, threadId]);
 
   // A burst of hints is at most ~2 refetches a second (the server limits how many messages one connection may send).

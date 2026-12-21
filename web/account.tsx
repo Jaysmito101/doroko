@@ -6,6 +6,8 @@ import { getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 import { href } from "./router.ts";
 import { AdminUsers } from "./adminusers.tsx";
+import { clearChatCache } from "./chats-cache.ts";
+import { forgetConversations } from "./chat/thread.tsx";
 
 type Account = { username: string; totp: boolean; isAdmin: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
@@ -237,7 +239,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
     return r.data;
   }, []);
   const revoke = async (id: string) => { await api("/api/account/sessions/revoke", "POST", { id }); toast("Session signed out"); reload(); };
-  const logout = async () => { await api("/api/logout", "POST"); onLogout(); };
+  const logout = async () => { await api("/api/logout", "POST"); forgetConversations(); await clearChatCache(); onLogout(); }; // cached conversations do not outlive the session
   useEffect(() => { if (data && /[?&]v=shares/.test(location.hash)) document.getElementById("shares")?.scrollIntoView({ block: "start" }); }, [!!data]);
   return (
     <>
