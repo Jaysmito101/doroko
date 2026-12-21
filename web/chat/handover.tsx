@@ -7,13 +7,16 @@ import { go, href } from "../router.ts";
 import { Button, Field, Notice, Segmented, Sheet } from "../ui.tsx";
 import { useAgentChoice } from "./picker.tsx";
 
+/** Where a conversation lives: the global Chats page when that is where the user is, else the workspace's Agent tab. */
+const chatRoute = (global: boolean, dev: string, ws: string, thread: string) => global ? { path: ["c", dev, ws, thread], q: undefined } : { path: ["d", dev, "w", ws, "agent", "chat"], q: { t: thread } };
+
 type Moved = { thread: string; dev: string; ws: string; sourceMarked: boolean; fork?: boolean; error?: string };
 
 /**
  * Move this conversation to another agent, here or on another device: it gets the whole history and carries on. Or fork it: the copy starts
  * from the same history (anywhere, even the same agent and workspace) while the original stays as it is.
  */
-export function HandoverSheet({ devId, wsId, meta, mode: initial = "move", onClose, onDone }: { devId: string; wsId: string; meta: ThreadSummary; mode?: "move" | "fork"; onClose: () => void; onDone: () => void }) {
+export function HandoverSheet({ devId, wsId, meta, mode: initial = "move", global = false, onClose, onDone }: { devId: string; wsId: string; meta: ThreadSummary; global?: boolean; mode?: "move" | "fork"; onClose: () => void; onDone: () => void }) {
   const [mode, setMode] = useState<"move" | "fork">(meta.handedOver ? "fork" : initial);
   const fork = mode === "fork";
   const dir = useDirectory();
@@ -31,7 +34,8 @@ export function HandoverSheet({ devId, wsId, meta, mode: initial = "move", onClo
       if (fork && !r.data.fork) throw new Error("The server cannot fork conversations yet");
       toast(fork ? "Forked" : r.data.sourceMarked ? "Handed over" : "Handed over, but the old conversation could not be marked", !fork && !r.data.sourceMarked);
       onClose(); onDone();
-      go(["d", r.data.dev, "w", r.data.ws, "agent", "chat"], { t: r.data.thread });
+      const at = chatRoute(global, r.data.dev, r.data.ws, r.data.thread);
+      go(at.path, at.q);
     } catch (e) { toast((e as Error).message, true); setBusy(false); }
   };
   return (
@@ -59,9 +63,10 @@ export function FollowUpSheet({ devId, wsId, meta, onClose }: { devId: string; w
 }
 
 /** Shown in place of the composer once a conversation has moved. */
-export function HandedOverNotice({ to }: { to: NonNullable<ThreadSummary["handedOver"]> }) {
+export function HandedOverNotice({ to, global = false }: { to: NonNullable<ThreadSummary["handedOver"]>; global?: boolean }) {
+  const at = chatRoute(global, to.dev, to.ws, to.thread);
   return (
-    <div class="pad"><Notice tone="accent" action={<a class="btn btn-sm" href={href(["d", to.dev, "w", to.ws, "agent", "chat"], { t: to.thread })}>Open</a>}>
+    <div class="pad"><Notice tone="accent" action={<a class="btn btn-sm" href={href(at.path, at.q)}>Open</a>}>
       Handed over to <b>{AGENT_NAME[to.agent] ?? to.agent}</b> on {to.device}. It continues there.
     </Notice></div>
   );

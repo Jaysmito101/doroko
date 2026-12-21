@@ -132,7 +132,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })} />}
-        {moved ? <HandedOverNotice to={moved} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
+        {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)} />}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} />}
@@ -140,7 +140,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {model.sheet}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
-      {meta && (sheet === "handover" || sheet === "fork") && <HandoverSheet devId={devId} wsId={wsId} meta={meta} mode={sheet === "fork" ? "fork" : "move"} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
+      {meta && (sheet === "handover" || sheet === "fork") && <HandoverSheet global={toWorkspace} devId={devId} wsId={wsId} meta={meta} mode={sheet === "fork" ? "fork" : "move"} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
     </div>
   );
 }
