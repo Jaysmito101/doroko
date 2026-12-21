@@ -14,7 +14,7 @@ import { useLiveEvents } from "./live.ts";
 import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
-import { Button, Card, Disclosure, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
+import { BarHeader, Button, Card, Disclosure, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
 
 type Row = ThreadSummary & { dev: string; cached?: boolean };
 const PAGE = 25;
@@ -195,7 +195,7 @@ function NewChatPane({ dir, sideToggle, onOpen }: { dir: Directory; sideToggle: 
   const installed = dir.agents(device);
   const choice = useAgentChoice(device, installed);
   const head = <>
-    <header class="chat-head bare"><IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} />{sideToggle}<b class="bare-title">New chat</b></header>
+    <BarHeader class="chat-head bare"><IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} />{sideToggle}<b class="bare-title">New chat</b></BarHeader>
     <div class="newchat-where">
       <Select sm label="Device" value={device} onChange={(v) => { setDev(v); setWs(""); }} placeholder={dir.loading ? "Loading…" : "Choose…"} empty="No device online" options={usable.map((d) => ({ value: d.id, label: d.name }))} />
       <Select sm label="Workspace" value={wsId} onChange={setWs} placeholder="Workspace" empty="No workspaces" options={list.map((w) => ({ value: w.id, label: w.name }))} />

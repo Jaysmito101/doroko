@@ -132,6 +132,14 @@ function useTopbarLabels() {
   return seen.labels;
 }
 
+/** A header that, on desktop, lives in the app's top bar (a chat's title, status and buttons); on phones it stays where it is. */
+export function BarHeader({ class: cls, children }: { class: string; children: ComponentChildren }) {
+  const desk = useDesktop();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => { setSlot(desk ? document.getElementById(TOPBAR_SLOT) : null); }, [desk]);
+  return slot ? createPortal(<div class={cx(cls, "in-bar")}>{children}</div>, slot) : <header class={cls}>{children}</header>;
+}
+
 /**
  * A page's header. On phones it is the bar at the top of the page. On desktop the app's top bar already says where you are, so a page's
  * header hides and its title (when the breadcrumb does not show it) and buttons move into that bar; a pane's header (inside `.viewer`) stays.

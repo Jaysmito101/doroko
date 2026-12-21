@@ -10,7 +10,7 @@ import { forgetConversation } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
 import { ContinuousPatchPage } from "./patchreview.tsx";
-import { Button, Empty, ErrorBox, IconButton, Notice, Segmented, Spinner } from "./ui.tsx";
+import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Segmented, Spinner } from "./ui.tsx";
 
 const isChatMissing = (m: string) => /invalid request|unknown method/i.test(m);
 const agentModes: ["chat" | "continuous", string][] = [["chat", "Chat"], ["continuous", "Continuous"]];
@@ -109,7 +109,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
               ? <ThreadPane key={current} {...{ devId, wsId, root, base: agentPath, threadId: current, installed, sideToggle, onChanged: threads.reload, onDelete: remove, onRename: rename }} />
               : <NewChat {...{ devId, wsId, wsName, base: agentPath, installed, choice, onSent: threads.reload }} head={<>
                 {!threads.data?.length && <div class="narrow-only">{modes}</div>}
-                <header class="chat-head bare">{!!threads.data?.length && <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(agentPath)} />}{sideToggle}<b class="bare-title">New chat</b></header>
+                <BarHeader class="chat-head bare">{!!threads.data?.length && <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(agentPath)} />}{sideToggle}<b class="bare-title">New chat</b></BarHeader>
               </>} />}
           </section>
         </div>

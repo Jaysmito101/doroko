@@ -8,7 +8,7 @@ import { useSeenThread } from "../inbox.tsx";
 import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
 import { go } from "../router.ts";
-import { Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
+import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
 import { Composer, type Outgoing, type Prefill } from "./composer.tsx";
 import { conversationMarkdown } from "./export.ts";
 import { fileSuggester } from "./file-suggester.ts";
@@ -103,7 +103,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
 
   return (
     <div class="chat">
-      <header class="chat-head">
+      <BarHeader class="chat-head">
         <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
         {sideToggle}
         {meta && <AgentMark agent={meta.agent} name={name} />}
@@ -128,7 +128,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
-      </header>
+      </BarHeader>
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })} />}

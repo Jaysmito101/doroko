@@ -129,7 +129,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     return () => removeEventListener("keydown", key);
   }, []);
   return (
-    <div class={"app" + (wide ? "" : " nav-icons") + (onChats ? " no-topbar" : "")}>
+    <div class={"app" + (wide ? "" : " nav-icons")}>
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} /><span class="nav-brand-text">Doroko</span></div>
         <a class="nav-link" href={href([])} {...tip("Chats")} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
@@ -142,10 +142,9 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <a class="nav-link nav-wide" href={href(["account"])} {...tip("Account")} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" {...tip("Search (Ctrl+K)")} onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
-        <button type="button" class="nav-link nav-toggle" aria-pressed={wide} aria-label={wide ? "Collapse the side panel to icons" : "Expand the side panel"} title={wide ? "Collapse" : "Expand"} onClick={() => setWide(!wide)}><Icon name={wide ? "chevron-left" : "chevron-right"} size={20} /><span>Collapse</span></button>
         <div class="nav-foot"><Icon name="user" size={16} /><span class="truncate">{user}</span></div>
       </nav>
-      <main class="main">{!onChats && <TopBar route={route} user={user} unread={unread} connected={connected} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />}{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting to Doroko… live updates are paused.</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
+      <main class="main"><TopBar route={route} user={user} unread={unread} connected={connected} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting to Doroko… live updates are paused.</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> You are offline. What you see may be out of date; it refreshes by itself when you are back.</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
           <a class="menu-item" href={href(["browser"])}><Icon name="globe" size={18} /><span>Remote browser</span></a>
