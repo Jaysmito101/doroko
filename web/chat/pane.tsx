@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { ThreadSummary } from "../../shared/agentchat.ts";
+import type { QueuedView, ThreadSummary } from "../../shared/agentchat.ts";
 import { UsageSheet } from "../agentusage.tsx";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -72,12 +72,19 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (finished && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
   }, [running]);
 
-  const post = async (o: Outgoing, steer = false) => {
+  const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
-    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(steer ? { steer } : {}) });
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(queue ? { queue } : {}) });
     if (!t) return false;
     void refresh(); onChanged();
     return true;
+  };
+  const queued = meta?.queued ?? [];
+  const sendNow = async (id: string) => {
+    try { await rpc(devId, "chat.queue.send", { thread: threadId, id }); void refresh(); onChanged(); } catch (e) { toast((e as Error).message, true); void refresh(); }
+  };
+  const unqueue = async (id: string, text: string) => {
+    try { await rpc(devId, "chat.queue.remove", { thread: threadId, id }); setPrefill({ text, n: Date.now(), append: true }); void refresh(); } catch (e) { toast((e as Error).message, true); void refresh(); }
   };
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
   const retry = (text: string) => void post({ text, images: [], mentions: (text.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) });
@@ -123,8 +130,9 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })} />}
-        {moved ? <HandedOverNotice to={moved} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onSteer={(o) => post(o, true)} running={running} disabled={!meta}
-          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or redirect the agent…" : running ? "Redirect the agent…" : `Message ${name || "the agent"}…`}
+        {moved ? <HandedOverNotice to={moved} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
+          notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)} />}
+          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
           tools={model.chip} more={[model.item]} />}
       </>}
       {model.sheet}
@@ -132,6 +140,22 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
       {meta && sheet === "handover" && <HandoverSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
     </div>
+  );
+}
+
+/** Messages waiting for the running reply, oldest first. Send now interrupts the agent with one; removing it puts its text back in the box. */
+function QueueList({ items, running, onSend, onRemove }: { items: QueuedView[]; running: boolean; onSend: (id: string) => void; onRemove: (id: string, text: string) => void }) {
+  return (
+    <ul class="queue-list" aria-label="Queued messages">
+      {items.map((q, i) => (
+        <li class="queue-item" key={q.id}>
+          <span class="queue-n faint xs">{i === 0 ? "Next" : `#${i + 1}`}</span>
+          <span class="queue-text truncate" title={q.prompt}>{q.images > 0 && <Icon name="image" size={13} />}{q.prompt}</span>
+          <button type="button" class="btn btn-ghost btn-sm queue-send" onClick={() => onSend(q.id)} title={running ? "Stop the current reply and send this message now" : "Send this message now"}>Send now</button>
+          <IconButton icon="x" label="Remove from the queue (back to the message box)" onClick={() => onRemove(q.id, q.prompt)} />
+        </li>
+      ))}
+    </ul>
   );
 }
 

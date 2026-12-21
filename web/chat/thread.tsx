@@ -9,17 +9,17 @@ import { uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
-export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean }): Promise<ThreadSummary | null> {
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean }): Promise<ThreadSummary | null> {
   try {
     const ids: string[] = [];
     for (const im of o.images) ids.push(await uploadImage(devId, im.blob));
     return await rpc<ThreadSummary>(devId, "chat.send", {
       ws: wsId, agent: a.agent, prompt: o.text, ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
-      ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}),
+      ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}),
     });
   } catch (e) {
     const m = (e as Error).message;
-    toast(a.steer && /still answering|invalid request/.test(m) ? "This device's daemon cannot steer yet: update it, or stop the agent and send again" : m, true);
+    toast((a.steer || a.queue) && /still answering|invalid request/.test(m) ? `This device's daemon cannot ${a.queue ? "queue messages" : "steer"} yet: update it, or stop the agent and send again` : m, true);
     return null;
   }
 }

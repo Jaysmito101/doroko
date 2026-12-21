@@ -222,6 +222,13 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .composer-send.stopping { border-color: transparent; background: var(--text); color: var(--bg); }
 .composer-stop { width: 34px; min-height: 34px; color: var(--danger); }
 .composer-foot { margin: 6px 0 0; text-align: center; }
+.queue-list { list-style: none; margin: 0 0 6px; padding: 4px; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface-2); }
+.queue-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 6px; }
+.queue-n { flex: none; min-width: 30px; }
+.queue-text { flex: 1; min-width: 0; font-size: var(--fs-sm); }
+.queue-text svg { vertical-align: -2px; margin-right: 4px; color: var(--text-3); }
+.queue-send { flex: none; }
+.queue-item .btn-icon { flex: none; width: 30px; min-height: 30px; }
 .composer-imgs { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 10px 0; }
 .composer-img { position: relative; width: 64px; height: 64px; border: 1px solid var(--border); border-radius: var(--r-3); overflow: hidden; }
 .composer-img img { width: 100%; height: 100%; object-fit: cover; display: block; }

@@ -63,7 +63,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -389,12 +389,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         for (const m of p.mentions) { const r = relPath(typeof m === "string" ? m.replace(/^@/, "") : m); if (!r) return null; mentions.push(r); }
       }
       if (p.steer !== undefined && (typeof p.steer !== "boolean" || (p.steer && !p.thread))) return null; // steering needs the conversation it redirects
+      if (p.queue !== undefined && (typeof p.queue !== "boolean" || (p.queue && (!p.thread || p.steer)))) return null; // queued behind the running reply of that conversation
       // from the server's agent queue: the job to report back, where it came from, and an optional shared transcript (written to a file for the agent)
       if (p.job !== undefined && (typeof p.job !== "string" || !HEX16.test(p.job))) return null;
       if (p.origin !== undefined && p.origin !== "queue" && p.origin !== "handover") return null;
       if (p.context !== undefined && (typeof p.context !== "string" || !p.context.trim() || p.context.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.context))) return null;
       if (p.contextTitle !== undefined && (typeof p.contextTitle !== "string" || p.contextTitle.length > 120 || CTRL.test(p.contextTitle))) return null;
-      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}),
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}),
         ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
     }
     case "chat.upload": {
@@ -458,6 +459,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         || typeof to.thread !== "string" || !HEX16.test(to.thread) || !(AGENT_IDS as readonly string[]).includes(to.agent as string) || (p.remove !== undefined && typeof p.remove !== "boolean")) return null;
       return { thread: p.thread, to: { dev: to.dev, device: to.device, ws: to.ws, thread: to.thread, agent: to.agent }, remove: p.remove === true };
     }
+    case "chat.queue.send":
+    case "chat.queue.remove": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && HEX16.test(p.id) ? { thread: p.thread, id: p.id } : null;
     case "chat.stop":
     case "chat.compact":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;

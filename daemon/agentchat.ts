@@ -1,7 +1,7 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type QueuedMessage, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
 import * as bridge from "./bridge/index.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
@@ -84,7 +84,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}) });
 
 /** Whether a conversation still exists (a schedule continues it, or starts a new one when it was deleted). */
 export function exists(id: string) { load(); return threads.has(id); }
@@ -197,6 +197,7 @@ export function pruneUploads(now = Date.now()): number {
         for (const a of x.attachments) used.add(a.id);
         for (const b of x.blocks) if (b.k === "media") used.add(b.id);
       }
+      for (const q of t.queue ?? []) for (const id of q.images ?? []) used.add(id);
     }
     for (const f of readdirSync(updir())) {
       const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp|mp4|webm)$/.exec(f);
@@ -304,6 +305,8 @@ type SendArgs = {
   ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget" | "compact";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
+  /** Steer: the message whose reply was interrupted (it may never have reached the agent's own session). */
+  interrupted?: string;
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
   context?: string; contextTitle?: string;
 };
@@ -328,6 +331,13 @@ export function compact(logger: Logger, id: string) {
 }
 
 export const STEER_NOTE = "[The user interrupted your previous reply to redirect you. Whatever you already did in this conversation (including file changes) is still in place: check its state if it matters, then continue with this new instruction instead of finishing the old plan.]\n\n";
+const INTERRUPTED_MAX = 4000;
+/** The steer note, with the message that was interrupted: a reply stopped early may not have saved it in the agent's own session yet. */
+export function steerNote(interrupted?: string) {
+  if (!interrupted?.trim()) return STEER_NOTE;
+  const m = interrupted.length > INTERRUPTED_MAX ? interrupted.slice(0, INTERRUPTED_MAX) + "…" : interrupted;
+  return STEER_NOTE.slice(0, -2) + `\n[The message you were answering when interrupted:\n${m}]\n\n`;
+}
 const STEER_WAIT_MS = 8000;
 
 /**
@@ -341,14 +351,80 @@ export async function steer(logger: Logger, a: SendArgs & { thread: string }): P
   if (!t) throw new Error("unknown thread");
   const l = live.get(t.id);
   if (l?.proc) {
+    const was = t.turnList.findLast((x) => x.state === "running")?.prompt;
     l.stopped = true; l.steered = true;
     try { l.proc.kill(); } catch {}
     logger.info(`agent thread ${t.id} interrupted to steer`);
     await Promise.race([l.done, Bun.sleep(STEER_WAIT_MS)]);
     if (live.get(t.id)?.proc) throw new Error("the agent did not stop in time; try again in a moment");
-    return send(logger, { ...a, via: "steer" });
+    return send(logger, { ...a, via: "steer", ...(was ? { interrupted: was } : {}) });
   }
   return send(logger, a);
+}
+
+// ---------------- the queue: messages sent while the agent is answering ----------------
+const queueChanged = (t: Thread) => { t.updatedAt = Date.now(); saveSoon(t); notify(t.ws, "chat"); };
+
+/**
+ * A message for a conversation that may be busy: while a reply is running it waits in the conversation's queue (oldest first) and starts the
+ * next reply when this one finishes; otherwise it is sent at once.
+ */
+export function enqueue(logger: Logger, a: SendArgs & { thread: string }): ThreadSummary & { turn?: string; queuedId?: string } {
+  load();
+  const t = threads.get(a.thread);
+  if (!t) throw new Error("unknown thread");
+  if (t.ws !== a.ws || t.agent !== a.agent) throw new Error("this thread belongs to a different workspace or agent");
+  if (t.handedOver) throw new Error(`this conversation was handed over to ${t.handedOver.agent} on ${t.handedOver.device}; continue it there`);
+  if (!t.running) return send(logger, a);
+  const q = (t.queue ??= []);
+  if (q.length >= LIMITS.queued) throw new Error(`up to ${LIMITS.queued} messages can wait; send or remove one first`);
+  for (const id of a.images ?? []) uploadPath(id); // the images must be here now, not only when the message is sent
+  const id = randomBytes(8).toString("hex");
+  q.push({ id, prompt: a.prompt, at: Date.now(), ...(a.images?.length ? { images: a.images } : {}), ...(a.mentions?.length ? { mentions: a.mentions } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) });
+  queueChanged(t);
+  logger.info(`agent thread ${t.id}: message queued (${q.length} waiting)`);
+  return { ...summary(t), queuedId: id };
+}
+
+function takeQueued(t: Thread, id: string) {
+  const i = t.queue?.findIndex((q) => q.id === id) ?? -1;
+  if (i < 0) throw new Error("that message is no longer waiting");
+  const [q] = t.queue!.splice(i, 1);
+  if (!t.queue!.length) delete t.queue;
+  return q!;
+}
+const argsOf = (t: Thread, q: QueuedMessage): SendArgs & { thread: string } => ({ ws: t.ws, agent: t.agent, thread: t.id, prompt: q.prompt, ...(q.images ? { images: q.images } : {}), ...(q.mentions ? { mentions: q.mentions } : {}), ...(q.model ? { model: q.model } : {}), ...(q.effort ? { effort: q.effort } : {}) });
+const requeue = (t: Thread, q: QueuedMessage) => { (t.queue ??= []).unshift(q); queueChanged(t); };
+
+/** Send now: a waiting message interrupts the running reply (a steer), or starts one at once when nothing is running. */
+export async function sendQueued(logger: Logger, thread: string, id: string): Promise<ThreadSummary & { turn: string }> {
+  load();
+  const t = threads.get(thread);
+  if (!t) throw new Error("unknown thread");
+  const q = takeQueued(t, id);
+  queueChanged(t);
+  try { return await steer(logger, argsOf(t, q)); }
+  catch (e) { if (threads.has(t.id)) requeue(t, q); throw e; }
+}
+
+/** Remove a waiting message (the dashboard puts its text back in the message box). */
+export function removeQueued(thread: string, id: string): ThreadSummary {
+  load();
+  const t = threads.get(thread);
+  if (!t) throw new Error("unknown thread");
+  takeQueued(t, id);
+  queueChanged(t);
+  return summary(t);
+}
+
+/** After a reply finished: the oldest waiting message starts the next one. If it cannot start, it stays first in line for the person. */
+function drain(logger: Logger, thread: string) {
+  const t = threads.get(thread);
+  if (!t || t.running || !t.queue?.length) return;
+  const q = t.queue.shift()!;
+  if (!t.queue.length) delete t.queue;
+  try { send(logger, argsOf(t, q)); }
+  catch (e) { requeue(t, q); logger.warn(`agent thread ${t.id}: queued message not sent: ${e instanceof Error ? e.message : e}`); }
 }
 
 /** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
@@ -452,8 +528,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}),
     attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
   };
-  const history = RESUMES.has(a.agent) ? "" : replay(t);
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
+  const history = resume ? "" : replay(t); // no session to resume (yet): the earlier turns are replayed instead
   const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
   // Shared context and handovers: the agent is pointed at a private transcript file rather than given it inline (it can be long).
   let brief = "";
@@ -461,7 +537,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     const f = writePrivate(sharedDir(), `context-${turn.id}.md`, a.context);
     brief += `[The person shared the conversation "${a.contextTitle || "untitled"}" with you as context for this task. Its transcript is in ${f}: read it before you start.]\n\n`;
   }
-  if (t.handover && !t.handover.briefed) {
+  if (t.handover && (!t.handover.briefed || !resume)) { // without a resumed session the agent has not seen the pointer: send it again
     const h = t.handover;
     brief += `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
   }
@@ -472,7 +548,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const notes = resume && t.notesKey === nKey ? "" : promptContext(a.ws);
   // After a compaction the next session starts from the summary (agents without a session get it with every message, in place of the history).
   const recap = !resume && t.summary ? `[Earlier in this conversation (summarised when it was compacted):\n${t.summary}]\n\n` : "";
-  const body = via === "compact" ? COMPACT_PROMPT : recap + (via === "steer" ? STEER_NOTE : "") + brief + a.prompt + tagged + notes;
+  const lead = history ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "";
+  const body = via === "compact" ? lead + COMPACT_PROMPT : recap + lead + (via === "steer" ? steerNote(a.interrupted) : "") + brief + a.prompt + tagged + notes;
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
   const thread0 = t;
   let bump = () => {};
@@ -501,7 +578,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const system = br.preamble();
   // claude gets the preamble as a system prompt (and the bridge's part as MCP server instructions); a resumed opencode session already has it
   const needsPreamble = a.agent !== "claude-code" && !resume;
-  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + (history && !resume ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "") + body;
+  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + body;
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
@@ -582,6 +659,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
     if (a.job) reportJob(a.job, turn, thread.id);
+    // the next queued message starts the next reply; after a stopped or failed reply the queue waits for the person (Send now, or remove)
+    if (turn.state === "done" && thread.queue?.length) setTimeout(() => drain(logger, thread.id), 300);
   }).catch((e) => logger.error(`agent turn ${turn.id} cleanup failed: ${e instanceof Error ? e.message : e}`));
   touch();
   return { ...summary(thread), turn: turn.id };

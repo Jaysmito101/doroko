@@ -59,7 +59,12 @@ export type ThreadSummary = {
   from?: HandoverFrom;
   /** Tokens the agent's latest model call read: how big the conversation's active context is (what every next message re-reads). */
   context?: number;
+  /** Messages sent while the agent was answering, oldest first: each starts the next reply when the current one finishes. */
+  queued?: QueuedView[];
 };
+export type QueuedView = { id: string; prompt: string; images: number; at: number };
+/** A message waiting for the running reply to finish (kept with the conversation on the device). */
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number };
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string };
 export type Thread = ThreadSummary & {
@@ -72,6 +77,8 @@ export type Thread = ThreadSummary & {
   sessionCost?: number;
   /** After "compact": the agent's summary of everything before turn `compactedAt`, which starts the next session instead of the history. */
   summary?: string; compactedAt?: number;
+  /** Messages waiting for the running reply to finish (see QueuedMessage). */
+  queue?: QueuedMessage[];
 };
 
 /** A poll answer: the thread's meta plus only the turns that changed since the caller's revision. */
@@ -83,6 +90,7 @@ export const LIMITS = {
   imageBytes: 1_500_000, // after the browser downsizes it; the daemon enforces this too
   chunkBytes: 12 * 1024, // base64 characters per upload message (requests are capped at 16 KB)
   mentions: 20,
+  queued: 10, // messages waiting for the running reply, per conversation
   turnBytes: 256 * 1024, // per turn, newest kept
   toolInput: 2000,
   toolOutput: 4000,

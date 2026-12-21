@@ -9,7 +9,8 @@ import { SuggestList, type Suggestion, suggestKey } from "./suggest.tsx";
 
 export type Outgoing = { text: string; images: Picked[]; mentions: string[] };
 /** Words to put in the box from outside (a starter, "edit and send again"). A new `n` applies it, even with the same text. */
-export type Prefill = { text: string; n: number };
+/** Text put in the box from outside; `append` keeps what was already typed. */
+export type Prefill = { text: string; n: number; append?: boolean };
 
 const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 const HIST = "doroko-sent";
@@ -38,10 +39,10 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ id, onSend, onStop, onSteer, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill }: {
+export function Composer({ id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill }: {
   id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
-  /** While running: send the message as a steer (interrupt and redirect) instead of waiting. Without it, a running reply can only be stopped. */
-  onSteer?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
+  /** While running: queue the message to be sent when the reply finishes. Without it, a running reply can only be stopped. */
+  onQueue?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
   placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
   /** More entries behind "+" on phones, where `tools` does not fit. */
   more?: MenuItem[];
@@ -65,7 +66,7 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
   useEffect(() => { writeDraft(id, text); }, [text, id]);
   useEffect(() => { const t = box.current; if (!t) return; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px"; }, [text]);
 
-  useEffect(() => { if (prefill) { setText(prefill.text); recall.current = fresh(); placeCaret(prefill.text, prefill.text.length); } }, [prefill?.n]);
+  useEffect(() => { if (prefill) { const next = prefill.append && text.trim() ? text.trimEnd() + "\n\n" + prefill.text : prefill.text; setText(next); recall.current = fresh(); placeCaret(next, next.length); } }, [prefill?.n]);
 
   const m = mentionAt(text, caret);
   const [listShown, setListShown] = useState(false);
@@ -116,13 +117,13 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
     placeCaret(next, pos);
   };
 
-  const steering = !!running && !!onSteer;
-  const canSend = !disabled && !sending && (!running || steering) && (text.trim().length > 0) && text.length <= maxLength;
+  const queueing = !!running && !!onQueue;
+  const canSend = !disabled && !sending && (!running || queueing) && (text.trim().length > 0) && text.length <= maxLength;
   const send = async () => {
     if (!canSend) return;
     setSending(true);
     try {
-      const ok = await (steering ? onSteer! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
+      const ok = await (queueing ? onQueue! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
       if (ok !== false) {
         saveHistory(remember(loadHistory(), text)); recall.current = fresh(); setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
     } finally { setSending(false); }
@@ -137,7 +138,7 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.ctrlKey || e.metaKey || !coarse())) { e.preventDefault(); void send(); }
   };
 
-  const steerNow = running && steering && text.trim().length > 0;
+  const queueNow = running && queueing && text.trim().length > 0;
   return (
     <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "")}
       onDragOver={(e) => { if (allowImages && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
@@ -183,10 +184,10 @@ export function Composer({ id, onSend, onStop, onSteer, running, disabled, place
           </div>
           {text.length > maxLength * 0.9 && <span class="faint xs">{maxLength - text.length} left</span>}
           <div class="composer-actions">
-            {running && (steerNow
+            {running && (queueNow
               ? <button type="button" class="btn btn-ghost btn-icon composer-stop" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>
               : <button type="button" class="btn btn-icon composer-send stopping" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>)}
-            {(!running || steerNow) && <button type="button" class="btn btn-primary btn-icon composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : running ? "Steer" : "Send"} title={running ? "Interrupt the agent and redirect it with this message" : coarse() ? "Send" : "Send (Enter)"}><Icon name="send" size={16} /></button>}
+            {(!running || queueNow) && <button type="button" class="btn btn-primary btn-icon composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : running ? "Queue" : "Send"} title={running ? "Queue: sent when the agent finishes (Send now on it interrupts)" : coarse() ? "Send" : "Send (Enter)"}><Icon name="send" size={16} /></button>}
           </div>
         </div>
       </div>
