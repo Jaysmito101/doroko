@@ -142,7 +142,7 @@ function useGitHubLink(devId: string, wsId: string) {
   };
 
   const removeAccount = async (item: Connection) => {
-    if (!confirm(`Disconnect @${item.login}? Any workspace linked to this account will need to be linked again.`)) return;
+    if (!confirm(`Disconnect @${item.login}? Linked workspaces will need to be linked again. Revoke the token on GitHub to disable any offline copies.`)) return;
     try {
       await gh(`/api/github/connections/${item.id}`, "DELETE");
       await Promise.all([accounts.reload(), linked.reload()]);
@@ -158,7 +158,7 @@ function useGitHubLink(devId: string, wsId: string) {
       await linked.reload(); toast(fromOrigin ? `Linked origin ${owner}/${repo}` : `Linked ${owner}/${repo}`);
     } catch (error) {
       const message = (error as Error).message;
-      // The write is an idempotent upsert. If the socket drops after the server saved it,
+      // The write is an idempotent upsert. If the connection drops after saving,
       // confirm the saved value before showing a false failure to the user.
       if (/dashboard connection lost|dashboard request timed out|too many requests, retrying shortly/i.test(message)) {
         try {
@@ -229,7 +229,7 @@ function GitHubSetup({ link, wsId }: { link: ReturnType<typeof useGitHubLink>; w
       </div>}
       <Disclosure title={connections.length ? "Add another account" : "Connect an account"} icon="plus" defaultOpen={!connections.length} flat>
         <div class="gh-connect-form">
-          <Field label="Fine-grained personal access token" id={`github-token-${wsId}`} hint="Grant Contents read, Pull requests read/write and Issues read/write for the repositories Doroko should manage. The token is encrypted on the server and never sent back to this page.">
+          <Field label="Fine-grained personal access token" id={`github-token-${wsId}`} hint="Grant Contents read, Pull requests read/write and Issues read/write for the repositories Doroko should manage. Trusted browsers use the token directly with GitHub. Devices sync an encrypted copy. Reconnect any old server tokens and revoke them on GitHub.">
             <input id={`github-token-${wsId}`} type="password" autoComplete="off" value={link.token} onInput={(e) => link.setToken((e.currentTarget as HTMLInputElement).value)} placeholder="github_pat_…" />
           </Field>
           <Button primary disabled={!link.token.trim() || link.savingToken} onClick={() => void link.addAccount()}>{link.savingToken ? "Connecting…" : "Connect"}</Button>

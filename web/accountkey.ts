@@ -495,3 +495,15 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not send the approval");
   server = undefined;
 }
+
+/** Domain-separated key shared only by trusted browsers holding this account's inbox secret. */
+export async function githubKey() {
+  const state = await me();
+  const secret = await loadInboxSecret(state);
+  if (!secret || !state.cred || !(await localState()).trusted) throw new Error("Approve this browser to access GitHub connections.");
+  const material = await crypto.subtle.importKey("raw", enc.encode(secret.mlkem + ":" + secret.x25519), "HKDF", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: enc.encode("doroko"), info: enc.encode("github-v1") },
+    material, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const namespace = hex(await crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(state.inboxPub))));
+  return { key, namespace };
+}

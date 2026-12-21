@@ -1,7 +1,7 @@
 import { usePageTitle } from "./prefs.ts";
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ago, api, toast, useLoad } from "./api.ts";
+import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import { type LogRow, clock, dayLabel, mergeRows, nearBottom, sameDay, splitMatch, stamp, toText } from "./logfmt.ts";
 import { useFlag } from "./prefs.ts";
 import { href } from "./router.ts";
@@ -14,15 +14,7 @@ const PAGE = typeof matchMedia === "function" && matchMedia("(max-width: 700px)"
 const KEEP = PAGE * 3; // while tailing live, the oldest rows scroll out of memory beyond this
 
 async function fetchLogs(id: string, p: { level?: string; q?: string; before?: number; after?: number; limit?: number }): Promise<Page> {
-  const sp = new URLSearchParams();
-  if (p.level) sp.set("level", p.level);
-  if (p.q) sp.set("q", p.q);
-  if (p.before) sp.set("before", String(p.before));
-  if (p.after !== undefined) sp.set("after", String(p.after));
-  sp.set("limit", String(p.limit ?? PAGE));
-  const r = await api<Page>(`/api/devices/${id}/logs?${sp}`);
-  if (!r.ok) throw new Error(r.status === 404 ? "Device not found" : "Could not load the log");
-  return r.data;
+  return rpc<Page>(id, "logs.read", { ...p, limit: p.limit ?? PAGE });
 }
 
 /** A message with the search term highlighted. */
@@ -42,17 +34,18 @@ function ClearSheet({ id, onClose, onDone }: { id: string; onClose: () => void; 
   const [busy, setBusy] = useState(false);
   const clear = async (olderThanDays?: number) => {
     const what = olderThanDays ? `all entries older than ${olderThanDays} day${olderThanDays === 1 ? "" : "s"}` : "the whole log";
-    if (!confirm(`Delete ${what} from the server's copy? This cannot be undone.`)) return;
+    if (!confirm(`Delete ${what} from this device? This cannot be undone.`)) return;
     setBusy(true);
-    const r = await api<{ removed: number }>(`/api/devices/${id}/logs`, "DELETE", olderThanDays ? { olderThanDays } : {});
-    setBusy(false);
-    if (r.ok) { toast(`Cleared ${r.data.removed} entr${r.data.removed === 1 ? "y" : "ies"}`); onDone(); onClose(); } else toast("Could not clear the log", true);
+    try {
+      const { removed } = await rpc<{ removed: number }>(id, "logs.clear", { days: olderThanDays ?? 0 });
+      toast(`Cleared ${removed} entries`);
+      onDone(); onClose();
+    } catch { toast("Could not clear the log", true); }
+    finally { setBusy(false); }
   };
   return (
     <Sheet title="Clear log" onClose={onClose}>
-      <p class="muted small">
-        This deletes the copy of the log stored on the server (what you see here). Cleared entries are <b>not</b> sent again when the device reconnects.
-        The device keeps its own log file; clear that on the device with <code>doroko logs --clear</code>.
+      <p class="muted small">This edits the device’s local log. The newest entry stays to preserve numbering.
       </p>
       <div class="stack tight">
         <Button block disabled={busy} onClick={() => clear(7)}>Clear entries older than 7 days</Button>
@@ -66,7 +59,7 @@ function ClearSheet({ id, onClose, onDone }: { id: string; onClose: () => void; 
 /**
  * The full log viewer. The log is shown one bounded page at a time (Older / Newer / Back to live), with level filters and counts,
  * search with highlighting, a live tail on the newest page (pins to the bottom, pauses when you scroll up), day separators, wrap,
- * copy, download and clear. It reads the server's synced copy, so it works while the device is offline too.
+ * copy, download and clear. The device must be reachable.
  */
 export function LogViewer({ id, name, initialLevel = "" }: { id: string; name: string; initialLevel?: string }) {
   const [level, setLevel] = useState(["info", "warn", "error"].includes(initialLevel) ? initialLevel : "");
@@ -120,9 +113,9 @@ export function LogViewer({ id, name, initialLevel = "" }: { id: string; name: s
       if (dead || busy || document.hidden) return;
       busy = true;
       try {
-        const p = await fetchLogs(id, { level, q, after: cursor.current, limit: 500 });
+        const p = await fetchLogs(id, { level, q, after: cursor.current, limit: PAGE });
         if (dead) return;
-        cursor.current = Math.max(cursor.current, p.newest); setCounts(p.counts); setTotal(p.total); setUpdatedAt(Date.now());
+        cursor.current = Math.max(cursor.current, p.pos < p.total && p.rows.length ? p.rows.at(-1)!.seq : p.newest); setCounts(p.counts); setTotal(p.total); setUpdatedAt(Date.now());
         if (p.rows.length) {
           const el = scroller.current;
           const pinned = !el || nearBottom(el.scrollTop, el.clientHeight, el.scrollHeight);

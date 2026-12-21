@@ -25,6 +25,11 @@ test("offline edits converge, survive restart and cannot grant or restore member
     expect(a.settings([])).toHaveLength(1);
     a.merge(b.snapshot());
     b.merge(a.snapshot());
+    const slot = "e".repeat(64), encrypted = "A".repeat(100);
+    a.vault(slot, encrypted);
+    b.merge(a.snapshot());
+    expect(open("b").vault()).toEqual({ ["github:" + slot]: encrypted });
+    expect(() => a.vault(slot, "invalid")).toThrow();
     const initial = b.snapshot();
     a.settings(["group", "b", "Work"]);
     const grouped = a.snapshot();

@@ -16,7 +16,7 @@ import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, I
 
 export type Device = {
   id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
-  protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean; errors24h?: number;
+  protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
 };
 /** Daemons older than protocol 2 predate remote updates: they must be updated by re-running the install command. */
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
@@ -171,7 +171,6 @@ export function DevicesPage() {
                 <div class="grow stack tight">
                   <div class="card-title row"><span class="cluster"><Dot on={d.online} />{prefs.get(d.id)?.favorite && "★ "}{d.name}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
-                    {!!d.errors24h && <Badge tone="danger">{d.errors24h} error{d.errors24h === 1 ? "" : "s"} today</Badge>}
                     {d.freshness === "outdated" && <Badge tone="warn">Update available</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
@@ -425,11 +424,6 @@ export function DevicePage({ id }: { id: string }) {
           <Notice tone="accent">This device runs a newer daemon (v{d.version}, protocol {d.protocol}) than the server (v{d.latest}). Update the server to match.</Notice>
         )}
 
-        {!!d.errors24h && (
-          <Notice tone="danger" action={<LinkButton href={href(["d", id, "logs"], { level: "error" })}>View errors</LinkButton>}>
-            The daemon logged <b>{d.errors24h} error{d.errors24h === 1 ? "" : "s"}</b> in the last 24 hours.
-          </Notice>
-        )}
 
         <Stats>
           <Stat label="Status"><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Stat>

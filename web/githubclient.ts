@@ -1,30 +1,18 @@
-import { db } from "./db.ts";
-import { open, seal } from "./secrets.ts";
-import type { Session } from "./auth.ts";
-import { err, json, readJson } from "./http.ts";
-import { audit } from "./audit.ts";
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const err = (status: number, error: string) => json({ error }, status);
+const readJson = (req: Request) => req.json() as Promise<Record<string, any>>;
 
 const API = "https://api.github.com";
 const API_VERSION = "2026-03-10";
 const REPO_PART = /^[A-Za-z0-9_.-]{1,100}$/;
 const BRANCH_PART = /^[A-Za-z0-9_./-]{1,255}$/;
 
-type Connection = { id: number; token_sealed: string; github_id: number; login: string };
+type Connection = { id: number; token: string; updated_at: number; login: string };
 type Repository = { owner: string; repo: string; connection_id: number };
 type GitHubError = Error & { status: number };
 
 function ghError(status: number, message: string): GitHubError {
   return Object.assign(new Error(message), { status });
-}
-
-function connection(uid: number, id: number): Connection | undefined {
-  return db.query<Connection, [number, number]>("SELECT id, token_sealed, github_id, login FROM github_connections WHERE user_id = ? AND id = ?").get(uid, id) ?? undefined;
-}
-
-function connections(uid: number) {
-  return db.query<{ id: number; login: string; updated_at: number }, [number]>(
-    "SELECT id, login, updated_at FROM github_connections WHERE user_id = ? ORDER BY login COLLATE NOCASE",
-  ).all(uid);
 }
 
 async function request<T>(token: string, path: string, method = "GET", body?: unknown): Promise<T> {
@@ -52,13 +40,13 @@ async function requestAll<T>(token: string, path: string): Promise<{ items: T[];
 async function requestWithLink<T>(token: string, path: string, method = "GET", body?: unknown): Promise<{ data: T; link: string | null }> {
   const response = await fetch(`${API}${path}`, {
     method,
-    cache: "no-store",
+    cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
     signal: AbortSignal.timeout(20_000),
     headers: {
       accept: "application/vnd.github+json",
       authorization: `Bearer ${token}`,
       "x-github-api-version": API_VERSION,
-      "user-agent": "Doroko-Dashboard",
+
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -84,12 +72,6 @@ function failure(error: unknown): Response {
   }
   if (error instanceof Error && error.name === "TimeoutError") return err(504, "GitHub did not respond in time.");
   return err(502, error instanceof Error ? error.message.slice(0, 300) : "GitHub request failed");
-}
-
-function repoFor(uid: number, device: string, workspace: string): Repository | undefined {
-  return db.query<Repository, [number, string, string]>(
-    "SELECT owner, repo, connection_id FROM github_repositories WHERE user_id = ? AND device_id = ? AND workspace_id = ?",
-  ).get(uid, device, workspace) ?? undefined;
 }
 
 function repoPath(repo: Repository, suffix: string) {
@@ -153,16 +135,14 @@ function commentEvent(kind: "conversation" | "review" | "inline", value: Record<
   };
 }
 
-async function ensureDevice(uid: number, deviceId: string) {
-  return db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, uid);
-}
-
-/** GitHub credentials and repository links are account-owned; all upstream URLs are built from validated owner/repo values. */
-export async function handleGithub(req: Request, session: Session, path: string, ip: string): Promise<Response | null> {
+export type Vault = { accounts: Record<number, Connection>; repos: Record<string, Repository> };
+export async function handleGithub(req: Request, vault: Vault): Promise<Response | null> {
+  const path = new URL(req.url).pathname;
+  const { accounts, repos } = vault;
   const method = req.method;
   if (path === "/api/github/connections") {
     if (method === "GET") {
-      return json({ connections: connections(session.userId).map((item) => ({ id: item.id, login: item.login, updatedAt: item.updated_at })) });
+      return json({ connections: Object.values(accounts).map((item) => ({ id: item.id, login: item.login, updatedAt: item.updated_at })) });
     }
     if (method !== "POST") return null;
     const body = await readJson(req);
@@ -171,22 +151,18 @@ export async function handleGithub(req: Request, session: Session, path: string,
     try {
       const user = await request<Record<string, any>>(token, "/user");
       if (typeof user.id !== "number" || typeof user.login !== "string") return err(502, "GitHub did not return an account identity.");
-      db.query(`INSERT INTO github_connections (user_id, token_sealed, github_id, login, updated_at) VALUES (?,?,?,?,?)
-        ON CONFLICT(user_id, github_id) DO UPDATE SET token_sealed=excluded.token_sealed, login=excluded.login, updated_at=excluded.updated_at`)
-        .run(session.userId, seal(token), user.id, user.login, Date.now());
-      const saved = db.query<{ id: number }, [number, number]>("SELECT id FROM github_connections WHERE user_id = ? AND github_id = ?").get(session.userId, user.id)!;
-      audit(session.userId, "github_connected", `@${user.login}`, ip);
-      return json({ connection: { id: saved.id, login: user.login } });
+      accounts[user.id] = { id: user.id, login: user.login, token, updated_at: Date.now() };
+      return json({ connection: { id: user.id, login: user.login } });
     } catch (error) { return failure(error); }
   }
 
   const removeConnection = /^\/api\/github\/connections\/(\d{1,10})$/.exec(path);
   if (removeConnection) {
     if (method !== "DELETE") return null;
-    const item = connection(session.userId, Number(removeConnection[1]));
-    db.query("DELETE FROM github_connections WHERE user_id = ? AND id = ?").run(session.userId, Number(removeConnection[1]));
-    if (item) audit(session.userId, "github_disconnected", `@${item.login}`, ip);
-    return json({ connections: connections(session.userId).map((item) => ({ id: item.id, login: item.login, updatedAt: item.updated_at })) });
+    const id = Number(removeConnection[1]);
+    delete accounts[id];
+    for (const [k, repo] of Object.entries(repos)) if (repo.connection_id === id) delete repos[k];
+    return json({ connections: Object.values(accounts).map((item) => ({ id: item.id, login: item.login, updatedAt: item.updated_at })) });
   }
 
   const workspace = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})$/.exec(path);
@@ -198,44 +174,37 @@ export async function handleGithub(req: Request, session: Session, path: string,
   const template = /^\/api\/github\/workspaces\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})\/pull-template$/.exec(path);
   const route = workspace ?? branchList ?? pulls ?? pullDetail ?? pullComment ?? compare ?? template;
   if (!route) return null;
-  const deviceId = route[1]!, workspaceId = route[2]!;
-  if (!(await ensureDevice(session.userId, deviceId))) return err(404, "device not found");
 
+  const key = route[1] + "/" + route[2];
   if (workspace) {
     if (method === "GET") {
-      const linked = repoFor(session.userId, deviceId, workspaceId);
+      const linked = repos[key];
       return json({ repository: linked ? { owner: linked.owner, repo: linked.repo, connectionId: linked.connection_id } : null });
     }
     if (method === "DELETE") {
-      const linked = repoFor(session.userId, deviceId, workspaceId);
-      db.query("DELETE FROM github_repositories WHERE user_id = ? AND device_id = ? AND workspace_id = ?").run(session.userId, deviceId, workspaceId);
-      if (linked) audit(session.userId, "github_repo_unlinked", `${deviceId}/${workspaceId} · ${linked.owner}/${linked.repo}`, ip);
+      delete repos[key];
       return json({ repository: null });
     }
     if (method !== "PUT") return null;
     const body = await readJson(req), owner = body?.owner, repo = body?.repo, connectionId = body?.connectionId;
     if (typeof owner !== "string" || typeof repo !== "string" || !REPO_PART.test(owner) || !REPO_PART.test(repo) || owner === "." || owner === ".." || repo === "." || repo === "..") return err(400, "Use a GitHub repository in owner/repo form.");
     if (typeof connectionId !== "number" || !Number.isSafeInteger(connectionId) || connectionId < 1) return err(400, "Choose a connected GitHub account.");
-    const c = connection(session.userId, connectionId);
+    const c = accounts[connectionId];
     if (!c) return err(409, "Connect that GitHub account first.");
     try {
-      const ghRepo = await request<Record<string, any>>(open(c.token_sealed), `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+      const ghRepo = await request<Record<string, any>>(c.token, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
       if (!ghRepo?.owner?.login || !ghRepo?.name) return err(404, "GitHub did not return that repository.");
-      db.query(`INSERT INTO github_repositories (user_id, device_id, workspace_id, connection_id, owner, repo, updated_at) VALUES (?,?,?,?,?,?,?)
-        ON CONFLICT(user_id, device_id, workspace_id) DO UPDATE SET connection_id=excluded.connection_id, owner=excluded.owner, repo=excluded.repo, updated_at=excluded.updated_at`)
-        .run(session.userId, deviceId, workspaceId, connectionId, ghRepo.owner.login, ghRepo.name, Date.now());
-      audit(session.userId, "github_repo_linked", `${deviceId}/${workspaceId} → ${ghRepo.owner.login}/${ghRepo.name} (@${c.login})`, ip);
+      repos[key] = { owner: ghRepo.owner.login, repo: ghRepo.name, connection_id: connectionId };
       return json({ repository: { owner: ghRepo.owner.login, repo: ghRepo.name, connectionId } });
     } catch (error) { return failure(error); }
   }
 
-  const linked = repoFor(session.userId, deviceId, workspaceId);
+  const linked = repos[key];
   if (!linked) return err(409, "Link this workspace to a GitHub repository first.");
-  const c = connection(session.userId, linked.connection_id);
+  const c = accounts[linked.connection_id];
   if (!c) return err(409, "Connect a GitHub token first.");
   const repository = linked;
-  let token: string;
-  try { token = open(c.token_sealed); } catch { return err(500, "The saved GitHub token could not be read. Reconnect it."); }
+  const token = c.token;
 
   try {
     if (branchList && method === "GET") {
@@ -307,7 +276,7 @@ export async function handleGithub(req: Request, session: Session, path: string,
       if (!file) return json({ template: null });
       const content = await request<Record<string, any>>(token, repoPath(repository, `/contents/${file}`));
       if (content.encoding !== "base64" || typeof content.content !== "string" || Number(content.size ?? 0) > 60_000) return json({ template: null });
-      return json({ template: Buffer.from(content.content, "base64").toString("utf8").slice(0, 20_000) });
+      return json({ template: new TextDecoder().decode(Uint8Array.from(atob(content.content), c => c.charCodeAt(0))).slice(0, 20_000) });
     }
     if (pullDetail && method === "GET") {
       const number = Number(pullDetail[3]);
@@ -334,7 +303,6 @@ export async function handleGithub(req: Request, session: Session, path: string,
       const head = body?.head, base = body?.base;
       if (!title || title.length > 256 || !validBranch(head) || !validBranch(base) || head === base || (body?.body !== undefined && (typeof body.body !== "string" || body.body.length > 65_000))) return err(400, "Enter a title, a pushed head branch and a different base branch.");
       const pull = await request<Record<string, any>>(token, repoPath(repository, "/pulls"), "POST", { title, head, base, body: body.body ?? "", draft: body.draft === true });
-      audit(session.userId, "github_pr_created", `${repository.owner}/${repository.repo}#${pull.number}`, ip);
       return json({ pull: pullSummary(pull) }, 201);
     }
     if (pullComment && method === "POST") {
@@ -344,13 +312,11 @@ export async function handleGithub(req: Request, session: Session, path: string,
       if (!text && !(operation === "reviews" && body?.event === "APPROVE")) return err(400, "Write a comment first.");
       if (operation === "comments") {
         const created = await request<Record<string, any>>(token, repoPath(repository, `/issues/${number}/comments`), "POST", { body: text });
-        audit(session.userId, "github_pr_comment", `${repository.owner}/${repository.repo}#${number}`, ip);
         return json({ comment: commentEvent("conversation", created) }, 201);
       }
       const event = body?.event;
       if (!["COMMENT", "APPROVE", "REQUEST_CHANGES"].includes(event)) return err(400, "Choose comment, approve, or request changes.");
       const review = await request<Record<string, any>>(token, repoPath(repository, `/pulls/${number}/reviews`), "POST", { ...(text ? { body: text } : {}), event });
-      audit(session.userId, "github_pr_review", `${repository.owner}/${repository.repo}#${number} ${event}`, ip);
       return json({ comment: commentEvent("review", review) }, 201);
     }
   } catch (error) { return failure(error); }

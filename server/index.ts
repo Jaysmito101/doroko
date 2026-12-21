@@ -10,7 +10,6 @@ import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
-import { handleGithub } from "./github.ts";
 import { handleAdmin } from "./admin.ts";
 import { addNotice, handleInbox } from "./inbox.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
@@ -19,7 +18,7 @@ import { audit } from "./audit.ts";
 import { handleTurn, iceFor } from "./turn.ts";
 import { handlePair } from "./pair.ts";
 import { handleAccountKey } from "./accountkey.ts";
-import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
+import { pruneLogs } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
   getSession, destroySession, csrfOk, clearCookie, type Session,
@@ -109,8 +108,7 @@ function activateDevice(ws: ServerWebSocket<DeviceData>) {
   broadcastOnline(ws.data.deviceId, true);
   slog("device_connected", { device: ws.data.deviceId });
   db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
-  const last = syncedUpTo(ws.data.deviceId);
-  ws.send(JSON.stringify({ t: "welcome", lastSeq: last, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
+  ws.send(JSON.stringify({ t: "welcome", lastSeq: 0, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
 }
 
 function sendTerminalToDevice(deviceId: string, message: TerminalServerMsg) {
@@ -297,7 +295,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/enroll") return method === "POST";
   if (pathname === "/api/enroll/status") return method === "GET";
   if (pathname === "/api/devices") return method === "GET";
-  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
@@ -319,14 +316,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
-  if (pathname === "/api/github/connections") return method === "GET" || method === "POST";
-  if (/^\/api\/github\/connections\/\d{1,10}$/.test(pathname)) return method === "DELETE";
-  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "GET" || method === "PUT" || method === "DELETE";
-  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/branches$/.test(pathname)) return method === "GET";
-  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls$/.test(pathname)) return method === "GET" || method === "POST";
-  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}$/.test(pathname)) return method === "GET";
-  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}\/(comments|reviews)$/.test(pathname)) return method === "POST";
-  if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/(compare|pull-template)$/.test(pathname)) return method === "GET";
   if (["/api/account/sessions/revoke"].includes(pathname)) return method === "POST";
   return false;
 }
@@ -569,10 +558,6 @@ async function handleApi(c: Ctx): Promise<Response> {
     const r = await handleInbox(req, s, path);
     return r ?? err(404, "not found");
   }
-  if (path.startsWith("/api/github/")) {
-    const r = await handleGithub(req, s, path, ip);
-    return r ?? err(404, "not found");
-  }
   if (path === "/api/logout" && method === "POST") {
     destroySession(s.idHash);
     audit(s.userId, "logout", "", ip);
@@ -581,12 +566,8 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [number]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
-    const since = Date.now() - 86_400_000;
-    const errs = new Map(db.query<{ device_id: string; n: number }, [number, number]>(
-      `SELECT l.device_id, COUNT(*) AS n FROM device_logs l JOIN devices d ON d.id = l.device_id
-       WHERE d.owner_id = ? AND l.level = 'error' AND l.ts > ? GROUP BY l.device_id`).all(s.userId, since).map((r) => [r.device_id, r.n]));
     return json(rows.map(({ idpk, ...d }) => ({
-      ...d, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION, errors24h: errs.get(d.id) ?? 0,
+      ...d, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));
@@ -613,22 +594,6 @@ async function handleApi(c: Ctx): Promise<Response> {
       WHERE e.hash = ? AND e.user_id = ?`).get(enrollment, s.userId);
     if (!row || row.expires_at <= Date.now()) return err(404, "This install command expired. Generate a new one.");
     return json({ device: row.id && conns.has(row.id) ? { id: row.id, name: row.name } : null });
-  }
-  const lg = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/logs$/.exec(path);
-  if (lg && method === "GET") {
-    const q = parseLogQuery(url.searchParams);
-    if (typeof q === "string") return err(400, q);
-    const page = queryLogs(lg[1]!, s.userId, q);
-    return page ? json(page) : err(404, "not found");
-  }
-  if (lg && method === "DELETE") { // clear the server's copy of the log (the device keeps its own file)
-    const b = await readJson(req);
-    const days = b?.olderThanDays;
-    if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 3650)) return err(400, "invalid olderThanDays");
-    const removed = clearLogs(lg[1]!, s.userId, days);
-    if (removed === null) return err(404, "not found");
-    audit(s.userId, "device_log_cleared", days === undefined ? `all entries (${removed})` : `entries older than ${days} day${days === 1 ? "" : "s"} (${removed})`, ip);
-    return json({ removed });
   }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
   if (del && method === "PATCH") {
@@ -856,21 +821,7 @@ const server = Bun.serve<WsData>({
         if (m.event === "error") endDesktop(m.session);
         return;
       }
-      if (m.t === "logs") {
-        // Throttle, never hang up: dropping the batch un-acked makes the device re-send it after a pause, and its log is not lost.
-        if (!hit(`logs:${ws.data.deviceId}`, 120, 60_000)) return;
-        const id = ws.data.deviceId;
-        db.transaction(() => {
-          const ins = db.query("INSERT OR IGNORE INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
-          const now = Date.now();
-          for (const e of m.entries) // device clocks are untrusted: clamp absurd timestamps
-            ins.run(id, e.seq, Math.abs(e.ts - now) > 7 * 86400_000 ? now : e.ts, e.level, e.msg);
-          db.query(`DELETE FROM device_logs WHERE device_id = ? AND seq <=
-            (SELECT MAX(seq) FROM device_logs WHERE device_id = ?) - ?`).run(id, id, config.logKeep);
-        })();
-        ws.send(JSON.stringify({ t: "ack", seq: Math.max(...m.entries.map((e) => e.seq)) }));
-        return;
-      }
+      if (m.t === "logs") return; // Ignore legacy uploads.
       if (m.t === "req") { // an agent using the account calendar through its device: allowlisted, and only ever about that device's own work
         const id = ws.data.deviceId;
         if (!hit(`devreq:${id}`, 120, 60_000)) { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: "slow down" })); return; }

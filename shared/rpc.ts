@@ -107,6 +107,16 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const port = typeof p.port === "number" && Number.isInteger(p.port) && p.port >= 1 && p.port <= 65535 ? p.port : null;
       return port === null ? null : { port };
     }
+    case "logs.read":
+      if (!Number.isInteger(p.limit) || Number(p.limit) < 1 || Number(p.limit) > 200 ||
+          !["", "info", "warn", "error"].includes(String(p.level ?? "")) ||
+          String(p.q ?? "").length > 512 || [p.before, p.after].some(n => n !== undefined && (!Number.isSafeInteger(n) || Number(n) < 0))) return null;
+      return { limit: p.limit, level: p.level, q: p.q, before: p.before, after: p.after };
+    case "logs.clear":
+      return [0, 1, 7].includes(Number(p.days)) && typeof p.days === "number" ? { days: p.days } : null;
+    case "vault.read": return {};
+    case "vault.write":
+      return typeof p.slot === "string" && /^[a-f0-9]{64}$/.test(p.slot) && typeof p.value === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(p.value) ? { slot: p.slot, value: p.value } : null;
     case "mesh.set":
       if (typeof p.id !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(p.id) || typeof p.value !== "string") return null;
       if (p.field === "favorite" ? !["on", "off"].includes(p.value) :

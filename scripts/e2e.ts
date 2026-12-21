@@ -840,31 +840,12 @@ try {
   ok(!hiddenList.includes(".gemini") && !hiddenList.includes(".antigravity"), "Antigravity/Gemini data folders never appear in the browser, even with hidden folders shown");
   ok((await rpc("ws.add", { path: join(home, ".gemini") })).status === 422, "the Gemini/Antigravity data folder cannot be added as a workspace");
 
-  // ---- log viewer API: paging, filters, search, validation ----
-  let lp: any = null;
-  for (let i = 0; i < 40 && !(lp?.rows?.length >= 2); i++) { lp = (await call(`/api/devices/${devId}/logs?limit=50`)).data; if (!(lp?.rows?.length >= 2)) await Bun.sleep(250); }
-  ok(Array.isArray(lp?.rows) && lp.rows.length >= 2 && typeof lp.counts?.info === "number" && lp.newest >= lp.rows.at(-1).seq, "log API returns rows, per-level counts and the newest seq");
-  ok(lp.rows.every((r: any, i: number) => i === 0 || r.seq > lp.rows[i - 1].seq), "log rows are ordered oldest to newest");
-  const two = (await call(`/api/devices/${devId}/logs?limit=2`)).data;
-  ok(two.rows.length === 2 && two.hasMore === true && two.rows[1].seq === lp.rows.at(-1).seq, "limit returns the newest entries and says there are older ones");
-  const older = (await call(`/api/devices/${devId}/logs?limit=2&before=${two.rows[0].seq}`)).data;
-  ok(older.rows.length >= 1 && older.rows.every((r: any) => r.seq < two.rows[0].seq), "before pages back to older entries");
-  const tail = (await call(`/api/devices/${devId}/logs?after=${lp.rows[0].seq}&limit=500`)).data;
-  ok(tail.rows.every((r: any) => r.seq > lp.rows[0].seq), "after returns only newer entries (live tail)");
-  const found = (await call(`/api/devices/${devId}/logs?q=${encodeURIComponent("CONNECTED")}`)).data;
-  ok(found.rows.length > 0 && found.rows.every((r: any) => /connected/i.test(r.msg)), "log search is case-insensitive");
-  ok((await call(`/api/devices/${devId}/logs?level=error`)).data.rows.every((r: any) => r.level === "error"), "log level filter works");
-  ok((await call(`/api/devices/${devId}/logs?before=abc`)).status === 400 && (await call(`/api/devices/${devId}/logs?level=debug`)).status === 400, "bad log parameters are rejected");
-  ok((await call(`/api/devices/nope-nope/logs`)).status === 404, "logs of a device you do not own are not found");
 
-  // ---- errors in the last 24h are surfaced on the device list (monitoring at a glance) ----
-  const errCount = async () => ((await call("/api/devices")).data as any[]).find((d) => d.id === devId).errors24h as number;
-  const before = await errCount();
-  db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)").run(devId, 900_001, Date.now(), "error", "e2e injected recent error");
-  db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)").run(devId, 900_002, Date.now() - 3 * 86_400_000, "error", "e2e injected OLD error");
-  ok(typeof before === "number" && (await errCount()) === before + 1, "device list counts errors from the last 24h and ignores older ones");
-  db.query("DELETE FROM device_logs WHERE device_id = ? AND seq >= 900000").run(devId);
-  ok((await errCount()) === before, "the count drops back when the errors are gone");
+  // Logs stay on the device. Neither dashboard API exposes the old server storage.
+  ok((await call(`/api/devices/${devId}/logs`)).status >= 400, "server log reads disabled");
+  ok((await call(`/api/devices/${devId}/logs`, "DELETE", {})).status >= 400, "server log clearing disabled");
+  ok(!db.query("SELECT 1 FROM device_logs WHERE device_id = ?").get(devId), "no log entries uploaded");
+  ok((await call("/api/github/connections")).status >= 400, "server GitHub integration disabled");
 
   // ---- the full git suite, against real git: conflicting merge, resolution, abort, amend, undo, revert, cherry-pick, stash, tags ----
   const sdirS = join(home, "suite"); mkdirSync(sdirS, { recursive: true });
@@ -1093,25 +1074,6 @@ try {
     dws.close();
   }
 
-  // ---- clearing logs (server copy and local file); cleared entries must not come back ----
-  const lb = (await call(`/api/devices/${devId}/logs?limit=1`)).data;
-  ok(lb.total > 0 && typeof lb.pos === "number", "log API reports total and position for page ranges");
-  ok((await call(`/api/devices/${devId}/logs`, "DELETE", { olderThanDays: 0 })).status === 400 && (await call(`/api/devices/${devId}/logs`, "DELETE", { olderThanDays: "x" })).status === 400, "clearing rejects an invalid age");
-  const insOld = db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
-  for (let i = 0; i < 3; i++) insOld.run(devId, 800_001 + i, Date.now() - 60 * 86_400_000, "info", "e2e very old entry");
-  const clrOld = await call(`/api/devices/${devId}/logs`, "DELETE", { olderThanDays: 30 });
-  ok(clrOld.status === 200 && clrOld.data.removed >= 3, "clear older-than removes only old entries");
-  ok((await call(`/api/devices/${devId}/logs`)).data.total > 0, "recent entries survive clear older-than");
-  const clrAll = await call(`/api/devices/${devId}/logs`, "DELETE", {});
-  ok(clrAll.status === 200 && clrAll.data.removed >= 1, "clear everything removes the rest");
-  const emptied = (await call(`/api/devices/${devId}/logs`)).data;
-  ok(emptied.rows.length === 0 && emptied.total === 0 && emptied.counts.info === 0, "the log is empty after clearing");
-  await rpc("git.checkout", { ws, branch: "main" }); // makes the daemon write a fresh log line
-  let fresh: any = null;
-  for (let i = 0; i < 30 && !(fresh?.rows?.length > 0); i++) { await Bun.sleep(250); fresh = (await call(`/api/devices/${devId}/logs`)).data; }
-  ok(fresh.rows.length > 0 && fresh.rows.every((r: any) => r.seq > lb.newest || r.ts > Date.now() - 60_000), "new entries keep flowing in after a clear, and cleared ones are not re-sent");
-  ok((await call(`/api/devices/nope-nope/logs`, "DELETE", {})).status === 404, "you cannot clear logs of a device you do not own");
-  ok(((await call("/api/account/audit")).data as any[]).some((e) => e.event === "device_log_cleared"), "clearing a log is recorded in the audit trail");
   const lc = cli("logs", "--clear", "--yes");
   ok(lc.exitCode === 0 && /cleared \d+ entries|already empty/.test(lc.stdout.toString()), "doroko logs --clear empties the local log file", lc.stdout.toString() + lc.stderr.toString());
   ok(cli("logs", "-n", "50").stdout.toString().split(String.fromCharCode(10)).filter((l) => l.trim()).length <= 4, "only the newest entry (plus anything logged since) is left locally");

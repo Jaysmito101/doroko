@@ -1,3 +1,4 @@
+import { githubApi } from "./githubvault.ts";
 import { noteDeviceNames } from "./devicekeys.ts";
 import { dashboardApi, dashboardRpc, devicePairRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -11,6 +12,7 @@ export type ApiResult<T> = { ok: boolean; status: number; data: T };
 
 /** Authenticated dashboard APIs use the shared socket; identity, session bootstrap and logout use HTTP. */
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
+  if (path.startsWith("/api/github/")) return githubApi(path, method, body, api, rpc) as Promise<ApiResult<T>>;
   if (!path.startsWith("/api/identity/") && path !== "/api/me" && path !== "/api/logout") {
     const r = await dashboardApi<T>(path, method, body, csrf);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));

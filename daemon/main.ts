@@ -93,7 +93,6 @@ function run() {
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   let attempt = 0;
   let ws: WebSocket | null = null;
-  let inflightAt = 0;
 
   const setStatus = patchStatus;
   initStatus({ pid: process.pid, version: VERSION, state: "starting", startedAt: Date.now(), since: Date.now(), updatedAt: 0, lastError: "", attempt: 0, nextRetryAt: 0, serverVersion: "", serverProtocol: 0, latest: "" });
@@ -106,19 +105,6 @@ function run() {
   process.on("unhandledRejection", die("unhandledRejection"));
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => { logger.info(`received ${sig}, shutting down`); setStatus({ state: "stopping" }); setTimeout(() => process.exit(0), 100); });
-
-  const flush = () => {
-    if (!ws || ws.readyState !== 1) return;
-    if (inflightAt && Date.now() - inflightAt < 10_000) return; // wait for ack (resend after 10s)
-    const batch = logger.nextBatch();
-    if (!batch.length) return;
-    inflightAt = Date.now();
-    ws.send(JSON.stringify({ t: "logs", entries: batch }));
-  };
-  // Coalesce uploads: a burst of activity (many dashboard actions in a second) becomes a few batches, not one per line.
-  let flushTimer: ReturnType<typeof setTimeout> | undefined;
-  logger.onEntry = () => { if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = undefined; flush(); }, 300); };
-  setInterval(flush, 2000);
 
   logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}, server ${cfg.server}`);
 
@@ -160,7 +146,6 @@ function run() {
       if (sock.readyState === 1) sock.send(JSON.stringify(message));
     };
     sock.onopen = () => {
-      inflightAt = 0;
       sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: peerruntime.identity().publicHex, ...getDaemonReleaseProof() }));
     };
     sock.onmessage = (ev) => {
@@ -176,7 +161,6 @@ function run() {
         setStatus({ state: "connected", lastError: "", attempt: 0, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
         logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
         if (m.protocol < PROTOCOL_VERSION) logger.warn(`the server is older than this daemon (protocol ${m.protocol} < ${PROTOCOL_VERSION}); some features may be unavailable until the server is updated`);
-        logger.resync(m.lastSeq); inflightAt = 0; flush();
         // inbox notices are protocol 17: an older server would hang up on a message it does not know
         // what the daemon sends on its own (inbox notices, job reports, calendar requests) goes only to a server that understands it
         uplink.connect({ protocol: m.protocol, send: (msg) => { if (sock.readyState === 1) sock.send(JSON.stringify(msg)); else throw new Error("offline"); } });
@@ -194,7 +178,6 @@ function run() {
         // only update when the server really offers something newer; otherwise (server misconfigured) we would loop on downloads
         if (updatePolicy().allowRemote && m.latest && cmpVersion(m.latest, VERSION) > 0) void updateAndRestart(logger, cfg, m.reason || "the server requires a newer daemon");
       }
-      else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "res") uplink.onResponse(m);
       else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
       else if (m.t === "watch") { /* what tabs watch now comes over their own direct channels (daemon/rtcrpc.ts): the server takes no part */ }
@@ -297,7 +280,7 @@ async function logs(args: string[]) {
   if (args.includes("--clear")) {
     const n = readLogEntries(configDir()).length;
     if (n <= 1) { console.log("the log is already empty"); return; }
-    if (!args.includes("--yes") && !confirm(`Delete ${n - 1} entries from this device's log file? (The newest is kept so numbering continues. The server's copy is separate: clear it from the dashboard.)`)) { console.log("cancelled"); return; }
+    if (!args.includes("--yes") && !confirm(`Delete ${n - 1} entries from this device's log file? (The newest is kept so numbering continues.)`)) { console.log("cancelled"); return; }
     const r = clearLogFiles(configDir());
     console.log(`cleared ${r.removed} entries from the local log`);
     return;

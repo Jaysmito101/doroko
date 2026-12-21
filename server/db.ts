@@ -64,25 +64,6 @@ db.run(`CREATE TABLE IF NOT EXISTS account_creds (
   at INTEGER NOT NULL,
   PRIMARY KEY (user_id, pk)
 )`);
-db.run(`CREATE TABLE IF NOT EXISTS github_connections (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  token_sealed TEXT NOT NULL,
-  github_id INTEGER NOT NULL,
-  login TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  UNIQUE(user_id, github_id)
-)`);
-db.run(`CREATE TABLE IF NOT EXISTS github_repositories (
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-  workspace_id TEXT NOT NULL,
-  connection_id INTEGER NOT NULL REFERENCES github_connections(id) ON DELETE CASCADE,
-  owner TEXT NOT NULL,
-  repo TEXT NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (user_id, device_id, workspace_id)
-) WITHOUT ROWID`);
 
 // ---- lightweight migrations (idempotent) ----
 for (const sql of [

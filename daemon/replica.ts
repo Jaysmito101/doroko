@@ -74,6 +74,7 @@ export class Replica {
         edit?.(prefs, members);
         if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
         for (const [k,v] of prefs) {
+          if (/^github:[a-f0-9]{64}$/.test(k) && typeof v === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(v)) continue;
           if (!key.test(k) || (k.startsWith("favorite:") ? v !== "yes" : !label(v))) throw new Error("Invalid preference");
         }
         const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
@@ -92,6 +93,13 @@ export class Replica {
 
   snapshot() { return this.transaction().snapshot; }
   merge(value: unknown) { this.transaction(value as Snapshot); }
+
+  vault(slot?: string, value?: string) {
+    const { prefs } = this.transaction(undefined, map => {
+      if (slot && value && map.get("github:" + slot) !== value) map.set("github:" + slot, value);
+    });
+    return Object.fromEntries([...prefs].filter(([k]) => k.startsWith("github:")));
+  }
 
   settings(args: string[]) {
     const { snapshot, prefs } = this.transaction(undefined, (map, members) => {

@@ -3,20 +3,10 @@ import { join } from "node:path";
 import { MAX_LOG_MSG, type LogEntry } from "../shared/protocol.ts";
 
 const MAX_FILE_BYTES = 1_000_000; // rotate: daemon.log -> daemon.log.1 (keeps ~2MB total)
-const MAX_QUEUE = 2000;
-
-/**
- * Master log: append-only JSONL on disk (source of truth) + an in-memory queue of
- * entries the server hasn't acknowledged yet. Entries carry a monotonic `seq`, and the
- * server tells us the last seq it has on every connect, so nothing is lost or duplicated.
- * NEVER pass secrets/tokens to log().
- */
+/** Device-local rotating log. Never pass secrets to log(). */
 export class Logger {
   private seq = 0;
-  private queue: LogEntry[] = [];
   private readonly path: string;
-  onEntry?: () => void;
-
   constructor(dir: string) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.path = join(dir, "daemon.log");
@@ -46,21 +36,11 @@ export class Logger {
       try { if (statSync(this.path).size > MAX_FILE_BYTES) renameSync(this.path, this.path + ".1"); } catch {}
       appendFileSync(this.path, JSON.stringify(e) + "\n", { mode: 0o600 });
     } catch {} // logging must never crash the daemon
-    this.queue.push(e);
-    if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
-    this.onEntry?.();
   }
   info = (m: unknown) => this.log("info", m);
   warn = (m: unknown) => this.log("warn", m);
   error = (m: unknown) => this.log("error", m);
 
-  /** Called on every (re)connect with the server's last stored seq. */
-  resync(lastSeq: number) {
-    if (lastSeq > this.seq) this.seq = lastSeq; // log files were wiped: never reuse old seqs
-    this.queue = this.readAll().filter((e) => e.seq > lastSeq).slice(-MAX_QUEUE);
-  }
-  ack(seq: number) { this.queue = this.queue.filter((e) => e.seq > seq); }
-  nextBatch(n = 20): LogEntry[] { return this.queue.slice(0, n); }
 }
 
 /** Read-only access to the master log for the CLI (`doroko logs`); never creates or modifies files. */
@@ -77,14 +57,31 @@ export function readLogEntries(dir: string): LogEntry[] {
   return out;
 }
 
-/**
- * Empties the local log file (`doroko logs --clear`). The newest entry is kept on purpose: sequence numbers must keep counting
- * up from where they were (the server de-duplicates by seq), and a running daemon keeps appending after it.
- */
-export function clearLogFiles(dir: string): { removed: number; kept: number } {
+export function clearLogFiles(dir: string, days = 0) {
   const entries = readLogEntries(dir);
-  if (entries.length <= 1) return { removed: 0, kept: entries.length };
-  rmSync(join(dir, "daemon.log.1"), { force: true });
-  writeFileSync(join(dir, "daemon.log"), JSON.stringify(entries.at(-1)) + String.fromCharCode(10), { mode: 0o600 });
-  return { removed: entries.length - 1, kept: 1 };
+  const cutoff = Date.now() - days * 86400000;
+  const kept = entries.filter((e,i) => i === entries.length - 1 || (days && e.ts >= cutoff));
+  if (kept.length < entries.length) {
+    const path = join(dir, "daemon.log");
+    writeFileSync(path + ".tmp", kept.map(e => JSON.stringify(e) + "\n").join(""), { mode: 0o600 });
+    renameSync(path + ".tmp", path);
+    rmSync(path + ".1", { force: true });
+  }
+  return { removed: entries.length - kept.length, kept: kept.length };
+}
+
+export function logPage(dir: string, p: Record<string, unknown>) {
+  const entries = readLogEntries(dir);
+  const counts = { info: 0, warn: 0, error: 0 };
+  const query = String(p.q ?? "").toLowerCase();
+  const matches = entries.filter(e => {
+    counts[e.level]++;
+    return (!p.level || p.level === e.level) && e.msg.toLowerCase().includes(query);
+  });
+  const limit = Number(p.limit);
+  const after = p.after !== undefined;
+  const window = matches.filter(e => after ? e.seq > Number(p.after) : !p.before || e.seq < Number(p.before));
+  const rows = after ? window.slice(0, limit) : window.slice(-limit);
+  return { rows, counts, newest: entries.at(-1)?.seq ?? 0, total: matches.length,
+    pos: rows.length ? matches.indexOf(rows.at(-1)!) + 1 : 0, hasMore: !after && window.length > limit };
 }
