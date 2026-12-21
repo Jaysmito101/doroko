@@ -91,6 +91,41 @@ function AddDevice({ onClose }: { onClose: () => void }) {
   );
 }
 
+type Preference = { id: string; alias?: string; group?: string; favorite: boolean };
+
+function SharedDeviceEditor({ device, pref, source, close, reload }: {
+  device: Device; pref: Preference; source: string; close: () => void; reload: () => Promise<void>;
+}) {
+  const [alias, setAlias] = useState(pref.alias ?? "");
+  const [group, setGroup] = useState(pref.group ?? "");
+  const [favorite, setFavorite] = useState(pref.favorite);
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    setBusy(true);
+    try {
+      const changes = [
+        ["name", alias.trim(), pref.alias ?? ""],
+        ["group", group.trim(), pref.group ?? ""],
+        ["favorite", favorite ? "on" : "off", pref.favorite ? "on" : "off"],
+      ];
+      for (const [field, value, old] of changes) {
+        if (value !== old) await rpc(source, "mesh.set", { id: device.id, field, value });
+      }
+      close();
+    } catch (e) { toast((e as Error).message, true); }
+    finally { await reload(); setBusy(false); }
+  }
+  return <Sheet title={`Shared settings · ${device.name}`} onClose={close}>
+    <form class="stack" onSubmit={e => { e.preventDefault(); void save(); }}>
+      <Field label="Display name" id="alias"><input id="alias" placeholder={device.name} maxLength={64} value={alias} onInput={e => setAlias(e.currentTarget.value)} /></Field>
+      <Field label="Group" id="group"><input id="group" placeholder="Work, Home…" maxLength={64} value={group} onInput={e => setGroup(e.currentTarget.value)} /></Field>
+      <label class="cluster"><input type="checkbox" checked={favorite} onChange={e => setFavorite(e.currentTarget.checked)} /> Favorite</label>
+      <p class="small">Shared across your devices when they connect. Clear a field to reset it. Tunnel commands still use {device.name}.</p>
+      <Button primary block type="submit" disabled={busy}>Save</Button>
+    </form>
+  </Sheet>;
+}
+
 export function DevicesPage() {
   usePageTitle("Devices");
   const { data, error, loading, reload } = useLoad(async () => {
@@ -99,6 +134,20 @@ export function DevicesPage() {
     return r.data;
   }, [], 5000, (e) => e.t === "online");
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<string>();
+  const online = (data ?? []).filter(d => d.online).map(d => d.id);
+  const shared = useLoad(async () => {
+    for (const source of online) {
+      try { return { source, prefs: await rpc<Preference[]>(source, "mesh.list") }; }
+      catch { /* Try another online device during rolling upgrades. */ }
+    }
+    return null;
+  }, [online.join(",")], 10000);
+  const source = shared.data?.source;
+  const prefs = new Map(shared.data?.prefs.map(p => [p.id, p]));
+  const devices = (data ?? []).map(d => ({ ...d, name: prefs.get(d.id)?.alias || d.name }))
+    .sort((a,b) => Number(!!prefs.get(b.id)?.favorite) - Number(!!prefs.get(a.id)?.favorite));
+  const selected = data?.find(d => d.id === editing);
   return (
     <>
       <Header title="Devices"><Button primary sm icon="plus" onClick={() => setAdding(true)}>Add device</Button></Header>
@@ -111,13 +160,16 @@ export function DevicesPage() {
             <Button primary icon="plus" onClick={() => setAdding(true)}>Add your first device</Button>
           </Empty></Card>
         )}
-        {!!data?.length && <NetworkMap devices={data} />}
+        {!!data?.length && <NetworkMap devices={devices} />}
+        {!!data?.length && !source && !shared.loading && <p class="small">Shared settings need an online device with mesh sync enabled.</p>}
+        {selected && source && prefs.has(selected.id) && <SharedDeviceEditor key={selected.id} device={selected} pref={prefs.get(selected.id)!} source={source} close={() => setEditing(undefined)} reload={shared.reload} />}
         <div class="grid">
-          {data?.map((d) => (
+          {devices.map((d) => (
+            <div class="stack tight" key={d.id}>
             <a class="card card-tap" href={href(["d", d.id])} key={d.id}>
               <div class="row">
                 <div class="grow stack tight">
-                  <div class="card-title row"><span class="cluster"><Dot on={d.online} />{d.name}</span></div>
+                  <div class="card-title row"><span class="cluster"><Dot on={d.online} />{prefs.get(d.id)?.favorite && "★ "}{d.name}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
                     {!!d.errors24h && <Badge tone="danger">{d.errors24h} error{d.errors24h === 1 ? "" : "s"} today</Badge>}
                     {d.freshness === "outdated" && <Badge tone="warn">Update available</Badge>}
@@ -126,6 +178,8 @@ export function DevicesPage() {
                 <Icon name="chevron-right" class="faint" />
               </div>
             </a>
+            {prefs.has(d.id) && <Button sm onClick={() => setEditing(d.id)}>Shared settings</Button>}
+            </div>
           ))}
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as Y from "yjs";
 import { credValid, revocationsValid, type AccountCred, type Revocations } from "../shared/account.ts";
@@ -5,7 +6,27 @@ import { credValid, revocationsValid, type AccountCred, type Revocations } from 
 type Account = { acct: string; cred: AccountCred; revoked?: Revocations };
 type Snapshot = { members: AccountCred[]; update: string };
 const label = (v: unknown) => typeof v === "string" && /^[^\x00-\x1f\x7f]{1,64}$/u.test(v);
-const key = /^(name|favorite):[a-f0-9]{64}$/;
+const key = /^(name|group|favorite):[a-f0-9]{64}$/;
+
+export type Summary = { vector: string; members: string; history: string };
+const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+export function summarize(s: Snapshot): Summary {
+  return {
+    vector: Buffer.from(Y.encodeStateVectorFromUpdate(Buffer.from(s.update, "base64"))).toString("base64"),
+    members: digest(JSON.stringify(s.members)),
+    // State vectors alone cannot detect deletions.
+    history: digest(s.update),
+  };
+}
+
+export function difference(s: Snapshot, local: Summary, remote?: Summary) {
+  if (!remote) return s;
+  if (remote.history === local.history && remote.members === local.members) return undefined;
+  return {
+    members: remote.members === local.members ? [] : s.members,
+    update: Buffer.from(Y.diffUpdate(Buffer.from(s.update, "base64"), Buffer.from(remote.vector, "base64"))).toString("base64"),
+  };
+}
 
 // CLI and daemon can both write while disconnected. Serialize read/merge/write across processes.
 export class Replica {
@@ -53,7 +74,7 @@ export class Replica {
         edit?.(prefs, members);
         if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
         for (const [k,v] of prefs) {
-          if (!key.test(k) || (k.startsWith("name:") ? !label(v) : v !== "yes")) throw new Error("Invalid preference");
+          if (!key.test(k) || (k.startsWith("favorite:") ? v !== "yes" : !label(v))) throw new Error("Invalid preference");
         }
         const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
         if (update.length > 262144) throw new Error("Preference history too large");
@@ -80,13 +101,13 @@ export class Replica {
       if (matches.length !== 1) throw new Error("Choose a unique device id from doroko mesh");
       const k = field + ":" + matches[0]!.pk;
       const value = rest.join(" ");
-      if (field === "name" && label(value)) map.set(k, value);
+      if ((field === "name" || field === "group") && label(value)) map.set(k, value);
       else if (field === "favorite" && value === "on") map.set(k, "yes");
-      else if ((field === "favorite" && value === "off") || (field === "name" && !value)) map.delete(k);
-      else throw new Error("usage: doroko mesh name <id> [name] or doroko mesh favorite <id> on|off");
+      else if ((field === "favorite" && value === "off") || ((field === "name" || field === "group") && !value)) map.delete(k);
+      else throw new Error("usage: doroko mesh name|group <id> [name] or doroko mesh favorite <id> on|off");
     });
     return snapshot.members.map(c => ({
-      id: c.dev!, name: prefs.get("name:" + c.pk) ?? c.label, favorite: prefs.has("favorite:" + c.pk), pk: c.pk,
+      id: c.dev!, group: prefs.get("group:" + c.pk), alias: prefs.get("name:" + c.pk), name: prefs.get("name:" + c.pk) ?? c.label, favorite: prefs.has("favorite:" + c.pk), pk: c.pk,
     })).sort((a,b) => Number(b.favorite) - Number(a.favorite) || a.id.localeCompare(b.id));
   }
 }

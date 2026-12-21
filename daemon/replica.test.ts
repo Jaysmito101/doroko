@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { credText, revocationsText, type Revocations } from "../shared/account.ts";
-import { Replica } from "./replica.ts";
+import { Replica, summarize, difference } from "./replica.ts";
 
 test("offline edits converge, survive restart and cannot grant or restore membership", () => {
   const dir = mkdtempSync(join(tmpdir(), "mesh-"));
@@ -25,6 +25,19 @@ test("offline edits converge, survive restart and cannot grant or restore member
     expect(a.settings([])).toHaveLength(1);
     a.merge(b.snapshot());
     b.merge(a.snapshot());
+    const initial = b.snapshot();
+    a.settings(["group", "b", "Work"]);
+    const grouped = a.snapshot();
+    const delta = difference(grouped, summarize(grouped), summarize(initial))!;
+    expect(delta.members).toEqual([]);
+    b.merge(delta);
+    expect(open("b").settings([]).find(d => d.id === "b")?.group).toBe("Work");
+    expect(difference(grouped, summarize(grouped), summarize(b.snapshot()))).toBeUndefined();
+    a.settings(["group", "b"]);
+    const cleared = a.snapshot();
+    expect(summarize(cleared).vector).toBe(summarize(grouped).vector);
+    b.merge(difference(cleared, summarize(cleared), summarize(grouped)));
+    expect(b.settings([])).toEqual(a.settings([]));
     a.settings(["name", "b", "Laptop"]);
     b.settings(["favorite", "b", "on"]);
     const left = a.snapshot(), right = b.snapshot();

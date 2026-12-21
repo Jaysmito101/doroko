@@ -107,6 +107,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const port = typeof p.port === "number" && Number.isInteger(p.port) && p.port >= 1 && p.port <= 65535 ? p.port : null;
       return port === null ? null : { port };
     }
+    case "mesh.set":
+      if (typeof p.id !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(p.id) || typeof p.value !== "string") return null;
+      if (p.field === "favorite" ? !["on", "off"].includes(p.value) :
+          (p.field !== "name" && p.field !== "group") || !/^[^\x00-\x1f\x7f]{0,64}$/u.test(p.value)) return null;
+      return { id: p.id, field: p.field, value: p.value };
+    case "mesh.list":
     case "network.status":
     case "tunnel.status":
     case "tunnel.killAll":

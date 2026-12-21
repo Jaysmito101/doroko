@@ -1,3 +1,4 @@
+import { summarize, difference, type Summary } from "./replica.ts";
 import { acceptSignal } from "./peersignal.ts";
 import type { PeerInfo, PeerLink, PeerNode } from "./peer.ts";
 import type { Wire } from "./peerrtc.ts";
@@ -5,7 +6,7 @@ import type { Roster } from "./mesh.ts";
 import { Lan } from "./peerlan.ts";
 
 type Route = PeerInfo & { path: string[] };
-type Edge = { wire: Wire; peer: PeerInfo; root: string; routes: Route[]; updated: number };
+type Edge = { summary?: Summary; revokedSeq?: number; wire: Wire; peer: PeerInfo; root: string; routes: Route[]; updated: number };
 type Packet = { k: "mesh"; path: string[]; token: string; kind: "open" | "rpc" | "reply" | "data"; body: unknown };
 const validId = (s: unknown): s is string => typeof s === "string" && /^[\w-]{1,32}$/.test(s);
 const validPath = (p: unknown): p is string[] => Array.isArray(p) && p.length >= 1 && p.length <= 8 && p.every(validId) && new Set(p).size === p.length;
@@ -42,10 +43,14 @@ export class Overlay {
     });
     wire.onMessage(m => {
       if (!this.allowed(edge)) return;
-      const sync = m as { k?: string; root?: string; revoked?: unknown; snapshot?: unknown };
+      const sync = m as { k?: string; root?: string; revoked?: unknown; snapshot?: unknown; summary?: Summary };
       if (sync?.k === "replica1" && sync.root === root) {
         try {
           if (sync.revoked) this.node.opts.replica?.acceptRevocations(sync.revoked);
+          const summary = sync.summary;
+          if (summary && typeof summary.vector === "string" && summary.vector.length <= 262144 &&
+              typeof summary.history === "string" && summary.history.length === 64 &&
+              typeof summary.members === "string" && summary.members.length === 64) edge.summary = summary;
           if (sync.snapshot && this.allowed(edge)) this.node.opts.replica?.merge(sync.snapshot);
         } catch { this.node.opts.logger.warn("Rejected mesh replica update"); }
         return;
@@ -70,14 +75,19 @@ export class Overlay {
     const { replica, account, logger } = this.node.opts;
     const a = account?.();
     if (!replica || !a) return;
-    let snapshot;
+    let snapshot, summary;
     for (const e of edges) {
       if (!this.allowed(e)) continue;
       try {
-        if (a.revoked) e.wire.send({ k: "replica1", root: a.acct, revoked: a.revoked });
+        if (a.revoked && e.revokedSeq !== a.revoked.seq) {
+          e.wire.send({ k: "replica1", root: a.acct, revoked: a.revoked });
+          e.revokedSeq = a.revoked.seq;
+        }
         snapshot ??= replica.snapshot();
-        e.wire.send({ k: "replica1", root: a.acct, snapshot });
-      } catch { logger.warn("Mesh sync failed, retrying on refresh"); }
+        summary ??= summarize(snapshot);
+        const delta = difference(snapshot, summary, e.summary);
+        e.wire.send({ k: "replica1", root: a.acct, summary, snapshot: delta });
+      } catch { e.summary = undefined; logger.warn("Mesh sync failed, retrying on refresh"); }
     }
   }
   private routes() {

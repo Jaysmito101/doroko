@@ -472,6 +472,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko fingerprint        this device's encryption key fingerprint (compare it with what another device shows before trusting it)
   doroko mesh               list known authorized devices, favorites first
   doroko mesh name <id> [name]  set a shared display name (omit to clear)
+  doroko mesh group <id> [group]  set or clear a shared group
   doroko mesh favorite <id> on|off  share a favorite across devices
   doroko account            which account key this device belongs to (compare its fingerprint with Account in the dashboard)
   doroko account trust <code>  trust the account key shown in the dashboard, then enter the printed pairing code there
@@ -573,7 +574,7 @@ In the dashboard, Account shows your account key's fingerprint: the two must mat
     }
     case "mesh": {
       for (const d of peerruntime.replica().settings(rest)) {
-        console.log(`${d.favorite ? "*" : " "} ${d.id}  ${d.name}  ${fingerprint(d.pk)}`);
+        console.log(`${d.favorite ? "*" : " "} ${d.id}  ${d.name}${d.group ? " [" + d.group + "]" : ""}  ${fingerprint(d.pk)}`);
       }
       return;
     }
