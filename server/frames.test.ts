@@ -6,7 +6,7 @@ function world() {
   let t = 1_000_000;
   const sent: { to: string; msg: any }[] = [];
   const buffered: Record<string, number> = {};
-  const owners: Record<string, number> = { a1: 1, a2: 1, b1: 2 };
+  const owners: Record<string, string> = { a1: "1", a2: "1", b1: "2" };
   const online = new Set(["a1", "a2", "b1"]);
   const relay = makeFrameRelay({
     ownerOf: (id) => owners[id] ?? null,
@@ -47,7 +47,7 @@ test("a flood is refused loudly (the caller disconnects the sender), not dropped
 test("who owns a device is cached briefly, and forgotten when it goes", () => {
   const w = world();
   w.relay.relay("a1", "a2", env());
-  w.owners.a2 = 2;                                                    // moved to another account (should not happen): cache still holds for a moment
+  w.owners.a2 = "2";                                                    // moved to another account (should not happen): cache still holds for a moment
   expect(w.relay.relay("a1", "a2", env())).toBe("sent");
   w.relay.forget("a2");
   expect(w.relay.relay("a1", "a2", env())).toBe("denied");

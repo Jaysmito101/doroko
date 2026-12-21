@@ -1,5 +1,4 @@
 import { testIdentity } from "./test-identity.ts";
-import { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +8,6 @@ const tmp = mkdtempSync(join(tmpdir(), "doroko-identity-"));
 const port = 20000 + Math.floor(Math.random() * 20000);
 const origin = "http://127.0.0.1:" + port;
 Object.assign(process.env, { DOROKO_DATA: tmp, DOROKO_PUBLIC_URL: origin, DOROKO_PORT: String(port), LOCALAPPDATA: tmp, XDG_CONFIG_HOME: tmp });
-// Exercise the NOT NULL password column and preserve the existing administrator's ID.
-const db = new Database(join(tmp, "doroko.db"));
-db.run("CREATE TABLE users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pw_hash TEXT NOT NULL, is_admin INTEGER DEFAULT 0, created_at INTEGER NOT NULL)");
-db.run("INSERT INTO users VALUES(42,'legacy','unused',1,0)");
 const server = Bun.spawn([process.execPath, "server/index.ts"], { env: { ...process.env, DOROKO_HOST: "127.0.0.1" }, stdout: "ignore", stderr: "inherit" });
 let browser: Awaited<ReturnType<typeof launch>> | undefined;
 try {
@@ -59,15 +54,13 @@ try {
     return { wait, click, input, evaluate };
   }
   const owner = await open();
-  await owner.click("Create identity");
   await owner.wait("!!document.querySelector('.recovery-code')");
   const code = await owner.evaluate("document.querySelector('.recovery-code').textContent");
-  await owner.click("I saved it");
+  await owner.click("Dismiss");
   const ready = "!!document.querySelector('.nav')";
   await owner.wait(ready);
   console.log("PASS create");
-  const restored = await open();
-  await restored.click("Use recovery code");
+  const restored = await open("#recover");
   await restored.input("#code", code);
   await restored.click("Restore identity");
   await restored.wait(ready);
@@ -100,20 +93,7 @@ try {
   await peer.click("Continue on this browser");
   await peer.wait("document.body.innerText.includes('invalid or revoked')");
   console.log("PASS revoke session and deny new challenges");
-  const migrate = Bun.spawnSync([process.execPath, "server/cli.ts", "user", "migrate", "legacy"], { env: { ...process.env } });
-  const hash = migrate.stdout.toString().match(/#claim=[A-Za-z0-9_-]+/)?.[0];
-  if (!hash) throw new Error("No migration link");
-  const legacy = await open(hash);
-  await legacy.click("Migrate to a key");
-  await legacy.click("I saved it");
-  await legacy.wait(ready);
-  if (!db.query("SELECT 1 FROM account_keys JOIN users ON user_id=id WHERE id=42 AND is_admin=1").get()) throw new Error("Lost ownership");
-  const repeat = await open(hash);
-  await repeat.click("Migrate to a key");
-  await repeat.wait("document.body.innerText.includes('Invalid or expired migration link')");
-  console.log("PASS migrate once and retain administrator ID");
 } finally {
   browser?.stop();
   server.kill();
-  db.close();
 }

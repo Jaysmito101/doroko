@@ -3,35 +3,29 @@ import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.ts";
 
-const path = join(config.dataDir, "doroko.db");
+const path = join(config.dataDir, "doroko-keys.db");
 export const db = new Database(path, { create: true, strict: true });
 try { chmodSync(path, 0o600); } catch {}
 db.run("PRAGMA journal_mode = WAL");
 db.run("PRAGMA foreign_keys = ON");
 db.run("PRAGMA secure_delete = ON");
 
-db.run(`CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
-  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  is_admin INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-)`);
 db.run(`CREATE TABLE IF NOT EXISTS sessions (
   id_hash TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   csrf TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   last_seen INTEGER NOT NULL
 )`);
 db.run(`CREATE TABLE IF NOT EXISTS enroll_tokens (
   hash TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 )`);
 db.run(`CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,
-  owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  owner_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   os TEXT NOT NULL,
   arch TEXT NOT NULL,
@@ -51,14 +45,14 @@ db.run(`CREATE TABLE IF NOT EXISTS device_logs (
 // Account keys (shared/account.ts): the public root, the root encrypted with the owner's recovery code (unreadable here), the
 // credentials it signed (public keys) and its signed revocation list. Devices and browsers verify all of it themselves.
 db.run(`CREATE TABLE IF NOT EXISTS account_keys (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  root_pk TEXT NOT NULL,
+  user_id TEXT PRIMARY KEY NOT NULL,
+  root_pk TEXT NOT NULL UNIQUE,
   wrapped TEXT NOT NULL,
   revoked TEXT,
   created_at INTEGER NOT NULL
 )`);
 db.run(`CREATE TABLE IF NOT EXISTS account_creds (
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   pk TEXT NOT NULL,
   cred TEXT NOT NULL,
   at INTEGER NOT NULL,
@@ -67,7 +61,6 @@ db.run(`CREATE TABLE IF NOT EXISTS account_creds (
 
 // ---- lightweight migrations (idempotent) ----
 for (const sql of [
-  "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE devices ADD COLUMN log_floor INTEGER NOT NULL DEFAULT 0", // entries up to this seq were cleared on purpose: never ask the device to re-send them
   "ALTER TABLE sessions ADD COLUMN client_pk TEXT",
@@ -85,7 +78,3 @@ db.run("CREATE INDEX IF NOT EXISTS devices_owner_hw ON devices (owner_id, hw)");
 // Chat summaries now live only in the browser's encrypted local cache.
 db.run("DROP TABLE IF EXISTS chat_cache");
 db.run("DROP TABLE IF EXISTS user_prefs");
-
-// Existing installations keep their old columns for rollback. Never authenticate against them.
-export const legacyUsers = db.query("SELECT 1 FROM pragma_table_info('users') WHERE name='pw_hash'").get() != null;
-db.run("CREATE TABLE IF NOT EXISTS identity_claims (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL)");

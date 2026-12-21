@@ -19,7 +19,7 @@ db.run(`CREATE TABLE IF NOT EXISTS shares (
   id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL UNIQUE,
   token_sealed TEXT NOT NULL,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   device_id TEXT NOT NULL,
   source TEXT NOT NULL,
   label TEXT NOT NULL,
@@ -188,9 +188,9 @@ const trackedOpenUrl = (tok: string) => `${config.origin}/r/${tok}`;
  * The image to share, uploaded by the owner's browser in pieces (it reads it from the device over its direct encrypted channel): the server
  * never fetches anything from a device, and gets only what is being made public. Kept in memory until the link is made.
  */
-const uploads = new Map<string, { userId: number; total: number; parts: Map<number, string>; chars: number; at: number }>();
+const uploads = new Map<string, { userId: string; total: number; parts: Map<number, string>; chars: number; at: number }>();
 const UPLOAD_CHARS = Math.ceil(MAX_BYTES * 4 / 3) + 16, UPLOAD_MS = 10 * 60_000;
-function uploadPart(userId: number, b: any): Response {
+function uploadPart(userId: string, b: any): Response {
   const now = Date.now();
   for (const [k, u] of uploads) if (now - u.at > UPLOAD_MS) uploads.delete(k);
   if (typeof b?.upload !== "string" || !HEX16.test(b.upload) || !Number.isInteger(b.seq) || !Number.isInteger(b.total) || b.total < 1 || b.total > 64 || b.seq < 0 || b.seq >= b.total
@@ -203,7 +203,7 @@ function uploadPart(userId: number, b: any): Response {
   u.parts.set(b.seq, b.data);
   return json({ ok: true, done: u.parts.size === u.total });
 }
-function takeUpload(userId: number, id: unknown): string | null {
+function takeUpload(userId: string, id: unknown): string | null {
   if (typeof id !== "string") return null;
   const u = uploads.get(id);
   if (!u || u.userId !== userId || u.parts.size !== u.total) return null;
@@ -233,8 +233,8 @@ function view(r: Row, withLog = 5) {
 }
 
 /** The owner can preview a saved image without creating a public view-log entry. */
-function servePreview(id: string, userId: number): Response {
-  const r = db.query<{ mime: string; bytes: Uint8Array; name: string }, [string, number, number]>(
+function servePreview(id: string, userId: string): Response {
+  const r = db.query<{ mime: string; bytes: Uint8Array; name: string }, [string, string, number]>(
     "SELECT mime, bytes, name FROM shares WHERE id = ? AND user_id = ? AND revoked = 0 AND expires_at > ?").get(id, userId, Date.now());
   if (!r || !MIME.has(r.mime) || !r.bytes?.length) return err(404, "not found");
   return new Response(r.bytes as unknown as BodyInit, { headers: {
@@ -259,12 +259,12 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
     return response;
   }
   if (path === "/api/shares" && method === "GET") {
-    const rows = db.query<Row, [number]>("SELECT * FROM shares WHERE user_id = ? ORDER BY created_at DESC LIMIT 500").all(s.userId);
+    const rows = db.query<Row, [string]>("SELECT * FROM shares WHERE user_id = ? ORDER BY created_at DESC LIMIT 500").all(s.userId);
     return json(rows.map((r) => view(r, 0)));
   }
   const one = /^\/api\/shares\/([0-9a-f]{16})$/.exec(path);
   if (one && method === "GET") {
-    const r = db.query<Row, [string, number]>("SELECT * FROM shares WHERE id = ? AND user_id = ?").get(one[1]!, s.userId);
+    const r = db.query<Row, [string, string]>("SELECT * FROM shares WHERE id = ? AND user_id = ?").get(one[1]!, s.userId);
     return r ? json(view(r, 500)) : err(404, "not found");
   }
   if (method !== "POST") return null;
@@ -279,9 +279,9 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
       || (workspace !== undefined && (typeof workspace !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(workspace)))
       || (baseBranch !== undefined && (typeof baseBranch !== "string" || baseBranch.length > 255))
       || (branch !== undefined && (typeof branch !== "string" || branch.length > 255))) return err(400, "invalid request");
-    const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
+    const owned = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
     if (!owned) return err(404, "not found");
-    const now = Date.now(), counts = db.query<{ n: number; bytes: number }, [number, number]>(
+    const now = Date.now(), counts = db.query<{ n: number; bytes: number }, [string, number]>(
       "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
     if (counts.n >= MAX_ACTIVE) return err(409, `you have ${MAX_ACTIVE} active shared links; revoke some first`);
     if (counts.bytes + TRACKER_GIF.length > MAX_USER_BYTES) return err(409, "shared assets use all the space allowed; revoke some first");
@@ -307,10 +307,10 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
     const workspaceId = typeof workspace === "string" ? workspace : "";
     const baseBranchName = clean(typeof baseBranch === "string" ? baseBranch : "", 255);
     const approvedBranch = clean(typeof branch === "string" ? branch : "", 255);
-    const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
+    const owned = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(dev, s.userId);
     if (!owned) return err(404, "not found");
     const source = `${dev}/${task}/${proposal}/${revision}/${attachment}`, now = Date.now();
-    const existing = db.query<Row, [number, string, number]>("SELECT * FROM shares WHERE user_id = ? AND source = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1").get(s.userId, source, now + 86_400_000);
+    const existing = db.query<Row, [string, string, number]>("SELECT * FROM shares WHERE user_id = ? AND source = ? AND revoked = 0 AND expires_at > ? ORDER BY created_at DESC LIMIT 1").get(s.userId, source, now + 86_400_000);
     if (existing) {
       if (workspaceId || baseBranchName || approvedBranch) {
         db.query("UPDATE shares SET workspace_id = COALESCE(NULLIF(?,''), workspace_id), base_branch = COALESCE(NULLIF(?,''), base_branch), branch = COALESCE(NULLIF(?,''), branch) WHERE id = ?")
@@ -319,7 +319,7 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
       const refreshed = db.query<Row, [string]>("SELECT * FROM shares WHERE id = ?").get(existing.id)!;
       return json(view(refreshed, 0)); // the same image keeps its link (and its view log)
     }
-    const counts = db.query<{ n: number; bytes: number }, [number, number]>("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
+    const counts = db.query<{ n: number; bytes: number }, [string, number]>("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM shares WHERE user_id = ? AND revoked = 0 AND expires_at > ?").get(s.userId, now)!;
     if (counts.n >= MAX_ACTIVE) return err(409, `you have ${MAX_ACTIVE} active shared links; revoke some first`);
     const data = takeUpload(s.userId, b?.upload);
     if (data === null) return err(400, "upload the image first (reload the dashboard if this keeps happening)");
@@ -349,7 +349,7 @@ export async function handleShares(req: Request, s: Session, path: string, ip: s
       return json({ revoked: n });
     }
     if (typeof b?.id !== "string" || !HEX16.test(b.id)) return err(400, "invalid request");
-    const r = db.query<{ name: string }, [string, number]>("SELECT name FROM shares WHERE id = ? AND user_id = ?").get(b.id, s.userId);
+    const r = db.query<{ name: string }, [string, string]>("SELECT name FROM shares WHERE id = ? AND user_id = ?").get(b.id, s.userId);
     if (!r) return err(404, "not found");
     db.query("UPDATE shares SET revoked = 1, bytes = x'', expires_at = MIN(expires_at, ?) WHERE id = ? AND user_id = ?").run(now, b.id, s.userId);
     audit(s.userId, "share_revoked", r.name, ip);

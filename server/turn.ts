@@ -20,7 +20,7 @@ import { open, seal } from "./secrets.ts";
  * credentials (they need them to connect).
  */
 db.run(`CREATE TABLE IF NOT EXISTS account_turn (
-  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   kind TEXT NOT NULL, urls TEXT NOT NULL, username TEXT NOT NULL DEFAULT '', sealed TEXT NOT NULL, created_at INTEGER NOT NULL
 )`);
 db.run("CREATE INDEX IF NOT EXISTS account_turn_user ON account_turn (user_id)");
@@ -31,15 +31,15 @@ const TTL_S = 3600, MAX_ENTRIES = 3, MAX_SERVERS = 6;
 type Row = { id: string; kind: string; urls: string; username: string; sealed: string; created_at: number };
 export type TurnEntry = { id: string; kind: "static" | "secret"; urls: string[]; username?: string; createdAt: number };
 
-const rows = (userId: number) => db.query<Row, [number]>("SELECT id, kind, urls, username, sealed, created_at FROM account_turn WHERE user_id = ? ORDER BY created_at").all(userId);
+const rows = (userId: string) => db.query<Row, [string]>("SELECT id, kind, urls, username, sealed, created_at FROM account_turn WHERE user_id = ? ORDER BY created_at").all(userId);
 
 /** What the dashboard shows: the servers and the username, never the password or secret. */
-export function listTurn(userId: number): TurnEntry[] {
+export function listTurn(userId: string): TurnEntry[] {
   return rows(userId).map((r) => ({ id: r.id, kind: r.kind === "secret" ? "secret" : "static", urls: JSON.parse(r.urls), ...(r.kind === "static" ? { username: r.username } : {}), createdAt: r.created_at }));
 }
 
 /** The relays for this account's browsers and devices, with working credentials (short-lived for "secret" entries). */
-export function iceFor(userId: number, now = Date.now()): { urls: string; username: string; credential: string }[] {
+export function iceFor(userId: string, now = Date.now()): { urls: string; username: string; credential: string }[] {
   const out: { urls: string; username: string; credential: string }[] = [];
   for (const r of rows(userId)) {
     let secret: string;

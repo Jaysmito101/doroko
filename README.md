@@ -14,15 +14,15 @@ export DOROKO_TRUST_PROXY=1         # when behind a TLS reverse proxy
 bun run start
 ```
 
-Open the dashboard, choose **Create identity** and save the recovery code. Anyone who can reach the server can create an independent identity. Restrict network access for a private installation. No identity gets administrator privileges automatically.
+Choose **Create new account** to generate a cryptographic identity. Expand **Save recovery code** before reloading to back it up. Anyone who can reach the server can create an independent identity. Restrict network access for a private installation.
 
 To add a browser, use **Account → Copy browser pairing link** on an owner browser. Open the link in the new browser and enter its verification code on the owner. Recovery grants full owner authority. Signing out ends the session and leaves the browser key available for reuse.
 
-### Upgrading from passwords
+### Starting fresh
 
-Back up the data directory first. The upgrade expires password sessions. Existing trusted browsers can continue with their saved key. For recovery of older keys, enter the original username alongside the recovery code. For a user who never created a key, run `bun run cli user migrate <name>` and open the private single-use link within 15 minutes. Anyone with that link can claim that user's data. Reissuing it replaces the previous link.
+Password accounts cannot be migrated. A new identity has separate devices and history. To restore a current identity in a fresh browser, open /#recover with your recovery code. To replace a saved identity, sign out and choose **Create new account**.
 
-SQLite still maps identities to devices and history. Existing databases retain unused password fields. New databases omit them. Use `bun run cli user list` to see identifiers and `bun run cli user admin <identifier>` to grant administration. The CLI also supports `unadmin` and `remove`.
+For each previously paired machine, stop the daemon with `doroko stop`, run `doroko account reset` locally, then run the new dashboard's **Add device** install command and complete pairing. The server starts with a fresh `doroko-keys.db` and leaves `doroko.db` untouched. Sessions and devices reference the full SHA-256 fingerprint of the lowercase hex root public key. There is no separate users table.
 
 | Env | Default | Notes |
 |---|---|---|

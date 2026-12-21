@@ -6,7 +6,7 @@ import { db } from "./db.ts";
  * cannot grow without bound.
  */
 db.run(`CREATE TABLE IF NOT EXISTS audit (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, user_id INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, user_id TEXT NOT NULL,
   event TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT ''
 )`);
 db.run("CREATE INDEX IF NOT EXISTS audit_user ON audit (user_id, id)");
@@ -14,7 +14,7 @@ db.run("CREATE INDEX IF NOT EXISTS audit_user ON audit (user_id, id)");
 const KEEP = 1000;
 let n = 0;
 
-export function audit(userId: number, event: string, detail = "", ip = "") {
+export function audit(userId: string, event: string, detail = "", ip = "") {
   try {
     const clean = (s: string, max: number) => s.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, max);
     db.query("INSERT INTO audit (ts, user_id, event, detail, ip) VALUES (?,?,?,?,?)").run(Date.now(), userId, clean(event, 40), clean(detail, 200), clean(ip, 64));
@@ -23,5 +23,5 @@ export function audit(userId: number, event: string, detail = "", ip = "") {
 }
 
 export type AuditRow = { id: number; ts: number; event: string; detail: string; ip: string };
-export const recentAudit = (userId: number, limit = 100): AuditRow[] =>
-  db.query<AuditRow, [number, number]>("SELECT id, ts, event, detail, ip FROM audit WHERE user_id = ? ORDER BY id DESC LIMIT ?").all(userId, limit);
+export const recentAudit = (userId: string, limit = 100): AuditRow[] =>
+  db.query<AuditRow, [string, number]>("SELECT id, ts, event, detail, ip FROM audit WHERE user_id = ? ORDER BY id DESC LIMIT ?").all(userId, limit);

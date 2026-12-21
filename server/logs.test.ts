@@ -10,7 +10,7 @@ const { db } = await import("./db.ts");
 const { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } = await import("./logs.ts");
 
 beforeAll(() => {
-  db.query("INSERT INTO users (id, username, created_at) VALUES (1,'a',0),(2,'b',0)").run();
+  db.query("INSERT INTO account_keys (user_id, root_pk, wrapped, created_at) VALUES (1,'a','{}',0),(2,'b','{}',0)").run();
   db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d1',1,'one','linux','x64','h',0),('d2',2,'two','linux','x64','h',0)").run();
   const ins = db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
   for (let i = 1; i <= 30; i++) ins.run("d1", i, 1_000 + i, i % 10 === 0 ? "error" : i % 5 === 0 ? "warn" : "info", i === 7 ? "100% done_ok" : `line ${i}`);
@@ -19,7 +19,7 @@ beforeAll(() => {
 // Test files share one module cache (and so one database handle): close and delete it when the process ends, not when this file does.
 process.once("exit", () => { try { db.close(); } catch {} try { rmSync(dir, { recursive: true, force: true }); } catch {} }); // Windows: the db file must be closed before it can be deleted
 
-const q = (o: Partial<Parameters<typeof queryLogs>[2]> = {}) => queryLogs("d1", 1, { limit: 10, ...o })!;
+const q = (o: Partial<Parameters<typeof queryLogs>[2]> = {}) => queryLogs("d1", "1", { limit: 10, ...o })!;
 
 describe("parseLogQuery", () => {
   test("defaults, clamping and validation", () => {
@@ -67,9 +67,9 @@ describe("queryLogs", () => {
     expect(q({ level: "info", q: "line 1", before: 15, limit: 3 }).rows.map((r) => r.seq)).toEqual([12, 13, 14]);
   });
   test("a device you do not own does not exist", () => {
-    expect(queryLogs("d2", 1, { limit: 10 })).toBeNull();
-    expect(queryLogs("nope", 1, { limit: 10 })).toBeNull();
-    expect(queryLogs("d2", 2, { limit: 10 })!.rows).toHaveLength(1);
+    expect(queryLogs("d2", "1", { limit: 10 })).toBeNull();
+    expect(queryLogs("nope", "1", { limit: 10 })).toBeNull();
+    expect(queryLogs("d2", "2", { limit: 10 })!.rows).toHaveLength(1);
   });
 });
 
@@ -101,39 +101,39 @@ describe("clearing, the watermark and retention", () => {
 
   test("clearing everything removes the entries but remembers how far the log went", () => {
     expect(syncedUpTo("d3")).toBe(10);
-    expect(clearLogs("d3", 1, 30)).toBe(6);            // only the 40-day-old ones
-    expect(queryLogs("d3", 1, { limit: 50 })!.rows.map((r) => r.msg)).toEqual(["e7", "e8", "e9", "e10"]);
+    expect(clearLogs("d3", "1", 30)).toBe(6);            // only the 40-day-old ones
+    expect(queryLogs("d3", "1", { limit: 50 })!.rows.map((r) => r.msg)).toEqual(["e7", "e8", "e9", "e10"]);
     expect(syncedUpTo("d3")).toBe(10);
-    expect(clearLogs("d3", 1)).toBe(4);                // everything
-    expect(queryLogs("d3", 1, { limit: 50 })!.rows).toEqual([]);
+    expect(clearLogs("d3", "1")).toBe(4);                // everything
+    expect(queryLogs("d3", "1", { limit: 50 })!.rows).toEqual([]);
     // the important part: after clearing, a reconnecting device is told it is synced up to 10 and does not re-send old entries
     expect(syncedUpTo("d3")).toBe(10);
   });
   test("age-based clearing that removes ALL entries still advances the watermark (no resend loop)", () => {
     // d4's entries are brand new; make them look old, then clear by age
     db.query("UPDATE device_logs SET ts = ? WHERE device_id = 'd4'").run(Date.now() - 60 * DAY);
-    expect(clearLogs("d4", 1, 7)).toBe(5);
-    expect(queryLogs("d4", 1, { limit: 10 })!.rows).toEqual([]);
+    expect(clearLogs("d4", "1", 7)).toBe(5);
+    expect(queryLogs("d4", "1", { limit: 10 })!.rows).toEqual([]);
     expect(syncedUpTo("d4")).toBe(5);
   });
   test("you cannot clear a device you do not own", () => {
-    expect(clearLogs("d2", 1)).toBeNull();
-    expect(queryLogs("d2", 2, { limit: 10 })!.rows).toHaveLength(1); // untouched
+    expect(clearLogs("d2", "1")).toBeNull();
+    expect(queryLogs("d2", "2", { limit: 10 })!.rows).toHaveLength(1); // untouched
   });
   test("retention keeps the newest N per device and drops the very old, advancing the watermark", () => {
     const now = Date.now();
     db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d5',1,'five','linux','x64','h',0)").run();
     for (let i = 1; i <= 20; i++) ins().run("d5", i, now - (i <= 5 ? 90 : 0) * DAY, "info", `r${i}`);
     pruneLogs(1000, 30);                               // age: entries 1..5 are 90 days old
-    expect(queryLogs("d5", 1, { limit: 50 })!.rows.map((r) => r.seq)[0]).toBe(6);
+    expect(queryLogs("d5", "1", { limit: 50 })!.rows.map((r) => r.seq)[0]).toBe(6);
     expect(syncedUpTo("d5")).toBe(20);
     pruneLogs(8, 0);                                   // size: keep the newest 8 (seq 13..20)
-    expect(queryLogs("d5", 1, { limit: 50 })!.rows.map((r) => r.seq)).toEqual([13, 14, 15, 16, 17, 18, 19, 20]);
+    expect(queryLogs("d5", "1", { limit: 50 })!.rows.map((r) => r.seq)).toEqual([13, 14, 15, 16, 17, 18, 19, 20]);
     // the limit is per device: a second busy device is trimmed to its own newest 8, independently
     db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d6',1,'six','linux','x64','h',0)").run();
     for (let i = 1; i <= 30; i++) ins().run("d6", i, now, "info", `s${i}`);
     pruneLogs(8, 0);
-    expect(queryLogs("d6", 1, { limit: 50 })!.rows.map((r) => r.seq)).toEqual([23, 24, 25, 26, 27, 28, 29, 30]);
-    expect(queryLogs("d5", 1, { limit: 50 })!.rows).toHaveLength(8);
+    expect(queryLogs("d6", "1", { limit: 50 })!.rows.map((r) => r.seq)).toEqual([23, 24, 25, 26, 27, 28, 29, 30]);
+    expect(queryLogs("d5", "1", { limit: 50 })!.rows).toHaveLength(8);
   });
 });

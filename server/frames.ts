@@ -7,7 +7,7 @@ import type { PqEnvelope } from "../shared/pqc.ts";
  */
 export type FrameTarget = { send(data: string): number; getBufferedAmount(): number };
 export type FrameDeps = {
-  ownerOf(deviceId: string): number | null;
+  ownerOf(deviceId: string): string | null;
   target(deviceId: string): FrameTarget | undefined;
   now?: () => number;
 };
@@ -21,7 +21,7 @@ const OWNER_TTL_MS = 30_000;
 export function makeFrameRelay(deps: FrameDeps) {
   const now = deps.now ?? Date.now;
   const buckets = new Map<string, { tokens: number; at: number }>();
-  const owners = new Map<string, { owner: number | null; at: number }>();
+  const owners = new Map<string, { owner: string | null; at: number }>();
   const owner = (id: string) => {
     const t = now(), c = owners.get(id);
     if (c && t - c.at < OWNER_TTL_MS) return c.owner;

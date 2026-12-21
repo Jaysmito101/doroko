@@ -9,7 +9,7 @@ process.env.DOROKO_DATA ??= dir;
 const { db } = await import("./db.ts");
 const { handleShares, serveShare } = await import("./shares.ts");
 
-const A = { userId: 901, username: "share-a", csrf: "c", idHash: "h1" }, B = { userId: 902, username: "share-b", csrf: "c", idHash: "h2" };
+const A = { userId: "901", csrf: "c", idHash: "h1" }, B = { userId: "902", csrf: "c", idHash: "h2" };
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>';
 let device: { ok: boolean; result?: unknown; error?: string } = { ok: true, result: { mime: "image/svg+xml", size: svg.length, data: Buffer.from(svg).toString("base64") } };
 let uploads = 0;
@@ -27,7 +27,7 @@ const get = (s: typeof A, path: string) => handleShares(new Request("http://loca
 const view = (url: string, ip = "198.51.100.7") => serveShare(new Request(url, { headers: { "user-agent": "Mozilla/5.0 (X11; Linux) Firefox/130.0", referer: "https://github.com/x/y/pull/1" } }), new URL(url).pathname, ip)!;
 
 beforeAll(() => {
-  db.query("INSERT OR IGNORE INTO users (id, username, created_at) VALUES (901,'share-a',0),(902,'share-b',0)").run();
+  db.query("INSERT OR IGNORE INTO account_keys (user_id, root_pk, wrapped, created_at) VALUES (901,'share-a','{}',0),(902,'share-b','{}',0)").run();
   db.query("INSERT OR IGNORE INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('share-d1',901,'one','linux','x64','h',0)").run();
 });
 process.once("exit", () => { try { db.close(); } catch {} for (const d of [dir, process.env.DOROKO_DATA]) if (d) try { rmSync(d, { recursive: true, force: true }); } catch {} });

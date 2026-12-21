@@ -177,7 +177,7 @@ export async function savedIdentity() {
 }
 
 async function authenticate(client: CryptoKey, cred: AccountCred, setup?: {
-  root: CryptoKey; locator: string; wrapped: Wrapped; inbox: InboxBundle; claim?: string;
+  root: CryptoKey; locator: string; wrapped: Wrapped; inbox: InboxBundle;
 }) {
   const { nonce } = await identity<{ nonce: string }>("challenge");
   const rootPk = cred.acct;
@@ -185,7 +185,7 @@ async function authenticate(client: CryptoKey, cred: AccountCred, setup?: {
   let create;
   if (setup) {
     const { root, ...data } = setup;
-    create = { ...data, signature: await sign(root, creationText(location.origin, nonce, data.locator, data.wrapped, data.inbox, data.claim)) };
+    create = { ...data, signature: await sign(root, creationText(location.origin, nonce, data.locator, data.wrapped, data.inbox)) };
   }
   await identity("finish", { nonce, rootPk, cred, sig, create });
   server = undefined;
@@ -216,23 +216,22 @@ export async function prepareIdentity(label: string) {
   return { client, cred, setup, code, inbox };
 }
 
-export async function createAccountKey(claim?: string) {
+export async function createAccountKey() {
   const { client, cred, setup, code, inbox } = await prepareIdentity(browserLabel());
   const protectedInbox = await protectInbox(inbox.secret, inbox.pub);
-  await authenticate(client.priv, cred, { ...setup, claim });
+  await authenticate(client.priv, cred, setup);
   try {
     await store({ id: "me", root: setup.root, rootPk: cred.acct, client: client.priv, clientPk: client.pk, cred, ...protectedInbox });
     return { code, saved: true };
   } catch {
-    // The server has consumed any migration link. The owner must still receive the recovery code.
     return { code, saved: false };
   }
 }
 
 /** Trust this browser with the recovery code: it decrypts the root here, keeps it (non-extractable) and signs this browser's credential. */
-export async function trustWithRecoveryCode(code: string, legacy?: string): Promise<void> {
-  const k = legacy === undefined ? await serverKey(true) :
-    await identity<ServerKey>("recover", { locator: await locatorFor(bytesFromCode(code)), legacy });
+export async function trustWithRecoveryCode(code: string, signedOut = false): Promise<void> {
+  const k = !signedOut ? await serverKey(true) :
+    await identity<ServerKey>("recover", { locator: await locatorFor(bytesFromCode(code)) });
   if (!k.rootPk || !k.wrapped) throw new Error("This account has no account key yet.");
   const codeBytes = bytesFromCode(code);
   let pkcs8: Uint8Array<ArrayBuffer>;
@@ -244,10 +243,10 @@ export async function trustWithRecoveryCode(code: string, legacy?: string): Prom
   const probe = await sign(root, "doroko-probe"); // the decrypted key must be the account's root, not something the server swapped in
   const { verifySig } = await import("../shared/account.ts");
   if (!verifySig(k.rootPk, "doroko-probe", probe)) { codeBytes.fill(0); throw new Error("The stored key does not match the account's public key; it was not used."); }
-  await trustHere(root, k.rootPk, k.revoked, legacy !== undefined);
+  await trustHere(root, k.rootPk, k.revoked, signedOut);
   try { // the inbox key: this browser can read notices too (an account made before inbox keys gets one now)
     if (k.inbox && inboxValid(k.inbox.record, k.rootPk)) await keepInbox(await unwrapInbox(k.inbox, k.rootPk, codeBytes), k.inbox.record.pub);
-    else if (!k.inbox && legacy === undefined) {
+    else if (!k.inbox && !signedOut) {
       const inbox = await newInbox(root, k.rootPk, codeBytes);
       const r = await api!("/api/account/key/inbox", "POST", { inbox: inbox.bundle });
       if (r.ok) await keepInbox(inbox.secret, inbox.pub);

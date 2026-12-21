@@ -8,14 +8,14 @@ import { db } from "./db.ts";
  * The authenticated dashboard websocket carries dashboard API and RPC requests/responses alongside live change hints.
  * Workspace watch events remain content-free; device results only go to the dashboard socket that made the request.
  */
-export type DashData = { kind: "dash"; userId: number; idHash: string; ip: string; subs: Set<string>; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
+export type DashData = { kind: "dash"; userId: string; idHash: string; ip: string; subs: Set<string>; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
 type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
 const socks = new Set<Sock>();
 const key = (dev: string, ws: string) => dev + "/" + ws;
 
-const owns = (userId: number, dev: string) => !!db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(dev, userId);
+const owns = (userId: string, dev: string) => !!db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(dev, userId);
 export const sendDash = (s: Sock, e: DashEvent) => {
   if (e.t === "e2e_open") {
     try { s.send(JSON.stringify(e)); } catch {}
@@ -63,15 +63,15 @@ export function onDashMessage(ws: Sock, m: DashSubMsg): string[] {
 
 /** A device came online or went offline: tell its owner's dashboards. */
 export function broadcastOnline(dev: string, online: boolean) {
-  const row = db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(dev);
+  const row = db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(dev);
   if (!row) return;
   for (const s of socks) if (s.data.userId === row.owner_id) sendDash(s, { t: "online", dev, online });
 }
 
 
 /** The account calendar or an agent queue changed: tell this user's dashboards to reload it (coalesced). */
-const calTimers = new Map<number, ReturnType<typeof setTimeout>>();
-export function broadcastCal(userId: number) {
+const calTimers = new Map<string, ReturnType<typeof setTimeout>>();
+export function broadcastCal(userId: string) {
   if (calTimers.has(userId)) return;
   calTimers.set(userId, setTimeout(() => { calTimers.delete(userId); for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "cal" }); }, 300));
 }

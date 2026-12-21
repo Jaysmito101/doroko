@@ -19,14 +19,14 @@ import { iceFor } from "./turn.ts";
  */
 // the tables stay (read-only) until their owners have moved their tasks to their devices
 db.run(`CREATE TABLE IF NOT EXISTS calendar_events (
-  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE,
   title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', prompt TEXT NOT NULL, target TEXT NOT NULL,
   at INTEGER NOT NULL, every INTEGER, next_at INTEGER, enabled INTEGER NOT NULL DEFAULT 1,
   context_meta TEXT, context_text TEXT, created_by TEXT NOT NULL DEFAULT 'user',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, runs INTEGER NOT NULL DEFAULT 0, last_run INTEGER
 )`);
 db.run(`CREATE TABLE IF NOT EXISTS calendar_jobs (
-  id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, event_id TEXT,
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES account_keys(user_id) ON DELETE CASCADE, event_id TEXT,
   kind TEXT NOT NULL, title TEXT NOT NULL, prompt TEXT NOT NULL, target TEXT NOT NULL, dev TEXT NOT NULL,
   context_text TEXT, context_title TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_try_at INTEGER NOT NULL,
   last_error TEXT, thread TEXT, turn TEXT, priority INTEGER NOT NULL DEFAULT 0,
@@ -38,7 +38,7 @@ export type RpcResult = { ok: boolean; result?: unknown; error?: string };
 type Deps = {
   call(dev: string, method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<RpcResult>;
   online(dev: string): boolean;
-  changed(userId: number): void;
+  changed(userId: string): void;
 };
 let deps: Deps | null = null;
 export function initCalendar(d: Deps, _tickMs = 0) { deps = d; }
@@ -47,7 +47,7 @@ export function stopCalendar() { deps = null; }
 export function jobReport(_deviceId: string, _m: DeviceJob) {}
 export function deviceOnline(_deviceId: string) {}
 
-const deviceRow = (dev: string) => db.query<{ owner_id: number; name: string; protocol: number }, [string]>("SELECT owner_id, name, protocol FROM devices WHERE id = ?").get(dev);
+const deviceRow = (dev: string) => db.query<{ owner_id: string; name: string; protocol: number }, [string]>("SELECT owner_id, name, protocol FROM devices WHERE id = ?").get(dev);
 
 // ---------------- requests from devices ----------------
 export async function deviceRequest(deviceId: string, method: string, params: unknown): Promise<unknown> {
@@ -63,7 +63,7 @@ export async function deviceRequest(deviceId: string, method: string, params: un
     case "peer.roster": {
       if (!hit(`peer-roster:${deviceId}`, 12, 60_000)) throw new Error("slow down");
       if (!deps) throw new Error("server starting");
-      const rows = db.query<{ id: string; idpk: string }, [number]>(
+      const rows = db.query<{ id: string; idpk: string }, [string]>(
         "SELECT id, idpk FROM devices WHERE owner_id = ? AND length(idpk) = 64 ORDER BY id LIMIT 200"
       ).all(dev.owner_id);
       return rows.filter(d => d.id !== deviceId && deps!.online(d.id));
@@ -71,9 +71,9 @@ export async function deviceRequest(deviceId: string, method: string, params: un
     case "peer.key": { // another device of this account: its id, name and the public key it reported (the asker checks it against what it remembers)
       if (!hit(`peer-key:${deviceId}`, 120, 60_000)) throw new Error("slow down");
       const rows = typeof p.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(p.id)
-        ? db.query<{ id: string; name: string; idpk: string }, [number, string]>("SELECT id, name, idpk FROM devices WHERE owner_id = ? AND id = ?").all(dev.owner_id, p.id)
+        ? db.query<{ id: string; name: string; idpk: string }, [string, string]>("SELECT id, name, idpk FROM devices WHERE owner_id = ? AND id = ?").all(dev.owner_id, p.id)
         : typeof p.name === "string" && p.name.length <= 100
-          ? db.query<{ id: string; name: string; idpk: string }, [number, string]>("SELECT id, name, idpk FROM devices WHERE owner_id = ? AND name = ? COLLATE NOCASE").all(dev.owner_id, p.name)
+          ? db.query<{ id: string; name: string; idpk: string }, [string, string]>("SELECT id, name, idpk FROM devices WHERE owner_id = ? AND name = ? COLLATE NOCASE").all(dev.owner_id, p.name)
           : [];
       if (rows.length !== 1) throw new Error(rows.length ? `more than one device is named "${String(p.name).slice(0, 60)}"` : "no such device on this account");
       return rows[0]!;
@@ -81,7 +81,7 @@ export async function deviceRequest(deviceId: string, method: string, params: un
     case "peer.open": {
       if (!hit(`peer-open:${deviceId}`, 120, 3600_000)) throw new Error("at most 120 encrypted channels per hour from one device");
       const to = typeof p.to === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(p.to) ? p.to : "";
-      const t = to ? db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(to, dev.owner_id) : null;
+      const t = to ? db.query<{ id: string; name: string }, [string, string]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(to, dev.owner_id) : null;
       if (!t || t.id === deviceId) throw new Error("no such device on this account");
       if (!deps!.online(t.id)) throw new Error(`${t.name} is offline`);
       const valid = validateRpc("peer.open", { from: deviceId, offer: p.offer, sig: p.sig, cred: p.cred }); // its shape only: the device checks it
@@ -94,7 +94,7 @@ export async function deviceRequest(deviceId: string, method: string, params: un
     case "peer.rpc": {
       if (!hit(`peer-rpc:${deviceId}`, 600, 3600_000)) throw new Error("slow down");
       const to = typeof p.to === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(p.to) ? p.to : "";
-      const t = to ? db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(to, dev.owner_id) : null;
+      const t = to ? db.query<{ id: string; name: string }, [string, string]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(to, dev.owner_id) : null;
       if (!t || t.id === deviceId) throw new Error("no such device on this account");
       if (!deps!.online(t.id)) throw new Error(`${t.name} is offline`);
       const valid = validateRpc("peer.rpc", { from: deviceId, env: p.env });
@@ -118,7 +118,7 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       if (!hit(`devices-remote:${deviceId}`, 30, 60_000)) throw new Error("slow down");
       if (!deps) throw new Error("the server is starting; try again shortly");
       audit(dev.owner_id, "devices_listed_by_agent", `${dev.name} listed the account's devices`.slice(0, 200));
-      const rows = db.query<{ id: string; name: string; os: string; arch: string; version: string | null; last_seen: number | null }, [number]>("SELECT id, name, os, arch, version, last_seen FROM devices WHERE owner_id = ? ORDER BY name LIMIT 50").all(dev.owner_id);
+      const rows = db.query<{ id: string; name: string; os: string; arch: string; version: string | null; last_seen: number | null }, [string]>("SELECT id, name, os, arch, version, last_seen FROM devices WHERE owner_id = ? ORDER BY name LIMIT 50").all(dev.owner_id);
       return rows.map((d) => ({ name: d.name, os: d.os, arch: d.arch, version: d.version ?? "", online: deps!.online(d.id), lastSeen: d.last_seen ?? 0, self: d.id === deviceId }));
     }
     default: throw new Error("unknown request");
@@ -131,7 +131,7 @@ export type LegacyTask = Pick<CalEvent, "id" | "title" | "notes" | "prompt" | "a
 
 export async function handleCalendar(req: Request, s: Session, path: string, ip: string): Promise<Response | null> {
   if (path === "/api/calendar/legacy" && req.method === "GET") {
-    const rows = db.query<LegacyRow, [number]>("SELECT id, title, notes, prompt, target, at, every, next_at, enabled, context_meta, context_text, created_by FROM calendar_events WHERE user_id = ? ORDER BY at").all(s.userId);
+    const rows = db.query<LegacyRow, [string]>("SELECT id, title, notes, prompt, target, at, every, next_at, enabled, context_meta, context_text, created_by FROM calendar_events WHERE user_id = ? ORDER BY at").all(s.userId);
     return json(rows.map((r): LegacyTask => {
       const meta = r.context_meta ? JSON.parse(r.context_meta) as { dev: string; thread: string; title: string } : null;
       return { id: r.id, title: r.title, notes: r.notes, prompt: r.prompt, target: JSON.parse(r.target), at: r.at, ...(r.every ? { every: r.every } : {}), nextAt: r.next_at, enabled: !!r.enabled,
@@ -143,7 +143,7 @@ export async function handleCalendar(req: Request, s: Session, path: string, ip:
     const ids: string[] = Array.isArray(b?.ids) ? b.ids.filter((x: unknown) => typeof x === "string" && /^[0-9a-f]{16}$/.test(x)).slice(0, 1000) : [];
     let n = 0;
     for (const id of ids) n += db.query("DELETE FROM calendar_events WHERE user_id = ? AND id = ?").run(s.userId, id).changes;
-    if (!(db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM calendar_events WHERE user_id = ?").get(s.userId)!.n)) db.query("DELETE FROM calendar_jobs WHERE user_id = ?").run(s.userId);
+    if (!(db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM calendar_events WHERE user_id = ?").get(s.userId)!.n)) db.query("DELETE FROM calendar_jobs WHERE user_id = ?").run(s.userId);
     audit(s.userId, "calendar_moved_to_devices", `${n} task(s)`, ip);
     return json({ ok: true, removed: n });
   }

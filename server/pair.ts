@@ -15,7 +15,7 @@ import { hit } from "./ratelimit.ts";
  *   4. the approving browser posts the new browser's credential (signed by the account root) and the inbox key, sealed to that one-time key: unreadable here.
  * Requests live in memory for 10 minutes; nothing is stored.
  */
-type Req = { id: string; userId: number; session: string; pk: string; box: InboxPublic; label: string; at: number; challenge?: string; proof?: string; answer?: string };
+type Req = { id: string; userId: string; session: string; pk: string; box: InboxPublic; label: string; at: number; challenge?: string; proof?: string; answer?: string };
 const reqs = new Map<string, Req>();
 const TTL_MS = 10 * 60_000;
 const prune = () => { const now = Date.now(); for (const [k, r] of reqs) if (now - r.at > TTL_MS) reqs.delete(k); };
@@ -59,7 +59,7 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
     const r = mine(b?.id);
     if (!r || r.answer) return err(404, "that request is gone");
     if (typeof b?.sealed !== "string" || b.sealed.length > 32_000 || !/^s1\.[A-Za-z0-9+/]+={0,2}$/.test(b.sealed)) return err(400, "invalid answer");
-    const key = db.query<{ root_pk: string }, [number]>("SELECT root_pk FROM account_keys WHERE user_id = ?").get(s.userId);
+    const key = db.query<{ root_pk: string }, [string]>("SELECT root_pk FROM account_keys WHERE user_id = ?").get(s.userId);
     if (!key || typeof b.sig !== "string" || !verifySig(key.root_pk, browserApprovalText(r.id, b.sealed), b.sig)) {
       return err(403, "approval requires the account key");
     }

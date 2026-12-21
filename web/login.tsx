@@ -3,23 +3,20 @@ import { createAccountKey, requestApproval, resumeIdentity, savedIdentity, trust
 import { Logo } from "./icons.tsx";
 import { Button, Card, Field } from "./ui.tsx";
 
-export function Login() {
+export function Login({ onCreated }: { onCreated: (code: string) => Promise<void> }) {
   const [saved, setSaved] = useState<string>();
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [backup, setBackup] = useState("");
-  const [recover, setRecover] = useState(false);
+  const [recover, setRecover] = useState(location.hash === "#recover");
   const [code, setCode] = useState("");
-  const [legacy, setLegacy] = useState("");
   const [pending, setPending] = useState<{ code: string; controller: AbortController }>();
   const params = new URLSearchParams(location.hash.slice(1));
-  const claim = params.get("claim") ?? undefined;
   const pair = params.get("pair");
-  useEffect(() => { void savedIdentity().then(setSaved).catch(e => setError(e.message)).finally(() => setChecked(true)); }, []);
   useEffect(() => () => pending?.controller.abort(), [pending]);
   const enter = () => {
-    if (pair || claim) history.replaceState(null, "", "/");
+    if (pair || recover) history.replaceState(null, "", "/");
     location.reload();
   };
   const run = async (action: () => Promise<void>, replace = false) => {
@@ -41,12 +38,27 @@ export function Login() {
     enter();
   };
   const create = async () => {
-    const result = await createAccountKey(claim);
+    const result = await createAccountKey();
+    if (result.saved) {
+      setSaved(await savedIdentity());
+      try { await onCreated(result.code); return; }
+      catch { setError("Could not open the dashboard. Save your recovery code and reload."); }
+    }
     setBackup(result.code);
-    if (claim) history.replaceState(null, "", "/");
     if (!result.saved) setError("This browser could not save your key. Save the code now and restore it in a browser with storage enabled.");
   };
-  if (!checked) return null;
+  useEffect(() => {
+    let active = true;
+    void savedIdentity().then(key => {
+      if (active) setSaved(key);
+    }).catch(e => {
+      if (active) setError(e.message);
+    }).finally(() => {
+      if (active) setChecked(true);
+    });
+    return () => { active = false; };
+  }, []);
+  if (!checked) return <main class="login"><span role="status">Opening Doroko…</span></main>;
   return <main class="login">
     <div class="login-brand"><Logo size={44} /><h1>Doroko</h1></div>
     <Card class="login-card"><div class="stack">
@@ -66,18 +78,13 @@ export function Login() {
         <a href="/">Cancel</a>
       </> : recover ? <>
         <Field label="Recovery code" id="code"><input id="code" autocomplete="off" value={code} onInput={e => setCode(e.currentTarget.value)} /></Field>
-        <details><summary>Identity created before password retirement</summary>
-          <Field label="Original username" id="legacy"><input id="legacy" value={legacy} onInput={e => setLegacy(e.currentTarget.value)} /></Field>
-        </details>
-        <Button primary disabled={busy} onClick={() => void run(async () => { await trustWithRecoveryCode(code, legacy.trim()); enter(); }, true)}>Restore identity</Button>
+        <Button primary disabled={busy} onClick={() => void run(async () => { await trustWithRecoveryCode(code, true); enter(); }, true)}>Restore identity</Button>
         <Button disabled={busy} onClick={() => setRecover(false)}>Back</Button>
       </> : <>
-        {saved && !claim && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}
-        <Button primary={!saved || !!claim} disabled={busy} onClick={() => void run(create, true)}>{claim ? "Migrate to a key" : "Create identity"}</Button>
-        {!claim && <>
-          <Button disabled={busy} onClick={() => setRecover(true)}>Use recovery code</Button>
-          <p class="small faint">Already use Doroko? Open Account on your owner browser, select Copy browser pairing link and open the link here.</p>
-        </>}
+        {saved && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}
+        <Button primary={!saved} disabled={busy} onClick={() => void run(create, true)}>Create new account</Button>
+        <Button disabled={busy} onClick={() => setRecover(true)}>Use recovery code</Button>
+        <p class="small faint">To pair, open a browser pairing link from your owner browser here.</p>
       </>}
       {error && <p role="alert">{error}</p>}
     </div></Card>

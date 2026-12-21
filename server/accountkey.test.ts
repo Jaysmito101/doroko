@@ -8,8 +8,7 @@ import { credText, revocationsText } from "../shared/account.ts";
 process.env.DOROKO_DATA ??= mkdtempSync(join(tmpdir(), "doroko-acctkey-"));
 const { db } = await import("./db.ts");
 const { handleAccountKey } = await import("./accountkey.ts");
-db.query("INSERT INTO users (id, username, created_at) VALUES (77, 'keyowner', 1)").run();
-const s = { userId: 77, username: "keyowner", csrf: "c", idHash: "h" };
+const s = { userId: "77", csrf: "c", idHash: "h" };
 const call = async (path: string, body?: unknown) => {
   const r = await handleAccountKey(new Request("http://x" + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), s, path);
   return { status: r!.status, data: await r!.json() as any };

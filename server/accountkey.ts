@@ -26,12 +26,12 @@ export const isInbox = (v: unknown, acct: string): v is Inbox => !!v && typeof v
 const MAX_CREDS = 200;
 
 type Row = { root_pk: string; wrapped: string; revoked: string | null; inbox: string | null };
-const row = (userId: number) => db.query<Row, [number]>("SELECT root_pk, wrapped, revoked, inbox FROM account_keys WHERE user_id = ?").get(userId);
+const row = (userId: string) => db.query<Row, [string]>("SELECT root_pk, wrapped, revoked, inbox FROM account_keys WHERE user_id = ?").get(userId);
 
 export async function handleAccountKey(req: Request, s: Session, path: string, ip = ""): Promise<Response | null> {
   if (path === "/api/account/key" && req.method === "GET") {
     const r = row(s.userId);
-    const creds = db.query<{ cred: string }, [number]>("SELECT cred FROM account_creds WHERE user_id = ? ORDER BY at").all(s.userId).map((x) => JSON.parse(x.cred) as AccountCred);
+    const creds = db.query<{ cred: string }, [string]>("SELECT cred FROM account_creds WHERE user_id = ? ORDER BY at").all(s.userId).map((x) => JSON.parse(x.cred) as AccountCred);
     return json({ rootPk: r?.root_pk ?? null, wrapped: r ? JSON.parse(r.wrapped) : null, creds, revoked: r?.revoked ? JSON.parse(r.revoked) as Revocations : null, inbox: r?.inbox ? JSON.parse(r.inbox) as Inbox : null });
   }
   if (req.method !== "POST" || !path.startsWith("/api/account/key")) return null;
@@ -43,7 +43,7 @@ export async function handleAccountKey(req: Request, s: Session, path: string, i
   if (path === "/api/account/key/creds") {
     const c = b?.cred;
     if (!isAccountCred(c) || !credValid(c, r.root_pk, c.kind, revoked)) return err(400, "not a credential of this account's key");
-    const n = db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM account_creds WHERE user_id = ?").get(s.userId)!.n;
+    const n = db.query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM account_creds WHERE user_id = ?").get(s.userId)!.n;
     if (n >= MAX_CREDS && !db.query("SELECT 1 FROM account_creds WHERE user_id = ? AND pk = ?").get(s.userId, c.pk)) {
       return err(409, `at most ${MAX_CREDS} credentials`);
     }

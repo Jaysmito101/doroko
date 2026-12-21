@@ -10,7 +10,6 @@ import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
-import { handleAdmin } from "./admin.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
@@ -88,10 +87,10 @@ type WsData = DeviceData | DashData;
 const conns = new Map<string, ServerWebSocket<DeviceData>>();
 /** Encrypted stream frames between an account's devices (tunnels): checked and passed on, never read. */
 const frameRelay = makeFrameRelay({
-  ownerOf: (id) => db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(id)?.owner_id ?? null,
+  ownerOf: (id) => db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(id)?.owner_id ?? null,
   target: (id) => conns.get(id),
 });
-type DesktopTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
+type DesktopTunnel = { deviceId: string; userId: string; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
 const desktopTunnels = new Map<string, DesktopTunnel>();
 
 function activateDevice(ws: ServerWebSocket<DeviceData>) {
@@ -142,7 +141,7 @@ function closeDesktopsForDevice(deviceId: string, message = "Device disconnected
 function handleDesktop(dash: ServerWebSocket<DashData>, message: DashDesktopMsg) {
   if (message.action === "open") {
     if (desktopTunnels.has(message.session)) return sendDesktopError(dash, message.session, "That remote desktop session ID is already in use.");
-    const device = db.query<{ id: string; protocol: number; name: string }, [string, number]>(
+    const device = db.query<{ id: string; protocol: number; name: string }, [string, string]>(
       "SELECT id, protocol, name FROM devices WHERE id = ? AND owner_id = ?").get(message.dev, dash.data.userId);
     if (!device) return sendDesktopError(dash, message.session, "That device is not available to this account.");
     if (!conns.has(message.dev)) return sendDesktopError(dash, message.session, "That device is offline.");
@@ -190,8 +189,8 @@ function failPending(deviceId: string) {
 }
 
 function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
-  const row = db.query<{ user_id: number; username: string; csrf: string; created_at: number; last_seen: number }, [string]>(
-    "SELECT s.user_id, u.username, s.csrf, s.created_at, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ? AND s.client_pk IS NOT NULL").get(dash.data.idHash);
+  const row = db.query<{ user_id: string; csrf: string; created_at: number; last_seen: number }, [string]>(
+    "SELECT s.user_id, s.csrf, s.created_at, s.last_seen FROM sessions s WHERE s.id_hash = ? AND s.client_pk IS NOT NULL").get(dash.data.idHash);
   const now = Date.now();
   if (!row || row.user_id !== dash.data.userId) return null;
   if (now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
@@ -199,13 +198,13 @@ function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
     return null;
   }
   if (now - row.last_seen > 15_000) db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, dash.data.idHash);
-  return { userId: row.user_id, username: row.username, csrf: row.csrf, idHash: dash.data.idHash };
+  return { userId: row.user_id, csrf: row.csrf, idHash: dash.data.idHash };
 }
 
 type DashboardRpcReply = { status: number; result?: unknown; error?: string };
-async function dashboardRpc(userId: number, deviceId: string, method: unknown, raw: unknown): Promise<DashboardRpcReply> {
+async function dashboardRpc(userId: string, deviceId: string, method: unknown, raw: unknown): Promise<DashboardRpcReply> {
   if (!hit(`rpc:${userId}`, 480, 60_000)) return { status: 429, error: "slow down" };
-  const dev = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
+  const dev = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
   if (!dev) return { status: 404, error: "not found" };
   if (method !== "e2e.open" && method !== "e2e.rpc") return { status: 403, error: "device RPC requires E2E encryption" };
   const params = validateRpc(method, raw);
@@ -227,8 +226,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/account/key") return method === "GET";
   if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox"].includes(pathname)) return method === "POST";
   if (pathname === "/api/ice") return method === "GET";
-  if (pathname === "/api/admin/users") return method === "GET";
-  if (/^\/api\/admin\/users\/\d+$/.test(pathname)) return method === "DELETE";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   // tasks live on the devices now (daemon/schedule.ts): only the one-time move of tasks the server held before
   if (pathname === "/api/calendar/legacy") return method === "GET";
@@ -380,17 +377,17 @@ async function handleApi(c: Ctx): Promise<Response> {
     //   new      otherwise
     // Matching is only ever within the account that issued the token, and the token is consumed in every case.
     const current = authDevice(req);
-    type Out = { userId: number; deviceId: string; secret?: string; how: "kept" | "renewed" | "new" };
+    type Out = { userId: string; deviceId: string; secret?: string; how: "kept" | "renewed" | "new" };
     const out = db.transaction((): Out | null => {
       // Atomic single-use consume: a token can never be redeemed twice.
       const r = db.query("UPDATE enroll_tokens SET used = 1 WHERE hash = ? AND used = 0 AND expires_at > ?").run(th, now);
       if (r.changes !== 1) return null;
-      const t = db.query<{ user_id: number }, [string]>("SELECT user_id FROM enroll_tokens WHERE hash = ?").get(th)!;
+      const t = db.query<{ user_id: string }, [string]>("SELECT user_id FROM enroll_tokens WHERE hash = ?").get(th)!;
       const redeemed = (deviceId: string, how: Out["how"], secret?: string): Out => {
         db.query("UPDATE enroll_tokens SET device_id = ? WHERE hash = ?").run(deviceId, th);
         return { userId: t.user_id, deviceId, how, secret };
       };
-      const mine = current ? db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(current) : null;
+      const mine = current ? db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(current) : null;
       if (current && mine?.owner_id === t.user_id) {
         // the name stays: it may have been renamed in the dashboard
         db.query("UPDATE devices SET os = ?, arch = ?, hw = CASE WHEN ? = '' THEN hw ELSE ? END WHERE id = ?").run(b.os, b.arch, hw, hw, current);
@@ -398,7 +395,7 @@ async function handleApi(c: Ctx): Promise<Response> {
       }
       const secret = token(32);
       if (hw) {
-        const same = db.query<{ id: string }, [number, string]>("SELECT id FROM devices WHERE owner_id = ? AND hw = ? ORDER BY last_seen DESC, created_at DESC").all(t.user_id, hw)
+        const same = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE owner_id = ? AND hw = ? ORDER BY last_seen DESC, created_at DESC").all(t.user_id, hw)
           .find((d) => !conns.has(d.id));
         if (same) {
           db.query("UPDATE devices SET secret_hash = ?, os = ?, arch = ? WHERE id = ?").run(sha256(secret), b.os, b.arch, same.id);
@@ -439,7 +436,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     if (!hit(`selfrm:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
     const id = authDevice(req);
     if (!id) return err(401, "unauthorized");
-    const own = db.query<{ owner_id: number; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(id);
+    const own = db.query<{ owner_id: string; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(id);
     db.query("DELETE FROM devices WHERE id = ?").run(id);
     if (own) audit(own.owner_id, "device_uninstalled", `${own.name} removed itself (doroko uninstall)`, ip);
     conns.get(id)?.close(4001, "revoked");
@@ -449,23 +446,12 @@ async function handleApi(c: Ctx): Promise<Response> {
   const s = needAuth(c);
   if (s instanceof Response) return s;
 
-  if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
+  if (path === "/api/me" && method === "GET") return json({ accountId: s.userId, csrf: s.csrf });
   // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
   if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
   if (path.startsWith("/api/account/key")) { const r = await handleAccountKey(req, s, path, ip); if (r) return r; }
   if (path === "/api/account/turn" || path === "/api/account/turn/delete") { const r = await handleTurn(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/account/pair/")) { const r = await handlePair(req, s, path, ip); if (r) return r; }
-  if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
-    for (const deviceId of revalidate()) pushWatch(deviceId);
-    for (const deviceId of deviceIds) {
-      const device = conns.get(deviceId);
-      if (!device) continue;
-      conns.delete(deviceId);
-      broadcastOnline(deviceId, false);
-      failPending(deviceId);
-      device.close(4001, "account removed");
-    }
-  }) ?? err(404, "not found");
   if (path.startsWith("/api/account")) {
     const r = await handleAccount(req, s, path, ip);
     return r ?? err(404, "not found");
@@ -484,7 +470,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
   }
   if (path === "/api/devices" && method === "GET") {
-    const rows = db.query<any, [number]>(
+    const rows = db.query<any, [string]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
     return json(rows.map(({ idpk, ...d }) => ({
       ...d, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION,
@@ -508,7 +494,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/enroll/status" && method === "GET") {
     const enrollment = url.searchParams.get("id") ?? "";
     if (!/^[0-9a-f]{64}$/.test(enrollment)) return err(400, "invalid enrollment");
-    const row = db.query<{ expires_at: number; id: string | null; name: string | null }, [string, number]>(`
+    const row = db.query<{ expires_at: number; id: string | null; name: string | null }, [string, string]>(`
       SELECT e.expires_at, d.id, d.name FROM enroll_tokens e
       LEFT JOIN devices d ON d.id = e.device_id AND d.owner_id = e.user_id
       WHERE e.hash = ? AND e.user_id = ?`).get(enrollment, s.userId);
@@ -526,7 +512,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     return r.changes ? json({ ok: true }) : err(404, "not found");
   }
   if (del && method === "DELETE") {
-    const gone = db.query<{ name: string }, [string, number]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(del[1]!, s.userId);
+    const gone = db.query<{ name: string }, [string, string]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(del[1]!, s.userId);
     const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
     if (r.changes) audit(s.userId, "device_removed", `${gone?.name ?? "device"} removed from the server`, ip);
     if (r.changes) conns.get(del[1]!)?.close(4001, "revoked");
@@ -748,7 +734,7 @@ const server = Bun.serve<WsData>({
         db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
           .run(m.version, m.protocol, m.os, m.arch, Date.now(), ws.data.deviceId);
         if (m.idpk) { // its public identity key: a CHANGE is worth a record (a reinstall does it; so would a takeover), and the other devices will refuse the new key until their owner says yes
-          const was = db.query<{ idpk: string; owner_id: number; name: string }, [string]>("SELECT idpk, owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
+          const was = db.query<{ idpk: string; owner_id: string; name: string }, [string]>("SELECT idpk, owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
           if (was && was.idpk !== m.idpk) {
             db.query("UPDATE devices SET idpk = ? WHERE id = ?").run(m.idpk, ws.data.deviceId);
             if (was.idpk) audit(was.owner_id, "device_key_changed", `${was.name}: its encryption key changed (other devices will ask you to confirm the new one)`, ws.data.ip);
@@ -766,7 +752,7 @@ const server = Bun.serve<WsData>({
           });
           if (rejectReason) {
             slog("daemon_unsigned_rejected", { device: ws.data.deviceId, version: m.version, protocol: m.protocol, os: m.os, arch: m.arch, ip: ws.data.ip, reason: rejectReason });
-            const dev = db.query<{ owner_id: number; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
+            const dev = db.query<{ owner_id: string; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
             if (dev) audit(dev.owner_id, "daemon_unsigned_rejected", `${dev.name}: ${rejectReason}`.slice(0, 200), ws.data.ip);
             ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: rejectReason }));
             return ws.close(4002, "unsigned daemon rejected");

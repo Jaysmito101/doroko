@@ -5,7 +5,6 @@ import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 import { href } from "./router.ts";
-import { AdminUsers } from "./adminusers.tsx";
 import { clearChatCache } from "./chats-cache.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
@@ -13,7 +12,7 @@ import { TurnRelays } from "./turnui.tsx";
 import { closeAllChannels } from "./rtcrpc.ts";
 import { forgetConversations } from "./chat/thread.tsx";
 
-type Account = { username: string; isAdmin: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
+type Account = { accountId: string; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
 const shortUa = (ua: string) => {
   const b = /(Edg|Chrome|Firefox|Safari)\//.exec(ua)?.[1] ?? "Browser";
@@ -174,7 +173,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
   useEffect(() => { if (data && /[?&]v=shares/.test(location.hash)) document.getElementById("shares")?.scrollIntoView({ block: "start" }); }, [!!data]);
   return (
     <>
-      <Header title="Account" sub={data?.username} />
+      <Header title="Account" sub={data?.accountId} />
       <div class="page page-left page-form">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
@@ -186,7 +185,6 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <DeviceKeys />
           <Notifications />
           <SharedLinks />
-          {data.isAdmin && <AdminUsers />}
           <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>
             <div class="list">
               {data.sessions.map((s) => (

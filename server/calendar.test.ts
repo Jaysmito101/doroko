@@ -9,7 +9,7 @@ const cal = await import("./calendar.ts");
 const { nextAfter, validateEventInput } = await import("../shared/calendar.ts");
 const { initiateKeyExchange } = await import("../shared/pqc.ts");
 
-const A = { userId: 951, username: "cal-a", csrf: "c", idHash: "h1" }, B = { userId: 952, username: "cal-b", csrf: "c", idHash: "h2" };
+const A = { userId: "951", csrf: "c", idHash: "h1" }, B = { userId: "952", csrf: "c", idHash: "h2" };
 const T = "0123456789abcdef";
 type Call = { dev: string; method: string; params: any };
 let calls: Call[] = [], notices: any[] = [], online = new Set<string>();
@@ -21,7 +21,7 @@ const call = async (s: typeof A, method: string, path: string, body?: unknown) =
 const event = (o: Record<string, unknown> = {}) => ({ title: "Nightly", prompt: "check deps", at: Date.now() + 3600_000, target: { dev: "cal-d1", ws: "w1", agent: "codex" }, ...o });
 
 beforeAll(() => {
-  db.query("INSERT OR IGNORE INTO users (id, username, created_at) VALUES (951,'cal-a',0),(952,'cal-b',0)").run();
+  db.query("INSERT OR IGNORE INTO account_keys (user_id, root_pk, wrapped, created_at) VALUES (951,'cal-a','{}',0),(952,'cal-b','{}',0)").run();
   db.query("INSERT OR IGNORE INTO devices (id, owner_id, name, os, arch, secret_hash, created_at, protocol) VALUES ('cal-d1',951,'laptop','linux','x64','h',0,19),('cal-d2',951,'server','linux','x64','h',0,19),('cal-x',952,'other','linux','x64','h',0,19)").run();
 });
 beforeEach(() => {

@@ -35,8 +35,8 @@ export function parseLogQuery(sp: URLSearchParams): LogQuery | string {
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, (c) => "\\" + c);
 
 /** Reads one page of a device's synced log. Returns null when the device does not exist or is not owned by `userId`. */
-export function queryLogs(deviceId: string, userId: number, o: LogQuery): LogPage | null {
-  const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
+export function queryLogs(deviceId: string, userId: string, o: LogQuery): LogPage | null {
+  const owned = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
   if (!owned) return null;
 
   const where = ["device_id = ?"]; const args: (string | number)[] = [deviceId];
@@ -77,8 +77,8 @@ export function syncedUpTo(deviceId: string): number {
 }
 
 /** Deletes a device's stored log: everything, or only entries older than `olderThanDays`. Returns how many entries were removed (null: not yours). */
-export function clearLogs(deviceId: string, userId: number, olderThanDays?: number): number | null {
-  const owned = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
+export function clearLogs(deviceId: string, userId: string, olderThanDays?: number): number | null {
+  const owned = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
   if (!owned) return null;
   return db.transaction(() => {
     if (olderThanDays === undefined) {

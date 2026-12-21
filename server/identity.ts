@@ -5,17 +5,16 @@ import { isInbox, isWrapped } from "./accountkey.ts";
 import { audit } from "./audit.ts";
 import { config } from "./config.ts";
 import { sha256, token } from "./crypto.ts";
-import { db, legacyUsers } from "./db.ts";
+import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { handlePair } from "./pair.ts";
 import { hit } from "./ratelimit.ts";
 
-db.run("CREATE INDEX IF NOT EXISTS identity_root ON account_keys(root_pk)");
 db.run("CREATE UNIQUE INDEX IF NOT EXISTS identity_locator ON account_keys(locator)");
 
 const challenges = new Map<string, number>();
 const hex = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
-type Key = { user_id: number; root_pk: string; wrapped: string; inbox: string | null; revoked: string | null };
+type Key = { user_id: string; root_pk: string; wrapped: string; inbox: string | null; revoked: string | null };
 const byRoot = (root: string) => db.query<Key, [string]>("SELECT * FROM account_keys WHERE root_pk=?").get(root);
 
 export async function identity(req: Request, path: string, ip: string) {
@@ -29,16 +28,14 @@ export async function identity(req: Request, path: string, ip: string) {
     const key = byRoot(b.rootPk);
     if (!key) return err(404, "Unknown identity");
     // Requester capability only. Approval routes always require a dashboard session.
-    return await handlePair(req, { userId: key.user_id, idHash: sha256(b.secret), username: "", csrf: "" },
+    return await handlePair(req, { userId: key.user_id, idHash: sha256(b.secret), csrf: "" },
       "/api/account/pair/" + action, ip, b) ?? err(404, "Unknown request");
   }
   if (!hit("identity:" + ip, 90, 60_000)) return err(429, "Too many attempts");
   if (action === "recover") {
     if (!hex(b.locator)) return err(400, "Invalid locator");
-    const key = db.query<Key, [string]>("SELECT * FROM account_keys WHERE locator=?").get(b.locator)
-      ?? (typeof b.legacy === "string" && b.legacy.length <= 64 && b.legacy
-        ? db.query<Key, [string]>("SELECT k.* FROM account_keys k JOIN users u ON u.id=k.user_id WHERE u.username=? AND k.locator IS NULL").get(b.legacy) : null);
-    if (!key) return err(404, "Check your recovery code. For older identities also enter the original username.");
+    const key = db.query<Key, [string]>("SELECT * FROM account_keys WHERE locator=?").get(b.locator);
+    if (!key) return err(404, "Check your recovery code.");
     return json({ rootPk: key.root_pk, wrapped: JSON.parse(key.wrapped), inbox: JSON.parse(key.inbox ?? "null"), revoked: JSON.parse(key.revoked ?? "null") });
   }
   const now = Date.now();
@@ -59,26 +56,16 @@ export async function identity(req: Request, path: string, ip: string) {
       typeof sig !== "string" || !verifySig(cred.pk, identityText(config.origin, nonce, rootPk, cred.pk), sig))
     return err(403, "Browser credential invalid or revoked");
   if (create) {
-    if (create.claim !== undefined && (typeof create.claim !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(create.claim))) return err(400, "Invalid migration link");
     const { locator, wrapped, inbox, signature } = create;
     if (!hit("create:" + ip, 10, 900_000)) return err(429, "Too many new identities");
     if (key || !hex(locator) || !isWrapped(wrapped) || !isInbox(inbox, rootPk) ||
-        typeof signature !== "string" || !verifySig(rootPk, creationText(config.origin, nonce, locator, wrapped, inbox, create.claim), signature))
+        typeof signature !== "string" || !verifySig(rootPk, creationText(config.origin, nonce, locator, wrapped, inbox), signature))
       return err(403, "Invalid identity creation");
-    const claim = typeof create.claim === "string" ? db.query<{user_id: number}, [string, number]>(
-      "SELECT user_id FROM identity_claims WHERE digest=? AND expires>? AND user_id NOT IN (SELECT user_id FROM account_keys)"
-    ).get(sha256(create.claim), now) : null;
-    if (create.claim !== undefined && !claim) return err(403, "Invalid or expired migration link");
-    if (db.query("SELECT 1 FROM account_keys WHERE locator=?").get(locator)) return err(409, "Identity already exists");
-    db.transaction(() => {
-      const name = "id-" + rootPk.slice(0, 24);
-      const uid = claim?.user_id ?? (legacyUsers
-        ? db.query("INSERT INTO users(username,pw_hash,created_at) VALUES(?,?,?)").run(name, "", now)
-        : db.query("INSERT INTO users(username,created_at) VALUES(?,?)").run(name, now)).lastInsertRowid;
-      if (claim) db.query("DELETE FROM identity_claims WHERE user_id=?").run(uid);
-      db.query("INSERT INTO account_keys(user_id,root_pk,wrapped,inbox,locator,created_at) VALUES(?,?,?,?,?,?)")
-        .run(uid, rootPk, JSON.stringify(wrapped), JSON.stringify(inbox), locator, now);
-    })();
+    // Hash the canonical lowercase hex public key. A conflict never signs into another root.
+    const inserted = db.query(`INSERT INTO account_keys(user_id,root_pk,wrapped,inbox,locator,created_at)
+      VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+      .run(sha256(rootPk), rootPk, JSON.stringify(wrapped), JSON.stringify(inbox), locator, now);
+    if (!inserted.changes) return err(409, "Identity already exists");
     key = byRoot(rootPk);
   }
   if (!key) return err(403, "Unknown identity");

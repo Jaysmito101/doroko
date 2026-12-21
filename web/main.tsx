@@ -144,7 +144,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <a class="nav-link nav-wide" href={href(["account"])} {...tip("Account")} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" {...tip("Search (Ctrl+K)")} onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
-        <a class="nav-foot" href={href(["account"])} aria-current={onAccount ? "page" : undefined} {...tip("Account and settings")}><span class="nav-avatar" aria-hidden="true">{(user[0] ?? "?").toUpperCase()}</span><span class="truncate">{user}</span></a>
+        <a class="nav-foot" href={href(["account"])} aria-current={onAccount ? "page" : undefined} {...tip("Account and settings")}><span class="nav-avatar" aria-hidden="true">{(user[0] ?? "?").toUpperCase()}</span><span class="truncate">{user.slice(0, 12)}</span></a>
       </nav>
       <main class="main"><TopBar route={route} connected={connected} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting…</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
@@ -167,13 +167,22 @@ function App() {
   const [user, setUser] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [ready, setReady] = useState(false);
+  const [backup, setBackup] = useState("");
+  const created = async (code: string) => {
+    const r = await api("/api/me");
+    if (!r.ok) throw new Error("Session unavailable");
+    setCsrf(r.data.csrf);
+    setBackup(code);
+    setUser(r.data.accountId);
+  };
   useEffect(() => {
     void api("/api/me").then(r => {
-      if (r.ok) { setCsrf(r.data.csrf); setUser(r.data.username); }
+      if (r.ok) { setCsrf(r.data.csrf); setUser(r.data.accountId); }
+      else if (r.status !== 401) { setOffline(true); return; }
       setReady(true);
     }).catch(() => setOffline(true));
 
-    const un = () => { setCsrf(""); setUser(null); };
+    const un = () => { setBackup(""); setCsrf(""); setUser(null); };
     addEventListener("doroko:unauth", un);
     return () => removeEventListener("doroko:unauth", un);
   }, []);
@@ -186,8 +195,17 @@ function App() {
   if (offline) return <main class="main"><h1>Doroko</h1><p>Offline. Reconnect to verify your session and access your devices.</p>
     <button onClick={() => location.reload()}>Retry</button></main>;
   if (!ready) return null;
-  const out = () => { setCsrf(""); setUser(null); location.hash = ""; };
-  return user ? <KeyGate onLogout={out}><Shell user={user} onLogout={out} /></KeyGate> : <><Login /><Toasts /></>;
+  const out = () => { setBackup(""); setCsrf(""); setUser(null); location.hash = ""; };
+  return user ? <KeyGate onLogout={out}>
+    <Shell user={user} onLogout={out} />
+    {backup && <aside class="toasts"><div class="toast" style={{ pointerEvents: "auto", maxWidth: "min(440px, 100%)" }}>
+      <details style={{ minWidth: 0 }}><summary>Save recovery code</summary>
+        <p>Keep this private. It grants full access and disappears on reload.</p>
+        <div class="mono recovery-code" style={{ color: "var(--text)" }}>{backup}</div>
+      </details>
+      <button onClick={() => setBackup("")}>Dismiss</button>
+    </div></aside>}
+  </KeyGate> : <><Login onCreated={created} /><Toasts /></>;
 }
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
