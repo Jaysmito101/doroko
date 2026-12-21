@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { CalEvent, Job, Target } from "../../shared/calendar.ts";
 import { CAL_LIMITS } from "../../shared/calendar.ts";
 import { api, rpc } from "../api.ts";
+import { uploadImageData } from "../chat/images.ts";
 import { readCachedSchedule, writeCachedSchedule } from "../chats-cache.ts";
 import type { Directory } from "./directory.tsx";
 
@@ -114,7 +115,12 @@ export async function handover(h: { from: { dev: string; thread: string; device:
       await sleep(500);
     }
   }
-  const exp = await rpc<{ title: string; agent: string; workspace: string; turns: number; bundle: string }>(from.dev, "chat.export", { thread: from.thread, ...(h.fork ? { fork: true } : {}) });
+  const exp = await rpc<{ title: string; agent: string; workspace: string; turns: number; bundle: string; images?: string[] }>(from.dev, "chat.export", { thread: from.thread, ...(h.fork ? { fork: true } : {}) });
+  // Pasted images go device to device through this tab, under the same ids, before the history that refers to them. Best effort: one that
+  // cannot be copied is left behind (the target keeps only images it really has).
+  if (to.dev !== from.dev) for (const id of exp.images ?? []) {
+    try { const im = await rpc<{ data: string }>(from.dev, "chat.image", { id }); await uploadImageData(to.dev, im.data, id); } catch { /* left behind */ }
+  }
   const upload = hex16(), total = Math.max(1, Math.ceil(exp.bundle.length / CAL_LIMITS.chunk));
   if (total > 100) throw new Error("the conversation is too large to hand over");
   for (let seq = 0; seq < total; seq++) await rpc(to.dev, "chat.import.chunk", { upload, seq, total, data: exp.bundle.slice(seq * CAL_LIMITS.chunk, (seq + 1) * CAL_LIMITS.chunk) });

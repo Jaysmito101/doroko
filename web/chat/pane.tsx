@@ -87,6 +87,11 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const unqueue = async (id: string, text: string) => {
     try { await rpc(devId, "chat.queue.remove", { thread: threadId, id }); setPrefill({ text, n: Date.now(), append: true }); void refresh(); } catch (e) { toast((e as Error).message, true); void refresh(); }
   };
+  const queueCall = async (method: "chat.queue.edit" | "chat.queue.move", p: Record<string, unknown>) => {
+    try { await rpc(devId, method, { thread: threadId, ...p }); }
+    catch (e) { const m = (e as Error).message; toast(/invalid request|unknown method/i.test(m) ? "Update this device's daemon to edit or reorder queued messages" : m, true); }
+    void refresh();
+  };
   const stop = async () => { try { await rpc(devId, "chat.stop", { thread: threadId }); void refresh(); } catch (e) { toast((e as Error).message, true); } };
   const retry = (text: string) => void post({ text, images: [], mentions: (text.match(/(?:^|\s)@([^\s@]+)/g) ?? []).map((m) => m.trim().slice(1)) });
   const compact = async () => {
@@ -133,7 +138,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)} />}
+          notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
+            onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} />}
       </>}
@@ -145,14 +151,57 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   );
 }
 
-/** Messages waiting for the running reply, oldest first. Send now interrupts the agent with one; removing it puts its text back in the box. */
-function QueueList({ items, running, onSend, onRemove }: { items: QueuedView[]; running: boolean; onSend: (id: string) => void; onRemove: (id: string, text: string) => void }) {
+/**
+ * Messages waiting for the running reply, oldest first. Each can be edited in place, moved (arrows, or drag on a desktop), sent now
+ * (interrupting the agent) or removed (its text goes back in the box). Moves show at once and are confirmed by the device.
+ */
+function QueueList({ items, running, onSend, onRemove, onEdit, onMove }: {
+  items: QueuedView[]; running: boolean; onSend: (id: string) => void; onRemove: (id: string, text: string) => void;
+  onEdit: (id: string, prompt: string) => Promise<void>; onMove: (id: string, to: number) => Promise<void>;
+}) {
+  const [order, setOrder] = useState<QueuedView[]>(items);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [dragId, setDragId] = useState<string>();
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { const el = box.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, [editing?.id]);
+  const sig = items.map((q) => q.id + ":" + q.prompt).join("|");
+  useEffect(() => setOrder(items), [sig]);
+  const move = (id: string, to: number) => {
+    const from = order.findIndex((q) => q.id === id);
+    if (from < 0 || to < 0 || to >= order.length || to === from) return;
+    const next = [...order]; const [q] = next.splice(from, 1); next.splice(to, 0, q!);
+    setOrder(next); void onMove(id, to);
+  };
+  const save = () => {
+    if (!editing) return;
+    const text = editing.text.trim(), was = order.find((q) => q.id === editing.id);
+    setEditing(null);
+    if (!text || !was || text === was.prompt) return;
+    setOrder(order.map((q) => q.id === was.id ? { ...q, prompt: text } : q));
+    void onEdit(was.id, text);
+  };
   return (
     <ul class="queue-list" aria-label="Queued messages">
-      {items.map((q, i) => (
-        <li class="queue-item" key={q.id}>
+      {order.map((q, i) => editing?.id === q.id ? (
+        <li class="queue-item queue-editing" key={q.id}>
+          <textarea class="queue-edit" rows={Math.min(6, Math.max(2, editing.text.split("\n").length))} maxLength={8000} value={editing.text} aria-label="Edit queued message" ref={box}
+            onInput={(e) => setEditing({ id: q.id, text: e.currentTarget.value })}
+            onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(null); } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); } }} />
+          <div class="queue-edit-actions"><span class="faint xs desk-only">Enter to save · Esc to cancel</span>
+            <Button sm ghost onClick={() => setEditing(null)}>Cancel</Button><Button sm primary disabled={!editing.text.trim()} onClick={save}>Save</Button></div>
+        </li>
+      ) : (
+        <li class={"queue-item" + (dragId === q.id ? " dragging" : "")} key={q.id} draggable={order.length > 1}
+          onDragStart={(e) => { setDragId(q.id); e.dataTransfer?.setData("text/plain", q.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}
+          onDragEnd={() => setDragId(undefined)} onDragOver={(e) => { if (dragId) e.preventDefault(); }}
+          onDrop={(e) => { e.preventDefault(); if (dragId) move(dragId, i); setDragId(undefined); }}>
           <span class="queue-n faint xs">{i === 0 ? "Next" : `#${i + 1}`}</span>
-          <span class="queue-text truncate" title={q.prompt}>{q.images > 0 && <Icon name="image" size={13} />}{q.prompt}</span>
+          <button type="button" class="queue-text truncate" title="Edit this message" onClick={() => setEditing({ id: q.id, text: q.prompt })}>{q.images > 0 && <Icon name="image" size={13} />}{q.prompt}</button>
+          {order.length > 1 && <span class="queue-move">
+            <IconButton icon="chevron-up" label="Move up" disabled={i === 0} onClick={() => move(q.id, i - 1)} />
+            <IconButton icon="chevron-down" label="Move down" disabled={i === order.length - 1} onClick={() => move(q.id, i + 1)} />
+          </span>}
+          <IconButton icon="pencil" class="desk-only" label="Edit this message" onClick={() => setEditing({ id: q.id, text: q.prompt })} />
           <button type="button" class="btn btn-ghost btn-sm queue-send" onClick={() => onSend(q.id)} title={running ? "Stop the current reply and send this message now" : "Send this message now"}>Send now</button>
           <IconButton icon="x" label="Remove from the queue (back to the message box)" onClick={() => onRemove(q.id, q.prompt)} />
         </li>

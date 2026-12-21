@@ -31,6 +31,8 @@ put(RUNNING, thread(RUNNING, { running: true, turnList: [{ ...thread(RUNNING).tu
 put(DONE, thread(DONE, { turnList: [{ ...thread(DONE).turnList[0], attachments: [{ id: ATT, name: "image-1.png", mime: "image/png", size: PNG.length }] }] }));
 put(CORRUPT, "{ this is not json");
 put(MISMATCH, thread("ffffffffffffffff")); // the file name and the id inside disagree
+const QUEUED = "9a9a9a9a9a9a9a9a", Q1 = "0000000000000001", Q2 = "0000000000000002", Q3 = "0000000000000003";
+put(QUEUED, thread(QUEUED, { queue: [Q1, Q2, Q3].map((id, i) => ({ id, prompt: "message " + (i + 1), at: i, ...(i === 1 ? { images: [ATT] } : {}) })) }));
 writeFileSync(join(uploadsDir, ATT + ".png"), PNG);
 writeFileSync(join(uploadsDir, "1111111111111111.png"), PNG); // never attached
 
@@ -53,10 +55,10 @@ describe("saved conversations", () => {
   });
   test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
     const ids = chat.list().map((t) => t.id).sort();
-    expect(ids).toEqual([RUNNING, DONE].sort());
+    expect(ids).toEqual([RUNNING, DONE, QUEUED].sort());
   });
   test("listing is newest first and can be limited to one workspace", () => {
-    expect(chat.list("w1").length).toBe(2);
+    expect(chat.list("w1").length).toBe(3);
     expect(chat.list("other").length).toBe(0);
   });
   test("polling with the current revision returns no turns", () => {
@@ -88,6 +90,35 @@ describe("attached images", () => {
     const data = Buffer.from("MZ this is an executable pretending to be a picture").toString("base64");
     expect(() => chat.upload("2222222222222222", 0, 1, data)).toThrow(/not a png/);
     expect(existsSync(join(uploadsDir, "2222222222222222.png"))).toBe(false);
+  });
+});
+
+describe("the message queue", () => {
+  const order = () => chat.list().find((t) => t.id === QUEUED)!.queued!.map((q) => q.id);
+  test("a waiting message can be moved anywhere in line, and a move past the end puts it last", () => {
+    expect(chat.moveQueued(QUEUED, Q3, 0).queued!.map((q) => q.id)).toEqual([Q3, Q1, Q2]);
+    chat.moveQueued(QUEUED, Q3, 99);
+    expect(order()).toEqual([Q1, Q2, Q3]);
+    expect(JSON.parse(readFileSync(join(threadsDir, QUEUED + ".json"), "utf8")).queue.map((q: any) => q.id)).toEqual([Q1, Q2, Q3]);
+  });
+  test("editing changes only the text: its images stay attached", () => {
+    const q = chat.editQueued(QUEUED, Q2, "changed").queued!.find((x) => x.id === Q2)!;
+    expect(q.prompt).toBe("changed");
+    expect(q.images).toBe(1);
+  });
+  test("a message that already left the queue cannot be edited or moved", () => {
+    expect(() => chat.editQueued(QUEUED, "0000000000000009", "x")).toThrow(/no longer waiting/);
+    expect(() => chat.moveQueued(QUEUED, "0000000000000009", 0)).toThrow(/no longer waiting/);
+    expect(order()).toEqual([Q1, Q2, Q3]);
+  });
+});
+
+describe("handing over", () => {
+  test("the export keeps pasted images on their turns and lists them for the dashboard to copy", () => {
+    const exp = chat.exportThread(DONE);
+    expect(exp.images).toEqual([ATT]);
+    const bundle = JSON.parse(Buffer.from(exp.bundle, "base64").toString("utf8"));
+    expect(bundle.turns[0].attachments.map((a: any) => a.id)).toEqual([ATT]);
   });
 });
 

@@ -14,7 +14,7 @@ import { useLiveEvents } from "./live.ts";
 import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
-import { BarHeader, Button, Card, Disclosure, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
+import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
 
 type Row = ThreadSummary & { dev: string; cached?: boolean };
 const PAGE = 25;
@@ -115,7 +115,7 @@ export function ChatsPage({ route }: { route: Route }) {
 
 function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fresh: boolean }) {
   const all = useAllChats(dir);
-  const [q, setQ] = useState(""), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
+  const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
   const rows = all.rows;
   const agentsSeen = useMemo(() => [...new Set(rows.map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
@@ -129,7 +129,7 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
       return words.every((w) => text.includes(w));
     });
   }, [rows, q, device, agent, status, dir.devices.length]);
-  const filtering = !!(q || device || agent || status);
+  const picked = !!(device || agent || status), filtering = !!q || picked;
   const sorted = [...filtered].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.updatedAt - a.updatedAt).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
   if (!all.ready) return <Spinner />;
@@ -138,21 +138,22 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
   );
   return (
     <div class="stack">
-      <div class="row">
+      <div class="chats-bar">
         <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search chats" aria-label="Search chats" onInput={(e) => reset(setQ)(e.currentTarget.value)} /></div>
+        <IconButton icon="filter" label="Filters" class={picked ? "on" : undefined} aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)} />
         <IconButton icon="plus" label="New chat" aria-pressed={fresh} onClick={() => go([], { new: "1" })} />
       </div>
-      <Disclosure title="Filters" meta={filtering ? <span class="small">on</span> : undefined}><div class="chats-filters">
+      {(showFilters || picked) && <div class="chats-filters">
         <Select sm label="Device" value={device} onChange={reset(setDevice)} options={[{ value: "", label: "All devices" }, ...dir.devices.map((d) => ({ value: d.id, label: d.name, hint: d.online ? undefined : "offline" }))]} />
         <Select sm label="Agent" value={agent} onChange={reset(setAgent)} options={[{ value: "", label: "All agents" }, ...agentsSeen.map((a) => ({ value: a, label: AGENT_LABEL[a] ?? a }))]} />
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
-        {filtering && <Button sm ghost onClick={() => { setQ(""); setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); }}>Clear</Button>}
-      </div></Disclosure>
+        {picked && <Button sm ghost onClick={() => { setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); setShowFilters(false); }}>Clear</Button>}
+      </div>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
           <section key={title}>
-            <h2 class="cal-day">{title}</h2>
+            <h2 class="thread-day">{title}</h2>
             <ul class="threads">{list.map((t) => <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} />)}</ul>
           </section>
         ))}

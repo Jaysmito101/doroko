@@ -487,6 +487,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "chat.queue.send":
     case "chat.queue.remove": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && HEX16.test(p.id) ? { thread: p.thread, id: p.id } : null;
+    case "chat.queue.edit": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.id !== "string" || !HEX16.test(p.id)) return null;
+      if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
+      return { thread: p.thread, id: p.id, prompt: p.prompt };
+    }
+    case "chat.queue.move":
+      return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && HEX16.test(p.id) && Number.isInteger(p.to) && (p.to as number) >= 0 && (p.to as number) < 100
+        ? { thread: p.thread, id: p.id, to: p.to as number } : null;
     case "chat.stop":
     case "chat.compact":
     case "chat.delete": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;

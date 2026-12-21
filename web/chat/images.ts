@@ -41,10 +41,13 @@ const b64 = (bytes: Uint8Array) => { let s = ""; for (let i = 0; i < bytes.lengt
 
 /** Send an image to the device in small pieces (requests are capped at 16 KB) and get back the id to attach to a message. */
 export async function uploadImage(devId: string, blob: Blob): Promise<string> {
-  const data = b64(new Uint8Array(await blob.arrayBuffer()));
+  return uploadImageData(devId, b64(new Uint8Array(await blob.arrayBuffer())));
+}
+
+/** The same, for an image already in base64 (copying one between devices). The daemon checks the bytes again either way. */
+export async function uploadImageData(devId: string, data: string, id = hex16()): Promise<string> {
   const parts: string[] = [];
   for (let i = 0; i < data.length; i += LIMITS.chunkBytes) parts.push(data.slice(i, i + LIMITS.chunkBytes));
-  const id = hex16();
   let next = 0;
   const worker = async () => { while (next < parts.length) { const seq = next++; await rpc(devId, "chat.upload", { upload: id, seq, total: parts.length, data: parts[seq] }); } };
   // The chunks may arrive in any order; the daemon finishes the image when the last one is in.

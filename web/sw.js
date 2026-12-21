@@ -1,7 +1,8 @@
 // The build supplies version and assets. Never cache API responses or user content.
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(version).then(cache =>
-    cache.addAll(assets.map(path => new Request(path, { cache: "reload", credentials: "omit" })))));
+    cache.addAll(assets.map(path => new Request(path, { cache: "reload", credentials: "omit" }))))
+    .then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
@@ -18,6 +19,15 @@ self.addEventListener("fetch", event => {
   const path = url.pathname === "/" ? "/index.html" : url.pathname;
   if (!assets.includes(path)) return;
   event.respondWith((async () => {
+    // Online navigations must pick up the current build's hashed bundle URLs.
+    // Keep the precached HTML paired with its assets for offline startup.
+    if (path === "/index.html" && request.mode === "navigate") {
+      try {
+        return await fetch(request, { cache: "no-store", signal: AbortSignal.timeout(3500) });
+      } catch {
+        // Network unavailable. Use the installed shell below.
+      }
+    }
     const cache = await caches.open(version);
     return (await cache.match(path)) ?? fetch(request);
   })());

@@ -449,6 +449,30 @@ export function removeQueued(thread: string, id: string): ThreadSummary {
   return summary(t);
 }
 
+/** Change a waiting message's text; its images, files and model stay as they were. */
+export function editQueued(thread: string, id: string, prompt: string): ThreadSummary {
+  load();
+  const t = threads.get(thread);
+  if (!t) throw new Error("unknown thread");
+  const q = t.queue?.find((x) => x.id === id);
+  if (!q) throw new Error("that message is no longer waiting");
+  q.prompt = prompt;
+  queueChanged(t);
+  return summary(t);
+}
+
+/** Put a waiting message somewhere else in line (0: it goes next). */
+export function moveQueued(thread: string, id: string, to: number): ThreadSummary {
+  load();
+  const t = threads.get(thread);
+  if (!t) throw new Error("unknown thread");
+  const q = takeQueued(t, id);
+  const line = (t.queue ??= []);
+  line.splice(Math.max(0, Math.min(to, line.length)), 0, q);
+  queueChanged(t);
+  return summary(t);
+}
+
 /** After a reply finished: the oldest waiting message starts the next one. If it cannot start, it stays first in line for the person. */
 function drain(logger: Logger, thread: string) {
   const t = threads.get(thread);
@@ -575,6 +599,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     brief += h.from.fork
       ? `[This conversation is a fork of one with ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}); the original carries on separately. Its complete history up to the fork, with what was tried and decided, is in ${h.file}: read it first, then continue from there with the new message.]\n\n`
       : `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
+    const pics: string[] = [];
+    for (const x of t.turnList) if (x.imported) for (const im of x.attachments) { try { pics.push(uploadPath(im.id).file); } catch { /* expired */ } }
+    if (pics.length) brief += `[Images the person attached earlier in that conversation are saved here; open them if they matter: ${pics.slice(-12).join(", ")}]\n\n`;
   }
   // The notes pointer: a resumed session already has it from an earlier message, so it is sent again only when the notes changed.
   // Claude Code reports the session's running total cost, which carries over on --resume: a turn's own cost is what it added to that total.
@@ -746,15 +773,19 @@ export function exportThread(id: string, fork = false) {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   if (t.running && !fork) throw new Error("this conversation is still answering; stop it first");
-  const slim = (x: Turn): Turn => ({ ...x, attachments: [], blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
+  const kept = (x: Turn) => x.attachments.filter((a) => { try { uploadPath(a.id); return true; } catch { return false; } });
+  const slim = (x: Turn): Turn => ({ ...x, attachments: kept(x), blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
   let turns = t.turnList.filter((x) => x.state !== "running").map(slim); // a fork of a running conversation: as far as its finished replies
   const meta = { title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) };
   const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
   let bundle = pack();
   while (Buffer.byteLength(bundle) > CAL_LIMITS.handover * 0.7 && turns.length > 1) { turns = turns.slice(Math.ceil(turns.length / 10)); bundle = pack(); }
-  return { title: t.title, agent: t.agent, ws: t.ws, device: hostname(), workspace: wsLabel(t.ws), turns: turns.length, bundle: Buffer.from(bundle).toString("base64") };
+  // The pasted images travel separately (the dashboard copies each one with chat.image → chat.upload): newest first, a bounded number.
+  const images = [...new Set(turns.flatMap((x) => x.attachments.map((a) => a.id)))].slice(-MAX_HANDOVER_IMAGES).reverse();
+  return { title: t.title, agent: t.agent, ws: t.ws, device: hostname(), workspace: wsLabel(t.ws), turns: turns.length, bundle: Buffer.from(bundle).toString("base64"), images };
 }
 
+const MAX_HANDOVER_IMAGES = 40;
 type ImportPending = { total: number; parts: Map<number, string>; chars: number; at: number };
 const imports = new Map<string, ImportPending>();
 /** Receive one piece of a handover bundle (the server sends a conversation's history in pieces). */
@@ -786,8 +817,14 @@ function cleanTurn(x: any): Turn | null {
     else if (b.k === "scheduled") blocks.push({ k: "scheduled", id: str(b.id, 16), title: str(b.title, 120), at: num(b.at), ...(typeof b.every === "number" ? { every: b.every } : {}) });
   }
   const state = x.state === "error" || x.state === "stopped" ? x.state : "done";
+  // Images come along only when their bytes already arrived on this device (checked upload store); the sender's metadata is not trusted.
+  const attachments: Turn["attachments"] = [];
+  for (const a of Array.isArray(x.attachments) ? x.attachments.slice(0, LIMITS.images) : []) {
+    if (!a || typeof a.id !== "string" || !HEX.test(a.id)) continue;
+    try { const f = uploadPath(a.id); attachments.push({ id: a.id, name: str(a.name, 80) || `image.${f.ext}`, mime: f.mime, size: statSync(f.file).size }); } catch { /* not copied: left behind */ }
+  }
   return {
-    id: randomBytes(6).toString("hex"), prompt: str(x.prompt, 20_000), attachments: [], startedAt: num(x.startedAt), endedAt: num(x.endedAt) || num(x.startedAt), state, blocks, rev: 0, imported: true,
+    id: randomBytes(6).toString("hex"), prompt: str(x.prompt, 20_000), attachments, startedAt: num(x.startedAt), endedAt: num(x.endedAt) || num(x.startedAt), state, blocks, rev: 0, imported: true,
     ...(x.via === "steer" || x.via === "queue" || x.via === "handover" || x.via === "schedule" ? { via: x.via } : {}),
   };
 }
