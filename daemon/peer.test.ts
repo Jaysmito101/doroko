@@ -177,8 +177,98 @@ describe("account keys between devices", () => {
   const { credText } = require("../shared/account.ts");
   const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
   const rootKey = () => { const sk = ed25519.utils.randomSecretKey(); return { pk: hex(ed25519.getPublicKey(sk)), sign: (t: string) => hex(ed25519.sign(new TextEncoder().encode(t), sk)) }; };
-  const cred = (r: any, pk: string, dev: string) => { const b = { v: 1, acct: r.pk, kind: "device", pk, dev, label: dev, iat: 1 }; return { ...b, sig: r.sign(credText(b)) }; };
+  const cred = (r: any, pk: string, dev: string) => { const b = { v: 1, acct: r.pk, kind: "device", pk, dev, label: dev, iat: 1 } as const; return { ...b, sig: r.sign(credText(b)) }; };
   const state = (r: any, w: () => any, who: "A" | "B") => () => { const d = w()[who]; return { acct: r.pk, cred: cred(r, d.identity.publicHex, d.id) }; };
+
+  test("a warm WebRTC channel carries RPCs without discovery and closes on revocation", async () => {
+    const { webrtcTransport } = await import("./peerrtc.ts");
+    const root = rootKey();
+    let w: ReturnType<typeof world>;
+    const revoked: string[] = [];
+    w = world({ a: () => ({ ...state(root, () => w, "A")(), revoked: { revoked } }), b: () => state(root, () => w, "B")() });
+    const { nodeA, nodeB, B, hooks } = w;
+    nodeA.opts.transport = webrtcTransport(async () => []);
+    nodeB.opts.transport = webrtcTransport(async () => []);
+    try {
+      nodeA.maintain([B.id]);
+      const ch = await nodeA.connect({ id: B.id });
+      hooks.lookup = () => { throw Error("offline"); };
+      expect(await nodeA.connect({ name: B.name })).toBe(ch);
+      await ch.call({ op: "send", message: "mesh test", thread: "0123456789abcdef" });
+      expect(w.calls).toHaveLength(1);
+      revoked.push(B.identity.publicHex);
+      nodeA.checkAuthorization();
+      expect(nodeA.connected(B.id)).toBe(false);
+    } finally {
+      nodeA.closeAll();
+      nodeB.closeAll();
+    }
+  }, 45000);
+
+  test("a third daemon forwards sealed traffic when rendezvous and direct dialing fail", async () => {
+    const { webrtcTransport } = await import("./peerrtc.ts");
+    const root = rootKey();
+    let w: ReturnType<typeof world>;
+    w = world({ a: () => state(root, () => w, "A")(), b: () => state(root, () => w, "B")() });
+    const { nodeA, nodeB, B, hooks } = w;
+    const C = mk(mkdtempSync(join(tmp, "relay-")), "devC", "remote");
+    const transport = webrtcTransport(async () => []);
+    const nodeC = new PeerNode({ ...nodeB.opts, ...C, transport,
+      account: () => ({ acct: root.pk, cred: cred(root, C.identity.publicHex, C.id) }) });
+    nodeA.opts.transport = nodeB.opts.transport = transport;
+    try {
+      await nodeA.connect({ id: B.id });
+      nodeB.opts.link = {
+        ...nodeB.link,
+        lookup: async () => ({ id: C.id, name: C.name, idpk: C.identity.publicHex }),
+        open: async (_, body) => nodeC.handleOpen({ ...body, from: B.id }),
+        rpc: async (_, env) => nodeC.handleRpc({ from: B.id, env }),
+      };
+      const bc = await nodeB.connect({ id: C.id });
+      await Bun.sleep(1100);
+      nodeB.overlay.advertise();
+      await Bun.sleep(100);
+      expect(nodeA.overlay.find({ id: C.id })?.route?.path).toEqual([B.id, C.id]);
+      const forwarded: string[] = [];
+      const send = bc.wire!.send;
+      bc.wire!.send = msg => { forwarded.push(JSON.stringify(msg)); send(msg); };
+      hooks.lookup = () => { throw Error("offline"); };
+      nodeA.opts.transport = { ...transport, offer: async () => { throw Error("direct blocked"); } };
+      const ac = await nodeA.connect({ id: C.id });
+      await ac.call({ op: "send", message: "private payload", thread: "0123456789abcdef" });
+      expect(w.calls[0].peer.id).toBe(w.A.id);
+      expect(forwarded.join("")).toContain('"kind":"data"');
+      expect(forwarded.join("")).not.toContain("private payload");
+      bc.wire!.close();
+      await Bun.sleep(150);
+      expect(nodeA.connected(C.id)).toBe(false);
+    } finally {
+      nodeA.closeAll(); nodeB.closeAll(); nodeC.closeAll();
+    }
+  }, 45000);
+
+  test("LAN beacons reconnect cached peers with the server offline", async () => {
+    const { webrtcTransport } = await import("./peerrtc.ts");
+    const root = rootKey();
+    let w: ReturnType<typeof world>;
+    w = world({ a: () => state(root, () => w, "A")(), b: () => state(root, () => w, "B")() });
+    const { nodeA, nodeB, A, B, hooks } = w;
+    A.pins.pin(B.id, B.name, B.identity.publicHex);
+    B.pins.pin(A.id, A.name, A.identity.publicHex);
+    nodeA.opts.transport = nodeB.opts.transport = webrtcTransport(async () => []);
+    const offline = async () => { throw Error("offline"); };
+    hooks.lookup = () => { throw Error("offline"); };
+    try {
+      for (let i = 0; i < 3; i++) {
+        await Promise.all([nodeA.overlay.roster(offline), nodeB.overlay.roster(offline)]);
+        await Bun.sleep(200);
+      }
+      expect(nodeA.overlay.find({ id: B.id })?.lan).toBe(true);
+      const ch = await nodeA.connect({ name: B.name });
+      await ch.call({ op: "send", message: "local", thread: "0123456789abcdef" });
+      expect(w.calls).toHaveLength(1);
+    } finally { nodeA.closeAll(); nodeB.closeAll(); }
+  }, 45000);
 
   test("two devices of the same account connect; another account's, or an unauthorized one, cannot", async () => {
     const root = rootKey(), other = rootKey();

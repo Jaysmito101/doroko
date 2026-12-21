@@ -42,7 +42,8 @@
     "codemirror": "^6.0.2",
     "preact": "^11.2.0",
     "screenshot-desktop": "^1.15.8",
-    "werift": "^0.28.0"
+    "werift": "^0.28.0",
+    "yjs": "13"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",

@@ -1,3 +1,4 @@
+import { Mesh, type Roster } from "./mesh.ts";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { loadIdentity, type Identity } from "./identity.ts";
@@ -16,7 +17,22 @@ let id: Identity | null = null;
 let n: PeerNode | null = null;
 let pins: PinStore | null = null;
 
-export const init = (logger: Logger) => { log = logger; };
+let mesh: Mesh | undefined;
+let timer: ReturnType<typeof setInterval> | undefined;
+export function init(logger: Logger) {
+  log = logger;
+  if (!timer) refreshMesh();
+  timer ??= setInterval(refreshMesh, 20_000);
+  timer.unref?.();
+}
+
+export function refreshMesh() {
+  const state = accountState();
+  n?.checkAuthorization();
+  if (!state || state.revoked?.revoked.includes(state.cred.pk)) { n?.overlay.close(); mesh = undefined; return; }
+  mesh ??= new Mesh(node().opts.id, () => node().overlay.roster(() => request<Roster>("peer.roster", {}, 10_000)), node());
+  void mesh.refresh(state.revoked?.revoked ?? []);
+}
 export const identity = () => (id ??= loadIdentity(configDir()));
 export const pinStore = () => (pins ??= new PinStore(join(configDir(), "peers.json")));
 
@@ -39,6 +55,11 @@ async function ice(): Promise<RtcIceServer[]> {
 export function node(): PeerNode {
   return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState, transport: webrtcTransport(ice) }));
 }
-export function closeAll() { n?.closeAll(); }
+export function closeAll() {
+  clearInterval(timer);
+  timer = undefined;
+  mesh = undefined;
+  n?.closeAll();
+}
 /** For tests: stand in for the node. */
 export function _setNode(x: PeerNode | null) { n = x; }

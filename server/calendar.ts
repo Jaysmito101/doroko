@@ -61,6 +61,14 @@ export async function deviceRequest(deviceId: string, method: string, params: un
     // ---- end-to-end encrypted channels between this account's devices (daemon/peer.ts) ----
     // The server is only the post office: it checks that both devices belong to the same account, is told nothing about what is inside, and
     // forwards opaque blobs. Neither side trusts it: each device signs its half of the handshake with a key the server does not have.
+    case "peer.roster": {
+      if (!hit(`peer-roster:${deviceId}`, 12, 60_000)) throw new Error("slow down");
+      if (!deps) throw new Error("server starting");
+      const rows = db.query<{ id: string; idpk: string }, [number]>(
+        "SELECT id, idpk FROM devices WHERE owner_id = ? AND length(idpk) = 64 ORDER BY id LIMIT 200"
+      ).all(dev.owner_id);
+      return rows.filter(d => d.id !== deviceId && deps!.online(d.id));
+    }
     case "peer.key": { // another device of this account: its id, name and the public key it reported (the asker checks it against what it remembers)
       if (!hit(`peer-key:${deviceId}`, 120, 60_000)) throw new Error("slow down");
       const rows = typeof p.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(p.id)

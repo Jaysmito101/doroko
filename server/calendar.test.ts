@@ -38,6 +38,12 @@ describe("encrypted channels between devices (the server only relays)", () => {
   const open = { to: "cal-d2", offer: hs.offer, sig: "a".repeat(128) };
   const env = { sid: "0123456789abcdef", seq: 1, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(40) };
   const relayed = () => calls.filter((c) => c.method === "peer.open" || c.method === "peer.rpc");
+  test("mesh roster includes only online siblings with keys", async () => {
+    db.query("UPDATE devices SET idpk = ? WHERE id IN ('cal-d1','cal-d2','cal-x')").run("b".repeat(64));
+    expect(await cal.deviceRequest("cal-d1", "peer.roster", {})).toEqual([{ id: "cal-d2", idpk: "b".repeat(64) }]);
+    online.delete("cal-d2");
+    expect(await cal.deviceRequest("cal-d1", "peer.roster", {})).toEqual([]);
+  });
   test("peer.key tells a device another device's id, name and public key, within the account only", async () => {
     db.query("UPDATE devices SET idpk = ? WHERE id = 'cal-d2'").run("b".repeat(64));
     expect(await cal.deviceRequest("cal-d1", "peer.key", { name: "SERVER" })).toEqual({ id: "cal-d2", name: "server", idpk: "b".repeat(64) });

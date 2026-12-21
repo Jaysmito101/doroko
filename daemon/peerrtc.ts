@@ -23,7 +23,7 @@ export type PeerTransport = {
   /** This device's TURN servers (short-lived credentials from the server; none when it has no TURN configured). */
   ice(): Promise<RtcIceServer[]>;
   /** The side that opens the channel: an offer now, the wire once the answer is in. */
-  offer(ice: RtcIceServer[]): Promise<{ sdp: string; finish(answer: string): Promise<Wire> }>;
+  offer(ice: RtcIceServer[]): Promise<{ sdp: string; cancel(): void; finish(answer: string): Promise<Wire> }>;
   /** The other side: its answer, and the wire when the channel opens. */
   answer(sdp: string, ice: RtcIceServer[]): Promise<{ sdp: string; wire: Promise<Wire> }>;
 };
@@ -75,6 +75,7 @@ export function webrtcTransport(ice: () => Promise<RtcIceServer[]>): PeerTranspo
       if (!validDataChannelSdp(sdp)) { pc.close(); throw new Error("could not make a channel offer"); }
       return {
         sdp,
+        cancel() { void pc.close(); },
         async finish(answer) {
           if (!validDataChannelSdp(answer)) { pc.close(); throw new Error("the other device sent an invalid channel answer"); }
           await pc.setRemoteDescription({ type: "answer", sdp: answer });

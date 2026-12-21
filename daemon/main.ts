@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
-import { HEARTBEAT_MS, parseServerMsg, type DesktopDeviceMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
+import { watchServer, retryDelay } from "./serverconnection.ts";
+import { parseServerMsg, type DesktopDeviceMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
@@ -18,7 +19,7 @@ import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
-import { installedExe, isInstalledBinary, restartProcess, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
+import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, rollbackUpdate, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import * as continuous from "./continuous.ts";
@@ -74,13 +75,7 @@ async function enroll(serverArg: string) {
   await trustFromInstall();
 }
 
-// After this many failed connection attempts in a row the process restarts itself. In the field a long-running
-// process kept failing instantly (code 1006) for 10+ minutes while a freshly started copy of the same binary
-// connected in 200ms, so a clean process is the most reliable recovery.
-const RECYCLE_AFTER_FAILURES = 4;
 const REMOVED_MSG = "This device was removed from the server, so its access no longer works. Run `doroko uninstall` to clean up, or generate a new install command in the dashboard to enroll again.";
-
-const recycle = restartProcess;
 
 // ---------------- the daemon (foreground; started by the OS service or `doroko start`) ----------------
 function run() {
@@ -146,9 +141,9 @@ function run() {
     setStatus({ state: "connecting", nextRetryAt: 0 });
     const sock = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } as any);
     ws = sock;
-    let beat: ReturnType<typeof setInterval> | undefined;
     let errMsg = "";
     let welcomed = false;
+    const watchdog = watchServer(sock, reason => { errMsg = reason; });
     const backpressureClosed = new Set<string>();
     const sendTerminal = (message: TerminalDeviceMsg) => {
       if (sock.readyState !== 1 || backpressureClosed.has(message.session)) return;
@@ -167,13 +162,12 @@ function run() {
     sock.onopen = () => {
       inflightAt = 0;
       sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: peerruntime.identity().publicHex, ...getDaemonReleaseProof() }));
-      beat = setInterval(() => sock.readyState === 1 && sock.send(JSON.stringify({ t: "beat" })), HEARTBEAT_MS);
     };
     sock.onmessage = (ev) => {
       const m = parseServerMsg(ev.data);
       if (!m) return;
       if (m.t === "welcome") {
-        welcomed = true; attempt = 0;
+        welcomed = true; watchdog.welcome(); attempt = 0;
         if (!protocolOk(m.protocol, MIN_PEER_PROTOCOL)) { // the SERVER is too old for this daemon
           const msg = `the server is too old for this daemon (server protocol ${m.protocol}, need ${MIN_PEER_PROTOCOL}+). Ask the server admin to update it.`;
           logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
@@ -186,6 +180,7 @@ function run() {
         // inbox notices are protocol 17: an older server would hang up on a message it does not know
         // what the daemon sends on its own (inbox notices, job reports, calendar requests) goes only to a server that understands it
         uplink.connect({ protocol: m.protocol, send: (msg) => { if (sock.readyState === 1) sock.send(JSON.stringify(msg)); else throw new Error("offline"); } });
+        peerruntime.refreshMesh();
         if (m.protocol >= 19) void migrateLocalSchedules(logger);
         if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
           logger.info(`update available: ${VERSION} -> ${m.latest}`);
@@ -212,13 +207,14 @@ function run() {
       }
     };
     sock.onclose = (ev) => {
-      clearInterval(beat);
+      watchdog.stop();
+      if (ws !== sock) return;
+      ws = null;
       uplink.connect(null);
       // What runs over WebRTC stays up without the server: dashboard channels and their watches (daemon/rtcrpc.ts), remote shells,
       // remote desktop video, channels between devices and direct file transfers. Each ends on its own when its peer goes away.
       closeAllBrowsers(); // the remote browser's input and page state still travel through the server connection
       e2e.closeAll();     // only the setup sessions the server relayed: a new channel is set up through the server anyway
-      if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
         logger.warn("the server refused this daemon as too old; retrying in 60s");
@@ -226,17 +222,13 @@ function run() {
         setTimeout(connect, 60_000);
         return;
       }
-      const delay = Math.min(60_000, 1000 * 2 ** Math.min(attempt++, 6)) * (0.5 + Math.random() / 2);
+      const delay = retryDelay(attempt++);
       const why = errMsg || `closed (code ${ev.code}${ev.reason ? ": " + String(ev.reason).slice(0, 80) : ""})`;
       void (async () => {
         // A failed upgrade can't say why. If the server deleted this device (force-removed while we were offline),
         // retrying forever is pointless: record that clearly and stop.
         if (!welcomed && (await serverForgotUs())) return removedFromServer();
-        if (attempt > RECYCLE_AFTER_FAILURES) {
-          logger.warn(`disconnected: ${why}; ${attempt} attempts failed in a row, restarting the process for a clean network state`);
-          setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + 60_000 });
-          return recycle();
-        }
+        // Keep local jobs and authenticated WebRTC sessions alive even through long outages.
         logger.warn(`disconnected: ${why}; retry in ${Math.round(delay / 1000)}s`);
         setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + delay });
         setTimeout(connect, delay);
