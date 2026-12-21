@@ -204,13 +204,10 @@ function run() {
     sock.onclose = (ev) => {
       clearInterval(beat);
       uplink.connect(null);
-      // watches belong to the tabs' direct channels (daemon/rtcrpc.ts), which do not depend on the server connection
-      terminal.closeAll();
-      closeAllBrowsers();
-      desktop.closeAll();
-      p2p.closeAll();
-      peerruntime.closeAll(); // the encrypted channels belonged to this connection to the server
-      e2e.closeAll();
+      // What runs over WebRTC stays up without the server: dashboard channels and their watches (daemon/rtcrpc.ts), remote shells,
+      // remote desktop video, channels between devices and direct file transfers. Each ends on its own when its peer goes away.
+      closeAllBrowsers(); // the remote browser's input and page state still travel through the server connection
+      e2e.closeAll();     // only the setup sessions the server relayed: a new channel is set up through the server anyway
       if (ws === sock) ws = null;
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
