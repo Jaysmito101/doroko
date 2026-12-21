@@ -148,7 +148,6 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
         {filtering && <Button sm ghost onClick={() => { setQ(""); setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); }}>Clear</Button>}
       </div></Disclosure>
-      {all.stale > 0 && <p class="faint xs">Chats for offline devices are encrypted in this browser and refresh directly from each device when it reconnects.</p>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
@@ -201,7 +200,14 @@ function NewChatPane({ dir, sideToggle, onOpen }: { dir: Directory; sideToggle: 
     </div>
   </>;
   if (!dir.loading && !usable.length) return <div class="chat newchat">{head}<div class="pad"><Empty icon="monitor" title="No device is online">Start a chat once one of your devices is connected.</Empty></div></div>;
-  if (!device || !wsId || !installed.length) return <div class="chat newchat">{head}<Spinner /></div>;
+  if (!device || !wsId || !installed.length) {
+    const name = dir.devices.find((d) => d.id === device)?.name ?? "This device";
+    return <div class="chat newchat">{head}{dir.loading || !dir.ready(device)
+      ? <Spinner />
+      : !list.length
+        ? <div class="pad"><Empty icon="folder" title={`${name} has no workspaces`}><p class="small">A chat runs inside a workspace, a folder or repo on the device.</p><Button primary icon="plus" onClick={() => go(["d", device])}>Add a workspace</Button></Empty></div>
+        : <div class="pad"><Empty icon="message" title={`No agent is installed on ${name}`}><p class="small">Install Claude Code, Codex or another supported agent on it, then come back.</p></Empty></div>}</div>;
+  }
   return <NewChat key={device + wsId} devId={device} wsId={wsId} wsName={list.find((w) => w.id === wsId)?.name} base={["d", device, "w", wsId, "agent", "chat"]} installed={installed} choice={choice} head={head} onSent={() => {}}
     open={(t) => onOpen({ dev: device, ws: wsId, id: t.id })} />;
 }

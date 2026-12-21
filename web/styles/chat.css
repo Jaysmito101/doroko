@@ -52,7 +52,8 @@
 .thread-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .thread-title { flex: 1; font-size: var(--fs-sm); font-weight: 550; }
 .thread-when { flex: none; font-size: 11px; color: var(--text-3); }
-.thread-sub { font-size: var(--fs-xs); color: var(--text-3); }
+.thread-sub { font-size: var(--fs-xs); color: var(--text-2); }
+.thread-sub.faint { color: var(--text-3); }
 .thread-sub b { font-weight: 600; }
 .live-text { color: var(--accent); }
 .thread-menu .btn { width: 32px; border-color: transparent; background: transparent; color: var(--text-3); }
@@ -352,3 +353,19 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .step-out .dl { display: block; padding: 0 10px; }
 .step-out .dl-add { background: var(--diff-add-bg); color: var(--text); } .step-out .dl-del { background: var(--diff-del-bg); }
 .step-out .dl-hunk { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); } .step-out .dl-meta { color: var(--text-3); }
+
+.agent-side .disc { border: 0; background: none; }
+.agent-side .disc > summary { min-height: 32px; padding: 0 4px; font-weight: 500; color: var(--text-2); }
+
+/* ---- the chats sidebar: flat tabs and no boxes inside boxes ---- */
+.chats-tabs .seg { display: flex; gap: var(--sp-4); padding: 0; background: none; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
+.chats-tabs .seg button { flex: none; min-height: 34px; padding: 0 2px; border-radius: 0; background: none; box-shadow: none; color: var(--text-3); }
+.chats-tabs .seg button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.chats-tabs { padding-bottom: 0; }
+.agent-side .card { padding: var(--sp-4) 0; border: 0; background: none; }
+.agent-side-list { scrollbar-width: thin; scrollbar-gutter: stable; }
+.thread-search input { background: var(--bg); }
+.branch-pick { display: flex; flex-direction: column; margin: 0 calc(var(--sp-4) * -1); }
+.branch-pick .item { min-height: 40px; padding: 6px var(--sp-4); }
+.branch-pick .item-end { max-width: 45%; }
+.branch-pick-label { padding: 8px var(--sp-4) 2px; }

@@ -44,9 +44,9 @@
   a.topbar-link:hover { background: var(--surface-2); color: var(--text); }
   .topbar-actions { display: flex; align-items: center; gap: 2px; flex: none; }
   .topbar-actions .btn-icon { width: 32px; min-height: 32px; }
-  .topbar-conn { display: inline-flex; align-items: center; gap: 7px; margin-right: 8px; font-family: var(--font-mono); font-size: 11px; letter-spacing: .02em; color: var(--text-3); }
+  .topbar-conn { display: inline-flex; align-items: center; gap: 7px; margin-right: 8px; font-size: var(--fs-xs); color: var(--text-2); }
   .topbar-dot { width: 6px; height: 6px; border-radius: 1px; background: currentColor; }
-  .topbar-conn.ok .topbar-dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .topbar-conn.ok .topbar-dot { background: var(--ok); }
   .topbar-conn.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
   /* the rail's logo sits level with the bar */
   .nav { padding-top: 0 !important; }

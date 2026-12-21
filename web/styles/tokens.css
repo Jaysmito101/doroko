@@ -4,7 +4,7 @@
   /* typography */
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
-  --fs-xs: .75rem; --fs-sm: .8125rem; --fs-md: .9375rem; --fs-lg: 1.0625rem; --fs-xl: 1.375rem;
+  --fs-xs: .78rem; --fs-sm: .84rem; --fs-md: .9375rem; --fs-lg: 1.0625rem; --fs-xl: 1.375rem;
   --lh: 1.5;
 
   /* space (4px scale), radii, sizes */
@@ -16,10 +16,10 @@
   --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
 
   /* light theme (default) */
-  --bg: #f4f4f2; --surface: #ffffff; --surface-2: #eeeeeb; --surface-3: #e3e3df;
-  --border: #e0e0db; --border-strong: #c6c6bf;
+  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f0f2f5; --surface-3: #e6e9ee;
+  --border: #e1e4ea; --border-strong: #cbd1da;
   --text: #14171c; --text-2: #485160; --text-3: #5c6674;
-  --accent: #4a6a00; --accent-fg: #ffffff; --accent-soft: rgba(74, 106, 0, .11);
+  --accent: #3550d4; --accent-fg: #ffffff; --accent-soft: rgba(53, 80, 212, .10);
   --ok: #12724e; --warn: #8f5a08; --danger: #c7323f;
   --ok-soft: rgba(23, 131, 90, .12); --warn-soft: rgba(168, 107, 12, .13); --danger-soft: rgba(199, 50, 63, .10);
   --diff-add-bg: rgba(23, 131, 90, .11); --diff-del-bg: rgba(199, 50, 63, .10);
@@ -33,11 +33,11 @@
 /* dark theme: follows the OS unless the user picked one in Account */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #09090a; --surface: #101011; --surface-2: #161617; --surface-3: #1e1e20;
-    --border: #232325; --border-strong: #343437;
+    --bg: #0a0b0d; --surface: #111316; --surface-2: #171a1e; --surface-3: #1f2328;
+    --border: #22272e; --border-strong: #323941;
     --text: #e8eaed; --text-2: #a1a8b3; --text-3: #87909d;
-    --accent: #c6f24e; --accent-fg: #0b0d04; --accent-soft: rgba(198, 242, 78, .12);
-    --ok: #46c28e; --warn: #e5a93b; --danger: #f2686f;
+    --accent: #7b96ff; --accent-fg: #0a0b0d; --accent-soft: rgba(123, 150, 255, .14);
+    --ok: #4cc38a; --warn: #e5a93b; --danger: #f2686f;
     --ok-soft: rgba(76, 195, 138, .14); --warn-soft: rgba(229, 169, 59, .14); --danger-soft: rgba(242, 104, 111, .13);
     --diff-add-bg: rgba(76, 195, 138, .12); --diff-del-bg: rgba(242, 104, 111, .13);
     --tk-comment: #87909d; --tk-string: #7fd6a8; --tk-number: #8fb0ff; --tk-keyword: #f2868c;
@@ -48,11 +48,11 @@
   }
 }
 :root[data-theme="dark"] {
-  --bg: #09090a; --surface: #101011; --surface-2: #161617; --surface-3: #1e1e20;
-  --border: #232325; --border-strong: #343437;
+  --bg: #0a0b0d; --surface: #111316; --surface-2: #171a1e; --surface-3: #1f2328;
+  --border: #22272e; --border-strong: #323941;
   --text: #e8eaed; --text-2: #a1a8b3; --text-3: #87909d;
-  --accent: #c6f24e; --accent-fg: #0b0d04; --accent-soft: rgba(198, 242, 78, .12);
-  --ok: #46c28e; --warn: #e5a93b; --danger: #f2686f;
+  --accent: #7b96ff; --accent-fg: #0a0b0d; --accent-soft: rgba(123, 150, 255, .14);
+  --ok: #4cc38a; --warn: #e5a93b; --danger: #f2686f;
   --ok-soft: rgba(76, 195, 138, .14); --warn-soft: rgba(229, 169, 59, .14); --danger-soft: rgba(242, 104, 111, .13);
   --diff-add-bg: rgba(76, 195, 138, .12); --diff-del-bg: rgba(242, 104, 111, .13);
   --tk-comment: #87909d; --tk-string: #7fd6a8; --tk-number: #8fb0ff; --tk-keyword: #f2868c;
