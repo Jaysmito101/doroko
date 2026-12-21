@@ -97,13 +97,9 @@ export function ChatsPage({ route }: { route: Route }) {
     <div class={"chatsplit"}>
       <div class={"agentview" + (open || fresh ? " has-main" : "") + (side ? "" : " no-side")}>
         <aside class="agent-side" aria-label="Chats">
-          <div class="chats-top">
-            <h1>Chats</h1>
-            <Button sm primary icon="plus" aria-current={!open ? "page" : undefined} onClick={() => go([], { new: "1" })}>New chat</Button>
-          </div>
           <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Chats or notifications" onChange={(v) => go([], v === "chats" ? undefined : { view: v })}
             options={[["chats", "Chats"], ["notifications", unread ? `Notifications (${unread > 99 ? "99+" : unread})` : "Notifications"]]} /></div>
-          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} current={open ? thread : ""} />}</div>
+          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} current={open ? thread : ""} fresh={fresh} />}</div>
         </aside>
         <section class="agent-main">
           {open
@@ -117,7 +113,7 @@ export function ChatsPage({ route }: { route: Route }) {
   );
 }
 
-function AllChats({ dir, current }: { dir: Directory; current: string }) {
+function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fresh: boolean }) {
   const all = useAllChats(dir);
   const [q, setQ] = useState(""), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
   const rows = all.rows;
@@ -142,7 +138,10 @@ function AllChats({ dir, current }: { dir: Directory; current: string }) {
   );
   return (
     <div class="stack">
-      <div class="thread-search"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search chats" aria-label="Search chats" onInput={(e) => reset(setQ)(e.currentTarget.value)} /></div>
+      <div class="row">
+        <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search chats" aria-label="Search chats" onInput={(e) => reset(setQ)(e.currentTarget.value)} /></div>
+        <IconButton icon="plus" label="New chat" aria-pressed={fresh} onClick={() => go([], { new: "1" })} />
+      </div>
       <Disclosure title="Filters" meta={filtering ? <span class="small">on</span> : undefined}><div class="chats-filters">
         <Select sm label="Device" value={device} onChange={reset(setDevice)} options={[{ value: "", label: "All devices" }, ...dir.devices.map((d) => ({ value: d.id, label: d.name, hint: d.online ? undefined : "offline" }))]} />
         <Select sm label="Agent" value={agent} onChange={reset(setAgent)} options={[{ value: "", label: "All agents" }, ...agentsSeen.map((a) => ({ value: a, label: AGENT_LABEL[a] ?? a }))]} />

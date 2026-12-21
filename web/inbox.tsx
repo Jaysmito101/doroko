@@ -92,7 +92,7 @@ const ICON: Record<InboxItem["kind"], IconName> = { ask: "message", notify: "inf
 /** What agents sent you, newest first (shown under Chats). */
 export function Notifications() {
   const { items: list, unread: n, error: err } = useInbox();
-  const [notif, setNotif] = useState(notificationsOn());
+  const [notif, setNotif] = useState(notificationsOn()), [shown, setShown] = useState(20);
   useEffect(() => { void loadInbox(); }, []);
   const open = (i: InboxItem) => { if (!i.read) void markRead([i.id]); location.hash = threadHref(i); };
   const clear = async () => { if (!confirm("Clear all notifications? This removes every item.")) return; await api("/api/inbox", "DELETE"); await loadInbox(); };
@@ -107,7 +107,7 @@ export function Notifications() {
         {err && <ErrorBox msg={err} retry={() => void loadInbox()} />}
         {!list && !err ? <Spinner /> : list && list.length === 0 ? <Card><Empty icon="message" title="Nothing yet">
           <p class="small">Questions and notifications from your agents show up here. Agents get the ability to send them automatically.</p>
-        </Empty></Card> : list && <div class="list">{list.map((i) => (
+        </Empty></Card> : list && <div class="list">{list.slice(0, shown).map((i) => (
           <button type="button" class={"item inbox-item" + (i.read ? "" : " unread") + (i.level === "error" ? " lvl-error" : i.level === "warn" || i.kind === "ask" ? " lvl-warn" : i.level === "success" ? " lvl-ok" : "")} key={i.id} onClick={() => open(i)}>
             <span class="inbox-ico"><Icon name={ICON[i.kind]} size={16} /></span>
             <span class="item-main"><span class="item-title">{i.title}</span>{i.body && <span class="item-sub inbox-body">{i.body}</span>}
@@ -115,6 +115,7 @@ export function Notifications() {
             {!i.read && <span class="unread-dot" aria-label="unread" />}
           </button>
         ))}</div>}
+        {!!list && list.length > shown && <div class="row chats-more"><span class="faint xs">{shown} of {list.length}</span><Button sm onClick={() => setShown(shown + 20)}>Show more</Button></div>}
         <div class="row wrap">
           {n > 0 && <Button sm icon="check" onClick={() => void markRead()}>Mark all read</Button>}
           <Button sm icon="info" onClick={() => void toggleNotif()}>{notif ? "Browser notifications: on" : "Turn on browser notifications"}</Button>
