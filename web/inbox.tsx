@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import type { InboxItem } from "../shared/bridge.ts";
+import { openNotice } from "./accountkey.ts";
 import { ago, api, toast } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useLiveEvents } from "./live.ts";
@@ -15,9 +16,19 @@ let items: InboxItem[] | null = null, unread = 0, error = "";
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
+/**
+ * Notices a device sealed to the account's inbox key (daemon/uplink.ts): the server only stored the ciphertext. Opened here with the key this
+ * browser holds; without it they say so instead of showing anything.
+ */
+async function reveal(i: InboxItem): Promise<InboxItem> {
+  if (!i.sealed) return i;
+  const o = await openNotice(i.body);
+  return o ? { ...i, title: o.title, body: o.body } : { ...i, title: "Encrypted notice", body: "Enter your recovery code in Account to read encrypted notices in this browser." };
+}
+
 export async function loadInbox() {
   const r = await api<{ items: InboxItem[]; unread: number }>("/api/inbox");
-  if (r.ok) { items = r.data.items; unread = r.data.unread; error = ""; } else error = (r.data as any)?.error ?? "could not load the inbox";
+  if (r.ok) { items = await Promise.all(r.data.items.map(reveal)); unread = r.data.unread; error = ""; } else error = (r.data as any)?.error ?? "could not load the inbox";
   emit();
 }
 async function markRead(ids?: number[]) {
@@ -71,20 +82,24 @@ export function useInboxFeed() {
       return;
     }
     if (e.t !== "notice") return;
-    const i = e.item;
-    items = [i, ...(items ?? []).filter((x) => x.id !== i.id)].slice(0, 100);
-    if (seenHere(i)) { emit(); return; } // the question is on screen in its conversation: no toast, no badge (the subscriber marks it read)
-    unread++; emit();
-    toast(i.kind === "ask" ? `Agent question: ${i.body.split("\n")[0]!.slice(0, 90)}` : i.title, i.level === "error");
-    if (document.hidden && notificationsOn()) {
-      // Deliberately generic: nothing an agent wrote appears on a lock screen.
-      try {
-        const n = new Notification(i.kind === "ask" ? "An agent is asking you something" : "Doroko", { body: i.kind === "ask" ? `On ${i.device}. Open Doroko to answer.` : `New notification from an agent on ${i.device}.`, tag: "doroko-inbox-" + i.id });
-        n.onclick = () => { window.focus(); location.hash = threadHref(i); n.close(); };
-      } catch { /* only possible from a service worker on some browsers */ }
-    }
+    void reveal(e.item).then(show);
   }, []);
   return useInbox().unread;
+}
+
+/** A live notice (already opened): into the list, a toast, and a generic browser notification when the tab is in the background. */
+function show(i: InboxItem) {
+  items = [i, ...(items ?? []).filter((x) => x.id !== i.id)].slice(0, 100);
+  if (seenHere(i)) { emit(); return; } // the question is on screen in its conversation: no toast, no badge (the subscriber marks it read)
+  unread++; emit();
+  toast(i.kind === "ask" ? `Agent question: ${i.body.split("\n")[0]!.slice(0, 90)}` : i.title, i.level === "error");
+  if (document.hidden && notificationsOn()) {
+    // Deliberately generic: nothing an agent wrote appears on a lock screen.
+    try {
+      const n = new Notification(i.kind === "ask" ? "An agent is asking you something" : "Doroko", { body: i.kind === "ask" ? `On ${i.device}. Open Doroko to answer.` : `New notification from an agent on ${i.device}.`, tag: "doroko-inbox-" + i.id });
+      n.onclick = () => { window.focus(); location.hash = threadHref(i); n.close(); };
+    } catch { /* only possible from a service worker on some browsers */ }
+  }
 }
 
 const ICON: Record<InboxItem["kind"], IconName> = { ask: "message", notify: "info", schedule: "history" };

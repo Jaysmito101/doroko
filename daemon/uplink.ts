@@ -38,8 +38,19 @@ export function sendFrame(to: string, env: unknown) {
   link.send({ t: "pf", to, env });
 }
 
+/**
+ * Something for the owner's inbox. With the account's inbox key (daemon/account.ts) the title and body are sealed to it here, so the
+ * server stores and forwards only ciphertext; only the account's trusted browsers can read them.
+ */
 export function sendNotice(n: Omit<DeviceNotice, "t">) {
-  send({ t: "notice", ...n, title: n.title.slice(0, 120), body: n.body.slice(0, 1000) });
+  const plain = { title: n.title.slice(0, 120), body: n.body.slice(0, 1000) };
+  void (async () => {
+    let pub: import("../shared/sealbox.ts").InboxPublic | null = null;
+    try { pub = (await import("./account.ts")).inboxKey(); } catch { /* not enrolled */ }
+    if (!pub) return send({ t: "notice", ...n, ...plain });
+    const { seal } = await import("../shared/sealbox.ts");
+    send({ t: "notice", ws: n.ws, ...(n.thread ? { thread: n.thread } : {}), kind: n.kind, level: n.level, title: "", body: await seal(pub, JSON.stringify(plain)), sealed: true });
+  })().catch(() => {});
 }
 export function sendJob(j: Omit<DeviceJob, "t">) { send({ t: "job", ...j }); }
 

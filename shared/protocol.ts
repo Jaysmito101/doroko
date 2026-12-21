@@ -367,7 +367,7 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     if (m?.t === "notice" && m.item && typeof m.item === "object" && Number.isSafeInteger(m.item.id) && typeof m.item.dev === "string" && ID_RE.test(m.item.dev)) {
       const n = parseNotice(m.item);
       if (n && typeof m.item.device === "string" && Number.isFinite(m.item.ts))
-        return { t: "notice", item: { id: m.item.id, dev: m.item.dev, device: m.item.device.slice(0, 64), ws: n.ws, thread: n.thread ?? "", kind: n.kind, level: n.level, title: n.title, body: n.body, ts: m.item.ts, read: m.item.read === true } };
+        return { t: "notice", item: { id: m.item.id, dev: m.item.dev, device: m.item.device.slice(0, 64), ws: n.ws, thread: n.thread ?? "", kind: n.kind, level: n.level, title: n.title, body: n.body, ts: m.item.ts, read: m.item.read === true, ...(n.sealed ? { sealed: true as const } : {}) } };
     }
     if (m?.t === "inbox_read" && (m.ids === "all" || (Array.isArray(m.ids) && m.ids.length <= 100 && m.ids.every((x: unknown) => Number.isSafeInteger(x)))))
       return { t: "inbox_read", ids: m.ids === "all" ? "all" : [...m.ids] };

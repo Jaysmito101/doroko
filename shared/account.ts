@@ -1,5 +1,6 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import type { PqOffer } from "./pqc.ts";
+import { isInboxPublic, type InboxPublic } from "./sealbox.ts";
 
 /**
  * Account keys: what makes "only my own browsers can reach my own devices" a property of the cryptography, not of the server's database.
@@ -74,3 +75,16 @@ export function clientAllowed(proof: unknown, acct: string, revoked: Revocations
   if (!isClientProof(proof) || !credValid(proof.cred, acct, "client", revoked)) return false;
   return verifySig(proof.cred.pk, text, proof.sig);
 }
+
+/** The account's inbox key (shared/sealbox.ts), signed by the root: devices seal notices to it, so the server stores only ciphertext. */
+export type InboxRecord = { v: 1; acct: string; pub: InboxPublic; sig: string };
+export const inboxText = (r: Omit<InboxRecord, "sig">) => `doroko-inbox-v1|${r.acct}|${r.pub.mlkem}|${r.pub.x25519}`;
+export function inboxValid(r: unknown, acct: string): r is InboxRecord {
+  if (!r || typeof r !== "object") return false;
+  const x = r as InboxRecord;
+  if (x.v !== 1 || x.acct !== acct || !isInboxPublic(x.pub) || typeof x.sig !== "string") return false;
+  const { sig, ...body } = x;
+  return verifySig(acct, inboxText(body), sig);
+}
+export const isInboxRecordShape = (r: unknown): r is InboxRecord => !!r && typeof r === "object" && (r as InboxRecord).v === 1 && typeof (r as InboxRecord).acct === "string" && HEX32.test((r as InboxRecord).acct)
+  && isInboxPublic((r as InboxRecord).pub) && typeof (r as InboxRecord).sig === "string" && HEX64.test((r as InboxRecord).sig);

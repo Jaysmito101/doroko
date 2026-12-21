@@ -87,7 +87,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.open") {
-    try { return { ok: true, result: await e2e.openSession(p as PqOffer, (p as { client?: unknown }).client, (p as { revoked?: unknown }).revoked) }; }
+    try { return { ok: true, result: await e2e.openSession(p as PqOffer, (p as { client?: unknown }).client, (p as { revoked?: unknown }).revoked, (p as { inbox?: unknown }).inbox) }; }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.rpc") {
@@ -206,7 +206,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "schedule.delete": return (await import("./schedule.ts")).deleteEvent(p.id as string);
     case "schedule.job": return (await import("./schedule.ts")).jobAction(p.id as string, p.action as "cancel" | "retry" | "top");
     case "schedule.enqueue": return (await import("./schedule.ts")).enqueue(p as any);
-    case "account.pin": { const r = account.pin(p.cred, p.revoked); logger.info(`account key pinned: ${r.fingerprint}`); endSessionsSoon(); return r; }
+    case "account.pin": { const r = account.pin(p.cred, p.revoked, p.inbox); logger.info(`account key pinned: ${r.fingerprint}`); endSessionsSoon(); return r; }
     case "account.revoke": { const r = account.revoke(p.revoked); endSessionsSoon(); return r; }
     case "agent.list": return agentrun.list();
     case "agent.status": return agentlock.active(typeof p.ws === "string" ? p.ws : undefined);

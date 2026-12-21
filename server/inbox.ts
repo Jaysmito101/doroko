@@ -17,7 +17,8 @@ db.run("CREATE INDEX IF NOT EXISTS inbox_user ON inbox (user_id, id)");
 
 const KEEP = 200, MAX_AGE_MS = 30 * 86400_000;
 type Row = { id: number; device_id: string; device: string; ws: string; thread: string; kind: string; level: string; title: string; body: string; ts: number; read: number };
-const toItem = (r: Row): InboxItem => ({ id: r.id, dev: r.device_id, device: r.device, ws: r.ws, thread: r.thread, kind: r.kind as InboxItem["kind"], level: r.level as InboxItem["level"], title: r.title, body: r.body, ts: r.ts, read: !!r.read });
+const sealedBody = (title: string, body: string) => !title && body.startsWith("s1.");
+const toItem = (r: Row): InboxItem => ({ id: r.id, dev: r.device_id, device: r.device, ws: r.ws, thread: r.thread, kind: r.kind as InboxItem["kind"], level: r.level as InboxItem["level"], title: r.title, body: r.body, ts: r.ts, read: !!r.read, ...(sealedBody(r.title, r.body) ? { sealed: true as const } : {}) });
 
 /** Store a device's notice for its owner. Returns the stored item (to push to their open dashboards), or null. */
 export function addNotice(deviceId: string, n: DeviceNotice): { userId: number; item: InboxItem } | null {
@@ -27,7 +28,7 @@ export function addNotice(deviceId: string, n: DeviceNotice): { userId: number; 
   const r = db.query("INSERT INTO inbox (user_id, device_id, ws, thread, kind, level, title, body, ts) VALUES (?,?,?,?,?,?,?,?,?)")
     .run(dev.owner_id, deviceId, n.ws, n.thread ?? "", n.kind, n.level, n.title, n.body, now);
   db.query("DELETE FROM inbox WHERE user_id = ? AND (id <= (SELECT MAX(id) FROM inbox WHERE user_id = ?) - ? OR ts < ?)").run(dev.owner_id, dev.owner_id, KEEP, now - MAX_AGE_MS);
-  return { userId: dev.owner_id, item: { id: Number(r.lastInsertRowid), dev: deviceId, device: dev.name, ws: n.ws, thread: n.thread ?? "", kind: n.kind, level: n.level, title: n.title, body: n.body, ts: now, read: false } };
+  return { userId: dev.owner_id, item: { id: Number(r.lastInsertRowid), dev: deviceId, device: dev.name, ws: n.ws, thread: n.thread ?? "", kind: n.kind, level: n.level, title: n.title, body: n.body, ts: now, read: false, ...(n.sealed ? { sealed: true as const } : {}) } };
 }
 
 /** /api/inbox: GET list (+ unread count), POST /api/inbox/read {ids?} (no ids: all), DELETE (clear). */

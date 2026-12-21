@@ -62,8 +62,9 @@ export type CustomToolView = Omit<CustomTool, "headers"> & { headerNames?: strin
 /** What a device tells its owner's dashboards (also kept in the server's inbox). */
 export type NoticeKind = "ask" | "notify" | "schedule";
 export type NoticeLevel = "info" | "success" | "warn" | "error";
-export type DeviceNotice = { t: "notice"; ws: string; thread?: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string };
-export type InboxItem = { id: number; dev: string; device: string; ws: string; thread: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; ts: number; read: boolean };
+/** `sealed`: title and body are encrypted to the account's inbox key (shared/sealbox.ts) and travel as one ciphertext in `body`. */
+export type DeviceNotice = { t: "notice"; ws: string; thread?: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; sealed?: true };
+export type InboxItem = { id: number; dev: string; device: string; ws: string; thread: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; ts: number; read: boolean; sealed?: true };
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const line = (v: unknown, max: number, empty = false): string | null => {
@@ -152,6 +153,10 @@ export function parseNotice(m: Record<string, unknown>): DeviceNotice | null {
   if (m.thread !== undefined && (typeof m.thread !== "string" || !HEX16.test(m.thread))) return null;
   if (m.kind !== "ask" && m.kind !== "notify" && m.kind !== "schedule") return null;
   const level = m.level === "success" || m.level === "warn" || m.level === "error" ? m.level : "info";
+  if (m.sealed === true) { // only the account's browsers can read it: the server stores it as it is
+    if (typeof m.body !== "string" || m.body.length > 16_000 || !/^s1\.[A-Za-z0-9+/]+={0,2}$/.test(m.body)) return null;
+    return { t: "notice", ws: m.ws, ...(m.thread ? { thread: m.thread } : {}), kind: m.kind, level, title: "", body: m.body, sealed: true };
+  }
   if (typeof m.title !== "string" || typeof m.body !== "string") return null;
   const title = clean(m.title.replace(/\s+/g, " "), BRIDGE_LIMITS.noticeTitle), body = clean(m.body, BRIDGE_LIMITS.noticeBody);
   if (!title) return null;

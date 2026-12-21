@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { clientAllowed, clientProofText, clientSdpText, credValid, revocationsValid, type AccountCred, type Revocations } from "../shared/account.ts";
+import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, revocationsValid, type AccountCred, type InboxRecord, type Revocations } from "../shared/account.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 import { loadConfig } from "./config.ts";
@@ -16,7 +16,7 @@ import { identity } from "./peerruntime.ts";
  * that was pinned can only be changed here, on the device: `doroko account reset`. A browser always checks the device's credential against
  * its own account's root, so a device pinned to anyone else is refused, never used.
  */
-type State = { v: 1; acct: string; cred: AccountCred; revoked?: Revocations };
+type State = { v: 1; acct: string; cred: AccountCred; revoked?: Revocations; inbox?: InboxRecord };
 const file = () => join(configDir(), "account.json");
 let cache: { at: number; s: State | null } | undefined;
 
@@ -25,7 +25,7 @@ export function state(): State | null {
   let s: State | null = null;
   try {
     const j = JSON.parse(readFileSync(file(), "utf8"));
-    if (j?.v === 1 && typeof j.acct === "string" && credValid(j.cred, j.acct, "device")) s = { v: 1, acct: j.acct, cred: j.cred, ...(revocationsValid(j.revoked, j.acct) ? { revoked: j.revoked } : {}) };
+    if (j?.v === 1 && typeof j.acct === "string" && credValid(j.cred, j.acct, "device")) s = { v: 1, acct: j.acct, cred: j.cred, ...(revocationsValid(j.revoked, j.acct) ? { revoked: j.revoked } : {}), ...(inboxValid(j.inbox, j.acct) ? { inbox: j.inbox } : {}) };
   } catch { /* none */ }
   cache = { at: Date.now(), s };
   return s;
@@ -42,7 +42,7 @@ function save(s: State) {
 export const pinned = () => state()?.acct ?? null;
 
 /** Pin (or refresh) this device's credential. The first one pins the root; afterwards only credentials under that same root are taken. */
-export function pin(cred: unknown, revoked?: unknown): { acct: string; fingerprint: string } {
+export function pin(cred: unknown, revoked?: unknown, inbox?: unknown): { acct: string; fingerprint: string } {
   if (!credValid(cred, (cred as AccountCred)?.acct ?? "", "device")) throw new Error("not a valid device credential");
   const me = identity().publicHex, dev = loadConfig().deviceId;
   if (cred.pk !== me || cred.dev !== dev) throw new Error("that credential is for another device");
@@ -50,7 +50,8 @@ export function pin(cred: unknown, revoked?: unknown): { acct: string; fingerpri
   if (cur && cur.acct !== cred.acct) throw new Error("this device belongs to another account; to move it, run on the device: doroko account reset");
   const r = revocationsValid(revoked, cred.acct) && (!cur?.revoked || revoked.seq >= cur.revoked.seq) ? revoked : cur?.revoked;
   if (r?.revoked.includes(cred.pk)) throw new Error("this device's credential was revoked");
-  save({ v: 1, acct: cred.acct, cred, ...(r ? { revoked: r } : {}) });
+  const ib = inboxValid(inbox, cred.acct) ? inbox : cur?.acct === cred.acct ? cur.inbox : undefined;
+  save({ v: 1, acct: cred.acct, cred, ...(r ? { revoked: r } : {}), ...(ib ? { inbox: ib } : {}) });
   return { acct: cred.acct, fingerprint: fingerprint(cred.acct) };
 }
 
@@ -63,6 +64,17 @@ export function revoke(r: unknown): { seq: number } {
   save({ ...cur, revoked: r });
   return { seq: r.seq };
 }
+
+/** The account's inbox key, signed by its root (ignored when it is not this device's account). */
+export function setInbox(r: unknown) {
+  const cur = state();
+  if (!cur || !inboxValid(r, cur.acct)) return false;
+  if (cur.inbox?.sig === r.sig) return true;
+  save({ ...cur, inbox: r });
+  return true;
+}
+/** Where this device seals what it tells its owner (null: no inbox key yet). */
+export const inboxKey = () => state()?.inbox?.pub ?? null;
 
 export function status() {
   const s = state();
