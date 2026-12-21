@@ -27,6 +27,11 @@ const rid = () => b64url(crypto.getRandomValues(new Uint8Array(16)));
 const CLIENT = rid(); // this tab, for the device's resend memory
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach((f) => f());
+/** Subscribe to connection changes (opened, lost, route found); returns the unsubscribe. */
+export const onRtcChange = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
+
 type Pending = { resolve: (r: RtcReply) => void; reject: (e: Error) => void };
 class Channel {
   open = false;
@@ -38,6 +43,8 @@ class Channel {
   private pending = new Map<string, Pending>();
   private lastPong = Date.now();
   private pinger: ReturnType<typeof setInterval> | undefined;
+  /** How packets travel: straight between the two devices, or through a TURN relay. Unknown until the connection settles. */
+  route: "direct" | "relay" | undefined;
   constructor(readonly pc: RTCPeerConnection, readonly dc: RTCDataChannel, readonly sess: PqSession, private onLost: (c: Channel) => void) {
     dc.onmessage = (ev) => {
       const text = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
@@ -61,6 +68,19 @@ class Channel {
   start() {
     this.open = true; this.lastPong = Date.now();
     this.pinger = setInterval(() => this.ping(), RTC_LIMITS.pingMs);
+    void this.probe();
+  }
+  /** Reads the selected ICE candidate pair: any relay candidate means the traffic goes through the TURN server. */
+  async probe() {
+    try {
+      const stats = await this.pc.getStats();
+      let pair: any;
+      stats.forEach((r: any) => { if (r.type === "transport" && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
+      if (!pair) stats.forEach((r: any) => { if (r.type === "candidate-pair" && (r.selected || (r.nominated && r.state === "succeeded"))) pair = r; });
+      const type = (id: string) => (stats.get(id) as any)?.candidateType;
+      if (pair) this.route = type(pair.localCandidateId) === "relay" || type(pair.remoteCandidateId) === "relay" ? "relay" : "direct";
+    } catch {}
+    changed();
   }
   /** Send a ping; a channel whose pings stopped coming back is dropped (and opened again by the next request). */
   ping() {
@@ -77,6 +97,7 @@ class Channel {
     try { this.dc.close(); } catch {}
     try { this.pc.close(); } catch {}
     this.onLost(this);
+    changed();
   }
   request(id: string, method: string, params: unknown): Promise<RtcReply> {
     if (!this.open) return Promise.reject(new Lost("not connected"));
@@ -206,6 +227,8 @@ export async function rtcRequest<T>(deviceId: string, method: string, params: un
 export const rtcUnsupported = (deviceId: string) => !!links.get(deviceId)?.unsupported;
 /** What the last failed attempt said, for status displays. */
 export const rtcStatus = (deviceId: string) => { const l = links.get(deviceId); return { open: !!l?.ch?.open, error: l?.lastError }; };
+/** "direct", "relay" (through the TURN server), or undefined while there is no open channel to the device. */
+export const rtcRoute = (deviceId: string) => { const c = links.get(deviceId)?.ch; return c?.open ? c.route ?? "connecting" : undefined; };
 
 /** Network back, or the tab visible again: retry at once instead of waiting out the backoff, and check open channels are still alive. */
 function wake() {
