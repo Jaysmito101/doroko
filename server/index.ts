@@ -15,7 +15,7 @@ import { addNotice, handleInbox } from "./inbox.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
-import { iceFor } from "./turn.ts";
+import { handleTurn, iceFor } from "./turn.ts";
 import { handleAccountKey } from "./accountkey.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
@@ -306,12 +306,12 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
   if (pathname === "/api/inbox/read") return method === "POST";
-  if (pathname === "/api/calendar") return method === "GET" || method === "POST";
-  if (/^\/api\/calendar\/[0-9a-f]{16}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
-  if (/^\/api\/calendar\/[0-9a-f]{16}\/run$/.test(pathname)) return method === "POST";
-  if (pathname === "/api/queue") return method === "GET";
-  if (/^\/api\/queue\/[0-9a-f]{16}\/(cancel|retry|top)$/.test(pathname)) return method === "POST";
-  if (pathname === "/api/handover") return method === "POST";
+  // tasks live on the devices now (daemon/schedule.ts): only the one-time move of tasks the server held before
+  if (pathname === "/api/calendar/legacy") return method === "GET";
+  if (pathname === "/api/calendar/legacy/clear") return method === "POST";
+  if (pathname === "/api/shares/upload") return method === "POST";
+  if (pathname === "/api/account/turn") return method === "GET" || method === "POST";
+  if (pathname === "/api/account/turn/delete") return method === "POST";
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
@@ -569,6 +569,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
   if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
   if (path.startsWith("/api/account/key")) { const r = await handleAccountKey(req, s, path, ip); if (r) return r; }
+  if (path === "/api/account/turn" || path === "/api/account/turn/delete") { const r = await handleTurn(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
     for (const deviceId of revalidate()) pushWatch(deviceId);
     for (const deviceId of deviceIds) {
