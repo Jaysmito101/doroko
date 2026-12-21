@@ -86,7 +86,7 @@
 
 /* your message */
 .msg-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.bubble { max-width: min(88%, 600px); padding: 9px 13px; border-radius: var(--r-4) var(--r-4) var(--r-1) var(--r-4); background: var(--surface-3); }
+.bubble { max-width: min(88%, 600px); padding: 9px 13px; border-radius: var(--r-3); background: var(--surface-2); border: 1px solid var(--border); }
 .bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble p.clamped { max-height: 12.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 .more-text { margin-top: 4px; font-size: var(--fs-sm); font-weight: 550; color: var(--accent); }
@@ -135,7 +135,7 @@
 .step-failed { flex: none; font-size: var(--fs-xs); }
 @media (hover: hover) { .step-head:hover { background: var(--surface-2); } .step-head:hover .chev { opacity: 1; } .work:hover, .steps-sum:hover { color: var(--text); } }
 @media (pointer: coarse) { .step-head, .work, .steps-sum { min-height: 36px; } .step-head .chev { opacity: 1; } }
-.step-body { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px 6px; animation: arrive .14s ease-out; }
+.step-body { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px 14px; padding-left: 12px; border-left: 1px solid var(--border-strong); animation: arrive .14s ease-out; }
 .step-body pre { margin: 0; max-height: 280px; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); color: var(--text-2); font-size: var(--fs-xs); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body .step-err { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); color: var(--danger); }
 .step-prompt { color: var(--accent); font-weight: 600; user-select: none; }
@@ -203,7 +203,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 /* ---- message box ---- */
 .composer { position: relative; padding: var(--sp-2) var(--sp-3); }
 .composer-box { display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); transition: border-color .12s, box-shadow .12s; }
-.composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .composer.drag .composer-box { border-style: dashed; border-color: var(--accent); background: var(--accent-soft); }
 .composer textarea { resize: none; min-height: 44px; max-height: 220px; padding: 11px 14px 4px; border: 0; background: transparent; line-height: 1.5; }
 .composer textarea:focus { box-shadow: none; }
