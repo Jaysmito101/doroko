@@ -903,11 +903,7 @@ const server = Bun.serve<WsData>({
         if (r) broadcastNotice(r.userId, r.item);
         return;
       }
-      if (m.t === "pf") { // an encrypted stream frame for another of the owner's devices: relayed unread (server/frames.ts)
-        const r = frameRelay.relay(ws.data.deviceId, m.to, m.env);
-        if (r === "too-much") { slog("frame_flood", { device: ws.data.deviceId, ip: ws.data.ip }); ws.close(4290, "too much stream traffic"); }
-        return;
-      }
+      if (m.t === "pf") return; // stream frames between devices travel on their own WebRTC channel (daemon/peerrtc.ts); the server no longer carries them
       if (m.t === "event") {
         if (hit(`evt:${ws.data.deviceId}`, 600, 60_000)) relayChange(ws.data.deviceId, m.ws, m.ev);
         return;

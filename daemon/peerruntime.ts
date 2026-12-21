@@ -5,6 +5,8 @@ import { configDir } from "./paths.ts";
 import { PeerNode, PinStore, type PeerInfo, type PeerLink } from "./peer.ts";
 import { makeHandlers } from "./peerhandlers.ts";
 import { request, sendFrame } from "./uplink.ts";
+import { webrtcTransport } from "./peerrtc.ts";
+import type { RtcIceServer } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
 import { state as accountState } from "./account.ts";
 
@@ -25,8 +27,17 @@ const link: PeerLink = {
   frame: (to, env) => sendFrame(to, env),
 };
 
+/** TURN credentials from the server, for when the two devices cannot reach each other directly (cached for a while). */
+let iceCache: { at: number; list: RtcIceServer[] } | undefined;
+async function ice(): Promise<RtcIceServer[]> {
+  if (iceCache && Date.now() - iceCache.at < 10 * 60_000) return iceCache.list;
+  try { const list = await request<RtcIceServer[]>("ice", {}, 10_000); iceCache = { at: Date.now(), list: Array.isArray(list) ? list : [] }; }
+  catch { iceCache = { at: Date.now() - 9 * 60_000, list: [] }; }
+  return iceCache.list;
+}
+
 export function node(): PeerNode {
-  return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState }));
+  return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState, transport: webrtcTransport(ice) }));
 }
 export function closeAll() { n?.closeAll(); }
 /** For tests: stand in for the node. */

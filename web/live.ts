@@ -3,7 +3,7 @@ import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/
 import { authenticate, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
-import { closeAllChannels, configureRtc, rtcRequest, RtcUnsupported } from "./rtcrpc.ts";
+import { closeAllChannels, configureRtc, rtcRequest, setWatch } from "./rtcrpc.ts";
 import { currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
@@ -65,10 +65,14 @@ function sendObj(s: WebSocket, obj: Record<string, unknown>): boolean {
   return true;
 }
 
+/** What this tab watches goes to each device over its own direct channel (web/rtcrpc.ts), and its changes come back the same way. */
+let watchedDevs = new Set<string>();
 function sendSubs() {
-  if (!sock || !open) return;
-  const items = [...watches.keys()].slice(0, 20).map((k) => { const [dev, ws] = k.split("/"); return { dev, ws }; });
-  sendObj(sock, { t: "sub", items });
+  const byDev = new Map<string, string[]>();
+  for (const k of [...watches.keys()].slice(0, 20)) { const [dev, ws] = k.split("/") as [string, string]; byDev.set(dev, [...(byDev.get(dev) ?? []), ws]); }
+  for (const dev of watchedDevs) if (!byDev.has(dev)) setWatch(dev, []);
+  for (const [dev, list] of byDev) setWatch(dev, list.sort());
+  watchedDevs = new Set(byDev.keys());
 }
 
 function flushRpc() {
@@ -295,16 +299,14 @@ async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
 
 /**
  * A device request. It travels over the tab's direct, end-to-end encrypted WebRTC channel to the device (web/rtcrpc.ts); the server only
- * relays that channel's encrypted setup. A daemon from before direct channels is still reached through the relayed E2E session, so it can
- * be updated.
+ * relays that channel's encrypted setup. Daemons without direct channels are no longer supported (they update themselves when they connect).
  */
 export async function dashboardRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
-  try { return await rtcRequest<T>(deviceId, method, params); }
-  catch (e) { if (!(e instanceof RtcUnsupported)) throw e; }
-  return relayCall<T>(deviceId, method, params);
+  return rtcRequest<T>(deviceId, method, params);
 }
 
 configureRtc({
+  onChange: (dev, ws, kind) => { if (kind === "fs" || kind === "git" || kind === "chat" || kind === "continuous" || kind === "notes") listeners.forEach((f) => f({ t: "changed", dev, ws, ev: kind })); },
   signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
   ice: async () => {
     const r = await dashboardApi<{ iceServers?: RtcIceServer[] }>("/api/ice", "GET", undefined, "");

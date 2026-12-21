@@ -13,7 +13,11 @@ import { makeShellOffer } from "./shellrtc.ts";
  *     gets its original answer: nothing runs twice, nothing is lost.
  */
 type Signal = (deviceId: string, params: { sdp: string; offer: PqOffer; client: string; ice: RtcIceServer[] }) => Promise<unknown>;
-type Deps = { signal: Signal; ice: () => Promise<RtcIceServer[]> };
+type Deps = {
+  signal: Signal; ice: () => Promise<RtcIceServer[]>;
+  /** A change in a workspace this tab watches, pushed by the device on its channel (the server takes no part). */
+  onChange: (deviceId: string, ws: string, kind: string) => void;
+};
 let deps: Deps | null = null;
 export const configureRtc = (d: Deps) => { deps = d; };
 
@@ -45,7 +49,7 @@ class Channel {
   private pinger: ReturnType<typeof setInterval> | undefined;
   /** How packets travel: straight between the two devices, or through a TURN relay. Unknown until the connection settles. */
   route: "direct" | "relay" | undefined;
-  constructor(readonly pc: RTCPeerConnection, readonly dc: RTCDataChannel, readonly sess: PqSession, private onLost: (c: Channel) => void) {
+  constructor(readonly deviceId: string, readonly pc: RTCPeerConnection, readonly dc: RTCDataChannel, readonly sess: PqSession, private onLost: (c: Channel) => void) {
     dc.onmessage = (ev) => {
       const text = typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer);
       this.lastPong = Date.now();
@@ -57,6 +61,8 @@ class Channel {
         const env = JSON.parse(whole);
         if (!isPqEnvelope(env, RTC_LIMITS.doneChars * 4)) throw new Error("bad frame");
         const reply = await this.sess.decrypt<RtcReply>("s", env);
+        const ev = reply?.id === "" ? (reply.result as { ev?: { ws?: unknown; kind?: unknown } } | undefined)?.ev : undefined;
+        if (ev && typeof ev.ws === "string" && typeof ev.kind === "string") { deps?.onChange(this.deviceId, ev.ws, ev.kind); return; }
         const p = reply && typeof reply.id === "string" ? this.pending.get(reply.id) : undefined;
         if (p) { this.pending.delete(reply.id); p.resolve(reply); }
       }).catch(() => this.lose());
@@ -147,7 +153,7 @@ async function connect(deviceId: string, l: Link): Promise<Channel> {
     }
     if (!res || !validDataChannelSdp(res.sdp) || !isPqAnswer(res.answer)) throw new Error("the device sent an invalid direct connection answer");
     const sess = await kx.finish(res.answer as PqAnswer);
-    const ch = new Channel(pc, dc, sess, (c) => { if (l.ch === c) l.ch = undefined; });
+    const ch = new Channel(deviceId, pc, dc, sess, (c) => { if (l.ch === c) l.ch = undefined; if (watching.get(deviceId)?.length) setTimeout(() => void syncWatch(deviceId), 1000); });
     await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
     await new Promise<void>((resolve, reject) => {
       if (dc.readyState === "open") return resolve();
@@ -180,6 +186,7 @@ async function channel(deviceId: string): Promise<Channel> {
   if (l.connecting) return l.connecting;
   l.connecting = connect(deviceId, l).then((ch) => {
     l.ch = ch; l.failures = 0; l.nextTry = 0; l.lastError = undefined;
+    if (watching.has(deviceId)) queueMicrotask(() => void syncWatch(deviceId)); // a new channel: tell the device again what this tab watches
     return ch;
   }, (e) => {
     if (!(e instanceof RtcUnsupported)) {
@@ -194,6 +201,22 @@ async function channel(deviceId: string): Promise<Channel> {
 
 const ATTEMPTS = 4;
 /** Run a device request over the direct channel, reconnecting and resending (same id) when the connection drops. */
+// ---------------- what this tab watches, per device ----------------
+const watching = new Map<string, string[]>();
+async function syncWatch(deviceId: string) {
+  const list = watching.get(deviceId) ?? [];
+  try { await rtcRequest(deviceId, "watch.set", { ws: list }); }
+  catch { /* unreachable for now: sent again when its channel opens */ }
+  if (!list.length) watching.delete(deviceId);
+}
+/** Watch these workspaces on that device (an empty list stops). Kept across reconnects. */
+export function setWatch(deviceId: string, ws: string[]) {
+  const prev = watching.get(deviceId)?.join(",") ?? "";
+  if (prev === ws.join(",") && (ws.length || !watching.has(deviceId))) return;
+  watching.set(deviceId, ws);
+  void syncWatch(deviceId);
+}
+
 export async function rtcRequest<T>(deviceId: string, method: string, params: unknown): Promise<T> {
   const id = rid();
   const timeout = (RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) + 5_000;

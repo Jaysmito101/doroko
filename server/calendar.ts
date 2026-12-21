@@ -7,6 +7,7 @@ import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { hit } from "./ratelimit.ts";
 import { validateRpc } from "../shared/rpc.ts";
+import { iceFor } from "./turn.ts";
 
 /**
  * What the server still does between devices: it is the post office for end-to-end encrypted channels between this account's devices
@@ -94,6 +95,10 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       const r = await deps!.call(t.id, "peer.rpc", valid, 170_000);
       if (!r.ok) throw new Error(r.error ?? "failed");
       return r.result;
+    }
+    case "ice": { // short-lived TURN credentials, for a channel to another of the owner's devices when no direct path exists (server/turn.ts)
+      if (!hit(`ice:${deviceId}`, 60, 60_000)) throw new Error("slow down");
+      return iceFor(dev.owner_id);
     }
     case "device.audit": { // update / integrity events reported by a device (allowlisted event names only)
       const ALLOWED = new Set(["update_signature_failed", "update_success", "update_rollback", "release_key_changed"]);

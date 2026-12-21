@@ -1,4 +1,3 @@
-import { setWatched, stopAll } from "./watch.ts";
 import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
@@ -193,7 +192,7 @@ function run() {
       else if (m.t === "ack") { logger.ack(m.seq); inflightAt = 0; flush(); }
       else if (m.t === "res") uplink.onResponse(m);
       else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
-      else if (m.t === "watch") setWatched(m.ws, (id, kind) => { if (sock.readyState === 1) sock.send(JSON.stringify({ t: "event", ws: id, ev: kind })); });
+      else if (m.t === "watch") { /* what tabs watch now comes over their own direct channels (daemon/rtcrpc.ts): the server takes no part */ }
       else if (m.t === "terminal") terminal.handleMessage(logger, m, sendTerminal);
       else if (m.t === "desktop") void desktop.handleMessage(logger, m, sendDesktop);
       else if (m.t === "rpc") {
@@ -205,7 +204,7 @@ function run() {
     sock.onclose = (ev) => {
       clearInterval(beat);
       uplink.connect(null);
-      stopAll(); // the server re-sends the watch list when we reconnect
+      // watches belong to the tabs' direct channels (daemon/rtcrpc.ts), which do not depend on the server connection
       terminal.closeAll();
       closeAllBrowsers();
       desktop.closeAll();

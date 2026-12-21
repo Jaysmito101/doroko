@@ -6,6 +6,7 @@ import type { RpcResponse } from "../shared/rpc.ts";
 import { PING, PONG, RPC_CHANNEL, RTC_ID, RTC_LIMITS, Reassembler, toFrames, type RtcIceServer, type RtcReply } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
 import { iceServers, setLocalAndGather } from "./shellrtc.ts";
+import { setWatched } from "./watch.ts";
 
 /**
  * The device's end of the dashboard's direct request channel (see shared/rtcrpc.ts). One channel per tab connection; requests are
@@ -15,7 +16,16 @@ type Exec = (method: string, params: unknown) => Promise<RpcResponse>;
 type Conn = {
   id: string; client: string; pc: RTCPeerConnection; ch?: RTCDataChannel; sess: PqSession; exec: Exec;
   at: number; born: number; inflight: number; frame: number; rx: Promise<void>; tx: Promise<void>; asm: Reassembler; closed: boolean;
+  /** Workspaces this tab watches: their changes are pushed to it on this channel (never through the server). */
+  watch: Set<string>;
 };
+const WS_ID = /^[A-Za-z0-9_-]{1,64}$/, MAX_WATCH = 20;
+/** The device watches what its open tabs watch, and tells each tab only about its own workspaces. */
+function rewatch() {
+  const all = new Set<string>();
+  for (const c of conns.values()) for (const w of c.watch) all.add(w);
+  setWatched([...all], (ws, ev) => { for (const c of conns.values()) if (c.watch.has(ws)) send(c, { id: "", ok: true, result: { ev: { ws, kind: ev } } }); });
+}
 const conns = new Map<string, Conn>();
 const MAX_LIFE_MS = 12 * 3600_000;
 
@@ -39,6 +49,7 @@ function close(c: Conn) {
   if (c.closed) return;
   c.closed = true;
   conns.delete(c.id);
+  if (c.watch.size) rewatch();
   try { c.ch?.close(); } catch {}
   try { c.pc.close(); } catch {}
 }
@@ -66,6 +77,11 @@ async function handle(c: Conn, text: string) {
   try { req = await c.sess.decrypt("c", env); } catch { return close(c); } // not from the tab this channel was opened with
   if (!req || typeof req.id !== "string" || !RTC_ID.test(req.id) || typeof req.method !== "string" || req.method.length > 64) return close(c);
   const id = req.id, key = `${c.client}:${id}`;
+  if (req.method === "watch.set") { // this tab's open workspaces: their changes come back on this channel
+    const list = Array.isArray((req.params as { ws?: unknown })?.ws) ? ((req.params as { ws: unknown[] }).ws).filter((w): w is string => typeof w === "string" && WS_ID.test(w)).slice(0, MAX_WATCH) : [];
+    c.watch = new Set(list); rewatch();
+    return send(c, { id, ok: true, result: { watching: list.length } });
+  }
   const kept = done.get(key);
   if (kept) return send(c, { id, ...kept.res });
   const pending = running.get(key);
@@ -108,7 +124,7 @@ export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; cli
   const servers = [...iceServers(), ...a.ice.filter((s) => s.urls.startsWith("turn"))];
   const pc = new RTCPeerConnection({ iceServers: servers as any });
   const now = Date.now();
-  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false };
+  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false, watch: new Set() };
   conns.set(c.id, c);
   sweeper ??= setInterval(sweep, 10_000);
   pc.onDataChannel.subscribe((ch) => attach(logger, c, ch));

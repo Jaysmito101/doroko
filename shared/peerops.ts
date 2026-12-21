@@ -4,6 +4,8 @@
  */
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
 import { validNotesQuery, validateRpc } from "./rpc.ts";
+import { validDataChannelSdp } from "./protocol.ts";
+import { validIceServers, type RtcIceServer } from "./rtcrpc.ts";
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
@@ -27,7 +29,9 @@ export type QueryOp = { op: "query"; dry?: boolean } & (
   | { q: "p2p"; sdp: string });
 /** A task for an agent on the receiving device's own calendar (daemon/schedule.ts). */
 export type ScheduleOp = { op: "schedule"; prompt: string; at: number; every?: number; title?: string; ws: string; agent: string; model?: string; effort?: string; dry?: boolean };
-export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp;
+/** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
+export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | RtcOp;
 /** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
 export const PEER_FS_CHUNK = 192 * 1024;
 
@@ -44,6 +48,10 @@ export function validPeerOp(v: unknown): PeerOp | null {
     const ws = v.ws === undefined ? undefined : typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
     if (command === null || timeout === null || shell === null || ws === null) return null;
     return { op: "shell", command, timeout, ...(shell ? { shell } : {}), ...(ws ? { ws } : {}), ...dry };
+  }
+  if (v.op === "rtc") {
+    const ice = validIceServers(v.ice);
+    return validDataChannelSdp(v.sdp) && ice ? { op: "rtc", sdp: v.sdp, ice } : null;
   }
   if (v.op === "query") {
     switch (v.q) {
