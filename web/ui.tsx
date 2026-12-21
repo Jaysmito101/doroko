@@ -1,5 +1,6 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
 import { Component, Fragment, type ComponentChildren, type JSX } from "preact";
+import { createPortal } from "preact/compat";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
@@ -110,18 +111,55 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
 }
 
 // ---------------- navigation / overlays ----------------
+const DESK = "(min-width: 900px)";
+/** Whether the desktop layout (side rail and top bar) is showing. */
+export function useDesktop() {
+  const [desk, setDesk] = useState(() => typeof matchMedia === "function" && matchMedia(DESK).matches);
+  useEffect(() => { const m = matchMedia(DESK), f = () => setDesk(m.matches); m.addEventListener("change", f); return () => m.removeEventListener("change", f); }, []);
+  return desk;
+}
+/** Where a page header puts its title and buttons on desktop (web/topbar.tsx). Labels already in the breadcrumb are not repeated. */
+export const TOPBAR_SLOT = "topbar-page";
+const seen = { labels: new Set<string>(), subs: new Set<() => void>() };
+/** The top bar reports the labels its breadcrumb shows. */
+export function setTopbarLabels(labels: string[]) {
+  seen.labels = new Set(labels.map((l) => l.trim().toLowerCase()));
+  for (const f of seen.subs) f();
+}
+function useTopbarLabels() {
+  const [, tick] = useState(0);
+  useEffect(() => { const f = () => tick((n) => n + 1); seen.subs.add(f); return () => { seen.subs.delete(f); }; }, []);
+  return seen.labels;
+}
+
+/**
+ * A page's header. On phones it is the bar at the top of the page. On desktop the app's top bar already says where you are, so a page's
+ * header hides and its title (when the breadcrumb does not show it) and buttons move into that bar; a pane's header (inside `.viewer`) stays.
+ */
 export function Header({ title, sub, onBack, showBack, children }: {
   title: string; sub?: string; onBack?: () => void; showBack?: boolean; children?: ComponentChildren;
 }) {
+  const desk = useDesktop();
+  const ref = useRef<HTMLElement>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => { setSlot(desk && ref.current && !ref.current.closest(".viewer") ? document.getElementById(TOPBAR_SLOT) : null); }, [desk]);
+  const named = !useTopbarLabels().has(title.trim().toLowerCase());
   return (
-    <header class="top">
-      {(showBack || onBack) && <IconButton class="back" icon="chevron-left" label="Back" onClick={onBack ?? back} />}
-      <div class="top-titles">
-        <h1 class="top-title">{title}</h1>
-        {sub && <div class="top-sub">{sub}</div>}
-      </div>
-      <div class="top-actions">{children}</div>
-    </header>
+    <>
+      <header class="top" ref={ref}>
+        {(showBack || onBack) && <IconButton class="back" icon="chevron-left" label="Back" onClick={onBack ?? back} />}
+        <div class="top-titles">
+          <h1 class="top-title">{title}</h1>
+          {sub && <div class="top-sub">{sub}</div>}
+        </div>
+        {!slot && <div class="top-actions">{children}</div>}
+      </header>
+      {slot && createPortal(<>
+        {named && <span class="topbar-title truncate" title={sub || title}><span class="topbar-sep" aria-hidden="true">/</span>{title}</span>}
+        <span class="topbar-fill" />
+        <div class="top-actions">{children}</div>
+      </>, slot)}
+    </>
   );
 }
 

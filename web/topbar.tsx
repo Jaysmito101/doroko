@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { REFRESH_EVENT, api, rpc, useLoad } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Route, href } from "./router.ts";
+import { TOPBAR_SLOT, setTopbarLabels } from "./ui.tsx";
 
 // The workspace page reports its branch here, for the breadcrumb.
 let branch = "";
@@ -18,7 +19,7 @@ function useBranch() {
 
 const SECTION: Record<string, [IconName, string]> = {
   "": ["message", "Chats"], c: ["message", "Chats"], new: ["message", "Chats"], inbox: ["message", "Chats"], devices: ["monitor", "Devices"],
-  calendar: ["calendar", "Calendar"], terminal: ["terminal", "Remote shell"], browser: ["globe", "Browser"], desktop: ["desktop", "Desktop"],
+  calendar: ["calendar", "Calendar"], terminal: ["terminal", "Remote shell"], browser: ["globe", "Browser"], desktop: ["desktop", "Remote desktop"],
   shares: ["image", "Shared assets"], account: ["user", "Account"],
 };
 type Crumb = { icon: IconName; label: string; href?: string; menu?: boolean };
@@ -41,12 +42,14 @@ export function TopBar({ route, user, unread, connected, online, wide, onToggleN
     if (c === "w" && ws) {
       crumbs.push({ icon: "folder", label: wsList.data?.find((w) => w.id === ws)?.name ?? "Workspace", href: href(["d", dev, "w", ws]) });
       if (br) crumbs.push({ icon: "branch", label: br, href: href(["d", dev, "w", ws, "git"], { g: "branches" }), menu: true });
-    } else if (c === "tools") crumbs.push({ icon: "tool", label: "Tools" });
-    else if (c === "logs") crumbs.push({ icon: "list", label: "Logs" });
+    } else if (c === "tools") crumbs.push({ icon: "tool", label: "Agent tools" });
+    else if (c === "logs") crumbs.push({ icon: "list", label: "Daemon log" });
   } else {
     const [icon, label] = SECTION[a] ?? SECTION[""]!;
     crumbs.push({ icon, label });
   }
+  const labels = crumbs.map((x) => x.label).join("\n");
+  useEffect(() => setTopbarLabels(labels.split("\n")), [labels]); // a page title the breadcrumb already shows is not repeated
   const [state, stateLabel] = !online ? ["off", "Offline"] : connected ? ["ok", "Connected"] : ["warn", "Reconnecting"];
   return (
     <header class="topbar">
@@ -60,6 +63,7 @@ export function TopBar({ route, user, unread, connected, online, wide, onToggleN
           </span>
         ))}
       </nav>
+      <div id={TOPBAR_SLOT} class="topbar-page" />
       <div class="topbar-actions">
         <span class={`topbar-conn ${state}`} role="status"><span class="topbar-dot" aria-hidden="true" />{stateLabel}</span>
         <button type="button" class="btn btn-ghost btn-icon" aria-label="Refresh" title="Refresh" onClick={() => dispatchEvent(new Event(REFRESH_EVENT))}><Icon name="refresh" size={16} /></button>

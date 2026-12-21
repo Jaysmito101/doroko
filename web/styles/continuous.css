@@ -31,7 +31,7 @@
 .agentpanel-review .agent-modebar { display: none; }
 .agent-modebar .seg { max-width: 100%; flex: none; }
 .agent-busy { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 900px) { .agentpanel { height: calc(100dvh - var(--topbar-h) - var(--header-h) - 45px); } }
+@media (min-width: 900px) { .agentpanel { height: calc(100dvh - var(--topbar-h) - 45px); } }
 @media (min-width: 1000px) { .agentpanel .agentview { flex-direction: row; } }
 @media (max-width: 560px) {
   .workspace-note { flex-direction: column; }

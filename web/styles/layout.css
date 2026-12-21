@@ -21,7 +21,14 @@
 @media (min-width: 900px) {
   :root { --topbar-h: 44px; }
   .topbar { position: sticky; top: 0; z-index: 25; display: flex; align-items: center; gap: var(--sp-3); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); background: var(--surface); border-bottom: 1px solid var(--border); }
-  .topbar-crumbs { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+  .topbar-crumbs { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+  /* the page's own title and buttons (its header is hidden on desktop) */
+  .topbar-page { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }
+  .topbar-title { display: inline-flex; align-items: center; min-width: 0; max-width: 320px; color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
+  .topbar-title .topbar-sep { padding: 0 8px 0 0; }
+  .topbar-fill { flex: 1; }
+  .topbar-page .top-actions { gap: 4px; }
+  .main .top { display: none; } .main .viewer .top { display: flex; }
   .topbar-crumb { display: inline-flex; align-items: center; min-width: 0; }
   .topbar-sep { padding: 0 6px; color: var(--text-3); }
   .topbar-link { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 260px; height: 28px; padding: 0 6px; border-radius: var(--r-2); color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
@@ -98,12 +105,12 @@
   .page { padding: var(--sp-5) var(--sp-5) var(--sp-6); }
   .top { padding-top: 0; padding-left: var(--sp-5); padding-right: var(--sp-5); min-height: var(--header-h); }
   .tabs { padding: 0 var(--sp-5); }
-  .tabs-sticky { top: calc(var(--topbar-h) + var(--header-h)); }
+  .tabs-sticky { top: var(--topbar-h); }
 }
 @media (min-width: 1100px) {
   .m-hide { display: block; }
   /* two panes: list left, viewer right, each scrolls on its own */
-  .ws, .ws.has-view { display: grid; grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); padding: 0; height: calc(100dvh - var(--topbar-h) - var(--header-h) - 45px); }
+  .ws, .ws.has-view { display: grid; grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); padding: 0; height: calc(100dvh - var(--topbar-h) - 45px); }
   .ws .pane-list, .ws.has-view .pane-list { display: block; overflow-y: auto; padding: var(--sp-4); border-right: 1px solid var(--border); }
   .ws .pane-view, .ws.has-view .pane-view { display: block; overflow: auto; }
   .viewer .top { position: sticky; top: 0; }

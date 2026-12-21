@@ -42,7 +42,7 @@
 }
 @media (min-width: 900px) {
   .logpage { padding: var(--sp-4) var(--sp-5); }
-  .logview { height: calc(100dvh - var(--topbar-h) - var(--header-h) - 2 * var(--sp-4)); }
+  .logview { height: calc(100dvh - var(--topbar-h) - 2 * var(--sp-4)); }
 }
 
 /* page navigation at the end of an older page */
