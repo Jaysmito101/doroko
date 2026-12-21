@@ -65,7 +65,7 @@ export function TopBar({ route, connected, online, wide, onToggleNav }: {
       </nav>
       <div id={TOPBAR_SLOT} class="topbar-page" />
       <div class="topbar-actions">
-        <span class={`topbar-conn ${state}`} role="status"><span class="topbar-dot" aria-hidden="true" />{stateLabel.toLowerCase()}</span>
+        <span class={`topbar-conn ${state}`} role="status" title={state === "ok" ? "Live updates are on" : state === "off" ? "You are offline: what you see may be out of date and refreshes by itself when you are back" : "Reconnecting to Doroko: live updates are paused"}><span class="topbar-dot" aria-hidden="true" />{stateLabel.toLowerCase()}</span>
         <button type="button" class="btn btn-ghost btn-icon" aria-label="Refresh" title="Refresh" onClick={() => dispatchEvent(new Event(REFRESH_EVENT))}><Icon name="refresh" size={16} /></button>
         <button type="button" class="btn btn-ghost btn-icon" aria-pressed={wide} aria-label={wide ? "Collapse the side panel" : "Expand the side panel"} title={wide ? "Collapse the side panel" : "Expand the side panel"} onClick={onToggleNav}><Icon name="sidebar" size={16} /></button>
       </div>
