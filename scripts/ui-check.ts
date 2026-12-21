@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { createEncryptedDashboardClient } from "./dashboard-client.ts";
 
 const root = join(import.meta.dir, "..");
 let puppeteer: any;
@@ -58,7 +59,8 @@ Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { c
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
 let devId = "";
 for (let i = 0; i < 80 && !devId; i++) { const d = await (await fetch(B + "/api/devices", { headers: { cookie } })).json(); if (d[0]?.online) devId = d[0].id; else await Bun.sleep(150); }
-const rpc = async (method: string, params: any = {}) => (await (await fetch(`${B}/api/devices/${devId}/rpc`, { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ method, params }) })).json()).result;
+const dashboard = createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+const rpc = async (method: string, params: any = {}) => (await dashboard.rpc(devId, method, params)).data.result;
 const ws = (await rpc("ws.add", { path: repo })).id;
 const base = `#/d/${devId}/w/${ws}`;
 
@@ -438,6 +440,7 @@ try {
 } catch (e) { results.push("FAIL exception " + (e as Error).message); }
 finally {
   await browser.close();
+  dashboard.close();
   for (const p of procs) { try { p.kill(); } catch { /* already gone */ } }
   await sleep(300);
   console.log(results.join(NL));

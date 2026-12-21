@@ -9,7 +9,7 @@ import { db } from "./db.ts";
  * The authenticated dashboard websocket carries dashboard API and RPC requests/responses alongside live change hints.
  * Workspace watch events remain content-free; device results only go to the dashboard socket that made the request.
  */
-export type DashData = { kind: "dash"; userId: number; idHash: string; ip: string; subs: Set<string>; e2e?: PqSession; tx?: Promise<void>; rx?: Promise<void> };
+export type DashData = { kind: "dash"; userId: number; idHash: string; ip: string; subs: Set<string>; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
 type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
@@ -18,11 +18,12 @@ const key = (dev: string, ws: string) => dev + "/" + ws;
 
 const owns = (userId: number, dev: string) => !!db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(dev, userId);
 export const sendDash = (s: Sock, e: DashEvent) => {
-  const sess = s.data.e2e;
-  if (!sess || e.t === "e2e" || e.t === "e2e_open") {
+  if (e.t === "e2e_open") {
     try { s.send(JSON.stringify(e)); } catch {}
     return;
   }
+  const sess = s.data.e2e;
+  if (!sess || e.t === "e2e") return;
   const run = async () => {
     try {
       const env = await sess.encrypt("s", e);
@@ -43,7 +44,6 @@ export function openDash(ws: Sock) {
   const mine = [...socks].filter((s) => s.data.userId === ws.data.userId);
   while (mine.length >= MAX_SOCKS_PER_USER) mine.shift()!.close(4000, "too many tabs"); // oldest goes
   socks.add(ws);
-  sendDash(ws, { t: "hello" });
 }
 
 /** Returns the devices whose watch list changed, so the caller can tell them. */

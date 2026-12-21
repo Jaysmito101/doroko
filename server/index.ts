@@ -12,10 +12,9 @@ import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { handleGithub } from "./github.ts";
 import { handleAdmin } from "./admin.ts";
 import { addNotice, handleInbox } from "./inbox.ts";
-import { forgetChat, handleChatCache, rememberChats } from "./chatcache.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
-import { AUDITED_RPC, audit } from "./audit.ts";
+import { audit } from "./audit.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
@@ -275,26 +274,15 @@ function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
 }
 
 type DashboardRpcReply = { status: number; result?: unknown; error?: string };
-async function dashboardRpc(userId: number, ip: string, deviceId: string, method: unknown, raw: unknown): Promise<DashboardRpcReply> {
+async function dashboardRpc(userId: number, deviceId: string, method: unknown, raw: unknown): Promise<DashboardRpcReply> {
   if (!hit(`rpc:${userId}`, 480, 60_000)) return { status: 429, error: "slow down" };
-  const dev = db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
+  const dev = db.query<{ id: string }, [string, number]>("SELECT id FROM devices WHERE id = ? AND owner_id = ?").get(deviceId, userId);
   if (!dev) return { status: 404, error: "not found" };
-  if (typeof method === "string" && method.startsWith("peer.")) return { status: 403, error: "not available from the dashboard" }; // the encrypted channels between devices: the dashboard is not a party to them
+  if (method !== "e2e.open" && method !== "e2e.rpc") return { status: 403, error: "device RPC requires E2E encryption" };
   const params = validateRpc(method, raw);
   if (!params || typeof method !== "string") return { status: 400, error: "invalid rpc" };
-  if (AUDITED_RPC.has(method) && !(method === "git.stash" && params.action === "count")) { // "count" is a read-only poll
-    // what, where, and only non-sensitive specifics (never prompts, commit messages or file contents)
-    const extra = method === "ws.clone" ? ` ${params.url}` : method === "agent.run" ? ` (${params.agent})` : method === "git.stash" ? ` ${params.action}` : method === "tools.save" ? ` ${params.kind} "${params.name}"` : "";
-    audit(userId, "device_action", `${method}${extra} on ${dev.name}`, ip);
-  }
   const r = await callDevice(dev.id, method, params, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
-  if (r.ok) {
-    try { // the chat list is remembered for while the device is away (server/chatcache.ts)
-      if (method === "chat.threads") rememberChats(userId, dev.id, r.result, params.ws === undefined);
-      else if (method === "chat.delete" && typeof params.thread === "string") forgetChat(dev.id, params.thread);
-    } catch { /* a cache problem never fails the request */ }
-    return { status: 200, result: r.result };
-  }
+  if (r.ok) return { status: 200, result: r.result };
   if (r.error === "offline") return { status: 409, error: "device is offline" };
   if (r.error === "timeout") return { status: 504, error: "device did not respond in time" };
   return { status: 422, error: r.error ?? "device error" };
@@ -313,7 +301,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
   if (pathname === "/api/inbox/read") return method === "POST";
-  if (pathname === "/api/chats/cache") return method === "GET" || method === "PATCH" || method === "DELETE";
   if (pathname === "/api/calendar") return method === "GET" || method === "POST";
   if (/^\/api\/calendar\/[0-9a-f]{16}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (/^\/api\/calendar\/[0-9a-f]{16}\/run$/.test(pathname)) return method === "POST";
@@ -605,19 +592,9 @@ async function handleApi(c: Ctx): Promise<Response> {
     const r = await handleInbox(req, s, path);
     return r ?? err(404, "not found");
   }
-  if (path === "/api/chats/cache") {
-    const r = await handleChatCache(req, s, path);
-    return r ?? err(404, "not found");
-  }
   if (path.startsWith("/api/github/")) {
     const r = await handleGithub(req, s, path, ip);
     return r ?? err(404, "not found");
-  }
-  const rpc = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/rpc$/.exec(path);
-  if (rpc && method === "POST") {
-    const b = await readJson(req);
-    const r = await dashboardRpc(s.userId, ip, rpc[1]!, b?.method, b?.params);
-    return r.status === 200 ? json({ result: r.result }) : err(r.status, r.error ?? "device error");
   }
   if (path === "/api/logout" && method === "POST") {
     destroySession(s.idHash);
@@ -808,14 +785,14 @@ const server = Bun.serve<WsData>({
           if (!hit(`dash:${dash.data.idHash}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
           if (msg.t === "sub") { for (const d of onDashMessage(dash, msg)) pushWatch(d); return; }
           if (msg.t === "rpc") {
-            void dashboardRpc(session.userId, dash.data.ip, msg.dev, msg.method, msg.params).then((r) => {
+            void dashboardRpc(session.userId, msg.dev, msg.method, msg.params).then((r) => {
               if (r.status === 429 || r.status === 403 || r.status >= 500)
-                slog("http", { method: "WS", path: `/api/devices/${msg.dev}/rpc`, status: r.status, ip: dash.data.ip });
+                slog("http", { method: "WS", path: "/ws/dashboard", status: r.status, ip: dash.data.ip });
               if (r.status === 200) sendDash(dash, { t: "rpc_res", id: msg.id, ok: true, result: r.result });
               else sendDash(dash, { t: "rpc_res", id: msg.id, ok: false, error: r.error ?? "device error" });
             }).catch((e) => {
               console.error("dashboard rpc error", e instanceof Error ? e.message : e);
-              slog("http", { method: "WS", path: `/api/devices/${msg.dev}/rpc`, status: 500, ip: dash.data.ip });
+              slog("http", { method: "WS", path: "/ws/dashboard", status: 500, ip: dash.data.ip });
               sendDash(dash, { t: "rpc_res", id: msg.id, ok: false, error: "internal error" });
             });
             return;
@@ -831,16 +808,19 @@ const server = Bun.serve<WsData>({
           }
         };
         if (m.t === "e2e_open") {
+          if (dash.data.e2e || dash.data.e2ePending) { dash.close(1008, "unexpected e2e handshake"); return; }
+          dash.data.e2ePending = true;
           void acceptKeyExchange(m).then(({ answer, session: pq }) => {
             if (ws.readyState !== 1) return;
             dash.data.e2e = pq;
+            dash.data.e2ePending = false;
             sendDash(dash, { t: "e2e_open", ...answer });
-          }).catch(() => { try { dash.close(1008, "e2e handshake error"); } catch {} });
+          }).catch(() => { dash.data.e2ePending = false; try { dash.close(1008, "e2e handshake error"); } catch {} });
           return;
         }
         if (m.t === "e2e") {
           const pq = dash.data.e2e;
-          if (!pq) { dash.close(1008, "e2e session not opened"); return; }
+          if (!pq || dash.data.e2ePending) { dash.close(1008, "e2e session not opened"); return; }
           const step = async () => {
             try {
               const innerRaw = await pq.decrypt<unknown>("c", m);
@@ -856,7 +836,7 @@ const server = Bun.serve<WsData>({
           dash.data.rx = (dash.data.rx ?? Promise.resolve()).then(step, step);
           return;
         }
-        dispatchDash(m);
+        dash.close(1008, "encrypted dashboard frame required");
         return;
       }
       const m = parseDeviceMsg(raw);

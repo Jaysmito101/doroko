@@ -1,5 +1,5 @@
 import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
-import { disableNotifications, enableNotifications, notificationState, notificationsOn, pqE2eOn, setPqE2e, usePageTitle } from "./prefs.ts";
+import { disableNotifications, enableNotifications, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
@@ -99,7 +99,7 @@ function DeviceKeys() {
   return (
     <Section title="Device keys">
       <Card>
-        <div class="faint small">The first time this browser opens an encrypted session (shell, browser) with a device, you compare that device's key fingerprint with <code>doroko fingerprint</code> on it. This browser then remembers the key and refuses a different one, so a server cannot pose as the device. Forget a key only after you reinstalled or reset the device and checked its new fingerprint.</div>
+        <div class="faint small">The first time this browser opens an encrypted device RPC, shell, or browser session, compare the device's key fingerprint with <code>doroko fingerprint</code> on it. This browser then remembers the key and refuses a different one, so a server cannot pose as the device. Forget a key only after you reinstalled or reset the device and checked its new fingerprint.</div>
         {keys && keys.length === 0 && <p class="faint small">No device keys are remembered yet.</p>}
         {keys && keys.length > 0 && <div class="list">{keys.map((k) => (
           <div class="item" key={k.id}>
@@ -113,55 +113,17 @@ function DeviceKeys() {
 }
 
 function EncryptedDashboard() {
-  const [on, setOn] = useState(pqE2eOn());
-  const toggle = async () => {
-    const next = !on;
-    setPqE2e(next);
-    setOn(next);
-    if (next) {
-      try { await api("/api/chats/cache", "DELETE"); } catch {}
-      toast("Post-quantum E2E encryption enabled");
-    } else {
-      toast("Encrypted dashboard turned off");
-    }
-  };
   return (
-    <Section title="Encrypted dashboard" action={<Badge tone={on ? "ok" : "neutral"}>{on ? "ML-KEM-768 + X25519" : "Off"}</Badge>}>
+    <Section title="Encrypted dashboard" action={<Badge tone="ok">Required</Badge>}>
       <Card>
         <div class="row">
           <div>
             <div class="card-title">Post-quantum end-to-end encryption</div>
             <div class="faint small">
-              Encrypts all WebSocket frames and device RPCs (chats, files, and replies) end-to-end between this browser and each device using hybrid ML-KEM-768 + X25519 + AES-256-GCM so the relay server cannot read conversation contents. Remote shell sessions always use a separate, device-authenticated post-quantum E2E channel over a direct WebRTC DataChannel.
+              The dashboard WebSocket requires a post-quantum encrypted session. Device RPCs use a second, device-authenticated ML-KEM-768 + X25519 + AES-256-GCM layer, so the server only forwards their ciphertext and routing details. Account APIs are handled by the server. Remote shell sessions use a separate authenticated E2E channel over a direct WebRTC DataChannel.
             </div>
           </div>
-          <Button sm aria-pressed={on} class={on ? "btn-on" : ""} onClick={() => void toggle()}>{on ? "On" : "Off"}</Button>
         </div>
-      </Card>
-    </Section>
-  );
-}
-
-/** How many chats the server remembers for while a device is away (server/chatcache.ts). */
-function ChatMemory() {
-  const { data, error, reload } = useLoad(async () => { const r = await api<{ keep: number; max: number; items: unknown[] }>("/api/chats/cache"); if (!r.ok) throw new Error("failed to load"); return r.data; }, []);
-  const [v, setV] = useState<string | null>(null);
-  const shown = v ?? String(data?.keep ?? "");
-  const save = async () => {
-    const r = await api<{ error?: string }>("/api/chats/cache", "PATCH", { keep: Number(shown) });
-    if (!r.ok) { toast(r.data?.error ?? "Could not save", true); return; }
-    toast("Saved"); setV(null); reload();
-  };
-  const clear = async () => { if (!confirm("Forget the saved chat list? It fills again as your devices answer.")) return; await api("/api/chats/cache", "DELETE"); toast("Cleared"); reload(); };
-  return (
-    <Section title="Chats">
-      <Card>
-        {error ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : <div class="stack">
-          <Field label="Chats the server remembers" id="chat-keep" hint={`Titles and a short preview of the newest chats, shown while a device is offline. 0 turns it off; up to ${data.max}. Messages are never stored.`}>
-            <input id="chat-keep" inputMode="numeric" value={shown} onInput={(e) => setV(e.currentTarget.value.replace(/\D/g, ""))} />
-          </Field>
-          <div class="row wrap"><Button sm primary disabled={v === null || shown === "" || Number(shown) > data.max} onClick={() => void save()}>Save</Button><Button sm ghost danger icon="trash" onClick={() => void clear()}>Forget saved list ({data.items.length})</Button></div>
-        </div>}
       </Card>
     </Section>
   );
@@ -287,7 +249,6 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
           <Appearance />
           <EncryptedDashboard />
           <DeviceKeys />
-          <ChatMemory />
           <Notifications />
           <Password />
           <Totp enabled={data.totp} onChange={reload} />

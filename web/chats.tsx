@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
 import type { ComponentChildren } from "preact";
-import { api, rpc, toast } from "./api.ts";
+import { rpc, toast } from "./api.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
@@ -10,6 +10,7 @@ import { groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
+import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { Button, Card, Disclosure, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
@@ -19,21 +20,31 @@ const PAGE = 25;
 const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"]] as const;
 
 /**
- * Every conversation on every online device, newest first. The server's saved list (server/chatcache.ts) paints at once; each device's
- * live answer replaces its part as it arrives, and a device that is offline or silent keeps showing what was saved, marked as such.
+ * Every conversation on every device, newest first. Encrypted browser-local summaries paint while devices are offline or loading; each
+ * successful device answer replaces its saved list and refreshes the local copy.
  */
 function useAllChats(dir: Directory) {
   const [saved, setSaved] = useState<(ThreadSummary & { dev: string })[] | null>(null);
   const [live, setLive] = useState<Record<string, ThreadSummary[] | null>>({}); // null: the device did not answer
   const [pending, setPending] = useState(true);
-  useEffect(() => { void api<{ items: (ThreadSummary & { dev: string })[] }>("/api/chats/cache").then((r) => setSaved(r.ok ? r.data.items : [])); }, []);
+  const allDeviceKey = dir.devices.map((d) => d.id).sort().join(",");
+  useEffect(() => {
+    if (dir.loading) return;
+    let alive = true;
+    setSaved(null);
+    void Promise.all(dir.devices.map(async (d) => ({ dev: d.id, items: await readCachedChats(d.id) })))
+      .then((lists) => { if (alive) setSaved(lists.flatMap(({ dev, items }) => (items ?? []).map((t) => ({ ...t, dev })))); });
+    return () => { alive = false; };
+  }, [allDeviceKey, dir.loading]);
   const key = dir.devices.filter((d) => d.online).map((d) => d.id).join(",");
   useEffect(() => {
     if (dir.loading) return;
     let alive = true;
     const run = async () => {
       const ids = key.split(",").filter(Boolean);
-      await Promise.all(ids.map((id) => rpc<ThreadSummary[]>(id, "chat.threads").then((l) => { if (alive) setLive((p) => ({ ...p, [id]: l })); }, () => { if (alive) setLive((p) => ({ ...p, [id]: null })); })));
+      await Promise.all(ids.map((id) => rpc<ThreadSummary[]>(id, "chat.threads").then((l) => {
+        if (alive) { setLive((p) => ({ ...p, [id]: l })); void writeCachedChats(id, l); }
+      }, () => { if (alive) setLive((p) => ({ ...p, [id]: null })); })));
       if (alive) setPending(false);
     };
     void run();
@@ -43,11 +54,12 @@ function useAllChats(dir: Directory) {
   useLiveEvents((e) => {
     if (e.t !== "changed" || e.ev !== "chat" || !key.split(",").includes(e.dev)) return;
     void rpc<ThreadSummary[]>(e.dev, "chat.threads")
-      .then((items) => setLive((p) => ({ ...p, [e.dev]: items })), () => setLive((p) => ({ ...p, [e.dev]: null })));
+      .then((items) => { setLive((p) => ({ ...p, [e.dev]: items })); void writeCachedChats(e.dev, items); }, () => setLive((p) => ({ ...p, [e.dev]: null })));
   }, [key]);
   const known = new Set(dir.devices.map((d) => d.id)), answered = new Set(Object.entries(live).filter(([, l]) => l).map(([id]) => id));
   const rows: Row[] = [];
-  for (const id of answered) for (const t of live[id]!) rows.push({ ...t, dev: id });
+  const online = new Set(dir.devices.filter((d) => d.online).map((d) => d.id));
+  for (const id of answered) if (known.has(id)) for (const t of live[id]!) rows.push({ ...t, dev: id, ...(!online.has(id) ? { cached: true } : {}) });
   let stale = 0;
   for (const t of saved ?? []) if (!answered.has(t.dev) && (dir.loading || known.has(t.dev))) { rows.push({ ...t, running: false, waiting: false, cached: true }); stale++; }
   const failed = dir.devices.filter((d) => live[d.id] === null && d.online).map((d) => d.name);
@@ -136,7 +148,7 @@ function AllChats({ dir, current }: { dir: Directory; current: string }) {
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
         {filtering && <Button sm ghost onClick={() => { setQ(""); setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); }}>Clear</Button>}
       </div></Disclosure>
-      {all.stale > 0 && <p class="faint xs">Chats on devices that are offline are the ones last saved on the server; they open once the device is back.</p>}
+      {all.stale > 0 && <p class="faint xs">Chats for offline devices are encrypted in this browser and refresh directly from each device when it reconnects.</p>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
@@ -157,7 +169,7 @@ function AllChats({ dir, current }: { dir: Directory; current: string }) {
 const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity" };
 
 function ChatRow({ t, dir, sel }: { t: Row; dir: Directory; sel: boolean }) {
-  const where = [dir.devices.find((d) => d.id === t.dev)?.name, workspaceName(dir, { dev: t.dev, ws: t.ws }), t.cached && "saved"].filter(Boolean).join(" · ");
+  const where = [dir.devices.find((d) => d.id === t.dev)?.name, workspaceName(dir, { dev: t.dev, ws: t.ws }), t.cached && "saved locally"].filter(Boolean).join(" · ");
   const name = AGENT_LABEL[t.agent] ?? t.agent;
   return (
     <li class={"thread" + (sel ? " sel" : "")}>

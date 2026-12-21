@@ -1,6 +1,7 @@
 // Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
 // Run: bun scripts/e2e.ts
 import { PROTOCOL_VERSION } from "../shared/version.ts";
+import { createEncryptedDashboardClient } from "./dashboard-client.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,14 +81,20 @@ const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path")
 const dEnv = { ...process.env, [pathKey]: fakeBin + (process.platform === "win32" ? ";" : ":") + (process.env[pathKey] ?? ""), USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(tmp, "gitconfig") };
 
 let cookie = "", csrf = "";
+let dashboard: ReturnType<typeof createEncryptedDashboardClient> | undefined;
 async function call(path: string, method = "GET", body?: unknown, hdr: Record<string, string> = {}) {
   const r = await fetch(B + path, { method, headers: { origin: B, cookie, ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-csrf-token": csrf } : {}), ...hdr }, body: body !== undefined ? JSON.stringify(body) : undefined });
   const sc = r.headers.get("set-cookie"); if (sc) cookie = sc.split(";")[0]!;
   return { status: r.status, data: (await r.json().catch(() => ({}))) as any };
 }
-const login = async (code?: string) => { cookie = ""; const r = await call("/api/login", "POST", { username: "tester", password: "correct-horse-battery", ...(code ? { code } : {}) }); if (r.status === 200) csrf = r.data.csrf; return r; };
+const login = async (code?: string) => { dashboard?.close(); dashboard = undefined; cookie = ""; const r = await call("/api/login", "POST", { username: "tester", password: "correct-horse-battery", ...(code ? { code } : {}) }); if (r.status === 200) csrf = r.data.csrf; return r; };
 let devId = "";
-const rpc = (method: string, params: any = {}) => call(`/api/devices/${devId}/rpc`, "POST", { method, params });
+const dashboardClient = () => {
+  dashboard ??= createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+  return dashboard;
+};
+const rpcTo = (id: string, method: string, params: any = {}) => dashboardClient().rpc(id, method, params);
+const rpc = (method: string, params: any = {}) => rpcTo(devId, method, params);
 
 function totp(secret: string, step = Math.floor(Date.now() / 30000)) {
   const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = 0, v = 0; const key: number[] = [];
@@ -241,7 +248,7 @@ try {
   ok((await rpc("shell.bogus", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
   ok((await rpc("peer.rpc", { from: "someone", env: { sid: "0123456789abcdef", seq: 1, iv: "AAAAAAAAAAAAAAAA", ct: "A".repeat(40) } })).status === 403 && (await rpc("shell.exec", { command: "echo hi" })).status === 400, "the dashboard is not a party to the encrypted channels between devices, and a plain shell.exec no longer exists");
   ok((await rpc("git.checkout", { ws: "x", branch: "--upload-pack=calc" })).status === 400, "option-injection ref rejected");
-  ok((await rpc("fs.read", { ws: "x", path: "../../etc/passwd" })).status === 400, "path traversal rejected at the server");
+  ok((await rpc("fs.read", { ws: "x", path: "../../etc/passwd" })).status === 400, "path traversal rejected inside the device after E2E decryption");
   const ag = await rpc("agents.detect");
   ok(ag.status === 200 && ag.data.result.map((a: any) => a.id).join() === "claude-code,codex,opencode,antigravity", "agent detection returns all connectors");
 
@@ -391,17 +398,15 @@ try {
   const dfC = await waitC(cfC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   ok(lastTurnC(dfC).state === "error" && lastTurnC(dfC).blocks.some((b: any) => b.k === "error" && /simulated failure/.test(b.text)), "a failing turn shows the agent's error");
   // live: a dashboard watching this workspace is told when a chat reply changes (so it need not poll)
-  const evSockC = new WebSocket(B.replace("http", "ws") + "/ws/dashboard", { headers: { origin: B, cookie } } as any);
   const evMsgsC: any[] = [];
-  evSockC.onmessage = (e) => { try { evMsgsC.push(JSON.parse(String(e.data))); } catch { /* ignore */ } };
-  await new Promise<void>((r) => { evSockC.onopen = () => r(); evSockC.onerror = () => r(); });
-  evSockC.send(JSON.stringify({ t: "sub", items: [{ dev: devId, ws }] }));
+  const stopChatEvents = dashboardClient().onEvent((event) => evMsgsC.push(event));
+  await dashboardClient().subscribe([{ dev: devId, ws }]);
   await Bun.sleep(900);
   const ceC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "events please" });
   await waitC(ceC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   await Bun.sleep(600);
   ok(evMsgsC.some((m) => m.t === "changed" && m.ws === ws && m.ev === "chat") && evMsgsC.filter((m) => m.ev === "chat").length < 40, "a chat reply sends the watching dashboard a few 'chat changed' hints (coalesced, not one per word)");
-  evSockC.close();
+  stopChatEvents();
 
   // ---- the agent bridge: tools the person defines, a question the agent waits on, notifications into the inbox, schedules ----
   const echoCmd = [process.execPath, "-e", "console.log('echo:'+JSON.parse(require('fs').readFileSync(0,'utf8')).msg)"];
@@ -504,8 +509,7 @@ try {
   ok(!tunnelData.includes("tunnel-e2e-path") && !tunnelData.includes("leakcheck-body") && !tunnelData.includes("hunter2-header") && !tunnelData.includes(bigBody.subarray(1000, 1040).toString("latin1")), "the server never saw the request, the headers or the response (database, logs, everything it stored)");
   ok(/localhost:\d+\s+->\s+peer-box:\d+\s+listening/.test(cliAs(dEnv, "tunnel", "list").stdout.toString()), "doroko tunnel list shows it listening");
   // what the dashboard shows: the tunnel opened here, and the port exposed on the other device
-  const devRpc = async (dev: string, method: string, params: any = {}) => (await call(`/api/devices/${dev}/rpc`, "POST", { method, params })).data.result;
-  const stHere = await devRpc(devId, "tunnel.status"), stThere = await devRpc(peerBox.id, "tunnel.status");
+  const stHere = (await rpcTo(devId, "tunnel.status")).data.result, stThere = (await rpcTo(peerBox.id, "tunnel.status")).data.result;
   ok(stHere?.opened?.some((x: any) => x.local === tunnelLocal && x.remote === web.port && x.device === "peer-box" && x.state === "listening"), "the dashboard lists the tunnel opened on this device", JSON.stringify(stHere));
   ok(stThere?.exposed?.includes(web.port) && Array.isArray(stThere.inbound), "and the port the other device exposes", JSON.stringify(stThere));
   const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not exposed") });
@@ -520,9 +524,9 @@ try {
   let afterUnexpose = "";
   try { afterUnexpose = await (await fetch(`http://127.0.0.1:${tunnelLocal}/tunnel-e2e-path`, { signal: AbortSignal.timeout(8000) })).text(); } catch { /* refused: expected */ }
   ok(!afterUnexpose.includes("leakcheck"), "unexposing the port cuts the tunnel (open connections end, new ones are refused)");
-  ok((await devRpc(devId, "tunnel.kill", { local: otherLocal }))?.local === otherLocal && !/localhost:\d+\s+->\s+peer-box:/.test(cliAs(dEnv, "tunnel", "list").stdout.toString().split("\n").filter((l: string) => l.includes(String(otherLocal))).join("")), "the dashboard can close one tunnel");
-  ok((await devRpc(devId, "tunnel.killAll"))?.opened === 1 && /No tunnels/.test(cliAs(dEnv, "tunnel", "list").stdout.toString()), "and close them all");
-  ok((await call(`/api/devices/${devId}/rpc`, "POST", { method: "tunnel.kill", params: { local: "x" } })).status === 400, "bad requests to close a tunnel are refused");
+  ok((await rpc("tunnel.kill", { local: otherLocal })).data.result?.local === otherLocal && !/localhost:\d+\s+->\s+peer-box:/.test(cliAs(dEnv, "tunnel", "list").stdout.toString().split("\n").filter((l: string) => l.includes(String(otherLocal))).join("")), "the dashboard can close one tunnel");
+  ok((await rpc("tunnel.killAll")).data.result?.opened === 1 && /No tunnels/.test(cliAs(dEnv, "tunnel", "list").stdout.toString()), "and close them all");
+  ok((await call(`/api/devices/${devId}/rpc`, "POST", { method: "tunnel.kill", params: { local: "x" } })).status === 404, "the plaintext HTTP device RPC endpoint is removed");
   await Bun.sleep(2600);
   let stillThere = true;
   try { await fetch(`http://127.0.0.1:${tunnelLocal}/`, { signal: AbortSignal.timeout(3000) }); } catch { stillThere = false; }
@@ -718,7 +722,6 @@ try {
 
     const d0 = await waitDev((d) => d.online && d.version === "0.0.1", 30_000);
     const updId = d0?.id as string;
-    const rpcTo = (id: string, method: string, params: any = {}) => call(`/api/devices/${id}/rpc`, "POST", { method, params });
     ok(!!d0, "old daemon connects and reports its version");
     ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === PROTOCOL_VERSION, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
     const rel = await fetch(`${B}/api/device/release`, { headers: { authorization: "Bearer nope" } });
@@ -1055,51 +1058,57 @@ try {
   ok((await openDash({ origin: B })).sock.readyState !== 1, "dashboard socket without a session is refused");
   ok((await openDash({ origin: "http://evil.example", cookie })).sock.readyState !== 1, "dashboard socket from a foreign origin is refused (no cross-site websocket hijacking)");
   ok((await openDash({ cookie })).sock.readyState !== 1, "dashboard socket without an Origin header is refused");
-  const dash = await openDash({ origin: B, cookie });
-  ok(dash.sock.readyState === 1 && await waitFor(() => dash.msgs.some((m) => m.t === "hello")), "an authenticated same-origin dashboard socket is accepted");
-  const sub = (items: any[]) => dash.sock.send(JSON.stringify({ t: "sub", items }));
-  sub([{ dev: devId, ws: swS }]);
+  const dash = dashboardClient();
+  await dash.connect();
+  const dashMsgs: any[] = [];
+  const stopDashEvents = dash.onEvent((event) => dashMsgs.push(event));
+  ok(true, "an authenticated same-origin dashboard socket completes the required E2E handshake");
+  const sub = (items: any[]) => dash.subscribe(items);
+  await sub([{ dev: devId, ws: swS }]);
   await Bun.sleep(900); // the server tells the device, the device starts watching
   const wfile = join(sdirS, "live-" + Date.now() + ".txt");
   writeFileSync(wfile, "hello\n");
-  ok(await waitFor(() => dash.msgs.some((m) => m.t === "changed" && m.dev === devId && m.ws === swS && m.ev === "fs")), "a file change in a watched workspace reaches the dashboard as a hint");
-  ok(dash.msgs.filter((m) => m.t === "changed").every((m) => Object.keys(m).sort().join() === "dev,ev,t,ws"), "hints carry only ids, never file names or content");
-  dash.msgs.length = 0;
+  ok(await waitFor(() => dashMsgs.some((m) => m.t === "changed" && m.dev === devId && m.ws === swS && m.ev === "fs")), "a file change in a watched workspace reaches the dashboard as a hint");
+  ok(dashMsgs.filter((m) => m.t === "changed").every((m) => Object.keys(m).sort().join() === "dev,ev,t,ws"), "hints carry only ids, never file names or content");
+  dashMsgs.length = 0;
   gS("add", "-A");
-  ok(await waitFor(() => dash.msgs.some((m) => m.t === "changed" && m.ev === "git")), "staging (a change inside .git) arrives as a git hint");
+  ok(await waitFor(() => dashMsgs.some((m) => m.t === "changed" && m.ev === "git")), "staging (a change inside .git) arrives as a git hint");
   gS("commit", "-qm", "live test");
   await Bun.sleep(1200);
-  dash.msgs.length = 0;
+  dashMsgs.length = 0;
   for (let i = 0; i < 5; i++) { await RS("git.status"); await Bun.sleep(100); } // reading status must not cause events (no feedback loop)
   await Bun.sleep(1500);
-  ok(!dash.msgs.some((m) => m.t === "changed"), "reading git status does not itself generate change events");
-  sub([]);
+  ok(!dashMsgs.some((m) => m.t === "changed"), "reading git status does not itself generate change events");
+  await sub([]);
   await Bun.sleep(900);
-  dash.msgs.length = 0;
+  dashMsgs.length = 0;
   writeFileSync(join(sdirS, "after-unsub.txt"), "x\n");
   await Bun.sleep(1800);
-  ok(!dash.msgs.some((m) => m.t === "changed"), "after unsubscribing, nothing is watched or sent");
-  sub([{ dev: "someone-elses-device", ws: swS }]);
+  ok(!dashMsgs.some((m) => m.t === "changed"), "after unsubscribing, nothing is watched or sent");
+  await sub([{ dev: "someone-elses-device", ws: swS }]);
   await Bun.sleep(600);
   writeFileSync(join(sdirS, "foreign.txt"), "x\n");
   await Bun.sleep(1500);
-  ok(!dash.msgs.some((m) => m.t === "changed"), "subscribing to a device you do not own is ignored");
-  dash.sock.send("not json");
-  ok(await Promise.race([dash.closed, Bun.sleep(3000).then(() => -1)]) === 1008, "a malformed message closes the socket");
+  ok(!dashMsgs.some((m) => m.t === "changed"), "subscribing to a device you do not own is ignored");
+  stopDashEvents();
+  const plainDash = await openDash({ origin: B, cookie });
+  plainDash.sock.send(JSON.stringify({ t: "sub", items: [] }));
+  ok(await Promise.race([plainDash.closed, Bun.sleep(3000).then(() => -1)]) === 1008, "a plaintext dashboard message closes the socket");
   { // device presence is pushed too
-    const d2 = await openDash({ origin: B, cookie });
-    await waitFor(() => d2.msgs.some((m) => m.t === "hello"));
-    d2.sock.close();
+    const d2 = createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+    await d2.connect();
+    d2.close();
   }
 
   // ---- API and RPC carried over the dashboard socket obey the same guards as the HTTP ones ----
   {
-    const dws = await openDash({ origin: B, cookie });
-    await waitFor(() => dws.msgs.some((m) => m.t === "hello"));
-    let nid = 0;
-    const ask = async (msg: any, kind: "api_res" | "rpc_res") => { const id = "w" + ++nid; dws.sock.send(JSON.stringify({ ...msg, id })); await waitFor(() => dws.msgs.some((m) => m.t === kind && m.id === id), 4000); return dws.msgs.find((m) => m.t === kind && m.id === id); };
-    const api = (path: string, method: string, csrfTok = csrf, body?: any) => ask({ t: "api", path, method, csrf: csrfTok, ...(body !== undefined ? { body } : {}) }, "api_res");
-    const rpcW = (dev: string, method: string, params: any = {}) => ask({ t: "rpc", dev, method, params }, "rpc_res");
+    const dws = createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+    await dws.connect();
+    const api = (path: string, method: string, csrfTok = csrf, body?: any) => dws.api(path, method, csrfTok, body);
+    const rpcW = async (dev: string, method: string, params: any = {}) => {
+      const result = await dws.rpc(dev, method, params);
+      return result.status === 200 ? { ok: true, result: result.data.result } : { ok: false, error: result.data.error };
+    };
     ok((await api("/api/devices", "GET")).status === 200, "(the socket can list devices, as the page does)");
     ok((await api("/api/logout", "POST")).status === 404, "the socket cannot log you out (endpoint not on its allowlist)");
     ok((await api("/api/devices/x/../../logout", "POST")).status === 404, "a path that normalises to a forbidden endpoint is refused too");
@@ -1111,7 +1120,7 @@ try {
     ok(badRpc.ok === false && /invalid/.test(badRpc.error), "an rpc method that does not exist is refused");
     const traversal = await rpcW(devId, "fs.read", { ws: swS, path: "../../etc/passwd" });
     ok(traversal.ok === false, "a path-traversal rpc is refused over the socket as well");
-    dws.sock.close();
+    dws.close();
   }
 
   // ---- clearing logs (server copy and local file); cleared entries must not come back ----
@@ -1158,9 +1167,8 @@ try {
   ok(au.status === 200 && ev.includes("login") && ev.includes("login_failed"), "audit log records sign-ins and failed sign-ins");
   ok(ev.includes("totp_enabled") && ev.includes("totp_disabled") && ev.includes("recovery_code_used"), "audit log records 2FA changes and recovery-code use");
   ok(ev.includes("device_enrolled") && ev.includes("enroll_token_created") && ev.includes("device_removed"), "audit log records device lifecycle events");
-  ok(ev.includes("device_action") && (au.data as any[]).some((e) => e.event === "device_action" && /git\.commit/.test(e.detail)), "audit log records state-changing device actions");
+  ok(!ev.includes("device_action"), "the server audit log does not reveal methods inside encrypted device RPCs");
   ok(!(au.data as any[]).some((e) => /second commit|TOP_SECRET|correct-horse-battery|DOROKO_TOKEN/i.test(e.detail)), "audit log never contains commit messages, secrets or passwords");
-  ok(!(au.data as any[]).some((e) => e.event === "device_action" && /git\.(status|log|diff)/.test(e.detail)), "read-only device calls are not logged");
   const unauth = await fetch(B + "/api/account/audit");
   ok(unauth.status === 401, "audit log requires a session");
 
@@ -1185,6 +1193,7 @@ try {
 } catch (e) {
   fail++; console.error("E2E CRASH", e);
 } finally {
+  dashboard?.close();
   for (const p of procs) { try { p.kill(); } catch {} }
   await Bun.sleep(300);
   if (process.env.E2E_KEEP) console.log("kept: " + tmp); else try { rmSync(tmp, { recursive: true, force: true }); } catch {}

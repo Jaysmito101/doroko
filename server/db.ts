@@ -92,3 +92,7 @@ for (const sql of [
   "ALTER TABLE devices ADD COLUMN idpk TEXT NOT NULL DEFAULT ''",
 ]) { try { db.run(sql); } catch {} }
 db.run("CREATE INDEX IF NOT EXISTS devices_owner_hw ON devices (owner_id, hw)");
+
+// Chat summaries now live only in the browser's encrypted local cache.
+db.run("DROP TABLE IF EXISTS chat_cache");
+db.run("DROP TABLE IF EXISTS user_prefs");

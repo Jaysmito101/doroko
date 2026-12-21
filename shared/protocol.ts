@@ -261,7 +261,6 @@ export type DashEvent =
   | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
   | TerminalDeviceMsg
   | DesktopDeviceMsg
-  | { t: "hello" }
   | { t: "e2e_open" } & PqAnswer
   | { t: "e2e" } & PqEnvelope
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
@@ -337,7 +336,6 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     || new TextEncoder().encode(raw).byteLength > MAX_DASH_EVENT_BYTES) return null;
   try {
     const m = JSON.parse(raw);
-    if (m?.t === "hello") return { t: "hello" };
     if (m?.t === "e2e_open" && isPqAnswer(m)) return { t: "e2e_open", sid: m.sid, mlkemCt: m.mlkemCt, x25519Pk: m.x25519Pk, nonce: m.nonce };
     if (m?.t === "e2e" && isPqEnvelope(m, MAX_DASH_EVENT_BYTES)) return { t: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
     if (m?.t === "cal") return { t: "cal" };

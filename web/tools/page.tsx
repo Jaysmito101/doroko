@@ -11,7 +11,7 @@ import { ToolsList } from "./toollist.tsx";
  *   toollist.tsx   tools and skills, grouped as agents see them
  *   tooleditor.tsx add / edit one (kind, group, pinned, inputs, secrets)
  *   tooltest.tsx   run one from here
- *   howitworks.tsx the bridge, and adding tools through the API
+ *   howitworks.tsx the bridge and how its encrypted device channel works
  */
 export function ToolsPage({ devId, tab }: { devId: string; tab: string }) {
   const dev = useLoad(async () => { const r = await api<Device[]>("/api/devices"); return r.ok ? r.data.find((d) => d.id === devId) ?? null : null; }, [devId]);

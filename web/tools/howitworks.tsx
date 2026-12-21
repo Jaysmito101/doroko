@@ -1,7 +1,7 @@
-import { Card } from "../ui.tsx";
+import { Card, LinkButton } from "../ui.tsx";
+import { href } from "../router.ts";
 
 export function HowItWorks({ devId }: { devId: string }) {
-  const origin = location.origin;
   return (
     <div class="stack prose-sm">
       <Card>
@@ -26,16 +26,9 @@ export function HowItWorks({ devId }: { devId: string }) {
         </dl>
       </Card>
       <Card>
-        <h3>Add tools from scripts</h3>
-        <p class="small">Tools and calendar tasks are ordinary Doroko API calls, so you can manage them with the same signed-in session the dashboard uses (cookie, <code>Origin</code> and <code>X-CSRF-Token</code> headers):</p>
-        <pre class="codeblock">{`POST ${origin}/api/devices/${devId}/rpc
-{"method": "tools.save", "params": {
-  "kind": "script", "name": "run_tests", "description": "Run the test suite",
-  "group": "ci", "pinned": true,
-  "command": ["npm", "test", "--", "{{filter}}"],
-  "params": [{"name": "filter", "type": "string", "description": "test name filter", "required": false}]
-}}`}</pre>
-        <p class="faint xs">Methods: tools.list, tools.save, tools.delete, tools.run, chat.answer. The calendar: <code>GET</code> and <code>POST /api/calendar</code>, <code>PATCH</code> and <code>DELETE /api/calendar/&lt;id&gt;</code>, <code>GET /api/queue</code>.</p>
+        <h3>Manage device tools</h3>
+        <p class="small">Add scripts, web requests, and skills from this device's Agent tools page. Browser-to-device requests use authenticated E2E encryption; Doroko does not expose a plaintext HTTP RPC endpoint.</p>
+        <LinkButton href={href(["d", devId, "tools"])}>Open Agent tools</LinkButton>
       </Card>
     </div>
   );

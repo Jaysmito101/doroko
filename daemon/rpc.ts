@@ -56,7 +56,13 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown): P
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.rpc") {
-    try { return { ok: true, result: await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw) => handleRpc(logger, innerM, innerRaw)) }; }
+    try {
+      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw) =>
+        innerM.startsWith("peer.")
+          ? Promise.resolve({ ok: false, error: "not available from the dashboard" })
+          : handleRpc(logger, innerM, innerRaw));
+      return { ok: true, result };
+    }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   const own = ownerPolicy();
