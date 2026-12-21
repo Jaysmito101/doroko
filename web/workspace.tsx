@@ -9,6 +9,7 @@ import { useFlag, usePageTitle } from "./prefs.ts";
 import { Viewer } from "./viewer.tsx";
 import { type Run, type Status } from "./wstypes.ts";
 import { ErrorBoundary, Header, IconButton, Tabs } from "./ui.tsx";
+import { useTopbarBranch } from "./topbar.tsx";
 
 type Ws = { id: string; name: string; path: string; isGit: boolean };
 const LEGACY_GIT: Record<string, string> = { changes: "changes", history: "history", branches: "branches" };
@@ -75,6 +76,7 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
   const tabs = TABS.map(([id, label]) => ({ id, label, href: href([...base, id, ...(id === "agent" ? [agentMode] : [])]), count: id === "git" ? s?.entries.length : undefined }));
   const sub = s && isGit ? `${s.branch === "(detached)" ? "detached @ " + s.oid.slice(0, 7) : s.branch}${s.upstream ? ` · ↑${s.ahead} ↓${s.behind}` : ""}` : me?.path;
   const current = tabs.some((t) => t.id === tab) ? tab : "files";
+  useTopbarBranch(s && isGit ? (s.branch === "(detached)" ? "detached @ " + s.oid.slice(0, 7) : s.branch) : undefined);
 
   const subGit = route.q.get("g");
   const wideGit = current === "git" && !view && ["branches", "stash", "remotes", "submodules", "pulls"].includes(subGit ?? "");

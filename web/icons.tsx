@@ -30,6 +30,7 @@ const P: Record<string, string> = {
   sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
   logout: "M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M16 8l4 4-4 4M10 12h10",
   alert: "M12 4 2.5 20h19zM12 10v4M12 17.5v.01",
+  bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4",
   home: "M4 11l8-7 8 7M6 9.5V20h4v-5h4v5h4V9.5",
   drive: "M3 14h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 14l2.5-8h13L21 14M7 17h.01M11 17h.01",
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
@@ -87,9 +88,10 @@ export function Icon({ name, size = 18, class: cls }: { name: IconName; size?: n
 export function Logo({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 512 512" aria-hidden="true">
-      <rect width="512" height="512" rx="112" fill="#0a0b0d" />
-      <path d="M148 128h120c82 0 132 52 132 128s-50 128-132 128H148z" fill="none" stroke="#7b96ff" stroke-width="44" stroke-linejoin="round" />
-      <circle cx="256" cy="256" r="30" fill="#4cc38a" />
+      <rect width="512" height="512" rx="104" fill="#0a0b0d" />
+      <path d="M150 120h106c88 0 142 56 142 136s-54 136-142 136H150z" fill="none" stroke="#7b96ff" stroke-width="40" stroke-linejoin="round" />
+      <path d="M212 206l50 50-50 50" fill="none" stroke="#e8ecf5" stroke-width="32" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M282 306h44" stroke="#4cc38a" stroke-width="32" stroke-linecap="round" />
     </svg>
   );
 }

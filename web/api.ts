@@ -57,6 +57,8 @@ export function useToasts(): Toast[] {
 
 // ---------- data loading hook ----------
 /** Loads data, reloads on key change, optionally polls (paused while the tab is hidden). */
+/** The top bar's refresh: everything loaded with useLoad on screen fetches again. */
+export const REFRESH_EVENT = "doroko:refresh";
 export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], pollMs = 0, live?: (e: LiveEvent) => boolean) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState("");
@@ -79,6 +81,7 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[], pollMs = 0, li
     const t = setInterval(() => { if (alive && !document.hidden && Date.now() - last.current >= (liveActive() ? Math.max(pollMs * 4, 30_000) - 500 : 0)) reload.current(); }, pollMs);
     return () => { alive = false; clearInterval(t); };
   }, deps);
+  useEffect(() => { const f = () => void reload.current(); addEventListener(REFRESH_EVENT, f); return () => removeEventListener(REFRESH_EVENT, f); }, []);
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLiveEvents((e) => {
     if (!liveRef.current?.(e)) return;

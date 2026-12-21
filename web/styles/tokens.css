@@ -12,7 +12,7 @@
   --r-1: 2px; --r-2: 3px; --r-3: 4px; --r-4: 6px;   /* deliberately tight: this is a tool, not a toy */
   --ctl-h: 36px; --ctl-h-sm: 30px;   /* pointer devices */
   --hit: 44px;                       /* minimum touch target */
-  --header-h: 52px; --nav-h: 56px; --sidebar-w: 232px;
+  --header-h: 52px; --topbar-h: 0px; --nav-h: 56px; --sidebar-w: 232px;
   --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
 
   /* light theme (default) */
