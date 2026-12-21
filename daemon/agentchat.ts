@@ -1,5 +1,6 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, blockBytes, type Block, type QueuedMessage, type Thread, type ThreadPoll, type ThreadSummary, type Turn } from "../shared/agentchat.ts";
 import * as bridge from "./bridge/index.ts";
@@ -48,13 +49,45 @@ function load() {
       try {
         const t = JSON.parse(readFileSync(join(dir(), f), "utf8")) as Thread;
         if (!t || t.id !== f.slice(0, 16) || !Array.isArray(t.turnList)) continue;
-        for (const turn of t.turnList) if (turn.state === "running") { turn.state = "error"; turn.endedAt ||= Date.now(); turn.blocks.push({ k: "error", text: "The device restarted while this was running." }); }
+        let fixed = false;
+        for (const turn of t.turnList) if (turn.state === "running") {
+          turn.state = "error"; turn.endedAt ||= Date.now(); fixed = true;
+          for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = "error";
+          turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
+          turn.blocks.push({ k: "error", text: "The device restarted while this was running." });
+          turn.rev = ++t.rev; // a client that saw it running must notice the change
+        }
+        if (t.proc) { stopOrphan(t.proc); delete t.proc; fixed = true; } // the agent the previous daemon started may still be working
+        if (t.running) fixed = true;
         t.running = false;
+        if (fixed) pendingSave.push(t);
         if (t.agent === "claude-code" && t.sessionCost === undefined) perTurnCosts(t);
         threads.set(t.id, t);
       } catch { /* a corrupt file is skipped, never fatal */ }
     }
   } catch { /* no directory yet */ }
+  for (const t of pendingSave.splice(0)) save(t);
+}
+const pendingSave: Thread[] = [];
+/** Changes on every daemon start: polls carry it so clients drop revisions they cached from the previous run. */
+const BOOT = randomBytes(6).toString("hex");
+
+/** Stop a process and everything it started (an agent's tools too). */
+function killTree(pid: number) {
+  try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 5000 });
+    else process.kill(pid, "SIGTERM");
+  } catch { /* already gone */ }
+}
+/** An agent left running by a daemon that died: stopped only if that pid is still the same agent executable (pids get reused). */
+function stopOrphan(p: { pid: number; bin: string }) {
+  if (!Number.isInteger(p.pid) || p.pid <= 1 || !p.bin) return;
+  try {
+    const name = process.platform === "win32"
+      ? (spawnSync("tasklist", ["/FI", `PID eq ${p.pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true, timeout: 5000 }).stdout ?? "").split(",")[0]?.replace(/"/g, "").trim()
+      : (spawnSync("ps", ["-p", String(p.pid), "-o", "comm="], { encoding: "utf8", timeout: 5000 }).stdout ?? "").trim();
+    if (name && basename(name).toLowerCase() === p.bin.toLowerCase()) killTree(p.pid);
+  } catch { /* cannot tell: leave it */ }
 }
 /** Threads from before per-turn costs stored Claude's running session total on each turn: turn those into what each turn added. */
 export function perTurnCosts(t: Thread) {
@@ -126,7 +159,7 @@ export function poll(id: string, rev: number): ThreadPoll {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  return { thread: summary(t), rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length };
+  return { thread: summary(t), rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
 }
 
 function removeFiles(t: Thread) {
@@ -166,7 +199,7 @@ export function stop(logger: Logger, id: string) {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   const l = live.get(id);
-  if (l?.proc) { l.stopped = true; l.proc.kill(); logger.info(`agent thread ${id} stopped`); }
+  if (l?.proc) { l.stopped = true; killTree(l.proc.pid); logger.info(`agent thread ${id} stopped`); }
   return summary(t);
 }
 
@@ -353,7 +386,7 @@ export async function steer(logger: Logger, a: SendArgs & { thread: string }): P
   if (l?.proc) {
     const was = t.turnList.findLast((x) => x.state === "running")?.prompt;
     l.stopped = true; l.steered = true;
-    try { l.proc.kill(); } catch {}
+    killTree(l.proc.pid);
     logger.info(`agent thread ${t.id} interrupted to steer`);
     await Promise.race([l.done, Bun.sleep(STEER_WAIT_MS)]);
     if (live.get(t.id)?.proc) throw new Error("the agent did not stop in time; try again in a moment");
@@ -596,6 +629,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
+  t.proc = { pid: proc.pid, bin: basename(bin) }; save(t); // written now: if the daemon dies, the next one can stop this agent
   logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
     const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text: body }];
@@ -655,7 +689,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
-    live.delete(thread.id); thread.running = false; agentlock.release(owner); touch();
+    live.delete(thread.id); thread.running = false; delete thread.proc; agentlock.release(owner); touch();
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
     if (a.job) reportJob(a.job, turn, thread.id);

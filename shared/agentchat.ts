@@ -79,10 +79,13 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
   queue?: QueuedMessage[];
+  /** The running reply's agent process (pid and executable name), so a daemon that restarted can stop one it left behind. */
+  proc?: { pid: number; bin: string };
 };
 
 /** A poll answer: the thread's meta plus only the turns that changed since the caller's revision. */
-export type ThreadPoll = { thread: ThreadSummary; rev: number; turns: Turn[]; total: number };
+/** `boot` changes when the daemon restarts: a client holding revisions from before must load the conversation again. */
+export type ThreadPoll = { thread: ThreadSummary; rev: number; turns: Turn[]; total: number; boot?: string };
 
 export const LIMITS = {
   prompt: 8000,

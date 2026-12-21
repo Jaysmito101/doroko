@@ -42,6 +42,15 @@ describe("saved conversations", () => {
     expect(r.turns[0]!.endedAt).toBeGreaterThan(0);
     expect(r.turns[0]!.blocks.map((b) => b.k)).toEqual(["text", "error"]); // what had arrived is kept, then the reason
   });
+  test("after a restart a client that saw the reply running notices it ended: its revision moves on, the fix is saved, and polls carry the boot", () => {
+    const r = chat.poll(RUNNING, 3); // the revision the client had cached before the restart
+    expect(r.turns.length).toBe(1);
+    expect(r.turns[0]!.rev).toBeGreaterThan(3);
+    expect(typeof r.boot).toBe("string");
+    expect(chat.poll(DONE, 0).boot).toBe(r.boot); // one boot per daemon run
+    const disk = JSON.parse(readFileSync(join(threadsDir, RUNNING + ".json"), "utf8"));
+    expect(disk.running).toBe(false); expect(disk.turnList[0].state).toBe("error");
+  });
   test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
     const ids = chat.list().map((t) => t.id).sort();
     expect(ids).toEqual([RUNNING, DONE].sort());

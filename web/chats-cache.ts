@@ -12,7 +12,7 @@ type KeyRecord = { id: string; key: CryptoKey };
 type ChatRecord = { deviceId: string; iv: ArrayBuffer; cipher: ArrayBuffer; savedAt: number };
 type ThreadRecord = { id: string; iv: ArrayBuffer; cipher: ArrayBuffer; savedAt: number };
 /** A conversation as last seen: its meta, every turn, and the device revision they are current to (the next poll asks only for newer). */
-export type CachedThread = { meta: ThreadSummary; turns: Turn[]; rev: number };
+export type CachedThread = { meta: ThreadSummary; turns: Turn[]; rev: number; boot?: string };
 
 let keyPromise: Promise<CryptoKey> | undefined;
 

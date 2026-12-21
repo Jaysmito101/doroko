@@ -50,7 +50,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [meta, setMeta] = useState<ThreadSummary | null>(null);
   const [error, setError] = useState("");
-  const rev = useRef(0);
+  const rev = useRef(0), boot = useRef<string | undefined>(undefined);
   const cur = useRef<Turn[]>([]); // the turns shown, for merging and caching outside a render
   const busy = useRef(false), again = useRef(false);
   const alive = useRef(true);
@@ -75,10 +75,11 @@ export function useThread(devId: string, wsId: string, threadId: string) {
         const m = new Map((from ? cur.current : []).map((t) => [t.id, t]));
         for (const t of r.turns) m.set(t.id, t);
         // the cached copy does not match the device (an older revision there, or turns that differ): load it all again
-        if (from && (r.rev < from || m.size !== r.total)) { rev.current = 0; again.current = true; continue; }
-        rev.current = r.rev; setMeta(r.thread); setError("");
+        // or the daemon restarted since (its revisions started over from what it had saved)
+        if (from && (r.rev < from || m.size !== r.total || (r.boot && boot.current && r.boot !== boot.current))) { rev.current = 0; again.current = true; continue; }
+        rev.current = r.rev; boot.current = r.boot; setMeta(r.thread); setError("");
         if (r.turns.length || !from) show([...m.values()].sort(byStart));
-        const c: CachedThread = { meta: r.thread, turns: cur.current, rev: r.rev };
+        const c: CachedThread = { meta: r.thread, turns: cur.current, rev: r.rev, ...(r.boot ? { boot: r.boot } : {}) };
         remember(devId, c);
         if (r.turns.length || !from) persist(c);
       } while (again.current && alive.current);
@@ -92,9 +93,9 @@ export function useThread(devId: string, wsId: string, threadId: string) {
   };
 
   useEffect(() => {
-    alive.current = true; rev.current = 0; cur.current = []; setError("");
+    alive.current = true; rev.current = 0; boot.current = undefined; cur.current = []; setError("");
     const hit = seen.get(seenKey(devId, threadId));
-    const load = (c: CachedThread) => { rev.current = c.rev; show(c.turns); setMeta(c.meta); };
+    const load = (c: CachedThread) => { rev.current = c.rev; boot.current = c.boot; show(c.turns); setMeta(c.meta); };
     if (hit) { load(hit); void poll(); }
     else {
       setTurns([]); setMeta(null);
