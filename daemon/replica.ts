@@ -13,7 +13,7 @@ const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 export function summarize(s: Snapshot): Summary {
   return {
     vector: Buffer.from(Y.encodeStateVectorFromUpdate(Buffer.from(s.update, "base64"))).toString("base64"),
-    members: digest(JSON.stringify(s.members)),
+    members: digest(JSON.stringify(s.members.map(c => c.sig))),
     // State vectors alone cannot detect deletions.
     history: digest(s.update),
   };

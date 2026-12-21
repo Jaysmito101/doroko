@@ -6,7 +6,7 @@ import type { Roster } from "./mesh.ts";
 import { Lan } from "./peerlan.ts";
 
 type Route = PeerInfo & { path: string[] };
-type Edge = { summary?: Summary; revokedSeq?: number; wire: Wire; peer: PeerInfo; root: string; routes: Route[]; updated: number };
+type Edge = { sent?: Summary; summary?: Summary; revokedSeq?: number; wire: Wire; peer: PeerInfo; root: string; routes: Route[]; updated: number };
 type Packet = { k: "mesh"; path: string[]; token: string; kind: "open" | "rpc" | "reply" | "data"; body: unknown };
 const validId = (s: unknown): s is string => typeof s === "string" && /^[\w-]{1,32}$/.test(s);
 const validPath = (p: unknown): p is string[] => Array.isArray(p) && p.length >= 1 && p.length <= 8 && p.every(validId) && new Set(p).size === p.length;
@@ -86,7 +86,9 @@ export class Overlay {
         snapshot ??= replica.snapshot();
         summary ??= summarize(snapshot);
         const delta = difference(snapshot, summary, e.summary);
+        if (!delta && e.sent?.history === summary.history && e.sent.members === summary.members) continue;
         e.wire.send({ k: "replica1", root: a.acct, summary, snapshot: delta });
+        e.sent = summary;
       } catch { e.summary = undefined; logger.warn("Mesh sync failed, retrying on refresh"); }
     }
   }

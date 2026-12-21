@@ -264,3 +264,13 @@ describe("e2e PQ RPC validation", () => {
     expect(validateRpc("e2e.rpc", { ...env, sid: "bad" })).toBeNull();
   });
 });
+
+test("mesh edits accept only shared device preferences", () => {
+  for (const [field, value] of [["name", ""], ["favorite", "on"], ["group", "Work"]]) {
+    const edit = { id: "abc", field, value };
+    expect(validateRpc("mesh.set", edit)).toEqual(edit);
+  }
+  for (const [field, value] of [["policy", "on"], ["favorite", "yes"], ["group", "x".repeat(65)], ["name", "a\nb"]]) {
+    expect(validateRpc("mesh.set", { id: "abc", field, value })).toBeNull();
+  }
+});
