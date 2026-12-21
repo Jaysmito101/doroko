@@ -10,7 +10,7 @@ const tmp = mkdtempSync(join(tmpdir(), "doroko-peer-"));
 const mk = (root: string, id: string, name: string) => ({ id, name, identity: loadIdentity(join(root, id)), pins: new PinStore(join(root, id, "peers.json")) });
 
 /** Two devices and a server between them that sees (and can change) everything that passes. */
-function world() {
+function world(acct?: { a: () => any; b: () => any }) {
   const root = mkdtempSync(join(tmp, "w-")); // its own folder: what one test remembers must not leak into the next
   const A = mk(root, "devA", "laptop"), B = mk(root, "devB", "work001");
   const seen: string[] = [];
@@ -35,8 +35,8 @@ function world() {
     frame: () => {},
   };
   const linkB: PeerLink = { lookup: async (w) => dir(w), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); }, frame: () => {} };
-  const nodeA = new PeerNode({ id: A.id, identity: A.identity, pins: A.pins, link: linkA, handlers, logger: log });
-  nodeB = new PeerNode({ id: B.id, identity: B.identity, pins: B.pins, link: linkB, handlers, logger: log });
+  const nodeA = new PeerNode({ id: A.id, identity: A.identity, pins: A.pins, link: linkA, handlers, logger: log, ...(acct ? { account: acct.a } : {}) });
+  nodeB = new PeerNode({ id: B.id, identity: B.identity, pins: B.pins, link: linkB, handlers, logger: log, ...(acct ? { account: acct.b } : {}) });
   return { A, B, nodeA, nodeB, seen, hooks, calls };
 }
 
@@ -168,5 +168,30 @@ describe("the encrypted channel", () => {
     (w.nodeB as any).opts.handlers.shell = async () => { throw new Error("agents on your other devices may not run commands here"); };
     await expect(ch.call({ op: "shell", command: "ls", timeout: 5 })).rejects.toThrow(/may not run commands here/);
     expect(w.seen.join("\n")).not.toContain("may not run commands");
+  });
+});
+
+describe("account keys between devices", () => {
+  const { ed25519 } = require("@noble/curves/ed25519.js");
+  const { credText } = require("../shared/account.ts");
+  const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+  const rootKey = () => { const sk = ed25519.utils.randomSecretKey(); return { pk: hex(ed25519.getPublicKey(sk)), sign: (t: string) => hex(ed25519.sign(new TextEncoder().encode(t), sk)) }; };
+  const cred = (r: any, pk: string, dev: string) => { const b = { v: 1, acct: r.pk, kind: "device", pk, dev, label: dev, iat: 1 }; return { ...b, sig: r.sign(credText(b)) }; };
+  const state = (r: any, w: () => any, who: "A" | "B") => () => { const d = w()[who]; return { acct: r.pk, cred: cred(r, d.identity.publicHex, d.id) }; };
+
+  test("two devices of the same account connect; another account's, or an unauthorized one, cannot", async () => {
+    const root = rootKey(), other = rootKey();
+    let w: any;
+    w = world({ a: () => state(root, () => w, "A")(), b: () => state(root, () => w, "B")() });
+    const ch = await w.nodeA.connect({ name: "work001" });
+    await ch.call({ op: "send", message: "please check the migration", thread: "0123456789abcdef" });
+
+    let w2: any;
+    w2 = world({ a: () => state(root, () => w2, "A")(), b: () => state(other, () => w2, "B")() });
+    await expect(w2.nodeA.connect({ name: "work001" })).rejects.toThrow();
+
+    let w3: any;
+    w3 = world({ a: () => state(root, () => w3, "A")(), b: () => null });
+    await expect(w3.nodeA.connect({ name: "work001" })).rejects.toThrow(/not authorized/);
   });
 });

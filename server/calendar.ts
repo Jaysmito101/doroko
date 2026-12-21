@@ -357,7 +357,7 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       const t = to ? db.query<{ id: string; name: string }, [string, number]>("SELECT id, name FROM devices WHERE id = ? AND owner_id = ?").get(to, dev.owner_id) : null;
       if (!t || t.id === deviceId) throw new Error("no such device on this account");
       if (!deps!.online(t.id)) throw new Error(`${t.name} is offline`);
-      const valid = validateRpc("peer.open", { from: deviceId, offer: p.offer, sig: p.sig }); // its shape only: the contents are not the server's business (and not readable)
+      const valid = validateRpc("peer.open", { from: deviceId, offer: p.offer, sig: p.sig, cred: p.cred }); // its shape only: the device checks it
       if (!valid) throw new Error("invalid channel request");
       audit(dev.owner_id, "peer_channel_opened", `${dev.name} opened an encrypted channel to ${t.name}`.slice(0, 200)); // that it happened, never what is in it
       const r = await deps!.call(t.id, "peer.open", valid, 30_000);

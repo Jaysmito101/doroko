@@ -93,7 +93,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
   switch (method) {
     case "peer.open": { // end-to-end encrypted peer channel (daemon/peer.ts): the server only relays these; the device checks everything
       const from = typeof p.from === "string" && ID.test(p.from) ? p.from : null;
-      return from && isPqOffer(p.offer) && typeof p.sig === "string" && /^[0-9a-f]{128}$/.test(p.sig) ? { from, offer: p.offer, sig: p.sig } : null;
+      return from && isPqOffer(p.offer) && typeof p.sig === "string" && /^[0-9a-f]{128}$/.test(p.sig) ? { from, offer: p.offer, sig: p.sig, ...(isAccountCred(p.cred) ? { cred: p.cred } : {}) } : null;
     }
     case "peer.rpc": {
       const from = typeof p.from === "string" && ID.test(p.from) ? p.from : null;

@@ -10,6 +10,7 @@ const { configDir } = await import("./paths.ts");
 const { handleBrowserMessage, keyParams, normalizeUrl, openBrowser, parseViewer, closeAllBrowsers } = await import("./browser.ts");
 const { findBrowser, findBrowsers, launch } = await import("./browsercdp.ts");
 const { initiateKeyExchange } = await import("../shared/pqc.ts");
+const acct = await (await import("./testaccount.ts")).authorizeTestDevice(); // the remote browser opens only for an account's trusted browser
 const log = { info() {}, warn() {}, error() {} } as any;
 const setPolicy = async (p: object) => { mkdirSync(configDir(), { recursive: true }); writeFileSync(join(configDir(), "policy.json"), JSON.stringify(p)); await Bun.sleep(600); };
 afterAll(async () => { closeAllBrowsers(); await Bun.sleep(1500); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete (process.env as any)[k]; else (process.env as any)[k] = v; } try { rmSync(tmp, { recursive: true, force: true }); } catch { /* a browser still winding down holds a file: the temp folder goes later */ } });
@@ -82,7 +83,7 @@ async function viewer() {
     });
   };
   const say = async (m: any) => { const env = await pq!.encrypt("c", m); handleBrowserMessage({ t: "terminal", session, action: "e2e", ...env } as any); };
-  const open = () => openBrowser(log, { t: "terminal", session, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer } as any, send);
+  const open = () => openBrowser(log, { t: "terminal", session, action: "open", shell: "browser", cols: 80, rows: 24, e2e: kx.offer, client: acct.proof("terminal", kx.offer) } as any, send);
   const waitFor = async (pred: () => boolean, ms = 15_000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (pred()) return true; await Bun.sleep(100); } return false; };
   return { session, open, say, send, state, events, waitFor, ready: readyP, close: () => handleBrowserMessage({ t: "terminal", session, action: "close" } as any) };
 }

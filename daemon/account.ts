@@ -74,16 +74,20 @@ export function reset() { rmSync(file(), { force: true }); cache = undefined; }
 export const hasState = () => existsSync(file());
 
 const REFUSED = "This device accepts only browsers trusted for its owner's account key. Trust this browser in Account, or (on the device) see: doroko account";
-/** Gate for a session with a key offer (requests, shell, remote browser). No-op until an account root is pinned. */
-export function requireClient(proof: unknown, scope: string, offer: Pick<PqOffer, "mlkemPk" | "x25519Pk" | "nonce">) {
+export const NOT_AUTHORIZED = "This device is not authorized for its owner's account key yet: authorize it in the dashboard (Account → Account key).";
+/**
+ * Gate for a session with a key offer (requests, shell, remote browser). A device without an account key takes only the request session
+ * (`unpinnedOk`), and on it only what authorizing it needs (daemon/rpc.ts); everything else waits until it is authorized.
+ */
+export function requireClient(proof: unknown, scope: string, offer: Pick<PqOffer, "mlkemPk" | "x25519Pk" | "nonce">, unpinnedOk = false) {
   const s = state();
-  if (!s) return;
+  if (!s) { if (unpinnedOk) return; throw new Error(NOT_AUTHORIZED); }
   if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientProofText(loadConfig().deviceId, scope, offer))) throw new Error(REFUSED);
 }
 /** Gate for the desktop, whose session starts from a WebRTC offer. */
 export function requireClientSdp(proof: unknown, scope: string, sdp: string) {
   const s = state();
-  if (!s) return;
+  if (!s) throw new Error(NOT_AUTHORIZED);
   const h = createHash("sha256").update(sdp).digest("hex");
   if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientSdpText(loadConfig().deviceId, scope, h))) throw new Error(REFUSED);
 }

@@ -277,3 +277,7 @@
 /* Account key (web/accountkeyui.tsx) */
 .row-end { display: flex; justify-content: flex-end; gap: var(--sp-2); flex-wrap: wrap; }
 .recovery-code { padding: var(--sp-3); border: 1px solid var(--border-strong); border-radius: var(--r-2); background: var(--surface-2); font-size: var(--fs-md); letter-spacing: .04em; text-align: center; word-break: break-all; user-select: all; }
+.keygate { min-height: 100dvh; display: flex; justify-content: center; padding: calc(8vh + var(--sat)) var(--sp-4) var(--sp-5); }
+.keygate-in { width: 100%; max-width: 560px; display: flex; flex-direction: column; gap: var(--sp-4); }
+.keygate-brand { display: flex; align-items: center; gap: var(--sp-3); }
+.keygate-brand h1 { margin: 0; font-size: var(--fs-xl); }

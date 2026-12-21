@@ -18,6 +18,7 @@ process.env.USERPROFILE = tmp;
 const { configDir } = await import("./paths.ts");
 const { handleRpc } = await import("./rpc.ts");
 const e2e = await import("./e2e.ts");
+const acct = await (await import("./testaccount.ts")).authorizeTestDevice("d1"); // every session needs an authorized device and a trusted browser
 
 const proj = join(tmp, "proj");
 mkdirSync(proj, { recursive: true });
@@ -45,7 +46,8 @@ async function waitFor(check: () => boolean, timeoutMs = 10_000) {
 describe("daemon post-quantum E2E RPC", () => {
   test("establishes session via e2e.open and executes inner RPCs privately", async () => {
     const kx = initiateKeyExchange();
-    const openRes = await handleRpc(log, "e2e.open", kx.offer);
+    expect((await handleRpc(log, "e2e.open", kx.offer)).ok).toBe(false); // no proof: refused
+    const openRes = await handleRpc(log, "e2e.open", { ...kx.offer, client: acct.proof("rpc", kx.offer) });
     expect(openRes.ok).toBe(true);
     const sess = await kx.finish((openRes as any).result);
 
@@ -141,7 +143,7 @@ describe("daemon post-quantum E2E RPC", () => {
     const shells = terminal.listShells();
     expect(shells.length).toBeGreaterThan(0);
 
-    terminal.handleMessage(log, { t: "terminal", session, action: "open", shell: shells[0]!.id, cols: 80, rows: 24, e2e: kxLive.offer }, send);
+    terminal.handleMessage(log, { t: "terminal", session, action: "open", shell: shells[0]!.id, cols: 80, rows: 24, e2e: kxLive.offer, client: acct.proof("terminal", kxLive.offer) }, send);
 
     for (let i = 0; i < 40 && !msgs.some((m) => m.event === "ready" || m.event === "error"); i++) await Bun.sleep(25);
     const ready = msgs.find((m): m is Extract<TerminalDeviceMsg, { event: "ready" }> => m.event === "ready");

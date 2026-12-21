@@ -28,7 +28,7 @@ function prune(now = Date.now()) {
 
 export async function openSession(offer: PqOffer, client?: unknown, revoked?: unknown): Promise<PqAnswer & { auth?: DeviceAuth }> {
   if (revoked) try { revoke(revoked); } catch { /* not for this device's account, or not newer: ignored */ }
-  requireClient(client, "rpc", offer); // a device with an account key: only its account's trusted browsers
+  requireClient(client, "rpc", offer, true); // only its account's trusted browsers (before it is authorized: only to authorize it)
   prune();
   const { answer, session } = await acceptKeyExchange(offer);
   sessions.set(answer.sid, { session, at: Date.now() });

@@ -9,7 +9,7 @@ type Device = { id: string; name: string; online: boolean };
 const when = (t: number) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 /** Account → Account key: create it, trust this browser, authorize devices, revoke what is lost. See web/accountkey.ts. */
-export function AccountKeySection() {
+export function AccountKeySection({ onReady }: { onReady?: () => void } = {}) {
   const [local, setLocal] = useState<LocalState | null>(null);
   const [key, setKey] = useState<ServerKey | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -89,10 +89,10 @@ export function AccountKeySection() {
           <p class="small">Store this code somewhere safe (a password manager). It is the only way to trust another browser with your account key; Doroko cannot recover it.</p>
           <div class="mono recovery-code">{code}</div>
           <Button block onClick={() => { void navigator.clipboard.writeText(code).then(() => toast("Copied")); }}>Copy</Button>
-          <Button block primary onClick={() => setCode("")}>I stored it</Button>
+          <Button block primary onClick={() => { setCode(""); onReady?.(); }}>I stored it</Button>
         </div>
       </Sheet>}
-      {sheet === "trust" && <TrustSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); }} />}
+      {sheet === "trust" && <TrustSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
       {sheet === "reset" && <ResetSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); }} />}
     </Section>
   );

@@ -30,9 +30,14 @@ const cred = (r: ReturnType<typeof key>, kind: "client" | "device", pk: string, 
   return { ...body, sig: r.sign(credText(body)) };
 };
 
-test("an unpinned device takes any session; once pinned, only its account's trusted browsers, and revoked ones no more", async () => {
+test("an unauthorized device only gets authorized; once pinned, only its account's trusted browsers, and revoked ones no more", async () => {
   const kx = initiateKeyExchange();
-  expect(() => account.requireClient(undefined, "rpc", kx.offer)).not.toThrow(); // no account key yet
+  // not authorized yet: only the request session, and on it only what authorizing needs
+  expect(() => account.requireClient(undefined, "rpc", kx.offer, true)).not.toThrow();
+  expect(() => account.requireClient(undefined, "terminal", kx.offer)).toThrow(/not authorized/);
+  expect(((await handleRpc(log, "fs.read", { ws: "w1", path: "a" }, "rtc")) as any).error).toMatch(/not authorized/);
+  expect(((await handleRpc(log, "chat.send", { ws: "w1", agent: "codex", prompt: "x" })) as any).error).toMatch(/not authorized/);
+  expect(((await handleRpc(log, "account.status", {}, "rtc")) as any).ok).toBe(true);
 
   expect(() => account.pin(cred(root, "device", identity().publicHex, "devB"))).toThrow(/another device/);
   expect(() => account.pin(cred(root, "device", stranger.pk, "devA"))).toThrow(/another device/);

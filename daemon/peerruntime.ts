@@ -6,6 +6,7 @@ import { PeerNode, PinStore, type PeerInfo, type PeerLink } from "./peer.ts";
 import { makeHandlers } from "./peerhandlers.ts";
 import { request, sendFrame } from "./uplink.ts";
 import type { Logger } from "./log.ts";
+import { state as accountState } from "./account.ts";
 
 /** This daemon's one peer node: its identity, the keys it remembers, and the server as the relay it talks through. */
 let log: Logger | null = null;
@@ -25,7 +26,7 @@ const link: PeerLink = {
 };
 
 export function node(): PeerNode {
-  return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any) }));
+  return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState }));
 }
 export function closeAll() { n?.closeAll(); }
 /** For tests: stand in for the node. */

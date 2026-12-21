@@ -7,6 +7,7 @@ import { Icon, Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
 import { LogsPage } from "./logs.tsx";
 import { TopBar } from "./topbar.tsx";
+import { KeyGate } from "./keygate.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
 import { SharedAssetsPage } from "./shared-assets.tsx";
@@ -172,7 +173,8 @@ function App() {
   }, []);
   if (!ready) return null;
   if (route.parts[0] === "setup") return <PasswordSetupPage token={route.q.get("token") ?? ""} onDone={setUser} />;
-  return user ? <Shell user={user} onLogout={() => { setCsrf(""); setUser(null); location.hash = ""; }} /> : <><Login onDone={setUser} /><Toasts /></>;
+  const out = () => { setCsrf(""); setUser(null); location.hash = ""; };
+  return user ? <KeyGate onLogout={out}><Shell user={user} onLogout={out} /></KeyGate> : <><Login onDone={setUser} /><Toasts /></>;
 }
 
 render(<App />, document.getElementById("app")!);

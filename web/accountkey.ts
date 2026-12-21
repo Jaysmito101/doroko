@@ -238,11 +238,12 @@ export async function withAuthorizing<T>(deviceId: string, fn: () => Promise<T>)
   try { return await fn(); } finally { authorizing.delete(deviceId); }
 }
 
-/** After the device proved its identity key: is it one of this account's devices? Throws when not (no account key yet: anything goes). */
+/** After the device proved its identity key: is it one of this account's devices? Throws when not. The account key is required. */
 export async function checkDeviceAccount(deviceId: string, idpk: string | undefined, cred: unknown) {
-  const k = await serverKey().catch(() => null);
-  if (!k?.rootPk) return;
+  if (!api) return; // not the dashboard (unit tests of the handshake alone)
   if (authorizing.has(deviceId)) return;
+  const k = await serverKey().catch(() => null);
+  if (!k?.rootPk) throw new Error("Set up your account key first (Account → Account key): devices are reached only with it.");
   if (!idpk || !credValid(cred, k.rootPk, "device", k.revoked) || cred.pk !== idpk || cred.dev !== deviceId)
     throw new Error("This device is not authorized for your account key (or belongs to another account), so it was not used. Authorize it in Account → Account key; if it was authorized before, check it with `doroko account` on the device.");
 }

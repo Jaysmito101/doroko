@@ -62,7 +62,10 @@ const RTC_ONLY = new Set(["account.pin", "account.revoke", "account.status"]);
  * What the server may ask on its own once this device has an account key: setting up dashboard sessions, its relays between the owner's
  * devices, and the agent queue and handovers. Everything else (files, git, shell, settings) needs one of the account's browsers.
  */
-const SERVER_ALLOWED = new Set(["e2e.open", "e2e.rpc", "peer.open", "peer.rpc", "peer.key", "remote.fs", "remote.p2p", "notes.query", "agent.status", "ws.list",
+/** A device not yet authorized for an account key does nothing but get authorized: the dashboard's setup and the account methods. */
+const UNPINNED_SERVER = new Set(["e2e.open", "e2e.rpc", "daemon.update"]);
+const UNPINNED_RTC = new Set(["account.status", "account.pin"]);
+const SERVER_ALLOWED = new Set(["daemon.update", "e2e.open", "e2e.rpc", "peer.open", "peer.rpc", "peer.key", "remote.fs", "remote.p2p", "notes.query", "agent.status", "ws.list",
   "chat.send", "chat.stop", "chat.thread", "chat.threads", "chat.transcript", "chat.export", "chat.import.chunk", "chat.import", "chat.handedover"]);
 
 /** After the account key changes, sessions opened under the old rules end (the browsers that may still connect reconnect at once). */
@@ -74,7 +77,9 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
   if (via !== "e2e" && E2E_ONLY.has(method)) return { ok: false, error: "invalid request" };
   if (via === "rtc" && (method.startsWith("peer.") || method.startsWith("e2e.") || method.startsWith("rtc."))) return { ok: false, error: "not available from the dashboard" };
   if (via !== "rtc" && RTC_ONLY.has(method)) return { ok: false, error: "invalid request" };
-  if (via === "server" && !SERVER_ALLOWED.has(method) && account.pinned()) { logger.warn(`rpc refused (server, account key): ${method.slice(0, 40)}`); return { ok: false, error: "this device only takes that from its account's trusted browsers" }; }
+  const pinned = account.pinned();
+  if (!pinned && ((via === "server" && !UNPINNED_SERVER.has(method)) || (via === "rtc" && !UNPINNED_RTC.has(method)))) return { ok: false, error: account.NOT_AUTHORIZED };
+  if (via === "server" && !SERVER_ALLOWED.has(method) && pinned) { logger.warn(`rpc refused (server, account key): ${method.slice(0, 40)}`); return { ok: false, error: "this device only takes that from its account's trusted browsers" }; }
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
   if (method === "rtc.open") {
