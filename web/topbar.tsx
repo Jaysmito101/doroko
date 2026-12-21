@@ -28,8 +28,8 @@ type Crumb = { icon: IconName; label: string; href?: string; menu?: boolean };
  * Desktop: one bar across the top. Left, where you are (device / workspace / branch, or the section); right, the connection, refresh,
  * the side panel, notifications and your account. Phones keep each page's own header.
  */
-export function TopBar({ route, user, unread, connected, online, wide, onToggleNav }: {
-  route: Route; user: string; unread: number; connected: boolean; online: boolean; wide: boolean; onToggleNav: () => void;
+export function TopBar({ route, connected, online, wide, onToggleNav }: {
+  route: Route; connected: boolean; online: boolean; wide: boolean; onToggleNav: () => void;
 }) {
   const [a = "", dev = "", c = "", ws = ""] = route.parts;
   const onDevice = a === "d" && !!dev;
@@ -65,12 +65,9 @@ export function TopBar({ route, user, unread, connected, online, wide, onToggleN
       </nav>
       <div id={TOPBAR_SLOT} class="topbar-page" />
       <div class="topbar-actions">
-        <span class={`topbar-conn ${state}`} role="status"><span class="topbar-dot" aria-hidden="true" />{stateLabel}</span>
+        <span class={`topbar-conn ${state}`} role="status"><span class="topbar-dot" aria-hidden="true" />{stateLabel.toLowerCase()}</span>
         <button type="button" class="btn btn-ghost btn-icon" aria-label="Refresh" title="Refresh" onClick={() => dispatchEvent(new Event(REFRESH_EVENT))}><Icon name="refresh" size={16} /></button>
         <button type="button" class="btn btn-ghost btn-icon" aria-pressed={wide} aria-label={wide ? "Collapse the side panel" : "Expand the side panel"} title={wide ? "Collapse the side panel" : "Expand the side panel"} onClick={onToggleNav}><Icon name="sidebar" size={16} /></button>
-        <a class="btn btn-ghost btn-icon topbar-bell" href={href(["inbox"])} aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"} title="Notifications"><Icon name="bell" size={16} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</a>
-        <a class="topbar-avatar" href={href(["account"])} aria-label={`Account (${user})`} title={user}>{(user[0] ?? "?").toUpperCase()}</a>
-        <a class="btn btn-ghost btn-icon" href={onDevice ? href(["d", dev, "tools"]) : href(["account"])} aria-label={onDevice ? "Device settings and tools" : "Settings"} title={onDevice ? "Device settings and tools" : "Settings"}><Icon name="settings" size={16} /></a>
       </div>
     </header>
   );
