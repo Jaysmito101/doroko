@@ -21,7 +21,7 @@ const call = async (s: typeof A, method: string, path: string, body?: unknown) =
 const event = (o: Record<string, unknown> = {}) => ({ title: "Nightly", prompt: "check deps", at: Date.now() + 3600_000, target: { dev: "cal-d1", ws: "w1", agent: "codex" }, ...o });
 
 beforeAll(() => {
-  db.query("INSERT OR IGNORE INTO users (id, username, pw_hash, created_at) VALUES (951,'cal-a','x',0),(952,'cal-b','x',0)").run();
+  db.query("INSERT OR IGNORE INTO users (id, username, created_at) VALUES (951,'cal-a',0),(952,'cal-b',0)").run();
   db.query("INSERT OR IGNORE INTO devices (id, owner_id, name, os, arch, secret_hash, created_at, protocol) VALUES ('cal-d1',951,'laptop','linux','x64','h',0,19),('cal-d2',951,'server','linux','x64','h',0,19),('cal-x',952,'other','linux','x64','h',0,19)").run();
 });
 beforeEach(() => {

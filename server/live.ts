@@ -92,7 +92,7 @@ export function relayChange(dev: string, ws: string, ev: "fs" | "git" | "chat" |
   for (const s of socks) if (s.data.subs.has(k)) sendDash(s, { t: "changed", dev, ws, ev });
 }
 
-/** Drop sockets whose session has ended (logout, expiry, password change, user removed). Does not extend the session. */
+/** Drop sockets whose session has ended (logout, expiry, key revocation, user removed). Does not extend the session. */
 export function revalidate(): string[] {
   const touched: string[] = [];
   const now = Date.now();

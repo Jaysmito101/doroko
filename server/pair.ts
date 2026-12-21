@@ -9,7 +9,7 @@ import { hit } from "./ratelimit.ts";
 
 /**
  * Trusting a new browser from one you already trust (web/accountkey.ts), with the server as a mailbox only:
- *   1. the new browser (signed in with the password) posts its public key and a one-time encryption key;
+ *   1. the new browser using a pairing link or session posts its public key and a one-time encryption key;
  *   2. the user enters the verification code from the new browser in a browser holding the account root;
  *   3. the two browsers exchange a challenge and proof through this mailbox;
  *   4. the approving browser posts the new browser's credential (signed by the account root) and the inbox key, sealed to that one-time key: unreadable here.
@@ -20,13 +20,13 @@ const reqs = new Map<string, Req>();
 const TTL_MS = 10 * 60_000;
 const prune = () => { const now = Date.now(); for (const [k, r] of reqs) if (now - r.at > TTL_MS) reqs.delete(k); };
 
-export async function handlePair(req: Request, s: Session, path: string, ip = ""): Promise<Response | null> {
+export async function handlePair(req: Request, s: Session, path: string, ip = "", body?: Record<string, unknown>): Promise<Response | null> {
   prune();
   const mine = (id: unknown) => { const r = typeof id === "string" ? reqs.get(id) : undefined; return r && r.userId === s.userId ? r : undefined; };
   if (path === "/api/account/pair/requests" && req.method === "GET") // for trusted browsers: what waits for approval
     return json([...reqs.values()].filter((r) => r.userId === s.userId && !r.answer).map(({ id, pk, box, label, at }) => ({ id, pk, box, label, at })));
   if (req.method !== "POST") return null;
-  const b = await readJson(req);
+  const b = body ?? await readJson(req);
   if (path === "/api/account/pair/request") {
     if (!hit(`pair:${s.userId}`, 10, 15 * 60_000)) return err(429, "too many requests; try again later");
     if (typeof b?.pk !== "string" || !/^[0-9a-f]{64}$/.test(b.pk) || !isInboxPublic(b?.box) || typeof b?.label !== "string" || b.label.length > 64 || /[\x00-\x1f\x7f|]/.test(b.label)) return err(400, "invalid request");

@@ -1,3 +1,4 @@
+import { identity } from "./identity.ts";
 import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { isIP } from "node:net";
@@ -21,7 +22,7 @@ import { handleAccountKey } from "./accountkey.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
-  login, createSession, getSession, destroySession, csrfOk, sessionCookie, clearCookie, type Session,
+  getSession, destroySession, csrfOk, clearCookie, type Session,
 } from "./auth.ts";
 import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
@@ -264,7 +265,7 @@ function failPending(deviceId: string) {
 
 function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
   const row = db.query<{ user_id: number; username: string; csrf: string; created_at: number; last_seen: number }, [string]>(
-    "SELECT s.user_id, u.username, s.csrf, s.created_at, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?").get(dash.data.idHash);
+    "SELECT s.user_id, u.username, s.csrf, s.created_at, s.last_seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ? AND s.client_pk IS NOT NULL").get(dash.data.idHash);
   const now = Date.now();
   if (!row || row.user_id !== dash.data.userId) return null;
   if (now - row.created_at > config.sessionAbsoluteMs || now - row.last_seen > config.sessionIdleMs) {
@@ -299,11 +300,10 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
-  if (pathname === "/api/account/key") return method === "GET" || method === "POST";
-  if (["/api/account/key/creds", "/api/account/key/reset", "/api/account/key/revocations", "/api/account/key/inbox"].includes(pathname)) return method === "POST";
+  if (pathname === "/api/account/key") return method === "GET";
+  if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox"].includes(pathname)) return method === "POST";
   if (pathname === "/api/ice") return method === "GET";
-  if (pathname === "/api/admin/users") return method === "GET" || method === "POST";
-  if (/^\/api\/admin\/users\/\d+\/password-reset$/.test(pathname)) return method === "POST";
+  if (pathname === "/api/admin/users") return method === "GET";
   if (/^\/api\/admin\/users\/\d+$/.test(pathname)) return method === "DELETE";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
@@ -327,7 +327,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}$/.test(pathname)) return method === "GET";
   if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/pulls\/\d{1,10}\/(comments|reviews)$/.test(pathname)) return method === "POST";
   if (/^\/api\/github\/workspaces\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/(compare|pull-template)$/.test(pathname)) return method === "GET";
-  if (["/api/account/password", "/api/account/sessions/revoke", "/api/account/totp/setup", "/api/account/totp/enable", "/api/account/totp/disable"].includes(pathname)) return method === "POST";
+  if (["/api/account/sessions/revoke"].includes(pathname)) return method === "POST";
   return false;
 }
 
@@ -448,46 +448,8 @@ async function handleApi(c: Ctx): Promise<Response> {
   const path = url.pathname;
   const method = req.method;
 
-  if (path === "/api/login" && method === "POST") {
-    if (!peek(`login:ip:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
-    const body = await readJson(req);
-    const u = body?.username, p = body?.password, code = body?.code;
-    if (typeof u !== "string" || typeof p !== "string" || u.length > 64 || p.length > 256 || !u || !p || (code !== undefined && typeof code !== "string"))
-      return err(400, "invalid request");
-    const r = await login(u, p, code);
-    if (r.status === "totp") return err(401, "two-factor code required", { totp: true });
-    if (r.status === "fail") {
-      hit(`login:ip:${ip}`, 10, 15 * 60_000); // only failures count toward the IP budget
-      slog("login_failed", { ip }); // never the attempted username: people type passwords there
-      const known = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?").get(u);
-      if (known) audit(known.id, "login_failed", code ? "wrong password or code" : "wrong password", ip); // visible only to that user
-      return err(401, "invalid credentials");
-    }
-    const { sid, csrf } = createSession(r.uid, ip, req.headers.get("user-agent") ?? "");
-    audit(r.uid, "login", "", ip);
-    slog("login", { user: u, ip });
-    return json({ username: u, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
-  }
 
-  if (path === "/api/password/setup" && method === "POST") {
-    if (!hit(`password-setup:${ip}`, 10, 15 * 60_000)) return err(429, "too many attempts");
-    const body = await readJson(req);
-    const secret = body?.token, password = body?.password;
-    if (typeof secret !== "string" || secret.length < 32 || secret.length > 100 || typeof password !== "string" || password.length < 12 || password.length > 256)
-      return err(400, "password must be 12-256 characters and the setup link must be valid");
-    const key = sha256(secret);
-    const user = db.query<{ id: number; username: string }, [string, number]>(
-      "SELECT id, username FROM users WHERE password_setup_hash = ? AND password_setup_expires > ?").get(key, Date.now());
-    if (!user) return err(400, "this password setup link is invalid or expired; ask an administrator for a new one");
-    const pwHash = await Bun.password.hash(password, { algorithm: "argon2id" });
-    const updated = db.transaction(() => db.query(`UPDATE users SET pw_hash = ?, password_setup_hash = NULL, password_setup_expires = NULL,
-      failed = 0, locked_until = 0 WHERE id = ? AND password_setup_hash = ? AND password_setup_expires > ?`)
-      .run(pwHash, user.id, key, Date.now()).changes === 1)();
-    if (!updated) return err(400, "this password setup link was already used or has expired");
-    const { sid, csrf } = createSession(user.id, ip, req.headers.get("user-agent") ?? "");
-    audit(user.id, "password_setup_completed", "", ip);
-    return json({ username: user.username, csrf }, 200, { "Set-Cookie": sessionCookie(sid) });
-  }
+  if (path.startsWith("/api/identity/")) return identity(req, path, ip);
 
   if (path === "/api/enroll/redeem" && method === "POST") {
     if (!hit(`redeem:${ip}`, config.redeemLimit, 15 * 60_000)) return err(429, "too many attempts");
@@ -734,7 +696,7 @@ const server = Bun.serve<WsData>({
         if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && req.headers.get("origin") !== config.origin)
           return err(403, "bad origin");
         const res = await handleApi(c);
-        if ((res.status === 429 || res.status === 403 || res.status >= 500 || (res.status === 401 && path !== "/api/me" && path !== "/api/login")) )
+        if ((res.status === 429 || res.status === 403 || res.status >= 500 || (res.status === 401 && path !== "/api/me")) )
           slog("http", { method: req.method, path, status: res.status, ip }); // path only: no query string, no body, no headers
         return res;
       }

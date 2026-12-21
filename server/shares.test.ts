@@ -27,7 +27,7 @@ const get = (s: typeof A, path: string) => handleShares(new Request("http://loca
 const view = (url: string, ip = "198.51.100.7") => serveShare(new Request(url, { headers: { "user-agent": "Mozilla/5.0 (X11; Linux) Firefox/130.0", referer: "https://github.com/x/y/pull/1" } }), new URL(url).pathname, ip)!;
 
 beforeAll(() => {
-  db.query("INSERT OR IGNORE INTO users (id, username, pw_hash, created_at) VALUES (901,'share-a','x',0),(902,'share-b','x',0)").run();
+  db.query("INSERT OR IGNORE INTO users (id, username, created_at) VALUES (901,'share-a',0),(902,'share-b',0)").run();
   db.query("INSERT OR IGNORE INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('share-d1',901,'one','linux','x64','h',0)").run();
 });
 process.once("exit", () => { try { db.close(); } catch {} for (const d of [dir, process.env.DOROKO_DATA]) if (d) try { rmSync(d, { recursive: true, force: true }); } catch {} });

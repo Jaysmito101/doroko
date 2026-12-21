@@ -7,7 +7,7 @@ import { createHmac } from "node:crypto";
 process.env.DOROKO_DATA ??= mkdtempSync(join(tmpdir(), "doroko-turn-"));
 const { db } = await import("./db.ts");
 const { handleTurn, iceFor, listTurn } = await import("./turn.ts");
-db.query("INSERT OR IGNORE INTO users (id, username, pw_hash, created_at) VALUES (61,'turn-a','x',0),(62,'turn-b','x',0)").run();
+db.query("INSERT OR IGNORE INTO users (id, username, created_at) VALUES (61,'turn-a',0),(62,'turn-b',0)").run();
 const A = { userId: 61, username: "turn-a", csrf: "c", idHash: "h" };
 const post = async (path: string, body: unknown) => { const r = (await handleTurn(new Request("http://x" + path, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }), A, path))!; return { status: r.status, data: await r.json() as any }; };
 

@@ -3,7 +3,7 @@ import { disableNotifications, enableNotifications, notificationState, notificat
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getTheme, setTheme, type Theme } from "./theme.ts";
-import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
+import { Badge, Button, Card, Disclosure, ErrorBox, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 import { href } from "./router.ts";
 import { AdminUsers } from "./adminusers.tsx";
 import { clearChatCache } from "./chats-cache.ts";
@@ -13,7 +13,7 @@ import { TurnRelays } from "./turnui.tsx";
 import { closeAllChannels } from "./rtcrpc.ts";
 import { forgetConversations } from "./chat/thread.tsx";
 
-type Account = { username: string; totp: boolean; isAdmin: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
+type Account = { username: string; isAdmin: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
 
 const shortUa = (ua: string) => {
   const b = /(Edg|Chrome|Firefox|Safari)\//.exec(ua)?.[1] ?? "Browser";
@@ -162,79 +162,6 @@ function Notifications() {
   );
 }
 
-function Password() {
-  const [busy, setBusy] = useState(false);
-  const submit = async (e: Event) => {
-    e.preventDefault();
-    const form = e.target as HTMLFormElement, f = new FormData(form);
-    if (f.get("next") !== f.get("again")) return toast("New passwords do not match", true);
-    setBusy(true);
-    const r = await api("/api/account/password", "POST", { current: f.get("current"), next: f.get("next") });
-    setBusy(false);
-    if (r.ok) { toast("Password changed. Other sessions signed out."); form.reset(); } else toast(r.data?.error ?? "Failed", true);
-  };
-  return (
-    <Section title="Password">
-      <Card>
-        <form class="stack" onSubmit={submit}>
-          <Field label="Current password" id="cp"><input id="cp" name="current" type="password" autocomplete="current-password" required /></Field>
-          <Field label="New password" id="np" hint="At least 12 characters."><input id="np" name="next" type="password" autocomplete="new-password" minLength={12} maxLength={256} required /></Field>
-          <Field label="Repeat new password" id="np2"><input id="np2" name="again" type="password" autocomplete="new-password" minLength={12} required /></Field>
-          <Button primary block type="submit" disabled={busy}>Update password</Button>
-        </form>
-      </Card>
-    </Section>
-  );
-}
-
-function Totp({ enabled, onChange }: { enabled: boolean; onChange: () => void }) {
-  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
-  const [code, setCode] = useState("");
-  const [pw, setPw] = useState("");
-  const [codes, setCodes] = useState<string[] | null>(null);
-  const start = async () => {
-    const r = await api("/api/account/totp/setup", "POST");
-    if (r.ok) setSetup(r.data); else toast(r.data?.error ?? "Failed", true);
-  };
-  const enable = async () => {
-    const r = await api("/api/account/totp/enable", "POST", { code: clean(code) });
-    if (r.ok) { toast("Two-factor enabled"); setSetup(null); setCode(""); setCodes(r.data.recoveryCodes); onChange(); } else toast(r.data?.error ?? "Failed", true);
-  };
-  const disable = async () => {
-    const r = await api("/api/account/totp/disable", "POST", { password: pw, code: clean(code) });
-    if (r.ok) { toast("Two-factor disabled"); setCode(""); setPw(""); onChange(); } else toast(r.data?.error ?? "Failed", true);
-  };
-  return (
-    <Section title="Two-factor authentication" action={<Badge tone={enabled ? "ok" : "neutral"}>{enabled ? "On" : "Off"}</Badge>}>
-      <Card>
-        <div class="stack">
-          {!enabled && !setup && <>
-            <p class="muted small">Protect sign-in with an authenticator app (TOTP). You'll get recovery codes in case you lose it.</p>
-            <div><Button primary onClick={start}>Set up two-factor</Button></div>
-          </>}
-          {!enabled && setup && <>
-            <p class="small">Add this account in your authenticator app, then enter the 6-digit code.</p>
-            <LinkButton block href={setup.uri}>Open in authenticator app</LinkButton>
-            <Field label="Or enter this key manually"><pre class="codeblock">{setup.secret}</pre></Field>
-            <Field label="Code" id="tc"><input id="tc" inputMode="numeric" autocomplete="one-time-code" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} /></Field>
-            <Button primary block disabled={clean(code).length !== 6} onClick={enable}>Verify and enable</Button>
-          </>}
-          {codes && <>
-            <p class="small"><span class="bold">Save these recovery codes now.</span> Each works once if you lose your authenticator. They won't be shown again.</p>
-            <pre class="codeblock">{codes.join("\n")}</pre>
-            <Button primary block onClick={() => setCodes(null)}>I saved them</Button>
-          </>}
-          {enabled && !codes && <>
-            <Field label="Password" id="dp"><input id="dp" type="password" value={pw} autocomplete="current-password" onInput={(e) => setPw((e.target as HTMLInputElement).value)} /></Field>
-            <Field label="Current code" id="dc"><input id="dc" inputMode="numeric" maxLength={7} value={code} onInput={(e) => setCode((e.target as HTMLInputElement).value)} /></Field>
-            <Button danger block disabled={!pw || clean(code).length !== 6} onClick={disable}>Disable two-factor</Button>
-          </>}
-        </div>
-      </Card>
-    </Section>
-  );
-}
-
 export function AccountPage({ onLogout, browserRequests }: { onLogout: () => void; browserRequests: ApprovalRequest[] }) {
   usePageTitle("Account");
   const { data, error, loading, reload } = useLoad(async () => {
@@ -258,8 +185,6 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <TurnRelays />
           <DeviceKeys />
           <Notifications />
-          <Password />
-          <Totp enabled={data.totp} onChange={reload} />
           <SharedLinks />
           {data.isAdmin && <AdminUsers />}
           <Section title="Active sessions" action={data.sessions.length > 1 && <Button sm danger onClick={() => revoke("others")}>Sign out others</Button>}>

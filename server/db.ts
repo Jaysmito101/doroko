@@ -13,12 +13,7 @@ db.run("PRAGMA secure_delete = ON");
 db.run(`CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  pw_hash TEXT NOT NULL,
   is_admin INTEGER NOT NULL DEFAULT 0,
-  password_setup_hash TEXT,
-  password_setup_expires INTEGER,
-  failed INTEGER NOT NULL DEFAULT 0,
-  locked_until INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 )`);
 db.run(`CREATE TABLE IF NOT EXISTS sessions (
@@ -92,14 +87,10 @@ db.run(`CREATE TABLE IF NOT EXISTS github_repositories (
 // ---- lightweight migrations (idempotent) ----
 for (const sql of [
   "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE users ADD COLUMN password_setup_hash TEXT",
-  "ALTER TABLE users ADD COLUMN password_setup_expires INTEGER",
-  "ALTER TABLE users ADD COLUMN totp_secret TEXT",
-  "ALTER TABLE users ADD COLUMN totp_step INTEGER NOT NULL DEFAULT 0",
-  "ALTER TABLE users ADD COLUMN totp_pending TEXT",
   "ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE devices ADD COLUMN log_floor INTEGER NOT NULL DEFAULT 0", // entries up to this seq were cleared on purpose: never ask the device to re-send them
-  "ALTER TABLE users ADD COLUMN recovery TEXT NOT NULL DEFAULT '[]'", // JSON array of sha256 hashes of unused recovery codes
+  "ALTER TABLE sessions ADD COLUMN client_pk TEXT",
+  "ALTER TABLE account_keys ADD COLUMN locator TEXT",
   "ALTER TABLE sessions ADD COLUMN ip TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE sessions ADD COLUMN ua TEXT NOT NULL DEFAULT ''",
   // salted hash of the machine (and OS account) a device runs on: re-running the install there renews that device instead of adding one
@@ -113,3 +104,7 @@ db.run("CREATE INDEX IF NOT EXISTS devices_owner_hw ON devices (owner_id, hw)");
 // Chat summaries now live only in the browser's encrypted local cache.
 db.run("DROP TABLE IF EXISTS chat_cache");
 db.run("DROP TABLE IF EXISTS user_prefs");
+
+// Existing installations keep their old columns for rollback. Never authenticate against them.
+export const legacyUsers = db.query("SELECT 1 FROM pragma_table_info('users') WHERE name='pw_hash'").get() != null;
+db.run("CREATE TABLE IF NOT EXISTS identity_claims (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL)");

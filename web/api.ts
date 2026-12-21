@@ -9,9 +9,9 @@ export const setCsrf = (c: string) => { csrf = c; };
 
 export type ApiResult<T> = { ok: boolean; status: number; data: T };
 
-/** Authenticated dashboard APIs use the shared socket; login, setup, session bootstrap and logout use HTTP. */
+/** Authenticated dashboard APIs use the shared socket; identity, session bootstrap and logout use HTTP. */
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
-  if (path !== "/api/login" && path !== "/api/me" && path !== "/api/logout" && path !== "/api/password/setup") {
+  if (!path.startsWith("/api/identity/") && path !== "/api/me" && path !== "/api/logout") {
     const r = await dashboardApi<T>(path, method, body, csrf);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
     if (path === "/api/devices" && r.ok && Array.isArray(r.data)) noteDeviceNames(r.data as { id: string; name: string }[]); // so a first-contact question can name the device
@@ -24,7 +24,7 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== "/api/login" && path !== "/api/me") window.dispatchEvent(new Event("doroko:unauth"));
+  if (res.status === 401 && !path.startsWith("/api/identity/") && path !== "/api/me") window.dispatchEvent(new Event("doroko:unauth"));
   return { ok: res.ok, status: res.status, data: data as T };
 }
 

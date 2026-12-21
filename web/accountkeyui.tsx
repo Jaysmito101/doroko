@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { AccountCred } from "../shared/account.ts";
 import { api, toast } from "./api.ts";
-import { createAccountKey, forgetHere, localState, pushRevocations, resetAccountKey, revoke, serverKey, trustWithRecoveryCode, type ApprovalRequest, type LocalState, type ServerKey } from "./accountkey.ts";
+import { forgetHere, localState, pushRevocations, revoke, serverKey, trustWithRecoveryCode, type ApprovalRequest, type LocalState, type ServerKey } from "./accountkey.ts";
 import { ApproveBrowserSheet, RequestBrowserSheet } from "./browserpairui.tsx";
 import { fingerprintOf } from "./devicekeys.ts";
 import { PairDevice } from "./pairui.tsx";
@@ -17,8 +17,7 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
   const [devices, setDevices] = useState<Device[]>([]);
   const [fp, setFp] = useState("");
   const [busy, setBusy] = useState("");
-  const [sheet, setSheet] = useState<"" | "create" | "trust" | "link" | "reset">("");
-  const [code, setCode] = useState("");
+  const [sheet, setSheet] = useState<"" | "trust" | "link">("");
   const [pairingDev, setPairing] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState<ApprovalRequest | null>(null);
   const [approved, setApproved] = useState<string[]>([]);
@@ -55,9 +54,9 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
     <Section title="Account key" action={key?.rootPk ? <Badge tone={local.trusted ? "ok" : "warn"}>{local.trusted ? "This browser is trusted" : "Not trusted here"}</Badge> : <Badge tone="warn">Not set up</Badge>}>
       <Card class="stack">
         {!key?.rootPk ? <>
-          <div class="faint small">An account key makes your devices accept only browsers you trusted, and your browsers accept only devices you authorized: another account, or the server, cannot connect to them. Its private half stays in your trusted browsers; you get a recovery code to trust new ones.</div>
-          <div class="row-end"><Button primary sm icon="shield" disabled={!!busy} onClick={() => setSheet("create")}>Create account key</Button></div>
+          Identity unavailable.
         </> : <>
+          {local.hasRoot && <Button sm onClick={() => void navigator.clipboard.writeText(location.origin + "/#pair=" + key.rootPk).then(() => toast("Open the link in your new browser"), () => toast("Could not copy the link", true))}>Copy browser pairing link</Button>}
           <div class="faint small">Fingerprint <span class="mono">{fp}</span>. On a device, <code>doroko account</code> shows the key it belongs to: the two must match.</div>
           {!local.trusted && <div class="stack">
             <Button primary block onClick={() => setSheet("link")}>Approve from another browser</Button>
@@ -93,43 +92,15 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
             <Button sm onClick={() => setSheet("trust")}>Enter recovery code</Button>
           </div>
           </>}
-          <div class="row-end"><Button sm ghost danger onClick={() => setSheet("reset")}>Reset account key</Button></div>
         </>}
       </Card>
       {pairingDev && <Sheet title={`Authorize ${pairingDev.name}`} onClose={() => setPairing(null)}><PairDevice deviceId={pairingDev.id} name={pairingDev.name} onDone={() => { setPairing(null); void reload(); }} /></Sheet>}
-      {sheet === "create" && <CreateSheet onClose={() => setSheet("")} onCode={(c) => { setCode(c); void reload(); }} />}
-      {code && <Sheet title="Your recovery code" onClose={() => { if (confirm("Did you store the recovery code somewhere safe? It is not shown again.")) setCode(""); }}>
-        <div class="stack">
-          <p class="small">Save this code in your password manager. It restores full account access if you lose the browsers that hold your account key.</p>
-          <div class="mono recovery-code">{code}</div>
-          <Button block onClick={() => { void navigator.clipboard.writeText(code).then(() => toast("Copied")); }}>Copy</Button>
-          <Button block primary onClick={() => { setCode(""); onReady?.(); }}>I stored it</Button>
-        </div>
-      </Sheet>}
       {sheet === "trust" && <TrustSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
       {sheet === "link" && <RequestBrowserSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
       {reviewing && <ApproveBrowserSheet request={reviewing} onClose={() => setReviewing(null)} onDone={() => {
         setApproved((ids) => [...ids, reviewing.id]); setReviewing(null); toast("Browser approved"); void reload();
       }} />}
-      {sheet === "reset" && <ResetSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); }} />}
     </Section>
-  );
-}
-
-function CreateSheet({ onClose, onCode }: { onClose: () => void; onCode: (code: string) => void }) {
-  const [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
-  const go = async () => {
-    setBusy(true);
-    try { const c = await createAccountKey(pw); onClose(); onCode(c); } catch (e) { toast((e as Error).message, true); setBusy(false); }
-  };
-  return (
-    <Sheet title="Create account key" onClose={onClose}>
-      <div class="stack">
-        <p class="small faint">After this, authorize each of your devices once (Account → Account key). Devices you have not authorized are refused by your trusted browsers.</p>
-        <Field label="Your password" id="ak-pw"><input id="ak-pw" type="password" autocomplete="current-password" value={pw} onInput={(e) => setPw(e.currentTarget.value)} /></Field>
-        <Button primary block disabled={busy || !pw} onClick={() => void go()}>{busy ? "Creating…" : "Create"}</Button>
-      </div>
-    </Sheet>
   );
 }
 
@@ -145,23 +116,6 @@ function TrustSheet({ onClose, onDone }: { onClose: () => void; onDone: () => vo
         <p class="small faint">The recovery code decrypts your account key in this browser only; it is never sent anywhere.</p>
         <Field label="Recovery code" id="ak-code"><input id="ak-code" class="mono" autocomplete="off" spellcheck={false} value={code} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" onInput={(e) => setCode(e.currentTarget.value)} /></Field>
         <Button primary block disabled={busy || code.replace(/[^A-Za-z0-9]/g, "").length < 32} onClick={() => void go()}>{busy ? "Checking…" : "Trust this browser"}</Button>
-      </div>
-    </Sheet>
-  );
-}
-
-function ResetSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const [pw, setPw] = useState(""), [busy, setBusy] = useState(false);
-  const go = async () => {
-    setBusy(true);
-    try { await resetAccountKey(pw); toast("Account key reset"); onDone(); } catch (e) { toast((e as Error).message, true); setBusy(false); }
-  };
-  return (
-    <Sheet title="Reset account key" onClose={onClose}>
-      <div class="stack">
-        <Notice tone="warn">Your devices keep the old key until you run <code>doroko account reset</code> on each of them; until then they refuse every browser. Reset only if you lost your recovery code and all trusted browsers.</Notice>
-        <Field label="Your password" id="ak-rpw"><input id="ak-rpw" type="password" autocomplete="current-password" value={pw} onInput={(e) => setPw(e.currentTarget.value)} /></Field>
-        <Button danger block disabled={busy || !pw} onClick={() => void go()}>{busy ? "Resetting…" : "Reset"}</Button>
       </div>
     </Sheet>
   );

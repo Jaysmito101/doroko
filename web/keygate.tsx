@@ -12,13 +12,12 @@ import { Button } from "./ui.tsx";
  */
 export function KeyGate({ children, onLogout }: { children: ComponentChildren; onLogout: () => void }) {
   const [state, setState] = useState<"loading" | "ok" | "setup" | "error">("loading");
-  const [hasKey, setHasKey] = useState(false);
   const [why, setWhy] = useState("");
   const check = async () => {
     try {
       const k = await serverKey(true);
       const l = await localState();
-      setHasKey(!!k.rootPk);
+      if (!k.rootPk) throw new Error("Identity unavailable. Sign out and restore your identity.");
       setState(l.supported && k.rootPk && l.trusted ? "ok" : "setup");
     } catch (e) { setWhy(e instanceof Error ? e.message : String(e)); setState("error"); }
   };
@@ -30,12 +29,10 @@ export function KeyGate({ children, onLogout }: { children: ComponentChildren; o
   return (
     <div class="keygate">
       <div class="keygate-in">
-        <div class="keygate-brand"><Logo size={36} /><h1>{hasKey ? "Trust this browser" : "Set up your account key"}</h1></div>
+        <div class="keygate-brand"><Logo size={36} /><h1>Trust this browser</h1></div>
         {state === "error" && <><p class="faint">Could not check your account key.</p>{why && <p class="faint small">{why}</p>}<Button onClick={() => { setState("loading"); void check(); }}>Try again</Button></>}
         {state === "setup" && <>
-          <p class="faint small">{hasKey
-            ? "Approve this browser from one that already holds your account key, or use your recovery code."
-            : "Create your account key to trust browsers and authorize devices."}</p>
+          <p class="faint small">Approve this browser from one that already holds your account key, or use your recovery code.</p>
           <AccountKeySection onReady={() => void check()} />
         </>}
         <Button ghost sm icon="logout" onClick={() => void logout()}>Sign out</Button>

@@ -1,3 +1,4 @@
+import { testIdentity } from "./test-identity.ts";
 // Browser checks for the dashboard: a real server, a real device daemon, a throwaway repo and a fake `claude`, driven with Chrome/Edge
 // at phone and desktop sizes. Optional: it needs `puppeteer-core` (bun add -d puppeteer-core) and a Chrome/Edge/Chromium install
 // (or CHROME_PATH). Without them it says so and exits 0, so it never blocks a plain checkout.
@@ -38,7 +39,6 @@ writeFileSync(join(repo, "NOTES.md"), "todo" + NL);
 
 process.env.DOROKO_DATA = join(tmp, "data"); process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
 const { db } = await import(join(root, "server", "db.ts"));
-db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("demo", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
 const procs: Bun.Subprocess[] = [];
 procs.push(Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" }));
 for (let i = 0; i < 50; i++) { try { await fetch(B); break; } catch { await Bun.sleep(100); } }
@@ -52,8 +52,7 @@ const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Do
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
 
-const login = await fetch(B + "/api/login", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ username: "demo", password: "correct-horse-battery" }) });
-const cookie = login.headers.get("set-cookie")!.split(";")[0]!; const csrf = (await login.json()).csrf;
+const { cookie, csrf, code: recoveryCode } = await testIdentity(B);
 const en = await (await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
@@ -78,8 +77,10 @@ async function open(w: number, h: number, mobile: boolean, scheme: "dark" | "lig
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
   page.on("pageerror", (e: Error) => results.push("FAIL pageerror " + e.message));
   await page.goto(B, { waitUntil: "networkidle0" });
-  await page.type("#u", "demo"); await page.type("#p", "correct-horse-battery");
-  await page.click("button.btn-primary"); await page.waitForSelector(".nav");
+  await clickText(page, /Use recovery code/);
+  await page.type("#code", recoveryCode);
+  await clickText(page, /Restore identity/);
+  await page.waitForSelector(".nav");
   return page;
 }
 const go = async (page: any, hash: string, wait = 900) => { await page.evaluate((h: string) => { location.hash = h; }, hash); await sleep(wait); };

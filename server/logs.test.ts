@@ -10,7 +10,7 @@ const { db } = await import("./db.ts");
 const { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } = await import("./logs.ts");
 
 beforeAll(() => {
-  db.query("INSERT INTO users (id, username, pw_hash, created_at) VALUES (1,'a','x',0),(2,'b','x',0)").run();
+  db.query("INSERT INTO users (id, username, created_at) VALUES (1,'a',0),(2,'b',0)").run();
   db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('d1',1,'one','linux','x64','h',0),('d2',2,'two','linux','x64','h',0)").run();
   const ins = db.query("INSERT INTO device_logs (device_id, seq, ts, level, msg) VALUES (?,?,?,?,?)");
   for (let i = 1; i <= 30; i++) ins.run("d1", i, 1_000 + i, i % 10 === 0 ? "error" : i % 5 === 0 ? "warn" : "info", i === 7 ? "100% done_ok" : `line ${i}`);

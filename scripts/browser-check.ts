@@ -1,3 +1,4 @@
+import { testIdentity } from "./test-identity.ts";
 // End-to-end check of the dashboard's remote browser page: a real server, a real device daemon (with the browser switched on), and a real
 // Chrome/Edge driving the real dashboard page: it opens a remote browser, shows a web app that runs on the device, clicks and types in it
 // through the video element, and closes it. Optional like ui-check.ts: without a Chromium-based browser it says so and exits 0.
@@ -27,7 +28,6 @@ const profilesBefore = readdirSync(tmpdir()).filter((n) => n.startsWith("doroko-
 process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS = "1"; // this checkout has no signed release
 process.env.DOROKO_DATA = join(tmp, "data"); process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
 const { db } = await import(join(root, "server", "db.ts"));
-db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("demo", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
 procs.push(Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" }));
 for (let i = 0; i < 50; i++) { try { await fetch(B); break; } catch { await Bun.sleep(100); } }
 
@@ -37,8 +37,7 @@ const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Do
   : process.platform === "darwin" ? join(home, "Library", "Application Support", "Doroko") : join(home, ".config", "doroko");
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ browser: { enabled: true } }));
-const login = await fetch(B + "/api/login", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ username: "demo", password: "correct-horse-battery" }) });
-const cookie = login.headers.get("set-cookie")!.split(";")[0]!; const csrf = (await login.json()).csrf;
+const { cookie, csrf, code: recoveryCode } = await testIdentity(B);
 const en = await (await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie, "x-csrf-token": csrf, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
@@ -76,9 +75,12 @@ try {
   cdp.on((m, p, s) => { if (m === "Page.javascriptDialogOpening" && s === sid) { dialogs.push(String(p.message)); void cdp.send("Page.handleJavaScriptDialog", { accept: acceptDialogs }, sid); } });
   const deviceFp = /([0-9A-F]{4}( [0-9A-F]{4}){9})/.exec(Bun.spawnSync([process.execPath, "daemon/main.ts", "fingerprint"], { cwd: root, env: dEnv as any }).stdout.toString())?.[1] ?? "?";
   await cdp.send("Page.navigate", { url: B + "/" }, sid);
-  ok(await until(`!!document.querySelector('#u')`), "the dashboard login page loads");
-  await ev(`(() => { const set = (el, v) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); }; set(document.querySelector('#u'), 'demo'); set(document.querySelector('#p'), 'correct-horse-battery'); document.querySelector('form').requestSubmit(); })()`);
-  ok(await until(`location.hash !== undefined && !document.querySelector('#u') && !!document.querySelector('.nav')`), "login works");
+  ok(await until(`document.body.innerText.includes('Use recovery code')`), "the dashboard identity page loads");
+  await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Use recovery code').click()`);
+  await until(`!!document.querySelector('#code')`);
+  await ev(`(() => { const i = document.querySelector('#code'); i.value = ${JSON.stringify(recoveryCode)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Restore identity').click()`);
+  ok(await until(`!!document.querySelector('.nav')`), "recovery works");
   await ev(`location.hash = '#/browser'`);
   ok(await until(`[...document.querySelectorAll('button')].some((b) => /open browser/i.test(b.textContent))`), "the Browser page loads and offers to open one");
   await ev(`(() => { const i = document.querySelector('#browser-address-start'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, ${JSON.stringify(`127.0.0.1:${app.port}`)}); i.dispatchEvent(new Event('input', { bubbles: true })); })()`);

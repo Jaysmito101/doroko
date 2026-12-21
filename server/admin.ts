@@ -1,7 +1,6 @@
 import { db } from "./db.ts";
-import { err, json, readJson } from "./http.ts";
+import { err, json } from "./http.ts";
 import { audit } from "./audit.ts";
-import { issuePasswordSetup, createPendingUser, validUsername } from "./useradmin.ts";
 import type { Session } from "./auth.ts";
 
 export async function handleAdmin(req: Request, s: Session, path: string, ip = "", onUserRemoved: (userId: number, deviceIds: string[]) => void = () => {}): Promise<Response | null> {
@@ -10,41 +9,15 @@ export async function handleAdmin(req: Request, s: Session, path: string, ip = "
   if (!actor?.is_admin) return err(403, "administrator access required");
 
   if (path === "/api/admin/users" && req.method === "GET") {
-    const users = db.query<{ id: number; username: string; is_admin: number; password_setup_hash: string | null; created_at: number }, []>(
-      "SELECT id, username, is_admin, password_setup_hash, created_at FROM users ORDER BY username COLLATE NOCASE").all();
+    const users = db.query<{ id: number; username: string; is_admin: number; created_at: number }, []>(
+      "SELECT id, username, is_admin, created_at FROM users ORDER BY username COLLATE NOCASE").all();
     return json(users.map((user) => ({
       id: user.id,
       username: user.username,
       isAdmin: !!user.is_admin,
-      setupRequired: !!user.password_setup_hash,
       createdAt: user.created_at,
       current: user.id === s.userId,
     })));
-  }
-
-  if (path === "/api/admin/users" && req.method === "POST") {
-    const body = await readJson(req);
-    const username = typeof body?.username === "string" ? body.username.trim() : "";
-    if (!validUsername(username)) return err(400, "username must be 1-64 characters: A-Z, a-z, 0-9, dot, underscore or hyphen");
-    try {
-      const invite = await createPendingUser(username);
-      audit(s.userId, "user_created", username, ip);
-      return json({ username, ...invite });
-    } catch (error) {
-      if (error instanceof Error && /UNIQUE constraint failed/i.test(error.message)) return err(409, "that username already exists");
-      throw error;
-    }
-  }
-
-  const reset = /^\/api\/admin\/users\/(\d+)\/password-reset$/.exec(path);
-  if (reset && req.method === "POST") {
-    const targetId = Number(reset[1]);
-    const target = db.query<{ username: string }, [number]>("SELECT username FROM users WHERE id = ?").get(targetId);
-    if (!target) return err(404, "no such user");
-    const result = await issuePasswordSetup(targetId);
-    if (!result) return err(404, "no such user");
-    audit(s.userId, "user_password_reset", target.username, ip);
-    return json({ username: target.username, ...result });
   }
 
   const remove = /^\/api\/admin\/users\/(\d+)$/.exec(path);

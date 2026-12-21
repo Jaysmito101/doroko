@@ -12,7 +12,6 @@ import { useBrowserApprovals } from "./browserpairui.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
 import { SharedAssetsPage } from "./shared-assets.tsx";
-import { PasswordSetupPage } from "./setup.tsx";
 import { chordTarget, isTyping } from "./shortcuts.ts";
 import { useFlag } from "./prefs.ts";
 import { applyTheme } from "./theme.ts";
@@ -174,9 +173,8 @@ function App() {
     return () => removeEventListener("doroko:unauth", un);
   }, []);
   if (!ready) return null;
-  if (route.parts[0] === "setup") return <PasswordSetupPage token={route.q.get("token") ?? ""} onDone={setUser} />;
   const out = () => { setCsrf(""); setUser(null); location.hash = ""; };
-  return user ? <KeyGate onLogout={out}><Shell user={user} onLogout={out} /></KeyGate> : <><Login onDone={setUser} /><Toasts /></>;
+  return user ? <KeyGate onLogout={out}><Shell user={user} onLogout={out} /></KeyGate> : <><Login /><Toasts /></>;
 }
 
 render(<App />, document.getElementById("app")!);

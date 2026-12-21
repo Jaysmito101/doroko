@@ -1,7 +1,7 @@
 import { db } from "./db.ts";
 
 /**
- * Per-user security activity log: sign-ins (and failures), password / 2FA / session changes, and device lifecycle. Visible
+ * Per-user security activity log: sign-ins, identity and session changes, and device lifecycle. Visible
  * only to that user (Account page). Never record secrets, tokens, prompts or file contents here. Capped per user so it
  * cannot grow without bound.
  */

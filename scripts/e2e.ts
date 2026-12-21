@@ -1,8 +1,9 @@
+import { testIdentity } from "./test-identity.ts";
 // Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
 // Run: bun scripts/e2e.ts
 import { PROTOCOL_VERSION } from "../shared/version.ts";
 import { createEncryptedDashboardClient } from "./dashboard-client.ts";
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -34,7 +35,6 @@ process.env.DOROKO_DATA = data; process.env.DOROKO_PORT = String(PORT); process.
 process.env.DOROKO_REDEEM_LIMIT = "60"; // this script enrolls well over the default 10 devices per 15 minutes from one address
 process.env.DOROKO_TASK = "DorokoE2eNoSuchTask"; // every daemon and CLI started below inherits this: none may ever query, stop or delete the real scheduled task
 const { db } = await import("../server/db.ts");
-db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" }), Date.now());
 
 // The server serves daemon builds from DOROKO_DIST. Build a throwaway dist holding the CURRENT daemon for this platform
 // (and an "old" 0.0.1 build to update from), so the self-update path is tested with real compiled binaries.
@@ -87,7 +87,6 @@ async function call(path: string, method = "GET", body?: unknown, hdr: Record<st
   const sc = r.headers.get("set-cookie"); if (sc) cookie = sc.split(";")[0]!;
   return { status: r.status, data: (await r.json().catch(() => ({}))) as any };
 }
-const login = async (code?: string) => { dashboard?.close(); dashboard = undefined; cookie = ""; const r = await call("/api/login", "POST", { username: "tester", password: "correct-horse-battery", ...(code ? { code } : {}) }); if (r.status === 200) csrf = r.data.csrf; return r; };
 let devId = "";
 const dashboardClient = () => {
   dashboard ??= createEncryptedDashboardClient(B, cookie, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
@@ -96,13 +95,6 @@ const dashboardClient = () => {
 const rpcTo = (id: string, method: string, params: any = {}) => dashboardClient().rpc(id, method, params);
 const rpc = (method: string, params: any = {}) => rpcTo(devId, method, params);
 
-function totp(secret: string, step = Math.floor(Date.now() / 30000)) {
-  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; let bits = 0, v = 0; const key: number[] = [];
-  for (const ch of secret) { v = (v << 5) | A.indexOf(ch); bits += 5; if (bits >= 8) { key.push((v >>> (bits - 8)) & 255); bits -= 8; } }
-  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(step));
-  const h = createHmac("sha1", Buffer.from(key)).update(msg).digest(); const o = h[h.length - 1]! & 15;
-  return String((((h[o]! & 0x7f) << 24) | (h[o + 1]! << 16) | (h[o + 2]! << 8) | h[o + 3]!) % 1_000_000).padStart(6, "0");
-}
 
 try {
   for (let i = 0; i < 50; i++) { try { if ((await fetch(B + "/")).status) break; } catch { await Bun.sleep(100); } }
@@ -129,7 +121,9 @@ try {
     ok((await fetch(B + "/..%2f..%2fetc%2fpasswd")).status !== 200 && (await fetch(B + "/dist/../package.json")).status !== 200, "static serving cannot be walked out of the web folder");
   }
   ok((await call("/api/login", "POST", { username: "tester", password: "x" })).status === 401, "bad password rejected");
-  ok((await login()).status === 200, "login ok");
+  const owner = await testIdentity(B);
+  ({ cookie, csrf } = owner);
+  ok((await owner.replay()).status === 403, "signed challenge cannot be replayed");
   ok((await call("/api/enroll", "POST", {}, { origin: "http://evil.example" })).status === 403, "foreign Origin rejected");
   const noCsrf = await fetch(B + "/api/enroll", { method: "POST", headers: { origin: B, cookie } });
   ok(noCsrf.status === 403, "missing CSRF token rejected");
@@ -672,31 +666,13 @@ try {
   ok((await rpc("git.status", { ws })).status === 422, "repo with dangerous local config refused");
   git("config", "--unset", "core.fsmonitor");
 
-  // ---- account: password, 2FA, sessions ----
+  // ---- identity and sessions ----
+  dashboard?.close();
+  dashboard = undefined;
+  ({ cookie, csrf } = await owner.login());
+  ok((await call("/api/account/password", "POST", {})).status === 404, "password changes retired");
   const acc = await call("/api/account");
   ok(acc.status === 200 && acc.data.sessions.length >= 1, "account + sessions");
-  ok((await call("/api/account/password", "POST", { current: "wrong", next: "another-long-password" })).status === 403, "password change needs current password");
-  const setup = await call("/api/account/totp/setup", "POST", {});
-  ok(!!setup.data.secret && setup.data.uri.startsWith("otpauth://"), "totp setup");
-  ok((await call("/api/account/totp/enable", "POST", { code: "000000" })).status === 403, "totp enable rejects wrong code");
-  const now = Math.floor(Date.now() / 30000);
-  const c1 = totp(setup.data.secret, now - 1);
-  const tn = await call("/api/account/totp/enable", "POST", { code: c1 });
-  ok(tn.status === 200, "totp enable");
-  const recovery = tn.data.recoveryCodes;
-  const nc = await login();
-  ok(nc.status === 401 && nc.data.totp === true, "login now demands a 2FA code");
-  ok((await login("000000")).status === 401, "wrong 2FA code rejected");
-  ok((await login(c1)).status === 401, "replayed 2FA code rejected");
-  const rc: string[] = recovery;
-  ok(rc.length === 8 && rc.every((c) => /^[0-9a-f]{6}-[0-9a-f]{6}$/.test(c)), "recovery codes issued on enable");
-  ok((await login("ffffff-ffffff")).status === 401, "bogus recovery code rejected");
-  ok((await login(rc[0]!)).status === 200, "recovery code logs in");
-  ok((await login(rc[0]!)).status === 401, "recovery code is single-use");
-  ok((await login(totp(setup.data.secret, now))).status === 200, "login with fresh 2FA code");
-  ok((await call("/api/account/totp/disable", "POST", { password: "wrong-password", code: totp(setup.data.secret, now + 1) })).status === 403, "disable 2FA needs the password");
-  ok((await call("/api/account/totp/disable", "POST", { password: "correct-horse-battery", code: totp(setup.data.secret, now + 1) })).status === 200, "disable 2FA");
-  ok((await login()).status === 200, "login without 2FA after disable");
 
   // ---- versioning + self-update (real compiled binaries) ----
   const pkgVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version as string;
@@ -766,15 +742,11 @@ try {
     {
       const PORT2 = PORT + 1, B2 = `http://localhost:${PORT2}`, data2 = join(tmp, "data2");
       mkdirSync(data2, { recursive: true });
-      const hash = await Bun.password.hash("correct-horse-battery", { algorithm: "argon2id" });
-      const seed = Bun.spawnSync([process.execPath, "-e", `import("${join(root, "server", "db.ts").replace(/\\/g, "/")}").then(({db}) => db.query("INSERT INTO users (username,pw_hash,created_at) VALUES (?,?,?)").run("tester", process.env.PWH, Date.now()))`],
-        { cwd: root, env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, PWH: hash } as any });
       const srv2 = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, stdout: "ignore", stderr: "ignore",
         env: { ...process.env, DOROKO_DATA: data2, DOROKO_PORT: String(PORT2), DOROKO_PUBLIC_URL: B2, DOROKO_DIST: tmpDist, DOROKO_MIN_DAEMON_PROTOCOL: String(PROTOCOL_VERSION + 1), DOROKO_ALLOW_UNSIGNED_DAEMONS: "1" } as any });
       procs.push(srv2);
       for (let i = 0; i < 60; i++) { try { await fetch(B2); break; } catch { await Bun.sleep(150); } }
-      const lg2 = await fetch(B2 + "/api/login", { method: "POST", headers: { origin: B2, "content-type": "application/json" }, body: JSON.stringify({ username: "tester", password: "correct-horse-battery" }) });
-      const ck2 = lg2.headers.get("set-cookie")!.split(";")[0]!, cs2 = (await lg2.json()).csrf;
+      const { cookie: ck2, csrf: cs2 } = await testIdentity(B2);
       const en2 = await (await fetch(B2 + "/api/enroll", { method: "POST", headers: { origin: B2, cookie: ck2, "x-csrf-token": cs2, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
       const tok2 = /DOROKO_TOKEN='([^']+)'/.exec(en2.command)![1]!;
 
@@ -1153,17 +1125,15 @@ try {
   const slogLines = serverLog.split(String.fromCharCode(10)).filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean) as any[];
   const evs = (name: string) => slogLines.filter((l) => l.event === name);
   ok(evs("start").length === 1 && evs("start")[0].version === pkgVersion && evs("start")[0].protocol === PROTOCOL_VERSION, "server logs a start line with its version and protocol");
-  ok(evs("login").length >= 1 && evs("login_failed").length >= 1 && evs("device_connected").length >= 1, "server logs sign-ins, failed sign-ins and device connections");
-  ok(evs("login_failed").every((l) => !("user" in l) && !JSON.stringify(l).includes("tester")), "a failed sign-in is logged by address only, never by the attempted username");
+  ok(evs("device_connected").length >= 1, "server logs device connections");
   ok(evs("ws_auth_failed").length >= 1 && evs("ws_auth_failed")[0].ip, "a websocket connection with bad credentials is rejected and logged (address only)");
-  const secrets = [["the password", "correct-horse-battery"], ["the session cookie", cookie.split("=")[1] ?? "x".repeat(40)], ["the CSRF token", csrf], ["an enrollment token", tok]] as const;
+  const secrets = [["the recovery code", owner.code], ["the session cookie", cookie.split("=")[1] ?? "x".repeat(40)], ["the CSRF token", csrf], ["an enrollment token", tok]] as const;
   for (const [what, value] of secrets) ok(value.length > 8 && !serverLog.includes(value), `the server log never contains ${what}`);
 
   // ---- security audit trail ----
   const au = await call("/api/account/audit");
   const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);
-  ok(au.status === 200 && ev.includes("login") && ev.includes("login_failed"), "audit log records sign-ins and failed sign-ins");
-  ok(ev.includes("totp_enabled") && ev.includes("totp_disabled") && ev.includes("recovery_code_used"), "audit log records 2FA changes and recovery-code use");
+  ok(au.status === 200 && ev.includes("login") && ev.includes("account_key_created"), "audit records identity creation and sign-in");
   ok(ev.includes("device_enrolled") && ev.includes("enroll_token_created") && ev.includes("device_removed"), "audit log records device lifecycle events");
   ok(!ev.includes("device_action"), "the server audit log does not reveal methods inside encrypted device RPCs");
   ok(!(au.data as any[]).some((e) => /second commit|TOP_SECRET|correct-horse-battery|DOROKO_TOKEN/i.test(e.detail)), "audit log never contains commit messages, secrets or passwords");

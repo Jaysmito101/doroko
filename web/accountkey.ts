@@ -1,3 +1,4 @@
+import { identityText, creationText } from "../shared/identity.ts";
 import { accountCode, browserApprovalText, clientProofText, clientSdpText, credText, credValid, inboxText, inboxValid, revocationsText, type AccountCred, type ClientProof, type InboxRecord, type Revocations } from "../shared/account.ts";
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
 import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
@@ -166,7 +167,40 @@ export async function currentInbox(): Promise<InboxRecord | undefined> {
   return k?.rootPk && k.inbox && inboxValid(k.inbox.record, k.rootPk) ? k.inbox.record : undefined;
 }
 
-export async function createAccountKey(password: string): Promise<string> {
+async function identity<T>(action: string, body: unknown = {}) {
+  const r = await api!<T>("/api/identity/" + action, "POST", body);
+  if (!r.ok) throw new Error((r.data as any)?.error ?? "Identity request failed");
+  return r.data;
+}
+
+export async function savedIdentity() {
+  return (await me()).cred?.acct;
+}
+
+async function authenticate(client: CryptoKey, cred: AccountCred, setup?: {
+  root: CryptoKey; locator: string; wrapped: Wrapped; inbox: InboxBundle; claim?: string;
+}) {
+  const { nonce } = await identity<{ nonce: string }>("challenge");
+  const rootPk = cred.acct;
+  const sig = await sign(client, identityText(location.origin, nonce, rootPk, cred.pk));
+  let create;
+  if (setup) {
+    const { root, ...data } = setup;
+    create = { ...data, signature: await sign(root, creationText(location.origin, nonce, data.locator, data.wrapped, data.inbox, data.claim)) };
+  }
+  await identity("finish", { nonce, rootPk, cred, sig, create });
+  server = undefined;
+}
+
+export async function resumeIdentity() {
+  const s = await me();
+  if (!s.cred || !s.client) throw new Error("Pair this browser or enter your recovery code.");
+  await authenticate(s.client, s.cred);
+}
+
+const locatorFor = async (bytes: Uint8Array<ArrayBuffer>) => hex(await crypto.subtle.digest("SHA-256", bytes));
+
+export async function prepareIdentity(label: string) {
   const k = await newKey(true);
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", k.priv));
   const codeBytes = crypto.getRandomValues(new Uint8Array(20)), salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
@@ -174,18 +208,32 @@ export async function createAccountKey(password: string): Promise<string> {
   const root = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" } as any, false, ["sign"]);
   pkcs8.fill(0);
   const inbox = await newInbox(root, k.pk, codeBytes);
-  const r = await api!("/api/account/key", "POST", { password, rootPk: k.pk, wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) }, inbox: inbox.bundle });
-  if (!r.ok) { codeBytes.fill(0); throw new Error((r.data as any)?.error ?? "could not create the account key"); }
-  await trustHere(root, k.pk);
-  await keepInbox(inbox.secret, inbox.pub);
+  const client = await newKey(false);
+  const cred = await signCred(root, k.pk, { kind: "client", pk: client.pk, label, iat: Date.now() });
+  const setup = { root, locator: await locatorFor(codeBytes),
+    wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) }, inbox: inbox.bundle };
   const code = codeFromBytes(codeBytes);
   codeBytes.fill(0);
-  return code;
+  return { client, cred, setup, code, inbox };
+}
+
+export async function createAccountKey(claim?: string) {
+  const { client, cred, setup, code, inbox } = await prepareIdentity(browserLabel());
+  const protectedInbox = await protectInbox(inbox.secret, inbox.pub);
+  await authenticate(client.priv, cred, { ...setup, claim });
+  try {
+    await store({ id: "me", root: setup.root, rootPk: cred.acct, client: client.priv, clientPk: client.pk, cred, ...protectedInbox });
+    return { code, saved: true };
+  } catch {
+    // The server has consumed any migration link. The owner must still receive the recovery code.
+    return { code, saved: false };
+  }
 }
 
 /** Trust this browser with the recovery code: it decrypts the root here, keeps it (non-extractable) and signs this browser's credential. */
-export async function trustWithRecoveryCode(code: string): Promise<void> {
-  const k = await serverKey(true);
+export async function trustWithRecoveryCode(code: string, legacy?: string): Promise<void> {
+  const k = legacy === undefined ? await serverKey(true) :
+    await identity<ServerKey>("recover", { locator: await locatorFor(bytesFromCode(code)), legacy });
   if (!k.rootPk || !k.wrapped) throw new Error("This account has no account key yet.");
   const codeBytes = bytesFromCode(code);
   let pkcs8: Uint8Array<ArrayBuffer>;
@@ -197,10 +245,10 @@ export async function trustWithRecoveryCode(code: string): Promise<void> {
   const probe = await sign(root, "doroko-probe"); // the decrypted key must be the account's root, not something the server swapped in
   const { verifySig } = await import("../shared/account.ts");
   if (!verifySig(k.rootPk, "doroko-probe", probe)) { codeBytes.fill(0); throw new Error("The stored key does not match the account's public key; it was not used."); }
-  await trustHere(root, k.rootPk, k.revoked);
+  await trustHere(root, k.rootPk, k.revoked, legacy !== undefined);
   try { // the inbox key: this browser can read notices too (an account made before inbox keys gets one now)
     if (k.inbox && inboxValid(k.inbox.record, k.rootPk)) await keepInbox(await unwrapInbox(k.inbox, k.rootPk, codeBytes), k.inbox.record.pub);
-    else if (!k.inbox) {
+    else if (!k.inbox && legacy === undefined) {
       const inbox = await newInbox(root, k.rootPk, codeBytes);
       const r = await api!("/api/account/key/inbox", "POST", { inbox: inbox.bundle });
       if (r.ok) await keepInbox(inbox.secret, inbox.pub);
@@ -208,24 +256,17 @@ export async function trustWithRecoveryCode(code: string): Promise<void> {
   } finally { codeBytes.fill(0); server = undefined; }
 }
 
-async function trustHere(root: CryptoKey, rootPk: string, revoked?: Revocations | null) {
+async function trustHere(root: CryptoKey, rootPk: string, revoked?: Revocations | null, login = false) {
   const c = await clientKey(revoked);
   const cred = await signCred(root, rootPk, { kind: "client", pk: c.pk, label: browserLabel().slice(0, 64), iat: Date.now() });
-  const r = await api!("/api/account/key/creds", "POST", { cred });
-  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save this browser's credential");
-  await store({ ...(await me()), root, rootPk, cred });
+  if (login) await authenticate(c.priv, cred);
+  else await publishCredential(cred);
+  await store({ id: "me", client: c.priv, clientPk: c.pk, root, rootPk, cred });
   server = undefined;
 }
 
 /** Forget the account key in this browser (the account keeps it; this browser can be trusted again with the recovery code). */
 export async function forgetHere() { const s = await me(); await store({ id: "me", client: s.client, clientPk: s.clientPk }); } // the inbox key goes too
-
-/** Reset the account key (password). Devices keep the old one pinned until `doroko account reset` is run on each. */
-export async function resetAccountKey(password: string) {
-  const r = await api!("/api/account/key/reset", "POST", { password });
-  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not reset the account key");
-  await forgetHere(); server = undefined;
-}
 
 async function rootHere(): Promise<{ root: CryptoKey; rootPk: string; k: ServerKey }> {
   const s = await me(), k = await serverKey(true);
@@ -346,13 +387,17 @@ const isApprovalRequest = (v: unknown): v is ApprovalRequest => {
  * The new browser keeps its one-time decryption key in memory until the request ends. The owner enters the verification code in the
  * approving browser, which signs a credential and seals it with the inbox key to this request.
  */
-export async function requestApproval(signal: AbortSignal): Promise<{ code: string; done: Promise<void> }> {
-  const k = await serverKey(true);
-  if (!k.rootPk) throw new Error("This account has no account key yet.");
-  const rootPk = k.rootPk, client = await clientKey(k.revoked), box = generateInboxKey();
+export async function requestApproval(signal: AbortSignal, invitedRoot?: string): Promise<{ code: string; done: Promise<void> }> {
+  const k = invitedRoot ? { rootPk: invitedRoot, revoked: null } : await serverKey(true);
+  if (!k.rootPk) throw new Error("Missing identity.");
+  const rootPk = k.rootPk, client = invitedRoot ? await newKey(false) : await clientKey(k.revoked), box = generateInboxKey();
+  const secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const pair: Api = (path, method, body) => invitedRoot
+    ? api!(path.replace("/account/pair/", "/identity/"), method, { ...body as object, rootPk, secret })
+    : api!(path, method, body);
   signal.throwIfAborted();
   const label = browserLabel().slice(0, 64);
-  const r = await api!<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label });
+  const r = await pair<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label });
   if (!r.ok || !r.data.id || !/^[0-9a-f]{32}$/.test(r.data.id)) throw new Error(r.data?.error ?? "Could not ask for approval.");
   const id = r.data.id, code = newPairCode();
   let responded = false;
@@ -362,28 +407,28 @@ export async function requestApproval(signal: AbortSignal): Promise<{ code: stri
         signal.throwIfAborted();
         await new Promise((res) => setTimeout(res, 2000));
         signal.throwIfAborted();
-        const st = await api!<{ challenge?: string; answer?: string | null; error?: string }>("/api/account/pair/status", "POST", { id }).catch(() => null);
+        const st = await pair<{ challenge?: string; answer?: string | null; error?: string }>("/api/account/pair/status", "POST", { id }).catch(() => null);
         signal.throwIfAborted();
         if (!st || st.status >= 500) continue;
         if (!st.ok) throw new Error(st.data?.error ?? "The request expired.");
         if (!responded && st.data.challenge) {
           responded = true;
           const proof = respondPair(code, browserContext(rootPk, id, client.pk, box.pub, label), st.data.challenge);
-          const sent = await api!("/api/account/pair/proof", "POST", { id, proof });
+          const sent = await pair("/api/account/pair/proof", "POST", { id, proof });
           if (!sent.ok) throw new Error("Could not verify pairing. Start a new request.");
         }
         if (!st.data.answer) continue;
         const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
           id?: string; cred?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
         };
-        const fresh = await serverKey(true);
-        if (v.id !== id || rootPk !== fresh.rootPk || !credValid(v.cred, rootPk, "client", fresh.revoked) || v.cred.pk !== client.pk) {
+        const fresh = invitedRoot ? null : await serverKey(true);
+        if (v.id !== id || (fresh && rootPk !== fresh.rootPk) || !credValid(v.cred, rootPk, "client", fresh?.revoked) || v.cred.pk !== client.pk) {
           throw new Error("The approval does not match this browser or account.");
         }
         let inbox = {};
         if (v.inbox) {
           const { record, secret } = v.inbox;
-          if (!inboxValid(record, rootPk) || fresh.inbox?.record.sig !== record.sig) throw new Error("The approval contains an invalid inbox key.");
+          if (!inboxValid(record, rootPk) || (fresh && fresh.inbox?.record.sig !== record.sig)) throw new Error("The approval contains an invalid inbox key.");
           // Check that the transferred secret opens messages for the signed public key before saving it.
           const probe = "doroko-browser-inbox-check";
           if (await openSealed(record.pub, secret, await seal(record.pub, probe)) !== probe) throw new Error("The inbox key could not be verified.");
@@ -391,16 +436,17 @@ export async function requestApproval(signal: AbortSignal): Promise<{ code: stri
         }
         signal.throwIfAborted();
         const s = await me();
-        if (s.clientPk !== client.pk) throw new Error("This browser's key changed. Start a new request.");
-        await publishCredential(v.cred);
+        if (!invitedRoot && s.clientPk !== client.pk) throw new Error("This browser's key changed. Start a new request.");
+        if (invitedRoot) await authenticate(client.priv, v.cred);
+        else await publishCredential(v.cred);
         signal.throwIfAborted();
-        if (s.root && s.rootPk === rootPk) await store({ ...s, cred: v.cred, ...inbox });
+        if (s.root && s.rootPk === rootPk) await store({ ...s, client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
         else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
         return;
       }
       throw new Error("The request expired. Start a new one.");
     } finally {
-      void api!("/api/account/pair/cancel", "POST", { id }).catch(() => {});
+      void pair("/api/account/pair/cancel", "POST", { id }).catch(() => {});
     }
   })();
   return { code, done };
