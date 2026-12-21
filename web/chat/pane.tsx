@@ -145,11 +145,11 @@ function DisabledNotice() {
   );
 }
 
-const STARTERS: [IconName, string, string][] = [
-  ["folder", "Explain this project", "Explain what this project does, how it is organised and where to start reading."],
-  ["changes", "Review my changes", "Review my uncommitted changes. Point out bugs, risky parts and anything left unfinished."],
-  ["search", "Find a bug", "Look for a real bug in this project. Show me where it is and how it happens before you change anything."],
-  ["check", "Get tests passing", "Run the tests, find out why any fail, and fix the causes."],
+const STARTERS: [IconName, string, string, string][] = [
+  ["folder", "Explain this project", "Get a tour of the code and where to start.", "Explain what this project does, how it is organised and where to start reading."],
+  ["changes", "Review my changes", "Check the diff for bugs and risks.", "Review my uncommitted changes. Point out bugs, risky parts and anything left unfinished."],
+  ["search", "Find a bug", "Trace a real issue before changing code.", "Look for a real bug in this project. Show me where it is and how it happens before you change anything."],
+  ["check", "Get tests passing", "Find failures and fix what caused them.", "Run the tests, find out why any fail, and fix the causes."],
 ];
 
 /** A new conversation: who to ask, a few ways to begin, and the message box. */
@@ -174,12 +174,31 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
     <div class="chat newchat">
       {head}
       <div class="newchat-body">
-        <h2>What should we work on{wsName ? <> in <span class="newchat-ws">{wsName}</span></> : ""}?</h2>
+        <div class="newchat-intro">
+          <span class="newchat-kicker"><Icon name="message" size={14} /> Start a conversation</span>
+          <h2>What should we work on{wsName ? <> in <span class="newchat-ws">{wsName}</span></> : ""}?</h2>
+          <p>Choose a starting point or describe what you need in your own words.</p>
+        </div>
         {off ? <DisabledNotice /> : <>
-          {installed.length > 1 && <div class="agent-tiles" role="group" aria-label="Agent">{installed.map((a) => (
-            <button type="button" key={a.id} class="agent-tile" aria-pressed={choice.sel === a.id} onClick={() => choice.setAgent(a.id)}><AgentMark agent={a.id} name={a.name} /><span class="truncate">{a.name}</span></button>
-          ))}</div>}
-          <div class="starters">{STARTERS.map(([icon, label, text]) => <button type="button" class="starter" key={label} onClick={() => setPrefill({ text, n: Date.now() })}><Icon name={icon} size={16} />{label}</button>)}</div>
+          {installed.length > 1 && <section class="newchat-section">
+            <span class="newchat-label">Choose an agent</span>
+            <div class="agent-tiles" role="group" aria-label="Agent">{installed.map((a) => (
+              <button type="button" key={a.id} class="agent-tile" aria-pressed={choice.sel === a.id} onClick={() => choice.setAgent(a.id)}>
+                <AgentMark agent={a.id} name={a.name} /><span class="agent-tile-name truncate">{a.name}</span>
+                {choice.sel === a.id && <Icon name="check" size={15} class="agent-tile-check" />}
+              </button>
+            ))}</div>
+          </section>}
+          <section class="newchat-section">
+            <span class="newchat-label">Or start with a task</span>
+            <div class="starters">{STARTERS.map(([icon, label, detail, text]) => (
+              <button type="button" class="starter" key={label} onClick={() => setPrefill({ text, n: Date.now() })}>
+                <span class="starter-icon"><Icon name={icon} size={17} /></span>
+                <span class="starter-copy"><b>{label}</b><span>{detail}</span></span>
+                <Icon name="arrow-right" size={15} class="starter-arrow" />
+              </button>
+            ))}</div>
+          </section>
         </>}
       </div>
       <Composer id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={agent?.images !== false}

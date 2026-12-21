@@ -62,7 +62,7 @@ export function UsageSheet({ devId, agent, name, onClose }: { devId: string; age
       setError(/invalid request|unknown method/i.test(message) ? "Update this device's daemon to check usage." : message);
     } finally { setLoading(false); }
   };
-  useEffect(() => { void load(false); }, []);
+  useEffect(() => { void load(true); }, []);
 
   return (
     <Sheet title="Usage limits" onClose={onClose}>

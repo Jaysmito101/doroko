@@ -245,7 +245,7 @@ export function DevicePage({ id }: { id: string }) {
   usePageTitle(dev.data?.name);
   const protocol = dev.data?.protocol ?? 1;
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
-  const usage = useLoad(() => (online && protocol >= 4 ? rpc<AgentUsageInfo[]>(id, "agents.usage") : Promise.resolve([])), [id, online, protocol]);
+  const usage = useLoad(() => (online && protocol >= 4 ? rpc<AgentUsageInfo[]>(id, "agents.usage", { refresh: true }) : Promise.resolve([])), [id, online, protocol]);
   const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000, (e) => e.t === "online" && e.dev === id);
   const [picking, setPicking] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -357,7 +357,7 @@ export function DevicePage({ id }: { id: string }) {
                   ))}
                 </div>
               )}
-              <p class="faint xs">Refresh to read each CLI's account quota or recent usage. Run full-access sessions from a workspace's Agent tab.</p>
+              <p class="faint xs">Usage is checked automatically when this page opens. Run full-access sessions from a workspace's Agent tab.</p>
             </Section>
 
             {protocol >= 20 && <TunnelsSection id={id} online={d.online} />}
