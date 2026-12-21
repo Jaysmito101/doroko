@@ -537,7 +537,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   }
   if (t.handover && (!t.handover.briefed || !resume)) { // without a resumed session the agent has not seen the pointer: send it again
     const h = t.handover;
-    brief += `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
+    brief += h.from.fork
+      ? `[This conversation is a fork of one with ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}); the original carries on separately. Its complete history up to the fork, with what was tried and decided, is in ${h.file}: read it first, then continue from there with the new message.]\n\n`
+      : `[You are taking over this conversation from ${h.from.agent} on ${h.from.device} (workspace ${h.from.workspace}). The complete earlier conversation, with what was tried and decided, is in ${h.file}: read it first, then continue the work from where it stopped.]\n\n`;
   }
   // The notes pointer: a resumed session already has it from an earlier message, so it is sent again only when the notes changed.
   // Claude Code reports the session's running total cost, which carries over on --resume: a turn's own cost is what it added to that total.
@@ -703,13 +705,13 @@ export function transcript(id: string, max: number) {
 }
 
 /** Everything needed to continue a conversation elsewhere: its turns (tool output shortened, images left behind) and the full transcript. */
-export function exportThread(id: string) {
+export function exportThread(id: string, fork = false) {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  if (t.running) throw new Error("this conversation is still answering; stop it first");
+  if (t.running && !fork) throw new Error("this conversation is still answering; stop it first");
   const slim = (x: Turn): Turn => ({ ...x, attachments: [], blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
-  let turns = t.turnList.map(slim);
+  let turns = t.turnList.filter((x) => x.state !== "running").map(slim); // a fork of a running conversation: as far as its finished replies
   const meta = { title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) };
   const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
   let bundle = pack();
@@ -755,7 +757,7 @@ function cleanTurn(x: any): Turn | null {
 }
 
 /** Take over a conversation from another agent: its history becomes a new conversation here, and the full transcript a private file the new agent reads first. */
-export function importThread(logger: Logger, a: { ws: string; upload: string; agent: string; model?: string; effort?: string; from: { agent: string; device: string; workspace: string; title: string } }): ThreadSummary {
+export function importThread(logger: Logger, a: { ws: string; upload: string; agent: string; model?: string; effort?: string; from: { agent: string; device: string; workspace: string; title: string; fork?: true } }): ThreadSummary {
   load();
   ws.get(a.ws); // the workspace must exist here (and pass the policy)
   const p = imports.get(a.upload);
@@ -770,14 +772,14 @@ export function importThread(logger: Logger, a: { ws: string; upload: string; ag
   const id = randomBytes(8).toString("hex");
   const file = writePrivate(handoverDir(), `${id}.md`, str(bundle.transcript, CAL_LIMITS.handover));
   const t: Thread = {
-    id, agent: a.agent, ws: a.ws, title: a.from.title.slice(0, 60) || "Handed-over conversation", createdAt: now, updatedAt: now, turns: turns.length, running: false, rev: turns.length,
+    id, agent: a.agent, ws: a.ws, title: (a.from.fork ? `Fork: ${a.from.title}` : a.from.title).slice(0, 60) || (a.from.fork ? "Forked conversation" : "Handed-over conversation"), createdAt: now, updatedAt: now, turns: turns.length, running: false, rev: turns.length,
     turnList: turns.map((x, i) => ({ ...x, rev: i + 1 })), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
     handover: { from: a.from, file, briefed: false },
   };
   threads.set(id, t);
   save(t);
   notify(a.ws, "chat");
-  logger.info(`agent thread ${id} taken over from ${a.from.agent} on ${a.from.device} (${turns.length} turns)`);
+  logger.info(`agent thread ${id} ${a.from.fork ? "forked" : "taken over"} from ${a.from.agent} on ${a.from.device} (${turns.length} turns)`);
   return summary(t);
 }
 

@@ -428,7 +428,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const max = int(p.max, 1000, CAL_LIMITS.context, CAL_LIMITS.context);
       return typeof p.thread === "string" && HEX16.test(p.thread) && max !== null ? { thread: p.thread, max } : null;
     }
-    case "chat.export": return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread } : null;
+    case "chat.export": // fork: a running conversation is copied as far as its finished replies
+      if (p.fork !== undefined && typeof p.fork !== "boolean") return null;
+      return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, ...(p.fork ? { fork: true } : {}) } : null;
     case "chat.import.chunk": {
       const seq = int(p.seq, 0, 99, 0), total = int(p.total, 1, 100, 1);
       if (typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
@@ -443,8 +445,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const from = isObj(p.from) ? p.from : null;
       const short = (v: unknown, n: number) => typeof v === "string" && v.length <= n && !CTRL.test(v);
       if (!from || !short(from.agent, 40) || !short(from.device, 64) || !short(from.workspace, 128) || !short(from.title, 80)) return null;
+      if (from.fork !== undefined && typeof from.fork !== "boolean") return null;
       return { ws: w, upload: p.upload, agent: p.agent, ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}),
-        from: { agent: from.agent, device: from.device, workspace: from.workspace, title: from.title } };
+        from: { agent: from.agent, device: from.device, workspace: from.workspace, title: from.title, ...(from.fork ? { fork: true } : {}) } };
     }
     case "chat.native.list": case "chat.native.import": {
       const w = ws();

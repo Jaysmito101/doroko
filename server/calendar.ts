@@ -483,9 +483,9 @@ async function handover(userId: number, raw: unknown, ip: string) {
     if (row.protocol < MIN_PROTOCOL) throw new CalError(409, `update the daemon on ${row.name} first`);
   }
   const ok = <T>(r: RpcResult, what: string): T => { if (!r.ok) throw new CalError(422, `${what}: ${r.error ?? "device error"}`); return r.result as T; };
-  // 1. stop it where it is, and wait for the reply to end
-  await deps.call(h.from.dev, "chat.stop", { thread: h.from.thread });
-  for (let i = 0; i < 20; i++) {
+  // 1. stop it where it is, and wait for the reply to end (a fork leaves the source running and copies its finished replies)
+  if (!h.fork) await deps.call(h.from.dev, "chat.stop", { thread: h.from.thread });
+  for (let i = 0; !h.fork && i < 20; i++) {
     const r = await deps.call(h.from.dev, "chat.thread", { thread: h.from.thread, rev: 1e9 }, 10_000);
     const meta = ok<{ thread: { running: boolean; handedOver?: unknown } }>(r, "could not read the conversation").thread;
     if (meta.handedOver) throw new CalError(409, "that conversation was already handed over");
@@ -494,7 +494,7 @@ async function handover(userId: number, raw: unknown, ip: string) {
     await Bun.sleep(500);
   }
   // 2. its history, from the source
-  const exp = ok<{ title: string; agent: string; device: string; workspace: string; turns: number; bundle: string }>(await deps.call(h.from.dev, "chat.export", { thread: h.from.thread }, 60_000), "could not export the conversation");
+  const exp = ok<{ title: string; agent: string; device: string; workspace: string; turns: number; bundle: string }>(await deps.call(h.from.dev, "chat.export", { thread: h.from.thread, ...(h.fork ? { fork: true } : {}) }, 60_000), "could not export the conversation");
   if (typeof exp.bundle !== "string" || exp.bundle.length > Math.ceil(CAL_LIMITS.handover * 4 / 3) + 16) throw new CalError(413, "the conversation is too large to hand over");
   // 3. to the target, in pieces
   const upload = hex(), total = Math.max(1, Math.ceil(exp.bundle.length / CAL_LIMITS.chunk));
@@ -504,8 +504,13 @@ async function handover(userId: number, raw: unknown, ip: string) {
   const agentLabel: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity CLI" };
   const imp = ok<{ id: string; title: string }>(await patient(h.to.dev, "chat.import", {
     ws: h.to.ws, upload, agent: h.to.agent, ...(h.to.model ? { model: h.to.model } : {}), ...(h.to.effort ? { effort: h.to.effort } : {}),
-    from: { agent: (agentLabel[exp.agent] ?? exp.agent).slice(0, 40), device: fromDev.name.slice(0, 64), workspace: String(exp.workspace).slice(0, 128), title: String(exp.title).slice(0, 80) },
+    from: { agent: (agentLabel[exp.agent] ?? exp.agent).slice(0, 40), device: fromDev.name.slice(0, 64), workspace: String(exp.workspace).slice(0, 128), title: String(exp.title).slice(0, 80), ...(h.fork ? { fork: true } : {}) },
   }, 60_000), "could not create the conversation on the target");
+  if (h.fork) { // the source stays as it is; the copy waits for your next message unless instructions came with it
+    const job = h.note ? enqueue(userId, { kind: "handover", title: `Fork: ${imp.title}`.slice(0, 120), prompt: h.note, target: { ...h.to, thread: imp.id }, priority: 10 }) : null;
+    audit(userId, "agent_fork", `${fromDev.name} → ${toDev.name} (${h.to.agent})`, ip);
+    return { thread: imp.id, dev: h.to.dev, ws: h.to.ws, ...(job ? { job: job.id } : {}), turns: exp.turns, sourceMarked: true, fork: true };
+  }
   // 4. the source is marked (or removed); 5. a job briefs the new agent and carries on
   const marked = await patient(h.from.dev, "chat.handedover", { thread: h.from.thread, to: { dev: h.to.dev, device: toDev.name, ws: h.to.ws, thread: imp.id, agent: h.to.agent }, remove: h.removeSource });
   // work already planned for this conversation follows it to the new agent

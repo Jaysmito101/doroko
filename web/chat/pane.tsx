@@ -53,7 +53,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "usage">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage">("");
   const [prefill, setPrefill] = useState<Prefill>(), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -121,6 +121,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "list", label: "Usage limits", onClick: () => setSheet("usage") },
           !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
           !moved && turns.length > 0 && { icon: "share", label: "Hand over to another agent", onClick: () => setSheet("handover") },
+          turns.length > 0 && { icon: "branch", label: "Fork conversation", hint: "copy, keep this one", onClick: () => setSheet("fork") },
           !moved && !running && turns.length > 0 && { icon: "minimize", label: compacting ? "Compacting…" : "Compact conversation", hint: ctx ? `${tokens(ctx)} context` : undefined, onClick: () => void compact() },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
@@ -138,7 +139,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {model.sheet}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
-      {meta && sheet === "handover" && <HandoverSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
+      {meta && (sheet === "handover" || sheet === "fork") && <HandoverSheet devId={devId} wsId={wsId} meta={meta} mode={sheet === "fork" ? "fork" : "move"} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
     </div>
   );
 }

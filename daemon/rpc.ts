@@ -193,7 +193,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       return r;
     }
     case "chat.transcript": return chat.transcript(p.thread as string, p.max as number);
-    case "chat.export": return chat.exportThread(p.thread as string);
+    case "chat.export": return chat.exportThread(p.thread as string, p.fork === true);
     case "chat.import.chunk": return chat.importChunk(p.upload as string, p.seq as number, p.total as number, p.data as string);
     case "chat.import": return chat.importThread(logger, p as any);
     case "chat.native.list": return chat.nativeSessions(p.ws as string, p.agent as string);

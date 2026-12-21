@@ -237,6 +237,18 @@ describe("handover", () => {
     expect(sent().at(-1)!).toMatchObject({ dev: "cal-d2", params: { origin: "handover", thread: "fedcba9876543210", prompt: "finish the tests" } });
     expect((await call(A, "GET", "/api/calendar")).data.events.find((e: any) => e.id === planned.id).target).toEqual({ dev: "cal-d2", ws: "w2", agent: "codex", thread: "fedcba9876543210" });
   });
+  test("a fork copies the history without stopping, marking or moving the source", async () => {
+    answer = device; calls = [];
+    const planned = (await call(A, "POST", "/api/calendar", event({ target: { dev: "cal-d1", ws: "w1", agent: "claude-code", thread: T } }))).data;
+    const r = await call(A, "POST", "/api/handover", { ...body, fork: true, note: "" });
+    expect(r.data).toMatchObject({ thread: "fedcba9876543210", fork: true });
+    expect(r.data.job).toBeUndefined(); // no instructions: the copy waits for the next message
+    expect(calls.some((c) => c.method === "chat.stop" || c.method === "chat.handedover")).toBe(false);
+    expect(calls.find((c) => c.method === "chat.export")!.params).toMatchObject({ thread: T, fork: true });
+    expect(calls.find((c) => c.method === "chat.import")!.params.from).toMatchObject({ fork: true });
+    expect((await call(A, "GET", "/api/calendar")).data.events.find((e: any) => e.id === planned.id).target).toMatchObject({ dev: "cal-d1", thread: T });
+    expect((await call(A, "POST", "/api/handover", { ...body, fork: true, removeSource: true })).status).toBe(400); // a fork keeps its source
+  });
   test("nothing is marked when the target refuses; other accounts and offline devices are refused first", async () => {
     answer = (c) => (c.method === "chat.import" ? { ok: false, error: "unknown workspace" } : device(c));
     expect((await call(A, "POST", "/api/handover", body)).status).toBe(422);

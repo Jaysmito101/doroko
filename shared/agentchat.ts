@@ -66,7 +66,7 @@ export type QueuedView = { id: string; prompt: string; images: number; at: numbe
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
 export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number };
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
-export type HandoverFrom = { agent: string; device: string; workspace: string; title: string };
+export type HandoverFrom = { agent: string; device: string; workspace: string; title: string; fork?: true };
 export type Thread = ThreadSummary & {
   effort?: string; session?: string; rev: number; turnList: Turn[];
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */

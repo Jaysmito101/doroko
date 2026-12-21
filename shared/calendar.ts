@@ -97,7 +97,9 @@ export function validateEventInput(p: unknown): EventInput | null {
   return { title: title || prompt.split("\n")[0]!.slice(0, 60), notes, prompt, target, at, ...(every ? { every } : {}), enabled: p.enabled !== false, ...(context ? { context } : {}) };
 }
 
-export type HandoverInput = { from: { dev: string; thread: string }; to: { dev: string; ws: string; agent: string; model?: string; effort?: string }; note: string; removeSource: boolean };
+export type HandoverInput = { from: { dev: string; thread: string }; to: { dev: string; ws: string; agent: string; model?: string; effort?: string }; note: string; removeSource: boolean;
+  /** Fork: copy the conversation to the target and leave the source as it is (still running, still usable, its plans stay with it). */
+  fork: boolean };
 export function validateHandover(p: unknown): HandoverInput | null {
   if (!isObj(p) || !isObj(p.from)) return null;
   const { dev, thread } = p.from;
@@ -105,8 +107,10 @@ export function validateHandover(p: unknown): HandoverInput | null {
   const note = text(p.note ?? "", CAL_LIMITS.prompt, true);
   if (typeof dev !== "string" || !ID.test(dev) || typeof thread !== "string" || !HEX16.test(thread) || !to || note === null) return null;
   if (p.removeSource !== undefined && typeof p.removeSource !== "boolean") return null;
+  if (p.fork !== undefined && typeof p.fork !== "boolean") return null;
+  if (p.fork === true && p.removeSource === true) return null; // a fork keeps its source
   const { thread: _t, ...dest } = to;
-  return { from: { dev, thread }, to: dest, note, removeSource: p.removeSource === true };
+  return { from: { dev, thread }, to: dest, note, removeSource: p.removeSource === true, fork: p.fork === true };
 }
 
 /** The next time a repeating event runs after `now` (or null for a one-off that already ran). */

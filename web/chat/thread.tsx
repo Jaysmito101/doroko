@@ -174,7 +174,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit }: { turns: Turn[]
               <div class="turn-wrap" key={t.id}>
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit} />
-                {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">Taken over from {from.agent} on {from.device}</div>}
+                {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>
             );
           })}

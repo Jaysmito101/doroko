@@ -19,7 +19,7 @@ const shortUa = (ua: string) => {
 const clean = (s: string) => s.replace(/\s/g, "");
 
 const EVENTS: Record<string, [string, Tone]> = {
-  login: ["Signed in", "ok"], login_failed: ["Failed sign-in attempt", "danger"], logout: ["Signed out", "neutral"],
+  login: ["Signed in", "ok"], login_failed: ["Failed sign-in attempt", "danger"], logout: ["Signed out", "neutral"], agent_fork: ["Conversation forked", "neutral"],
   password_changed: ["Password changed", "warn"], totp_enabled: ["Two-factor enabled", "ok"], totp_disabled: ["Two-factor disabled", "danger"],
   password_setup_completed: ["Password setup completed", "ok"], user_created: ["User created", "neutral"], user_removed: ["User removed", "danger"], user_password_reset: ["Password reset link created", "warn"],
   recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
