@@ -1,4 +1,5 @@
-/* Doroko design tokens. Everything visual in the app resolves to these variables.
+/* Doroko design tokens. Look: a warm instrument panel: paper/ink neutrals, one signal-orange accent, square corners, mono for every label.
+   Everything visual in the app resolves to these variables.
    Direction: flat, neutral-first, hairline borders, one accent, system fonts, mono for machine text. */
 :root {
   /* typography */
@@ -16,11 +17,11 @@
   --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
 
   /* light theme (default) */
-  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f0f2f5; --surface-3: #e6e9ee;
-  --border: #e1e4ea; --border-strong: #cbd1da;
-  --text: #14171c; --text-2: #485160; --text-3: #5c6674;
-  --accent: #3550d4; --accent-fg: #ffffff; --accent-soft: rgba(53, 80, 212, .10);
-  --ok: #12724e; --warn: #8f5a08; --danger: #c7323f;
+  --bg: #efe9db; --surface: #f7f3e8; --surface-2: #e9e2d0; --surface-3: #ddd5c0;
+  --border: #d3cab4; --border-strong: #b9af96;
+  --text: #1c1812; --text-2: #4d4638; --text-3: #62594a;
+  --accent: #c2410c; --accent-fg: #ffffff; --accent-soft: rgba(194, 65, 12, .11);
+  --ok: #2f6b1c; --warn: #8a6508; --danger: #b3261e;
   --ok-soft: rgba(23, 131, 90, .12); --warn-soft: rgba(168, 107, 12, .13); --danger-soft: rgba(199, 50, 63, .10);
   --diff-add-bg: rgba(23, 131, 90, .11); --diff-del-bg: rgba(199, 50, 63, .10);
   --tk-comment: #5c6674; --tk-string: #12724e; --tk-number: #3550d4; --tk-keyword: #b3263a;
@@ -33,12 +34,12 @@
 /* dark theme: follows the OS unless the user picked one in Account */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0a0b0d; --surface: #111316; --surface-2: #171a1e; --surface-3: #1f2328;
-    --border: #22272e; --border-strong: #323941;
-    --text: #e8eaed; --text-2: #a1a8b3; --text-3: #87909d;
-    --accent: #7b96ff; --accent-fg: #0a0b0d; --accent-soft: rgba(123, 150, 255, .14);
-    --ok: #4cc38a; --warn: #e5a93b; --danger: #f2686f;
-    --ok-soft: rgba(76, 195, 138, .14); --warn-soft: rgba(229, 169, 59, .14); --danger-soft: rgba(242, 104, 111, .13);
+    --bg: #0d0c0a; --surface: #14130f; --surface-2: #1b1a15; --surface-3: #24221c;
+    --border: #2b2923; --border-strong: #3d3a31;
+    --text: #ebe5d6; --text-2: #aaa392; --text-3: #8c8576;
+    --accent: #ff9340; --accent-fg: #150e06; --accent-soft: rgba(255, 147, 64, .14);
+    --ok: #9ad36f; --warn: #e6c34a; --danger: #f0685c;
+    --ok-soft: rgba(154, 211, 111, .13); --warn-soft: rgba(230, 195, 74, .14); --danger-soft: rgba(240, 104, 92, .14);
     --diff-add-bg: rgba(76, 195, 138, .12); --diff-del-bg: rgba(242, 104, 111, .13);
     --tk-comment: #87909d; --tk-string: #7fd6a8; --tk-number: #8fb0ff; --tk-keyword: #f2868c;
     --overlay: rgba(0, 0, 0, .62);
@@ -48,12 +49,12 @@
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0a0b0d; --surface: #111316; --surface-2: #171a1e; --surface-3: #1f2328;
-  --border: #22272e; --border-strong: #323941;
-  --text: #e8eaed; --text-2: #a1a8b3; --text-3: #87909d;
-  --accent: #7b96ff; --accent-fg: #0a0b0d; --accent-soft: rgba(123, 150, 255, .14);
-  --ok: #4cc38a; --warn: #e5a93b; --danger: #f2686f;
-  --ok-soft: rgba(76, 195, 138, .14); --warn-soft: rgba(229, 169, 59, .14); --danger-soft: rgba(242, 104, 111, .13);
+  --bg: #0d0c0a; --surface: #14130f; --surface-2: #1b1a15; --surface-3: #24221c;
+  --border: #2b2923; --border-strong: #3d3a31;
+  --text: #ebe5d6; --text-2: #aaa392; --text-3: #8c8576;
+  --accent: #ff9340; --accent-fg: #150e06; --accent-soft: rgba(255, 147, 64, .14);
+  --ok: #9ad36f; --warn: #e6c34a; --danger: #f0685c;
+  --ok-soft: rgba(154, 211, 111, .13); --warn-soft: rgba(230, 195, 74, .14); --danger-soft: rgba(240, 104, 92, .14);
   --diff-add-bg: rgba(76, 195, 138, .12); --diff-del-bg: rgba(242, 104, 111, .13);
   --tk-comment: #87909d; --tk-string: #7fd6a8; --tk-number: #8fb0ff; --tk-keyword: #f2868c;
   --overlay: rgba(0, 0, 0, .62);

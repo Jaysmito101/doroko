@@ -44,13 +44,14 @@
   a.topbar-link:hover { background: var(--surface-2); color: var(--text); }
   .topbar-actions { display: flex; align-items: center; gap: 2px; flex: none; }
   .topbar-actions .btn-icon { width: 32px; min-height: 32px; }
-  .topbar-conn { display: inline-flex; align-items: center; gap: 6px; height: 24px; margin-right: 6px; padding: 0 10px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 500; border: 1px solid var(--border); color: var(--text-2); }
+  .topbar-conn { display: inline-flex; align-items: center; gap: 7px; height: 24px; margin-right: 6px; padding: 0 9px; border-radius: var(--r-1); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; border: 1px solid var(--border-strong); color: var(--text-2); }
   .topbar-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .topbar-conn.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+  .topbar-conn.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); background: color-mix(in srgb, var(--ok) 9%, transparent); }
+  .topbar-conn.ok .topbar-dot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent), 0 0 8px var(--ok); }
   .topbar-conn.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
   .topbar-bell { position: relative; }
   .topbar-bell .nav-badge { position: absolute; top: 2px; right: 0; }
-  .topbar-avatar { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin: 0 4px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: var(--fs-xs); font-weight: 700; }
+  .topbar-avatar { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin: 0 4px; border-radius: var(--r-2); background: var(--accent); color: var(--accent-fg); font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 700; }
   /* the rail's logo sits level with the bar */
   .nav { padding-top: 0 !important; }
   .nav .nav-brand { height: var(--topbar-h); padding-top: 0 !important; padding-bottom: 0 !important; margin-bottom: 8px; align-items: center; }
