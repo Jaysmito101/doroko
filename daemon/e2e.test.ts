@@ -92,6 +92,20 @@ describe("daemon post-quantum E2E RPC", () => {
     await waitFor(() => replies.length === 3);
     expect(replies[2]).toMatchObject({ ok: false });
     writeFileSync(join(proj, "secret.txt"), "top secret note");
+    await ask("req-list-0001", "inbox.list", {});
+    await waitFor(() => replies.length === 4);
+    expect(replies[3]).toMatchObject({ ok: true, result: [] });
+    expect((await handleRpc(log, "inbox.list", {})).ok).toBe(false);
+    for (const shell of ["browser", "bash"]) {
+      const session = "test-session-000" + shell;
+      const offer = initiateKeyExchange().offer;
+      const request = { t: "terminal", session, action: "open", shell, cols: 80, rows: 24,
+        e2e: offer, client: acct.proof("terminal", offer) };
+      await ask("req-open-" + shell, "terminal.signal", request);
+      await waitFor(() => replies.some(r => r.result?.terminal?.session === session));
+      // The default policy disables both. A device error returns over the encrypted channel.
+      expect(replies.find(r => r.result?.terminal?.session === session).result.terminal.event).toBe("error");
+    }
     pc.close();
     // rtc.open is refused outside an E2E session (the server cannot open a channel on its own)
     expect((await handleRpc(log, "rtc.open", { sdp: "x", offer: rkx.offer, client: "test-client-1" })).ok).toBe(false);

@@ -4,14 +4,13 @@ import type { DeviceJob } from "../shared/protocol.ts";
 
 /**
  * What the daemon sends the server on its own (not answers to the server's requests):
- *   notice  something for the person's inbox (protocol 17+)
  *   job     a queued job the server delivered has finished (protocol 19+)
  *   req     a request of the server, answered with `res`: an agent using the account calendar (protocol 19+)
  * main.ts connects this to the live socket and says which protocol the server speaks; nothing is sent to a server too old to understand
- * it. While disconnected, a few recent notices and job reports wait here and go out on the next connection.
+ * it. While disconnected, a few recent job reports wait here and go out on the next connection.
  */
-type Out = DeviceNotice | DeviceJob;
-const MIN: Record<Out["t"] | "req", number> = { notice: 17, job: 19, req: 19 };
+type Out = DeviceJob;
+const MIN: Record<Out["t"] | "req", number> = { job: 19, req: 19 };
 let link: { send: (m: unknown) => void; protocol: number } | null = null;
 const queue: { m: Out; at: number }[] = [];
 const MAX_QUEUE = 50, MAX_AGE_MS = 6 * 3600_000;
@@ -38,18 +37,21 @@ export function sendFrame(to: string, env: unknown) {
   link.send({ t: "pf", to, env });
 }
 
-/**
- * Something for the owner's inbox. With the account's inbox key (daemon/account.ts) the title and body are sealed to it here, so the
- * server stores and forwards only ciphertext; only the account's trusted browsers can read them.
- */
 export function sendNotice(n: Omit<DeviceNotice, "t">) {
   const plain = { title: n.title.slice(0, 120), body: n.body.slice(0, 1000) };
   void (async () => {
     let pub: import("../shared/sealbox.ts").InboxPublic | null = null;
     try { pub = (await import("./account.ts")).inboxKey(); } catch { /* not enrolled */ }
-    if (!pub) return send({ t: "notice", ...n, ...plain });
+    if (!pub) return;
     const { seal } = await import("../shared/sealbox.ts");
-    send({ t: "notice", ws: n.ws, ...(n.thread ? { thread: n.thread } : {}), kind: n.kind, level: n.level, title: "", body: await seal(pub, JSON.stringify(plain)), sealed: true });
+    const { loadConfig } = await import("./config.ts");
+    const { replica } = await import("./peerruntime.ts");
+    const ts = Date.now();
+    const id = ts * 4096 + (randomBytes(2).readUInt16BE() & 4095);
+    const dev = loadConfig().deviceId;
+    const sealed = await seal(pub, JSON.stringify({ ...n, ...plain, dev, ts, id }));
+    replica().addNotice(id, sealed);
+    (await import("./rtcrpc.ts")).inboxChanged();
   })().catch(() => {});
 }
 export function sendJob(j: Omit<DeviceJob, "t">) { send({ t: "job", ...j }); }

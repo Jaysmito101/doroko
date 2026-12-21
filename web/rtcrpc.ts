@@ -16,6 +16,7 @@ type Signal = (deviceId: string, params: { sdp: string; offer: PqOffer; client: 
 type Deps = {
   signal: Signal; ice: () => Promise<RtcIceServer[]>;
   /** A change in a workspace this tab watches, pushed by the device on its channel (the server takes no part). */
+  onTerminal: (dev: string, event?: unknown) => void;
   onChange: (deviceId: string, ws: string, kind: string) => void;
 };
 let deps: Deps | null = null;
@@ -61,6 +62,12 @@ class Channel {
         const env = JSON.parse(whole);
         if (!isPqEnvelope(env, RTC_LIMITS.doneChars * 4)) throw new Error("bad frame");
         const reply = await this.sess.decrypt<RtcReply>("s", env);
+        const push = reply?.id === "" ? reply.result as { terminal?: unknown; inbox?: boolean } : undefined;
+        if (push?.inbox) window.dispatchEvent(new Event("doroko:inbox"));
+        if (push?.terminal) {
+          deps?.onTerminal(this.deviceId, push.terminal);
+          return;
+        }
         const ev = reply?.id === "" ? (reply.result as { ev?: { ws?: unknown; kind?: unknown } } | undefined)?.ev : undefined;
         if (ev && typeof ev.ws === "string" && typeof ev.kind === "string") { deps?.onChange(this.deviceId, ev.ws, ev.kind); return; }
         const p = reply && typeof reply.id === "string" ? this.pending.get(reply.id) : undefined;
@@ -153,7 +160,7 @@ async function connect(deviceId: string, l: Link, pairingSignal?: Signal): Promi
     }
     if (!res || !validDataChannelSdp(res.sdp) || !isPqAnswer(res.answer)) throw new Error("the device sent an invalid direct connection answer");
     const sess = await kx.finish(res.answer as PqAnswer);
-    const ch = new Channel(deviceId, pc, dc, sess, (c) => { if (l.ch === c) l.ch = undefined; if (!pairingSignal && watching.get(deviceId)?.length) setTimeout(() => void syncWatch(deviceId), 1000); });
+    const ch = new Channel(deviceId, pc, dc, sess, (c) => { if (l.ch === c) { l.ch = undefined; deps?.onTerminal(deviceId); } if (!pairingSignal && watching.get(deviceId)?.length) setTimeout(() => void syncWatch(deviceId), 1000); });
     await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
     await new Promise<void>((resolve, reject) => {
       if (dc.readyState === "open") return resolve();
@@ -257,7 +264,7 @@ export async function rtcRequest<T>(deviceId: string, method: string, params: un
       throw new Error(reply.error ?? "device error");
     } catch (e) {
       ch.forget(id);
-      if (!(e instanceof Lost)) throw e;
+      if (method === "terminal.signal" || !(e instanceof Lost)) throw e;
       last = e; // dropped mid-request: the device remembers it, so sending it again is safe
     } finally { clearTimeout(timer); }
   }

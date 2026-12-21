@@ -1,0 +1,24 @@
+// The build supplies version and assets. Never cache API responses or user content.
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(version).then(cache =>
+    cache.addAll(assets.map(path => new Request(path, { cache: "reload", credentials: "omit" })))));
+});
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key.startsWith("doroko-shell-") && key !== version) await caches.delete(key);
+    }
+    await self.clients.claim();
+  })());
+});
+self.addEventListener("fetch", event => {
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  const path = url.pathname === "/" ? "/index.html" : url.pathname;
+  if (!assets.includes(path)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(version);
+    return (await cache.match(path)) ?? fetch(request);
+  })());
+});

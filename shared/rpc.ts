@@ -114,6 +114,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { limit: p.limit, level: p.level, q: p.q, before: p.before, after: p.after };
     case "logs.clear":
       return [0, 1, 7].includes(Number(p.days)) && typeof p.days === "number" ? { days: p.days } : null;
+    case "inbox.list": return {};
+    case "inbox.update":
+      return Array.isArray(p.ids) && p.ids.length <= 100 && p.ids.every(Number.isSafeInteger) && typeof p.clear === "boolean"
+        ? { ids: p.ids, clear: p.clear } : null;
     case "vault.read": return {};
     case "vault.write":
       return typeof p.slot === "string" && /^[a-f0-9]{64}$/.test(p.slot) && typeof p.value === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(p.value) ? { slot: p.slot, value: p.value } : null;

@@ -39,7 +39,6 @@ type Deps = {
   call(dev: string, method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<RpcResult>;
   online(dev: string): boolean;
   changed(userId: number): void;
-  notice(dev: string, n: Omit<DeviceNotice, "t">): void;
 };
 let deps: Deps | null = null;
 export function initCalendar(d: Deps, _tickMs = 0) { deps = d; }

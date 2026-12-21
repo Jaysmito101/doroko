@@ -276,7 +276,7 @@ export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (mes
     return;
   }
 
-  // Shell data is accepted only on the authenticated WebRTC DataChannel. The WebSocket carries close and encrypted setup signaling only.
+  // Shell data is accepted only on the authenticated WebRTC DataChannel. The direct RPC channel carries close and encrypted setup signaling only.
   close(msg.session);
 }
 

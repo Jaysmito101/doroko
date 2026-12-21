@@ -1,9 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
-import type { InboxItem } from "../shared/bridge.ts";
+import { parseNotice, type InboxItem } from "../shared/bridge.ts";
 import { openNotice } from "./accountkey.ts";
-import { ago, api, toast } from "./api.ts";
+import { ago, api, rpc, toast } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
-import { useLiveEvents } from "./live.ts";
+
 import { disableNotifications, enableNotifications, notificationsOn, notificationState } from "./prefs.ts";
 import { href } from "./router.ts";
 import { Button, Card, Empty, ErrorBox, Spinner } from "./ui.tsx";
@@ -16,25 +16,70 @@ let items: InboxItem[] | null = null, unread = 0, error = "";
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
-/**
- * Notices a device sealed to the account's inbox key (daemon/uplink.ts): the server only stored the ciphertext. Opened here with the key this
- * browser holds; without it they say so instead of showing anything.
- */
-async function reveal(i: InboxItem): Promise<InboxItem> {
-  if (!i.sealed) return i;
-  const o = await openNotice(i.body);
-  return o ? { ...i, title: o.title, body: o.body } : { ...i, title: "Encrypted notice", body: "Enter your recovery code in Account to read encrypted notices in this browser." };
+type Row = { id: number; sealed: string; read: boolean };
+let sources: string[] = [];
+let generation = 0;
+let loading = false, again = false;
+const decoded = new Map<string, InboxItem>();
+
+async function reveal(row: Row, names: Map<string, string>): Promise<InboxItem | null> {
+  const known = decoded.get(row.sealed);
+  if (known?.id === row.id) return { ...known, read: row.read };
+  const raw = await openNotice(row.sealed);
+  if (!raw || raw.id !== row.id || typeof raw.dev !== "string" || typeof raw.ts !== "number") return null;
+  const notice = parseNotice(raw);
+  if (!notice || notice.sealed) return null;
+  return { ...notice, thread: notice.thread ?? "", id: row.id, dev: raw.dev,
+    device: names.get(raw.dev) ?? raw.dev, ts: raw.ts, read: row.read };
 }
 
 export async function loadInbox() {
-  const r = await api<{ items: InboxItem[]; unread: number }>("/api/inbox");
-  if (r.ok) { items = await Promise.all(r.data.items.map(reveal)); unread = r.data.unread; error = ""; } else error = (r.data as any)?.error ?? "could not load the inbox";
-  emit();
+  if (loading) { again = true; return; }
+  loading = true;
+  const epoch = generation;
+  try {
+    const devices = await api<{ id: string; name: string; online: boolean }[]>("/api/devices");
+    if (epoch !== generation) return;
+    if (devices.ok) sources = devices.data.filter(d => d.online).map(d => d.id);
+    const names = new Map(devices.ok ? devices.data.map(d => [d.id, d.name] as const) : []);
+    const lists = await Promise.all(sources.map(dev => rpc<Row[]>(dev, "inbox.list").catch(() => null)));
+    if (!lists.some(Boolean)) throw new Error("Connect an authorized device to view your inbox.");
+    const rows = new Map<number, Row>();
+    for (const list of lists) for (const row of list ?? []) {
+      if (!rows.get(row.id)?.read) rows.set(row.id, row);
+    }
+    const sorted = [...rows.values()].sort((a,b) => b.id - a.id).slice(0, 100);
+    const result = await Promise.all(sorted.map(row => reveal(row, names)));
+    if (epoch !== generation) return;
+    const previous = items && new Set(items.map(i => i.id));
+    decoded.clear();
+    items = [];
+    result.forEach((item, index) => {
+      if (!item) return;
+      decoded.set(sorted[index]!.sealed, item);
+      items!.push(item);
+      if (previous && !previous.has(item.id) && !item.read && !seenHere(item)) show(item);
+    });
+    unread = items.filter(i => !i.read).length;
+    error = items.length < sorted.length ? "Some notices could not be opened. Check your inbox key in Account." : "";
+    emit();
+  } catch (e) {
+    if (epoch === generation) { error = String(e); emit(); }
+  } finally {
+    loading = false;
+    if (again) { again = false; void loadInbox(); }
+  }
 }
-async function markRead(ids?: number[]) {
-  if (items) for (const i of items) if (!ids || ids.includes(i.id)) i.read = true;
-  unread = items ? items.filter((i) => !i.read).length : 0; emit();
-  await api("/api/inbox/read", "POST", ids ? { ids } : {});
+async function markRead(ids = (items ?? []).map(i => i.id), clear = false) {
+  if (!ids.length) return;
+  const epoch = generation;
+  if (items) for (const i of items) if (ids.includes(i.id)) i.read = true;
+  unread = items?.filter(i => !i.read).length ?? 0;
+  emit();
+  const updated = await Promise.all(sources.map(dev => rpc(dev, "inbox.update", { ids, clear }).catch(() => false)));
+  if (epoch !== generation) return;
+  if (!updated.some(Boolean)) { error = "Could not update the inbox."; emit(); }
+  else await loadInbox();
 }
 /** The conversation open in a visible tab: its notices count as seen (you are looking at the question). */
 let viewing: { dev: string; thread: string } | null = null;
@@ -74,24 +119,25 @@ export const useInboxCount = () => useInbox().unread;
 
 /** Mounted once in the app shell: loads the count, and turns live notices into a toast (and a browser notification when you are elsewhere). */
 export function useInboxFeed() {
-  useEffect(() => { void loadInbox(); const t = setInterval(() => { if (!document.hidden) void loadInbox(); }, 120_000); return () => clearInterval(t); }, []);
-  useLiveEvents((e) => {
-    if (e.t === "inbox_read") { // read on this or another of your dashboards
-      if (items) for (const i of items) if (e.ids === "all" || e.ids.includes(i.id)) i.read = true;
-      unread = e.ids === "all" ? 0 : items ? items.filter((i) => !i.read).length : unread; emit();
-      return;
-    }
-    if (e.t !== "notice") return;
-    void reveal(e.item).then(show);
+  useEffect(() => {
+    const refresh = () => void loadInbox();
+    refresh();
+    window.addEventListener("doroko:inbox", refresh);
+    window.addEventListener("online", refresh);
+    const timer = setInterval(refresh, 60_000);
+    return () => {
+      generation++;
+      items = null; unread = 0; error = ""; sources = []; decoded.clear();
+      clearInterval(timer);
+      window.removeEventListener("doroko:inbox", refresh);
+      window.removeEventListener("online", refresh);
+    };
   }, []);
   return useInbox().unread;
 }
 
 /** A live notice (already opened): into the list, a toast, and a generic browser notification when the tab is in the background. */
 function show(i: InboxItem) {
-  items = [i, ...(items ?? []).filter((x) => x.id !== i.id)].slice(0, 100);
-  if (seenHere(i)) { emit(); return; } // the question is on screen in its conversation: no toast, no badge (the subscriber marks it read)
-  unread++; emit();
   toast(i.kind === "ask" ? `Agent question: ${i.body.split("\n")[0]!.slice(0, 90)}` : i.title, i.level === "error");
   if (document.hidden && notificationsOn()) {
     // Deliberately generic: nothing an agent wrote appears on a lock screen.
@@ -110,7 +156,7 @@ export function Notifications() {
   const [notif, setNotif] = useState(notificationsOn()), [shown, setShown] = useState(20);
   useEffect(() => { void loadInbox(); }, []);
   const open = (i: InboxItem) => { if (!i.read) void markRead([i.id]); location.hash = threadHref(i); };
-  const clear = async () => { if (!confirm("Clear all notifications? This removes every item.")) return; await api("/api/inbox", "DELETE"); await loadInbox(); };
+  const clear = async () => { if (!confirm("Clear all notifications? This removes every item.")) return; await markRead(undefined, true); };
   const toggleNotif = async () => {
     if (notif) { disableNotifications(); setNotif(false); return; }
     const on = await enableNotifications(); setNotif(on);

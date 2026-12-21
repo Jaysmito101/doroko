@@ -2,12 +2,11 @@ import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
 import { watchServer, retryDelay } from "./serverconnection.ts";
-import { parseServerMsg, type DesktopDeviceMsg, type TerminalDeviceMsg } from "../shared/protocol.ts";
+import { parseServerMsg, type DesktopDeviceMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
 import * as peerruntime from "./peerruntime.ts";
-import { closeAllBrowsers } from "./browser.ts";
 import { sweepLeftovers } from "./browsercdp.ts";
 import { fingerprint } from "./identity.ts";
 import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel, setManager } from "./tunnel.ts";
@@ -23,7 +22,6 @@ import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDae
 import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, rollbackUpdate, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import * as continuous from "./continuous.ts";
-import * as terminal from "./terminal.ts";
 import * as desktop from "./desktop.ts";
 import * as e2e from "./e2e.ts";
 import * as p2p from "./p2p.ts";
@@ -130,18 +128,6 @@ function run() {
     let errMsg = "";
     let welcomed = false;
     const watchdog = watchServer(sock, reason => { errMsg = reason; });
-    const backpressureClosed = new Set<string>();
-    const sendTerminal = (message: TerminalDeviceMsg) => {
-      if (sock.readyState !== 1 || backpressureClosed.has(message.session)) return;
-      if (message.event === "data" && sock.bufferedAmount > 1_000_000) {
-        backpressureClosed.add(message.session);
-        terminal.handleMessage(logger, { t: "terminal", session: message.session, action: "close" }, sendTerminal);
-        sock.send(JSON.stringify({ t: "terminal", session: message.session, event: "error", message: "Shell output exceeded the live connection buffer limit; the session was closed." }));
-        return;
-      }
-      sock.send(JSON.stringify(message));
-      if (message.event === "exit" || message.event === "error") backpressureClosed.delete(message.session);
-    };
     const sendDesktop = (message: DesktopDeviceMsg) => {
       if (sock.readyState === 1) sock.send(JSON.stringify(message));
     };
@@ -161,8 +147,7 @@ function run() {
         setStatus({ state: "connected", lastError: "", attempt: 0, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
         logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
         if (m.protocol < PROTOCOL_VERSION) logger.warn(`the server is older than this daemon (protocol ${m.protocol} < ${PROTOCOL_VERSION}); some features may be unavailable until the server is updated`);
-        // inbox notices are protocol 17: an older server would hang up on a message it does not know
-        // what the daemon sends on its own (inbox notices, job reports, calendar requests) goes only to a server that understands it
+        // what the daemon sends on its own (job reports, calendar requests) goes only to a server that understands it
         uplink.connect({ protocol: m.protocol, send: (msg) => { if (sock.readyState === 1) sock.send(JSON.stringify(msg)); else throw new Error("offline"); } });
         peerruntime.refreshMesh();
         if (m.protocol >= 19) void migrateLocalSchedules(logger);
@@ -181,7 +166,6 @@ function run() {
       else if (m.t === "res") uplink.onResponse(m);
       else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
       else if (m.t === "watch") { /* what tabs watch now comes over their own direct channels (daemon/rtcrpc.ts): the server takes no part */ }
-      else if (m.t === "terminal") terminal.handleMessage(logger, m, sendTerminal);
       else if (m.t === "desktop") { /* remote desktop starts over the dashboard's direct channel (desktop.start): never from the server */ }
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
@@ -196,7 +180,6 @@ function run() {
       uplink.connect(null);
       // What runs over WebRTC stays up without the server: dashboard channels and their watches (daemon/rtcrpc.ts), remote shells,
       // remote desktop video, channels between devices and direct file transfers. Each ends on its own when its peer goes away.
-      closeAllBrowsers(); // the remote browser's input and page state still travel through the server connection
       e2e.closeAll();     // only the setup sessions the server relayed: a new channel is set up through the server anyway
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly

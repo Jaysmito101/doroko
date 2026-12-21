@@ -165,16 +165,33 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
 function App() {
   const route = useRoute();
   const [user, setUser] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    api("/api/me").then((r) => { if (r.ok) { setCsrf(r.data.csrf); setUser(r.data.username); } setReady(true); });
+    void api("/api/me").then(r => {
+      if (r.ok) { setCsrf(r.data.csrf); setUser(r.data.username); }
+      setReady(true);
+    }).catch(() => setOffline(true));
+
     const un = () => { setCsrf(""); setUser(null); };
     addEventListener("doroko:unauth", un);
     return () => removeEventListener("doroko:unauth", un);
   }, []);
+  useEffect(() => {
+    if (!offline) return;
+    const retry = () => location.reload();
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [offline]);
+  if (offline) return <main class="main"><h1>Doroko</h1><p>Offline. Reconnect to verify your session and access your devices.</p>
+    <button onClick={() => location.reload()}>Retry</button></main>;
   if (!ready) return null;
   const out = () => { setCsrf(""); setUser(null); location.hash = ""; };
   return user ? <KeyGate onLogout={out}><Shell user={user} onLogout={out} /></KeyGate> : <><Login /><Toasts /></>;
+}
+
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(e => console.warn("Offline dashboard unavailable", e));
 }
 
 render(<App />, document.getElementById("app")!);

@@ -151,14 +151,13 @@ async function loadInboxSecret(s: Stored): Promise<InboxSecret | undefined> {
   return JSON.parse(new TextDecoder().decode(bytes)) as InboxSecret;
 }
 /** Open a sealed notice (title and body), or null when this browser does not hold the inbox key. */
-export async function openNotice(sealed: string): Promise<{ title: string; body: string } | null> {
+export async function openNotice(sealed: string) {
   const s = await me().catch(() => undefined);
   if (!s?.inboxWrap || !s.inboxSealed || !s.inboxPub) return null;
   try {
     const secret = await loadInboxSecret(s);
     if (!secret) return null;
-    const v = JSON.parse(await openSealed(s.inboxPub, secret, sealed)) as { title?: unknown; body?: unknown };
-    return { title: typeof v.title === "string" ? v.title : "", body: typeof v.body === "string" ? v.body : "" };
+    return JSON.parse(await openSealed(s.inboxPub, secret, sealed)) as Record<string, unknown>;
   } catch { return null; }
 }
 /** The account's inbox key record, carried to devices with sessions and authorization. */

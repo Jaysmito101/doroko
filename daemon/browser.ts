@@ -11,7 +11,7 @@ import { browserPolicy, ownerPolicy } from "./policy.ts";
 /**
  * The remote browser: a headless browser on this device shown and driven from the dashboard.
  *
- * It rides on the dashboard's end-to-end encrypted terminal-session channel (the server relays only sealed envelopes), opened with the special
+ * It rides on the dashboard's end-to-end encrypted terminal-session channel, opened with the special
  * shell name "browser". The viewer ALWAYS does the post-quantum key exchange for it (a page can show anything). What goes inside the envelopes:
  *   viewer -> device  browsers / hello / resize / mouse / key / text / nav / ping / videoOffer
  *   device -> viewer  browsers / state / viewport / dialog / error / ended / videoAnswer / videoError
@@ -385,4 +385,4 @@ export function handleBrowserMessage(msg: TerminalServerMsg) {
   if (msg.action === "e2e") { if (!browserPolicy().enabled || ownerPolicy().readOnly) return s.end("switched off while open"); return s.receive({ sid: msg.sid, seq: msg.seq, iv: msg.iv, ct: msg.ct }); }
   s.end("an unencrypted message arrived on an encrypted session");
 }
-export function closeAllBrowsers() { for (const s of [...sessions.values()]) s.end("the connection to the server closed"); }
+export function closeAllBrowsers() { for (const s of [...sessions.values()]) s.end("the session was closed"); }

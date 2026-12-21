@@ -1,7 +1,8 @@
 import { RTCPeerConnection, type RTCDataChannel } from "werift";
 import { randomBytes } from "node:crypto";
 import { acceptKeyExchange, isPqEnvelope, type PqAnswer, type PqOffer, type PqSession } from "../shared/pqc.ts";
-import { validDataChannelSdp } from "../shared/protocol.ts";
+import * as terminal from "./terminal.ts";
+import { parseServerMsg, validDataChannelSdp } from "../shared/protocol.ts";
 import type { RpcResponse } from "../shared/rpc.ts";
 import { PING, PONG, RPC_CHANNEL, RTC_ID, RTC_LIMITS, Reassembler, toFrames, type RtcIceServer, type RtcReply } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
@@ -17,10 +18,15 @@ type Conn = {
   id: string; client: string; pc: RTCPeerConnection; ch?: RTCDataChannel; sess: PqSession; exec: Exec; pairingOnly: boolean;
   at: number; born: number; inflight: number; frame: number; rx: Promise<void>; tx: Promise<void>; asm: Reassembler; closed: boolean;
   /** Workspaces this tab watches: their changes are pushed to it on this channel (never through the server). */
+  sessions: Set<string>; logger: Logger;
   watch: Set<string>;
 };
 const WS_ID = /^[A-Za-z0-9_-]{1,64}$/, MAX_WATCH = 20;
-/** The device watches what its open tabs watch, and tells each tab only about its own workspaces. */
+export function inboxChanged() {
+  for (const c of conns.values()) if (!c.pairingOnly) send(c, { id: "", ok: true, result: { inbox: true } });
+}
+
+/** Tell each tab only about the workspaces it watches. */
 function rewatch() {
   const all = new Set<string>();
   for (const c of conns.values()) for (const w of c.watch) all.add(w);
@@ -48,6 +54,8 @@ function remember(key: string, res: RpcResponse) {
 function close(c: Conn) {
   if (c.closed) return;
   c.closed = true;
+  for (const session of c.sessions) terminal.handleMessage(c.logger, { t: "terminal", session, action: "close" }, () => {});
+  c.sessions.clear();
   conns.delete(c.id);
   if (c.watch.size) rewatch();
   try { c.ch?.close(); } catch {}
@@ -79,6 +87,27 @@ async function handle(c: Conn, text: string) {
   const id = req.id, key = `${c.pairingOnly ? "pair:" : ""}${c.client}:${id}`;
   if (c.pairingOnly && req.method !== "account.status" && req.method !== "account.pin") {
     return send(c, { id, ok: false, error: "only device authorization is available on this connection" });
+  }
+  if (req.method === "terminal.signal") {
+    const m = parseServerMsg(JSON.stringify(req.params));
+    if (m?.t !== "terminal" || !["open", "close", "e2e"].includes(m.action))
+      return send(c, { id, ok: false, error: "Invalid session message" });
+    const session = m.session;
+    if (m.action === "open") {
+      if (c.sessions.size >= 8 || [...conns.values()].some(peer => peer.sessions.has(session)))
+        return send(c, { id, ok: false, error: "Session unavailable" });
+      c.sessions.add(session);
+    } else if (!c.sessions.has(session)) return send(c, { id, ok: false, error: "Session ended" });
+    terminal.handleMessage(c.logger, m, event => {
+      if (!c.sessions.has(session)) {
+        if (event.event === "ready") terminal.handleMessage(c.logger, { t: "terminal", session, action: "close" }, () => {});
+        return;
+      }
+      if (event.event === "exit" || event.event === "error") c.sessions.delete(session);
+      send(c, { id: "", ok: true, result: { terminal: event } });
+    });
+    if (m.action === "close") c.sessions.delete(session);
+    return send(c, { id, ok: true, result: {} });
   }
   if (req.method === "watch.set") { // this tab's open workspaces: their changes come back on this channel
     const list = Array.isArray((req.params as { ws?: unknown })?.ws) ? ((req.params as { ws: unknown[] }).ws).filter((w): w is string => typeof w === "string" && WS_ID.test(w)).slice(0, MAX_WATCH) : [];
@@ -127,7 +156,7 @@ export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; cli
   const servers = [...iceServers(), ...a.ice.filter((s) => s.urls.startsWith("turn"))];
   const pc = new RTCPeerConnection({ iceServers: servers as any });
   const now = Date.now();
-  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false, watch: new Set() };
+  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false, logger, sessions: new Set(), watch: new Set() };
   conns.set(c.id, c);
   sweeper ??= setInterval(sweep, 10_000);
   pc.onDataChannel.subscribe((ch) => attach(logger, c, ch));

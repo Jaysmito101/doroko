@@ -1,7 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { MAX_WATCH, type DashEvent, type DashSubMsg } from "../shared/protocol.ts";
 import type { PqSession } from "../shared/pqc.ts";
-import type { InboxItem } from "../shared/bridge.ts";
 import { config } from "./config.ts";
 import { db } from "./db.ts";
 
@@ -69,15 +68,6 @@ export function broadcastOnline(dev: string, online: boolean) {
   for (const s of socks) if (s.data.userId === row.owner_id) sendDash(s, { t: "online", dev, online });
 }
 
-/** A new inbox item for this user: tell all of their open dashboards. */
-export function broadcastNotice(userId: number, item: InboxItem) {
-  for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "notice", item });
-}
-
-/** Inbox items were marked read: tell all of this user's open dashboards, so the badge clears everywhere. */
-export function broadcastInboxRead(userId: number, ids: number[] | "all") {
-  for (const s of socks) if (s.data.userId === userId) sendDash(s, { t: "inbox_read", ids });
-}
 
 /** The account calendar or an agent queue changed: tell this user's dashboards to reload it (coalesced). */
 const calTimers = new Map<number, ReturnType<typeof setTimeout>>();

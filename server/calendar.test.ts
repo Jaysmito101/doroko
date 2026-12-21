@@ -29,7 +29,7 @@ beforeEach(() => {
   calls = []; notices = []; online = new Set(["cal-d1", "cal-d2", "cal-x"]);
   answer = (c) => (c.method === "chat.send" ? { ok: true, result: { id: T, turn: "aaaaaaaaaaaa" } } : { ok: true, result: null });
   cal.stopCalendar();
-  cal.initCalendar({ call: async (dev, method, params) => { const c = { dev, method, params }; calls.push(c); return answer(c); }, online: (d) => online.has(d), changed() {}, notice: (_d, n) => notices.push(n) }, 1e9);
+  cal.initCalendar({ call: async (dev, method, params) => { const c = { dev, method, params }; calls.push(c); return answer(c); }, online: (d) => online.has(d), changed() {} }, 1e9);
 });
 afterAll(() => cal.stopCalendar());
 

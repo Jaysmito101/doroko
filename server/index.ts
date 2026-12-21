@@ -11,7 +11,6 @@ import { respond, json, err, readJson } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { handleAdmin } from "./admin.ts";
-import { addNotice, handleInbox } from "./inbox.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
@@ -23,8 +22,8 @@ import { slog } from "./slog.ts";
 import {
   getSession, destroySession, csrfOk, clearCookie, type Session,
 } from "./auth.ts";
-import { broadcastCal, broadcastNotice, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
-import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DashTerminalMsg, type DesktopServerMsg, type TerminalServerMsg } from "../shared/protocol.ts";
+import { broadcastCal, broadcastOnline, closeDash, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
+import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DesktopServerMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import { makeFrameRelay } from "./frames.ts";
@@ -92,8 +91,6 @@ const frameRelay = makeFrameRelay({
   ownerOf: (id) => db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(id)?.owner_id ?? null,
   target: (id) => conns.get(id),
 });
-type TerminalTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData> };
-const terminalTunnels = new Map<string, TerminalTunnel>();
 type DesktopTunnel = { deviceId: string; userId: number; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
 const desktopTunnels = new Map<string, DesktopTunnel>();
 
@@ -101,7 +98,6 @@ function activateDevice(ws: ServerWebSocket<DeviceData>) {
   if (ws.data.verified) return;
   ws.data.verified = true;
   if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
-  closeTerminalsForDevice(ws.data.deviceId, "Device reconnected.");
   closeDesktopsForDevice(ws.data.deviceId, "Device reconnected.");
   conns.get(ws.data.deviceId)?.close(4000, "replaced");
   conns.set(ws.data.deviceId, ws);
@@ -109,36 +105,6 @@ function activateDevice(ws: ServerWebSocket<DeviceData>) {
   slog("device_connected", { device: ws.data.deviceId });
   db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
   ws.send(JSON.stringify({ t: "welcome", lastSeq: 0, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
-}
-
-function sendTerminalToDevice(deviceId: string, message: TerminalServerMsg) {
-  const device = conns.get(deviceId);
-  if (!device) return false;
-  try { device.send(JSON.stringify(message)); return true; } catch { return false; }
-}
-
-function sendTerminalError(dash: ServerWebSocket<DashData>, session: string, message: string) {
-  sendDash(dash, { t: "terminal", session, event: "error", message: message.slice(0, 500) });
-}
-
-function endTerminal(session: string, message?: string) {
-  const tunnel = terminalTunnels.get(session);
-  if (!tunnel) return;
-  terminalTunnels.delete(session);
-  sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session, action: "close" });
-  if (message) sendTerminalError(tunnel.dash, session, message);
-}
-
-function closeTerminalsForDash(dash: ServerWebSocket<DashData>) {
-  for (const [session, tunnel] of terminalTunnels) if (tunnel.dash === dash) endTerminal(session);
-}
-
-function closeTerminalsForDevice(deviceId: string, message = "Device disconnected.") {
-  for (const [session, tunnel] of terminalTunnels) {
-    if (tunnel.deviceId !== deviceId) continue;
-    terminalTunnels.delete(session);
-    sendTerminalError(tunnel.dash, session, message);
-  }
 }
 
 function sendDesktopToDevice(deviceId: string, message: DesktopServerMsg) {
@@ -198,44 +164,6 @@ function handleDesktop(dash: ServerWebSocket<DashData>, message: DashDesktopMsg)
   audit(dash.data.userId, "remote_desktop_closed", tunnel.deviceId, dash.data.ip);
 }
 
-function handleTerminal(dash: ServerWebSocket<DashData>, message: DashTerminalMsg) {
-  if (message.action === "open") {
-    if (terminalTunnels.has(message.session)) return sendTerminalError(dash, message.session, "That terminal session ID is already in use.");
-    const device = db.query<{ id: string; protocol: number; name: string }, [string, number]>(
-      "SELECT id, protocol, name FROM devices WHERE id = ? AND owner_id = ?").get(message.dev, dash.data.userId);
-    if (!device) return sendTerminalError(dash, message.session, "That device is not available to this account.");
-    if (!conns.has(message.dev)) return sendTerminalError(dash, message.session, "That device is offline.");
-    if (device.protocol < PROTOCOL_VERSION) return sendTerminalError(dash, message.session, "Update this device daemon before opening a remote shell.");
-    const userSessions = [...terminalTunnels.values()].filter((item) => item.userId === dash.data.userId).length;
-    const dashboardSessions = [...terminalTunnels.values()].filter((item) => item.dash === dash).length;
-    if (userSessions >= 3 || dashboardSessions >= 1) return sendTerminalError(dash, message.session, "Close an existing remote shell before opening another.");
-    terminalTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash });
-    const forwarded = sendTerminalToDevice(message.dev, {
-      t: "terminal", session: message.session, action: "open", shell: message.shell, cols: message.cols, rows: message.rows,
-      e2e: message.e2e, ...(message.client ? { client: message.client } : {}),
-    });
-    if (!forwarded) {
-      terminalTunnels.delete(message.session);
-      return sendTerminalError(dash, message.session, "The device disconnected before the shell could start.");
-    }
-    audit(dash.data.userId, "remote_shell_opened", `${device.name} · ${message.shell}`, dash.data.ip);
-    return;
-  }
-  const tunnel = terminalTunnels.get(message.session);
-  if (!tunnel || tunnel.dash !== dash || tunnel.deviceId !== message.dev) return;
-  if (message.action === "close") {
-    endTerminal(message.session);
-    audit(dash.data.userId, "remote_shell_closed", tunnel.deviceId, dash.data.ip);
-    return;
-  }
-  if (!conns.has(tunnel.deviceId)) return endTerminal(message.session, "Device disconnected.");
-  if (message.action === "input") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "input", data: message.data });
-  else if (message.action === "input-batch") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "input-batch", chunks: message.chunks });
-  else if (message.action === "resize") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "resize", cols: message.cols, rows: message.rows });
-  else if (message.action === "e2e") sendTerminalToDevice(tunnel.deviceId, { t: "terminal", session: message.session, action: "e2e", sid: message.sid, seq: message.seq, iv: message.iv, ct: message.ct });
-}
-
-/** Tell a device which workspaces dashboards are looking at, so it watches those and no others. Only devices that speak protocol 3+. */
 function pushWatch(deviceId: string) {
   const ws = conns.get(deviceId);
   if (!ws) return;
@@ -270,7 +198,6 @@ function refreshDashSession(dash: ServerWebSocket<DashData>): Session | null {
     db.query("DELETE FROM sessions WHERE id_hash = ?").run(dash.data.idHash);
     return null;
   }
-  // Terminal typing sends many frames a second: refresh the idle clock at most every 15s, not one disk write per keystroke.
   if (now - row.last_seen > 15_000) db.query("UPDATE sessions SET last_seen = ? WHERE id_hash = ?").run(now, dash.data.idHash);
   return { userId: row.user_id, username: row.username, csrf: row.csrf, idHash: dash.data.idHash };
 }
@@ -303,8 +230,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/admin/users") return method === "GET";
   if (/^\/api\/admin\/users\/\d+$/.test(pathname)) return method === "DELETE";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
-  if (pathname === "/api/inbox") return method === "GET" || method === "DELETE";
-  if (pathname === "/api/inbox/read") return method === "POST";
   // tasks live on the devices now (daemon/schedule.ts): only the one-time move of tasks the server held before
   if (pathname === "/api/calendar/legacy") return method === "GET";
   if (pathname === "/api/calendar/legacy/clear") return method === "POST";
@@ -533,7 +458,6 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
     for (const deviceId of revalidate()) pushWatch(deviceId);
     for (const deviceId of deviceIds) {
-      closeTerminalsForDevice(deviceId, "Device access was revoked because its account was removed.");
       const device = conns.get(deviceId);
       if (!device) continue;
       conns.delete(deviceId);
@@ -552,10 +476,6 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/calendar" || path.startsWith("/api/calendar/") || path === "/api/queue" || path.startsWith("/api/queue/") || path === "/api/handover") {
     const r = await handleCalendar(req, s, path, ip);
-    return r ?? err(404, "not found");
-  }
-  if (path === "/api/inbox" || path.startsWith("/api/inbox/")) {
-    const r = await handleInbox(req, s, path);
     return r ?? err(404, "not found");
   }
   if (path === "/api/logout" && method === "POST") {
@@ -623,7 +543,6 @@ initCalendar({
   },
   online: (dev) => conns.has(dev),
   changed: (userId) => broadcastCal(userId),
-  notice: (dev, n) => { const r = addNotice(dev, { t: "notice", ...n }); if (r) broadcastNotice(r.userId, r.item); },
 });
 
 const server = Bun.serve<WsData>({
@@ -697,7 +616,7 @@ const server = Bun.serve<WsData>({
       if (!a) return respond("not found", 404);
       return respond(a.body as unknown as BodyInit, 200, {
         "Content-Type": a.type,
-        "Cache-Control": path === "/" || path.endsWith(".html") ? "no-store" : "public, max-age=3600",
+        "Cache-Control": path === "/" || path === "/sw.js" || path.endsWith(".html") ? "no-store" : "public, max-age=3600",
       });
     } catch (e) {
       console.error("request error", e instanceof Error ? e.message : e);
@@ -727,7 +646,7 @@ const server = Bun.serve<WsData>({
         const dispatchDash = (msg: DashMsg) => {
           if (msg.t === "terminal") {
             if (!hit(`terminal:${dash.data.idHash}`, 2400, 10_000)) { dash.close(1008, "slow down"); return; }
-            handleTerminal(dash, msg);
+            dash.close(1008, "Use the direct device channel");
             return;
           }
           if (msg.t === "desktop") {
@@ -802,17 +721,6 @@ const server = Bun.serve<WsData>({
         p.resolve(m.ok ? { ok: true, result: m.result } : { ok: false, error: m.error ?? "error" });
         return;
       }
-      if (m.t === "terminal") {
-        const tunnel = terminalTunnels.get(m.session);
-        if (!tunnel || tunnel.deviceId !== ws.data.deviceId) return;
-        if ((m.event === "data" || m.event === "e2e") && tunnel.dash.getBufferedAmount() > 1_000_000) {
-          endTerminal(m.session, "Shell output exceeded the live connection buffer limit; the session was closed.");
-          return;
-        }
-        sendDash(tunnel.dash, m);
-        if (m.event === "exit" || m.event === "error") terminalTunnels.delete(m.session);
-        return;
-      }
       if (m.t === "desktop") {
         if (!hit(`desktop-device:${ws.data.deviceId}`, 120, 10_000)) return;
         const tunnel = desktopTunnels.get(m.session);
@@ -831,12 +739,6 @@ const server = Bun.serve<WsData>({
         return;
       }
       if (m.t === "job") { if (hit(`devjob:${ws.data.deviceId}`, 120, 60_000)) jobReport(ws.data.deviceId, m); return; }
-      if (m.t === "notice") { // an agent asked a question or sent a notification: into the owner's inbox, and to their open dashboards
-        if (!hit(`notice:${ws.data.deviceId}`, 60, 60_000)) return;
-        const r = addNotice(ws.data.deviceId, m);
-        if (r) broadcastNotice(r.userId, r.item);
-        return;
-      }
       if (m.t === "pf") return; // stream frames between devices travel on their own WebRTC channel (daemon/peerrtc.ts); the server no longer carries them
       if (m.t === "event") {
         if (hit(`evt:${ws.data.deviceId}`, 600, 60_000)) relayChange(ws.data.deviceId, m.ws, m.ev);
@@ -879,14 +781,12 @@ const server = Bun.serve<WsData>({
     close(ws, code) {
       if (ws.data.kind === "dash") {
         closeDesktopsForDash(ws as ServerWebSocket<DashData>);
-        closeTerminalsForDash(ws as ServerWebSocket<DashData>);
         for (const d of closeDash(ws as ServerWebSocket<DashData>)) pushWatch(d);
         return;
       }
       if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
       if (conns.get(ws.data.deviceId) === ws) {
         broadcastOnline(ws.data.deviceId, false);
-        closeTerminalsForDevice(ws.data.deviceId);
         closeDesktopsForDevice(ws.data.deviceId);
         slog("device_disconnected", { device: ws.data.deviceId, code });
         conns.delete(ws.data.deviceId); frameRelay.forget(ws.data.deviceId);
@@ -902,7 +802,6 @@ setInterval(() => {
     for (const d of revalidate()) pushWatch(d);
     for (const [deviceId, device] of conns) {
       if (db.query("SELECT 1 FROM devices WHERE id = ?").get(deviceId)) continue;
-      closeTerminalsForDevice(deviceId, "Device access was revoked.");
       closeDesktopsForDevice(deviceId, "Device access was revoked.");
       conns.delete(deviceId); failPending(deviceId);
       try { device.close(4001, "device removed"); } catch {}

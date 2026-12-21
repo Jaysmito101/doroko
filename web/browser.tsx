@@ -9,13 +9,13 @@ import { authenticate, forgetDeviceKey } from "./devicekeys.ts";
 import { isTap, keyMessage, modsOf, toPage, wheelPixels } from "./browserlib.ts";
 import type { Device } from "./devices.tsx";
 import { Icon } from "./icons.tsx";
-import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
+import { sendTerminal, subscribeTerminals } from "./live.ts";
 import { usePageTitle } from "./prefs.ts";
 import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
 
 /**
  * The remote browser: a headless browser on one of your devices, shown here and driven from here.
- * It always runs end-to-end encrypted (the server only relays sealed messages; the key exchange is made in this tab and on that device).
+ * It always runs end-to-end encrypted (the tab and device exchange keys on their direct channel).
  * The page streams over WebRTC video, and input goes back as small messages. The page lives on the device: it reaches that device's own
  * services and network, and nothing it does touches this dashboard.
  */
@@ -49,14 +49,12 @@ export function BrowserPage() {
   const [quality, setQuality] = useState<CtlReply | null>(null);
   const run = useRef<{ id: string; dev: string; kx?: ReturnType<typeof initiateKeyExchange>; pq?: PqSession; tx: Promise<void>; rx: Promise<void>; vp: { w: number; h: number }; pc?: RTCPeerConnection; ctl?: RTCDataChannel; videoTimer?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval> } | null>(null);
   const touch = useRef({ x: 0, y: 0, t: 0, px: 0, py: 0, down: false, moved: false });
-  const [socketOpen, setSocketOpen] = useState(liveActive());
 
   const all = devices.data ?? [];
   const device = all.find((d) => d.id === deviceId);
   useEffect(() => { if (!deviceId && all.length) setDeviceId(all.find((d) => d.online)?.id ?? all[0]!.id); }, [all.map((d) => d.id).join(",")]);
   const handler = useRef<(e: Parameters<Parameters<typeof subscribeTerminals>[0]>[0]) => void>(() => {});
   useEffect(() => subscribeTerminals((e) => handler.current(e)), []); // always the newest handler reads the current address
-  useEffect(() => { const t = setInterval(() => setSocketOpen(liveActive()), 500); return () => clearInterval(t); }, []);
   useEffect(() => () => end(true), []); // leaving the page ends the session (and the browser on the device)
   useEffect(() => { const f = () => setFullscreen(document.fullscreenElement === root.current); document.addEventListener("fullscreenchange", f); return () => document.removeEventListener("fullscreenchange", f); }, []);
 
@@ -96,7 +94,7 @@ export function BrowserPage() {
   };
 
   const start = () => {
-    if (!device?.online || run.current || !socketOpen) return;
+    if (!device?.online || run.current) return;
     setError(""); setNote(""); setPage({ url: "", title: "", canBack: false, canForward: false }); setView("connecting");
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     const kx = initiateKeyExchange();
@@ -302,13 +300,13 @@ export function BrowserPage() {
               <Field label="Address (optional)" id="browser-address-start">
                 <input id="browser-address-start" class="input" value={address} placeholder="localhost:3000" autocapitalize="off" autocorrect="off" spellcheck={false} onInput={(e) => setAddress((e.target as HTMLInputElement).value)} onKeyDown={(e) => { if (e.key === "Enter") start(); }} />
               </Field>
-              <Button primary icon="play" disabled={!device?.online || !socketOpen || needsUpdate} onClick={start}>Open browser</Button>
+              <Button primary icon="play" disabled={!device?.online || needsUpdate} onClick={start}>Open browser</Button>
             </div>
             {device && !device.online && <Notice tone="warn">{device.name} is offline.</Notice>}
             {needsUpdate && <Notice tone="warn">Update Doroko on {device?.name} to use the remote browser.</Notice>}
             {view === "error" && <Notice tone="danger" action={keyChanged ? <Button sm onClick={() => { forgetDeviceKey(keyChanged); setKeyChanged(""); setError(""); setView("idle"); toast("Key forgotten: check the new fingerprint when you connect"); }}>Forget old key</Button> : undefined}>{error}</Notice>}
             {view === "ended" && <Notice>The browser was closed{note ? `: ${note}` : ""}.</Notice>}
-            <div class="browser-security"><Icon name="shield" size={15} /><span>End-to-end encrypted: only this tab and the device see the page; the server only relays sealed messages. Off unless enabled on the device (<code>doroko browser on</code>). It runs on that device, so it can reach that device's own services (like <code>localhost:3000</code>) and its network. Each session starts with a clean profile that is deleted when it ends.</span></div>
+            <div class="browser-security"><Icon name="shield" size={15} /><span>End-to-end encrypted: only this tab and the device see the page over WebRTC. Off unless enabled on the device (<code>doroko browser on</code>). It runs on that device, so it can reach that device's own services (like <code>localhost:3000</code>) and its network. Each session starts with a clean profile that is deleted when it ends.</span></div>
             </>}
           </Card>}
           {(live || busy) && <div class={"browser-view" + (fullscreen ? " is-full" : "")} ref={root}>

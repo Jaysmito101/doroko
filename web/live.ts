@@ -108,7 +108,7 @@ function dispatchDashEvent(e: DashEvent) {
     settleRequest(e.id, (p) => p.resolve({ ok: e.status >= 200 && e.status < 300, status: e.status, data: e.data }));
     return;
   }
-  if (e.t === "terminal") { terminalListeners.forEach((f) => f(e)); return; }
+  if (e.t === "terminal" || e.t === "notice" || e.t === "inbox_read") return;
   if (e.t === "desktop") { desktopListeners.forEach((f) => f(e)); return; }
   if (e.t === "e2e" || e.t === "e2e_open") return;
   listeners.forEach((f) => f(e));
@@ -320,7 +320,21 @@ export async function dashboardRpc<T = unknown>(deviceId: string, method: string
   return rtcRequest<T>(deviceId, method, params);
 }
 
+const owners = new Map<string, string>();
+function terminalEvent(dev: string, event?: unknown) {
+  if (!event) {
+    for (const [session, owner] of owners) if (owner === dev)
+      terminalEvent(dev, { t: "terminal", session, event: "error", message: "Direct device connection closed." });
+    return;
+  }
+  const e = parseDashEvent(JSON.stringify(event));
+  if (e?.t !== "terminal" || owners.get(e.session) !== dev) return;
+  if (e.event === "exit" || e.event === "error") owners.delete(e.session);
+  terminalListeners.forEach(f => f(e));
+}
+
 configureRtc({
+  onTerminal: terminalEvent,
   onChange: (dev, ws, kind) => { if (kind === "fs" || kind === "git" || kind === "chat" || kind === "continuous" || kind === "notes") listeners.forEach((f) => f({ t: "changed", dev, ws, ev: kind })); },
   signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
   ice: async () => {
@@ -385,12 +399,15 @@ export function subscribeTerminals(fn: (e: Extract<DashEvent, { t: "terminal" }>
   return () => { terminalListeners.delete(fn); release(); };
 }
 
-/** Terminal setup and encrypted WebRTC signaling use the live socket; shell input and output use the direct peer DataChannel. */
+/** Terminal and browser signaling use the direct RPC channel; shell input and output use the direct peer DataChannel. */
 export function sendTerminal(message: DashTerminalMsg): boolean {
-  const payload = JSON.stringify(message);
-  if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES) return false;
-  if (!sock || !open) { retain(); return false; }
-  return sendObj(sock, message);
+  const { dev, session, action } = message;
+  if (action === "open") owners.set(session, dev);
+  else if (owners.get(session) !== dev) return false;
+  if (action === "close") owners.delete(session);
+  void rtcRequest(dev, "terminal.signal", message).catch(error =>
+    terminalEvent(dev, { t: "terminal", session, event: "error", message: String(error).slice(0, 500) }));
+  return true;
 }
 
 /** Keep the authenticated dashboard socket open and receive signaling while a desktop view is mounted. */

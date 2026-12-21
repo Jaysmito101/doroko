@@ -73,7 +73,23 @@ export class Replica {
         const members = [...devices.values()].sort((x,y) => x.pk.localeCompare(y.pk));
         edit?.(prefs, members);
         if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
+        // Bound the sealed payload before encoding, including after concurrent offline inserts.
+        const notices = [...prefs.keys()].filter(k => /^notice:[0-9]{16}$/.test(k)).sort().reverse();
+        let size = 0;
+        for (const k of notices) {
+          const value = prefs.get(k);
+          if (typeof value !== "string" || value.length > 16000 || !/^s1\.[A-Za-z0-9+/]{1000,}={0,2}$/.test(value)) throw new Error("Invalid sealed notice");
+          if ((size += value.length) > 90000) {
+            prefs.delete(k);
+            prefs.delete("read:" + k.slice(7));
+          }
+        }
         for (const [k,v] of prefs) {
+          if (/^notice:[0-9]{16}$/.test(k)) continue;
+          if (/^read:[0-9]{16}$/.test(k) && v === "yes") {
+            if (!prefs.has("notice:" + k.slice(5))) prefs.delete(k);
+            continue;
+          }
           if (/^github:[a-f0-9]{64}$/.test(k) && typeof v === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(v)) continue;
           if (!key.test(k) || (k.startsWith("favorite:") ? v !== "yes" : !label(v))) throw new Error("Invalid preference");
         }
@@ -93,6 +109,24 @@ export class Replica {
 
   snapshot() { return this.transaction().snapshot; }
   merge(value: unknown) { this.transaction(value as Snapshot); }
+
+  addNotice(id: number, sealed: string) {
+    this.transaction(undefined, map => map.set("notice:" + id, sealed));
+  }
+
+  inbox(ids: number[] = [], clear = false) {
+    const { prefs } = this.transaction(undefined, map => {
+      for (const id of ids) {
+        if (!map.has("notice:" + id)) continue;
+        if (clear) {
+          map.delete("notice:" + id);
+          map.delete("read:" + id);
+        } else if (!map.has("read:" + id)) map.set("read:" + id, "yes");
+      }
+    });
+    return [...prefs].filter(([k]) => k.startsWith("notice:")).map(([k, sealed]) =>
+      ({ id: Number(k.slice(7)), sealed, read: prefs.has("read:" + k.slice(7)) }));
+  }
 
   vault(slot?: string, value?: string) {
     const { prefs } = this.transaction(undefined, map => {

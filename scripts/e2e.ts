@@ -420,8 +420,7 @@ try {
   ok(askB?.question === "Pick a color" && askB.options.join() === "red,blue", "the agent's question appears in the reply with its options");
   ok(lastTurnC(asked).blocks.some((b: any) => b.k === "notice" && b.title === "Halfway there" && b.level === "success") && lastTurnC(asked).blocks.some((b: any) => b.k === "progress" && b.max === 2), "its notification and progress bar appear too");
   ok(((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === brT)?.waiting === true, "the conversation list shows it is waiting for an answer");
-  const inbox1 = await call("/api/inbox");
-  ok(inbox1.status === 200 && inbox1.data.items.some((i: any) => i.kind === "ask" && i.thread === brT && i.dev === devId) && inbox1.data.items.some((i: any) => i.kind === "notify" && i.title === "Halfway there") && inbox1.data.unread >= 2, "the question and the notification reach the server inbox");
+  ok((await call("/api/inbox")).status === 404, "the server does not expose a notification inbox");
   ok((await rpc("chat.answer", { thread: brT, ask: "nothex", answer: "x" })).status === 400 && (await rpc("chat.answer", { thread: brT, ask: askB.id, answer: "green" })).status === 422, "malformed answers and answers outside the options are refused");
   ok((await rpc("chat.answer", { thread: brT, ask: askB.id, answer: "blue" })).status === 200, "the person answers from the dashboard");
   const brDone = await waitC(brT, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running", 20000);
@@ -431,7 +430,6 @@ try {
   ok(/mcp=yes/.test(brTxt) && /guide=yes/.test(brTxt), "claude gets the MCP config and the bridge instructions", brTxt.slice(0, 300));
   ok(lastTurnC(brDone).blocks.find((b: any) => b.k === "ask")?.state === "answered" && !lastTurnC(brDone).blocks.some((b: any) => b.k === "progress"), "the answered question is kept; the progress bar goes when the reply ends");
   ok(!existsSync(join(polDirC, "bridge")) || readdirSync(join(polDirC, "bridge")).length === 0, "the per-reply MCP config file is removed afterwards");
-  ok((await call("/api/inbox/read", "POST", {})).status === 200 && (await call("/api/inbox")).data.unread === 0, "the inbox can be marked read");
 
   // ---- end-to-end encrypted channels: an agent runs a command on ANOTHER device through the real server; the server never sees it ----
   const peerBox = await enrollHome("home-peerbox");
@@ -464,8 +462,6 @@ try {
   ok(/peershell:200/.test(r1.text) && /exit code 0/.test(r1.text) && /peer-e2e-leakcheck/.test(r1.text), "after the person approves, the command runs on the other device and its output comes back", r1.text.slice(0, 400));
   const dataText = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
   ok(dataText.includes("peer-box") && !dataText.includes("peer-e2e-leakcheck"), "the server (database, logs, everything it stored) never saw the command or its output");
-  const inbox2 = JSON.stringify((await call("/api/inbox")).data);
-  ok(/encrypted channel/.test(inbox2) && !inbox2.includes("leakcheck"), "the approval notification that passes through the server says nothing about the command");
   ok(((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened'").all() as any[]).map((x) => x.detail)).some((d) => /opened an encrypted channel to peer-box/.test(d)), "the account's audit log records that a channel was opened, not what went through it");
   ok(readFileSync(join(peerCfgDir, "remote-commands.log"), "utf8").includes("peer-e2e-leakcheck") && !readFileSync(join(peerCfgDir, "daemon.log"), "utf8").includes("leakcheck"), "the device that ran it keeps the command in a local-only record, not in the log it ships to the server");
   ok(/peer-box\s+\S+/.test(cliAs(dEnv, "peers").stdout.toString()), "the sending device remembered the other device's key");
@@ -568,7 +564,6 @@ try {
   cli("readonly", "off");
   for (const t of (await rpc("tools.list")).data.result as any[]) await rpc("tools.delete", { id: t.id });
   ok(((await rpc("tools.list")).data.result as any[]).length === 0, "tools can be deleted");
-  ok((await call("/api/inbox", "DELETE")).status === 200 && (await call("/api/inbox")).data.items.length === 0, "the inbox can be cleared");
 
   // ---- steering: a message sent while the agent is answering stops that reply and redirects the agent ----
   ok((await rpc("chat.send", { ws, agent: "claude-code", prompt: "x", steer: true })).status === 400, "steering needs the conversation it redirects");

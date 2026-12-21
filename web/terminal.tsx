@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { rpc, api, toast, useLoad } from "./api.ts";
 import { isPqEnvelope } from "../shared/pqc.ts";
 import { termCols, termRows, validDataChannelSdp } from "../shared/protocol.ts";
-import { liveActive, sendTerminal, subscribeTerminals } from "./live.ts";
+import { sendTerminal, subscribeTerminals } from "./live.ts";
 import { Icon } from "./icons.tsx";
 import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
 import type { Device } from "./devices.tsx";
@@ -108,7 +108,6 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
   const resizeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [session, setSession] = useState("");
   const [state, setState] = useState<"closed" | "connecting" | "open" | "error">("closed");
-  const [socketOpen, setSocketOpen] = useState(liveActive());
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchPosition, setSearchPosition] = useState({ index: -1, count: 0 });
@@ -156,23 +155,6 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     };
   }, []);
 
-  useEffect(() => {
-    let connected = liveActive();
-    const timer = setInterval(() => {
-      const next = liveActive();
-      if (connected && !next && sessionRef.current) {
-        clearTimeout(inputTimer.current); inputTimer.current = undefined; input.current = [];
-        const e2e = e2eRef.current;
-        e2eRef.current = null;
-        disposeShellE2E(e2e);
-        sessionRef.current = ""; setSession(""); setState("error");
-        term.current?.write("\r\n[Dashboard connection lost. The remote shell was closed.]\r\n");
-      }
-      connected = next;
-      setSocketOpen(next);
-    }, 500);
-    return () => clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     const screen = new Terminal({
@@ -475,7 +457,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
 
   const openShell = () => {
     const screen = term.current;
-    if (!screen || !socketOpen || sessionRef.current) return;
+    if (!screen || sessionRef.current) return;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
     screen.clear();
     screen.write(`Connecting to ${deviceName} · ${shellLabel}…\r\n`);
@@ -563,10 +545,9 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         {typing && <IconButton icon="chevron-down" label="Hide the keyboard" onClick={() => { term.current?.blur(); (document.activeElement as HTMLElement | null)?.blur(); }} />}
         <IconButton icon="search" label="Find in terminal history (Ctrl or Command + Shift + F)" aria-pressed={searchOpen} onClick={toggleSearch} />
         <IconButton icon={isFullscreen ? "minimize" : "maximize"} label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"} onClick={toggleFullscreen} />
-        {state === "open" ? <Button sm danger onClick={closeShell}>Close</Button> : <Button sm primary disabled={!socketOpen || state === "connecting"} onClick={openShell}><Icon name="terminal" size={14} />Open shell</Button>}
+        {state === "open" ? <Button sm danger onClick={closeShell}>Close</Button> : <Button sm primary disabled={state === "connecting"} onClick={openShell}><Icon name="terminal" size={14} />Open shell</Button>}
       </div>
     </div>
-    {!socketOpen && <Notice tone="warn">Dashboard connection lost. The server closes remote shells when this connection drops.</Notice>}
     {searchOpen && <div class="terminal-searchbar">
         <input ref={searchInput} type="search" value={searchQuery} placeholder="Find in terminal" aria-label="Find in terminal" onInput={(event) => findInTerminal((event.currentTarget as HTMLInputElement).value)} onKeyDown={(event) => {
           if (event.key === "Enter") { event.preventDefault(); findInTerminal(searchQuery, event.shiftKey ? "previous" : "next"); }
@@ -583,7 +564,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         aria-label={key.name ?? key.label} aria-pressed={key.mod ? modState[key.mod] : undefined} disabled={state !== "open"}
         onPointerDown={(event) => event.preventDefault() /* keep focus (and the phone keyboard) on the terminal */} onClick={() => pressKey(key)}>{key.label}</button>)}
     </div>
-    <div class="terminal-foot"><span>Ctrl/⌘+Shift+F Find · Ctrl/⌘+Shift+C Copy · Ctrl/⌘+Shift+V Paste</span><span>{!socketOpen ? "Dashboard reconnecting…" : state === "open" ? "Direct WebRTC · E2E" : state === "connecting" ? "Encrypted WebRTC setup" : state === "error" ? "Connection issue" : "Ready"}</span></div>
+    <div class="terminal-foot"><span>Ctrl/⌘+Shift+F Find · Ctrl/⌘+Shift+C Copy · Ctrl/⌘+Shift+V Paste</span><span>{state === "open" ? "Direct WebRTC · E2E" : state === "connecting" ? "Encrypted WebRTC setup" : state === "error" ? "Connection issue" : "Ready"}</span></div>
   </div></div>;
 }
 
