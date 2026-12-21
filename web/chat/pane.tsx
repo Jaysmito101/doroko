@@ -16,6 +16,7 @@ import { FollowUpSheet, HandedOverNotice, HandoverSheet } from "./handover.tsx";
 import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./picker.tsx";
 import { Transcript, sendMessage, useThread } from "./thread.tsx";
 import { AgentMark } from "./threadlist.tsx";
+import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
 
 /** Past this much active context, every message gets expensive: the header says so in warning colour. */
@@ -134,7 +135,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {moved ? <HandedOverNotice to={moved} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)} />}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
-          tools={model.chip} more={[model.item]} />}
+          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} />}
       </>}
       {model.sheet}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
@@ -227,7 +228,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
         </>}
       </div>
       <Composer id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={agent?.images !== false}
-        placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}</>}
+        placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={wsId} />{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}</>}
         more={agent ? [model.item, usage] : [model.item]}
         foot="The agent can edit files and run commands here with full access." />
       {model.sheet}

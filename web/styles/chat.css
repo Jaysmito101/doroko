@@ -213,6 +213,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .composer-tools .btn { border-color: transparent; background: transparent; color: var(--text-2); }
 .composer-tools .at { font-weight: 600; font-size: 1.05rem; }
 .composer-plus { display: none; }
+.ws-chip { max-width: 260px; } .ws-chip svg { flex: none; color: var(--text-3); }
 .model-chip { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 220px; min-height: 30px; padding: 0 8px; border-radius: var(--r-3); color: var(--text-2); font-size: var(--fs-sm); }
 @media (hover: hover) { .model-chip:hover, .composer-tools .btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); } }
 .composer-actions { display: flex; align-items: center; gap: 4px; flex: none; }
