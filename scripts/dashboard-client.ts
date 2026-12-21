@@ -3,6 +3,10 @@ import { handshakeText, isDeviceAuth } from "../shared/dashauth.ts";
 import { parseDashEvent, type DashEvent } from "../shared/protocol.ts";
 import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
+import { RTCPeerConnection } from "werift";
+import { RPC_CHANNEL, Reassembler, toFrames, type RtcReply } from "../shared/rtcrpc.ts";
+import { isPqAnswer } from "../shared/pqc.ts";
+import { setLocalAndGather } from "../daemon/shellrtc.ts";
 
 type Reply = { status: number; data: any };
 type Pending = { timer: ReturnType<typeof setTimeout>; resolve: (value: unknown) => void; reject: (error: Error) => void };
@@ -156,7 +160,67 @@ export function createEncryptedDashboardClient(base: string, cookie: string, dev
     return task;
   };
 
+  // The device's direct channel (shared/rtcrpc.ts), as the dashboard opens it: setup inside the relayed E2E session, requests over WebRTC.
+  type Chan = { call: (method: string, params: unknown, timeout: number) => Promise<RtcReply>; close: () => void };
+  const channels = new Map<string, Promise<Chan>>();
+  let reqSeq = 0;
+  const openChannel = async (deviceId: string): Promise<Chan> => {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const dc = pc.createDataChannel(RPC_CHANNEL, { ordered: true });
+    await setLocalAndGather(pc, await pc.createOffer(), false);
+    const kx = initiateKeyExchange();
+    const session = await ensureDeviceSession(deviceId);
+    const env = await session.encrypt("c", { method: "rtc.open", params: { sdp: pc.localDescription!.sdp, offer: kx.offer, client: "e2e-test-client", ice: [] } });
+    const inner = await session.decrypt<{ ok: boolean; result?: any; error?: string }>("s", await rawRpc(deviceId, "e2e.rpc", env as unknown as Record<string, unknown>, 30_000) as PqEnvelope);
+    if (!inner.ok || !isPqAnswer(inner.result?.answer)) throw new Error(inner.error ?? "direct channel refused");
+    const sess = await kx.finish(inner.result.answer);
+    await pc.setRemoteDescription({ type: "answer", sdp: inner.result.sdp });
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("direct channel did not open")), 20_000);
+      dc.stateChange.subscribe((st) => { if (st === "open") { clearTimeout(t); resolve(); } });
+    });
+    const waiting = new Map<string, (r: RtcReply) => void>();
+    const asm = new Reassembler();
+    let rxc: Promise<void> = Promise.resolve(), txc: Promise<void> = Promise.resolve(), frame = 0;
+    dc.onMessage.subscribe((raw) => {
+      const text = typeof raw === "string" ? raw : Buffer.from(raw as Uint8Array).toString("utf8");
+      const whole = asm.add(text);
+      if (whole === null || whole === "bad") return;
+      rxc = rxc.then(async () => { const r = await sess.decrypt<RtcReply>("s", JSON.parse(whole)); waiting.get(r.id)?.(r); waiting.delete(r.id); }).catch(() => {});
+    });
+    return {
+      call: (method, params, timeout) => new Promise<RtcReply>((resolve, reject) => {
+        const id = `req-${Date.now().toString(36)}-${(++reqSeq).toString(36)}`;
+        const t = setTimeout(() => { waiting.delete(id); reject(new Error("device request timed out")); }, timeout);
+        waiting.set(id, (r) => { clearTimeout(t); resolve(r); });
+        txc = txc.then(async () => { const e = await sess.encrypt("c", { id, method, params }); for (const f of toFrames(JSON.stringify(e), frame++)) dc.send(f); }).catch(reject);
+      }),
+      close: () => { try { pc.close(); } catch {} },
+    };
+  };
+  const channelFor = (deviceId: string) => {
+    let c = channels.get(deviceId);
+    if (!c) { c = openChannel(deviceId); channels.set(deviceId, c); void c.catch(() => channels.delete(deviceId)); }
+    return c;
+  };
+
   const rpc = async (deviceId: string, method: string, raw: Record<string, unknown> = {}): Promise<Reply> => {
+    const timeout = RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS;
+    try {
+      const reply = await (await channelFor(deviceId)).call(method, raw, timeout + 5_000);
+      if (reply.ok) return { status: 200, data: { result: reply.result } };
+      if (reply.error === "not available from the dashboard") return { status: 403, data: { error: reply.error } };
+      if (reply.error === "invalid request") return { status: 400, data: { error: reply.error } };
+      return { status: 422, data: { error: reply.error ?? "device error" } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const status = /offline/.test(message) ? 409 : /timed out|did not respond in time/.test(message) ? 504 : 422;
+      return { status, data: { error: message } };
+    }
+  };
+
+  /** The relayed E2E session alone (setup only on current daemons: anything else is refused there). */
+  const relayRpc = async (deviceId: string, method: string, raw: Record<string, unknown> = {}): Promise<Reply> => {
     const timeout = RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -200,9 +264,10 @@ export function createEncryptedDashboardClient(base: string, cookie: string, dev
   return {
     connect,
     rpc,
+    relayRpc,
     api,
     subscribe,
     onEvent,
-    close: () => { socket?.close(1000); failAll(new Error("dashboard client closed")); },
+    close: () => { for (const c of channels.values()) void c.then((x) => x.close(), () => {}); channels.clear(); socket?.close(1000); failAll(new Error("dashboard client closed")); },
   };
 }

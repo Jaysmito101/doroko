@@ -3,6 +3,8 @@ import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/
 import { authenticate, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
+import { closeAllChannels, configureRtc, rtcRequest, RtcUnsupported } from "./rtcrpc.ts";
+import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
 /** Events pages use to reload device and workspace data. */
 export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "inbox_read" | "cal" }>;
@@ -179,6 +181,7 @@ function connect() {
     wsSession = null;
     if (ev.code === 4003) {
       failPendingRequests(new Error("session ended"));
+      closeAllChannels(); // signed out: the direct device channels end with the session
       stopped = true;
       clearTimeout(timer);
       timer = undefined;
@@ -287,8 +290,27 @@ async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
   return task;
 }
 
-/** Send an allowlisted device RPC over the authenticated dashboard websocket and an authenticated device E2E session. */
+/**
+ * A device request. It travels over the tab's direct, end-to-end encrypted WebRTC channel to the device (web/rtcrpc.ts); the server only
+ * relays that channel's encrypted setup. A daemon from before direct channels is still reached through the relayed E2E session, so it can
+ * be updated.
+ */
 export async function dashboardRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
+  try { return await rtcRequest<T>(deviceId, method, params); }
+  catch (e) { if (!(e instanceof RtcUnsupported)) throw e; }
+  return relayCall<T>(deviceId, method, params);
+}
+
+configureRtc({
+  signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
+  ice: async () => {
+    const r = await dashboardApi<{ iceServers?: RtcIceServer[] }>("/api/ice", "GET", undefined, "");
+    return r.ok && Array.isArray(r.data?.iceServers) ? r.data.iceServers : [];
+  },
+});
+
+/** One request through the device E2E session the server relays: the direct channel's setup (and requests to a daemon too old for one). */
+async function relayCall<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
   const timeout = RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS;
   for (let attempt = 0; attempt < 2; attempt++) {
     const sess = await ensureDeviceE2e(deviceId);

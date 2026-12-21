@@ -7,6 +7,7 @@ import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
 import { isPqEnvelope, isPqOffer } from "./pqc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
+import { RTC_ID, validIceServers } from "./rtcrpc.ts";
 
 export type RpcParams = Record<string, unknown>;
 
@@ -628,6 +629,11 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.ws === "string" && ID.test(p.ws) && typeof p.id === "string" && HEX16.test(p.id) ? { ws: p.ws, id: p.id } : null;
     case "e2e.open": return isPqOffer(p) ? { mlkemPk: p.mlkemPk, x25519Pk: p.x25519Pk, nonce: p.nonce } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;
+    case "rtc.open": { // the tab's direct channel (shared/rtcrpc.ts); only ever accepted inside an authenticated E2E session
+      const ice = validIceServers(p.ice);
+      if (!validDataChannelSdp(p.sdp) || !isPqOffer(p.offer) || typeof p.client !== "string" || !RTC_ID.test(p.client) || !ice) return null;
+      return { sdp: p.sdp, offer: { mlkemPk: p.offer.mlkemPk, x25519Pk: p.offer.x25519Pk, nonce: p.offer.nonce }, client: p.client, ice };
+    }
     case "daemon.uninstall": return {};
     case "daemon.update": {
       if (p.force !== undefined && typeof p.force !== "boolean") return null;

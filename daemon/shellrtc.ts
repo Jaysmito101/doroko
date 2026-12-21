@@ -5,12 +5,12 @@ import { VIDEO_STUN } from "../shared/video.ts";
 export const SHELL_CHANNEL = "doroko-shell";
 const ICE_WAIT_MS = 8_000;
 
-function iceServers() {
+export function iceServers() {
   return process.env.DOROKO_P2P_NO_STUN === "1" ? [] : [{ urls: VIDEO_STUN }];
 }
 
-function setLocalAndGather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit | { type: "answer"; sdp: string }) {
-  if (!iceServers().length) return pc.setLocalDescription(desc as any);
+export function setLocalAndGather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit | { type: "answer"; sdp: string }, gather = iceServers().length > 0) {
+  if (!gather) return pc.setLocalDescription(desc as any);
   return new Promise<void>((resolve, reject) => {
     let early: ReturnType<typeof setTimeout> | undefined;
     let done = false;

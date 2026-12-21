@@ -7,6 +7,7 @@ import { Badge, Button, Card, Disclosure, ErrorBox, Field, Header, LinkButton, S
 import { href } from "./router.ts";
 import { AdminUsers } from "./adminusers.tsx";
 import { clearChatCache } from "./chats-cache.ts";
+import { closeAllChannels } from "./rtcrpc.ts";
 import { forgetConversations } from "./chat/thread.tsx";
 
 type Account = { username: string; totp: boolean; isAdmin: boolean; sessions: { id: string; createdAt: number; lastSeen: number; ip: string; ua: string; current: boolean }[] };
@@ -239,7 +240,7 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
     return r.data;
   }, []);
   const revoke = async (id: string) => { await api("/api/account/sessions/revoke", "POST", { id }); toast("Session signed out"); reload(); };
-  const logout = async () => { await api("/api/logout", "POST"); forgetConversations(); await clearChatCache(); onLogout(); }; // cached conversations do not outlive the session
+  const logout = async () => { await api("/api/logout", "POST"); forgetConversations(); closeAllChannels(); await clearChatCache(); onLogout(); }; // cached conversations do not outlive the session
   useEffect(() => { if (data && /[?&]v=shares/.test(location.hash)) document.getElementById("shares")?.scrollIntoView({ block: "start" }); }, [!!data]);
   return (
     <>

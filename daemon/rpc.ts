@@ -24,6 +24,7 @@ import { dashboardStatus, killEverything, killTunnel, revokePort } from "./tunne
 import { tunnelPolicy } from "./policy.ts";
 import * as desktop from "./desktop.ts";
 import * as e2e from "./e2e.ts";
+import * as rtcrpc from "./rtcrpc.ts";
 import * as p2p from "./p2p.ts";
 import { type PqEnvelope, type PqOffer } from "../shared/pqc.ts";
 import * as tools from "./bridge/toolstore.ts";
@@ -47,20 +48,32 @@ const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.ini
 const READONLY = new Set(["tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.stop", "chat.queue.remove", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
 const PRIVATE_CONTENT = new Set(["peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
-/** Entry point for every request from the server. Re-validates everything: the server is not trusted. */
-export async function handleRpc(logger: Logger, method: string, raw: unknown): Promise<RpcResponse> {
+/**
+ * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
+ * of the tab's direct channel), or that direct channel ("rtc": everything a dashboard does). See shared/rtcrpc.ts.
+ */
+export type Via = "server" | "e2e" | "rtc";
+/** Methods only a direct dashboard channel may call through another transport than itself. */
+const E2E_ONLY = new Set(["rtc.open"]);
+
+/** Entry point for every request. Re-validates everything: the server is not trusted. */
+export async function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server"): Promise<RpcResponse> {
+  if (via === "e2e" && !E2E_ONLY.has(method)) return { ok: false, error: "use the direct connection" }; // the server negotiates; it does not carry requests
+  if (via !== "e2e" && E2E_ONLY.has(method)) return { ok: false, error: "invalid request" };
+  if (via === "rtc" && (method.startsWith("peer.") || method.startsWith("e2e.") || method.startsWith("rtc."))) return { ok: false, error: "not available from the dashboard" };
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
+  if (method === "rtc.open") {
+    try { return { ok: true, result: await rtcrpc.open(logger, p as any, (m, params) => handleRpc(logger, m, params, "rtc")) }; }
+    catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
   if (method === "e2e.open") {
     try { return { ok: true, result: await e2e.openSession(p as PqOffer) }; }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.rpc") {
     try {
-      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw) =>
-        innerM.startsWith("peer.")
-          ? Promise.resolve({ ok: false, error: "not available from the dashboard" })
-          : handleRpc(logger, innerM, innerRaw));
+      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw) => handleRpc(logger, innerM, innerRaw, "e2e"));
       return { ok: true, result };
     }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }

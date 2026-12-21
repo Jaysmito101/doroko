@@ -15,6 +15,7 @@ import { addNotice, handleInbox } from "./inbox.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
+import { iceFor } from "./turn.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
 import {
@@ -561,6 +562,8 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (s instanceof Response) return s;
 
   if (path === "/api/me" && method === "GET") return json({ username: s.username, csrf: s.csrf });
+  // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
+  if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
   if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
     for (const deviceId of revalidate()) pushWatch(deviceId);
     for (const deviceId of deviceIds) {

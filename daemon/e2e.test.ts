@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { RTCPeerConnection } from "werift";
 import { acceptKeyExchange, initiateKeyExchange } from "../shared/pqc.ts";
 import { parseDashEvent, parseDashMsg, parseDeviceMsg, parseServerMsg, validDataChannelSdp, type TerminalDeviceMsg } from "../shared/protocol.ts";
-import { ShellRtcConnection } from "./shellrtc.ts";
+import { ShellRtcConnection, setLocalAndGather } from "./shellrtc.ts";
+import { RPC_CHANNEL, Reassembler, toFrames } from "../shared/rtcrpc.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "doroko-e2e-"));
 const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, DOROKO_P2P_NO_STUN: process.env.DOROKO_P2P_NO_STUN };
@@ -25,8 +26,9 @@ writeFileSync(join(configDir(), "workspaces.json"), JSON.stringify([{ id: "w1", 
 writeFileSync(join(proj, "secret.txt"), "top secret note");
 const log = { info() {}, warn() {}, error() {} } as any;
 
-afterAll(() => {
+afterAll(async () => {
   e2e.closeAll();
+  (await import("./rtcrpc.ts")).closeAll();
   for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete (process.env as any)[k];
     else (process.env as any)[k] = v;
@@ -54,8 +56,43 @@ describe("daemon post-quantum E2E RPC", () => {
     expect(JSON.stringify(rpcRes)).not.toContain("top secret note");
 
     const decrypted = await sess.decrypt<any>("s", (rpcRes as any).result);
-    expect(decrypted.ok).toBe(true);
-    expect(decrypted.result.content).toBe("top secret note");
+    expect(decrypted.ok).toBe(false); // the server negotiates; it does not carry requests: they go over the direct channel
+    expect(decrypted.error).toBe("use the direct connection");
+
+    // the direct channel: set up inside the E2E session, then requests over WebRTC, each answered once even when resent
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const dc = pc.createDataChannel(RPC_CHANNEL, { ordered: true });
+    await setLocalAndGather(pc, await pc.createOffer(), false);
+    const rkx = initiateKeyExchange();
+    const openEnv = await sess.encrypt("c", { method: "rtc.open", params: { sdp: pc.localDescription!.sdp, offer: rkx.offer, client: "test-client-1", ice: [] } });
+    const opened = await sess.decrypt<any>("s", ((await handleRpc(log, "e2e.rpc", openEnv)) as any).result);
+    expect(opened.ok).toBe(true);
+    expect(JSON.stringify(opened.result)).not.toContain("top secret");
+    const rs = await rkx.finish(opened.result.answer);
+    await pc.setRemoteDescription({ type: "answer", sdp: opened.result.sdp });
+    await waitFor(() => dc.readyState === "open");
+    const asm = new Reassembler(), replies: any[] = [];
+    let rx: Promise<void> = Promise.resolve(), frame = 0;
+    dc.onMessage.subscribe((raw) => {
+      const whole = asm.add(typeof raw === "string" ? raw : Buffer.from(raw as Uint8Array).toString("utf8"));
+      if (typeof whole === "string" && whole !== "bad") rx = rx.then(async () => { replies.push(await rs.decrypt("s", JSON.parse(whole))); });
+    });
+    const ask = async (id: string, method: string, params: unknown) => { for (const f of toFrames(JSON.stringify(await rs.encrypt("c", { id, method, params })), frame++)) dc.send(f); };
+    await ask("req-read-0001", "fs.read", { ws: "w1", path: "secret.txt" });
+    await waitFor(() => replies.length === 1);
+    expect(replies[0]).toMatchObject({ id: "req-read-0001", ok: true });
+    expect(replies[0].result.content).toBe("top secret note");
+    writeFileSync(join(proj, "secret.txt"), "changed since");
+    await ask("req-read-0001", "fs.read", { ws: "w1", path: "secret.txt" }); // resent after a "dropped" connection
+    await waitFor(() => replies.length === 2);
+    expect(replies[1].result.content).toBe("top secret note"); // the remembered answer, not a second run
+    await ask("req-peer-0001", "peer.rpc", {});
+    await waitFor(() => replies.length === 3);
+    expect(replies[2]).toMatchObject({ ok: false });
+    writeFileSync(join(proj, "secret.txt"), "top secret note");
+    pc.close();
+    // rtc.open is refused outside an E2E session (the server cannot open a channel on its own)
+    expect((await handleRpc(log, "rtc.open", { sdp: "x", offer: rkx.offer, client: "test-client-1" })).ok).toBe(false);
 
     // Nested e2e.rpc is refused
     const nested = await sess.encrypt("c", { method: "e2e.rpc", params: reqEnv });
