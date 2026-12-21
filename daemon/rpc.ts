@@ -69,7 +69,7 @@ const UNPINNED_SERVER = new Set(["e2e.open", "e2e.rpc", "daemon.update"]);
 const UNPINNED_RTC = new Set(["account.status", "account.pin"]);
 
 /** After the account key changes, sessions opened under the old rules end (the browsers that may still connect reconnect at once). */
-function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.closeAll(); terminal.closeAll(); }, 1500); }
+export function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.closeAll(); terminal.closeAll(); }, 1500); }
 
 /** Entry point for every request. Re-validates everything: the server is not trusted. */
 export async function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server", pairingOnly = false): Promise<RpcResponse> {

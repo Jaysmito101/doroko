@@ -9,7 +9,8 @@ import { request, sendFrame } from "./uplink.ts";
 import { webrtcTransport } from "./peerrtc.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
-import { state as accountState } from "./account.ts";
+import { Replica } from "./replica.ts";
+import { state as accountState, revoke } from "./account.ts";
 
 /** This daemon's one peer node: its identity, the keys it remembers, and the server as the relay it talks through. */
 let log: Logger | null = null;
@@ -52,8 +53,17 @@ async function ice(): Promise<RtcIceServer[]> {
   return iceCache.list;
 }
 
+let shared: Replica | undefined;
+export function replica() {
+  return shared ??= new Replica(join(configDir(), "mesh.sqlite"), accountState, r => {
+    revoke(r);
+    n?.checkAuthorization();
+    void import("./rpc.ts").then(rpc => rpc.endSessionsSoon());
+  });
+}
+
 export function node(): PeerNode {
-  return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState, transport: webrtcTransport(ice) }));
+  return (n ??= new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState, replica: replica(), transport: webrtcTransport(ice) }));
 }
 export function closeAll() {
   clearInterval(timer);

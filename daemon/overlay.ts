@@ -16,6 +16,7 @@ export class Overlay {
   private pending = new Map<string, { path: string[]; finish(value?: unknown): void }>();
   private circuits = new Map<string, { path: string[]; deliver(value: unknown): void; close(): void }>();
   private lan: Lan;
+  private members: PeerInfo[] = [];
   private server: Roster = [];
   constructor(private node: PeerNode) {
     this.lan = new Lan(node, () => this.known());
@@ -23,7 +24,7 @@ export class Overlay {
   private known(): PeerInfo[] {
     const pins = this.node.opts.pins.list();
     const peers = new Map(pins.map(p => [p.id, p]));
-    return [...pins, ...this.server.filter(p => peers.get(p.id)?.idpk !== p.idpk).map(p => ({ ...p, name: p.id }))].slice(0, 400);
+    return [...pins, ...this.members.filter(p => !peers.has(p.id) && p.id !== this.node.opts.id), ...this.server.filter(p => peers.get(p.id)?.idpk !== p.idpk).map(p => ({ ...p, name: p.id }))].slice(0, 400);
   }
   private allowed(edge: Edge) {
     const a = this.node.opts.account?.();
@@ -41,6 +42,14 @@ export class Overlay {
     });
     wire.onMessage(m => {
       if (!this.allowed(edge)) return;
+      const sync = m as { k?: string; root?: string; revoked?: unknown; snapshot?: unknown };
+      if (sync?.k === "replica1" && sync.root === root) {
+        try {
+          if (sync.revoked) this.node.opts.replica?.acceptRevocations(sync.revoked);
+          if (sync.snapshot && this.allowed(edge)) this.node.opts.replica?.merge(sync.snapshot);
+        } catch { this.node.opts.logger.warn("Rejected mesh replica update"); }
+        return;
+      }
       const x = m as Partial<Packet> & { routes?: Route[] };
       if (x?.k !== "mesh") return;
       if (Array.isArray(x.routes)) {
@@ -55,6 +64,21 @@ export class Overlay {
       } else this.receive(edge, x as Packet);
     });
     this.advertise();
+    this.sync([edge]);
+  }
+  private sync(edges: Iterable<Edge>) {
+    const { replica, account, logger } = this.node.opts;
+    const a = account?.();
+    if (!replica || !a) return;
+    let snapshot;
+    for (const e of edges) {
+      if (!this.allowed(e)) continue;
+      try {
+        if (a.revoked) e.wire.send({ k: "replica1", root: a.acct, revoked: a.revoked });
+        snapshot ??= replica.snapshot();
+        e.wire.send({ k: "replica1", root: a.acct, snapshot });
+      } catch { logger.warn("Mesh sync failed, retrying on refresh"); }
+    }
   }
   private routes() {
     const best = new Map<string, Route>();
@@ -74,6 +98,11 @@ export class Overlay {
     }
   }
   async roster(fetch: () => Promise<Roster>): Promise<Roster> {
+    this.members = [];
+    try {
+      this.members = this.node.opts.replica?.snapshot().members.map(c => ({ id: c.dev!, idpk: c.pk, name: c.dev! })) ?? [];
+    } catch { /* keep LAN discovery available if storage is busy */ }
+    this.sync(this.edges);
     this.lan.tick();
     this.advertise();
     try {

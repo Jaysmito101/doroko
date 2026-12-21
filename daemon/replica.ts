@@ -1,0 +1,92 @@
+import { Database } from "bun:sqlite";
+import * as Y from "yjs";
+import { credValid, revocationsValid, type AccountCred, type Revocations } from "../shared/account.ts";
+
+type Account = { acct: string; cred: AccountCred; revoked?: Revocations };
+type Snapshot = { members: AccountCred[]; update: string };
+const label = (v: unknown) => typeof v === "string" && /^[^\x00-\x1f\x7f]{1,64}$/u.test(v);
+const key = /^(name|favorite):[a-f0-9]{64}$/;
+
+// CLI and daemon can both write while disconnected. Serialize read/merge/write across processes.
+export class Replica {
+  constructor(private file: string, private account: () => Account | null, private revoke: (r: Revocations) => void) {}
+
+  private current() {
+    const a = this.account();
+    if (!a || a.revoked?.revoked.includes(a.cred.pk)) throw new Error("An authorized device is required");
+    return a;
+  }
+
+  acceptRevocations(r: unknown) {
+    const a = this.current();
+    if (!revocationsValid(r, a.acct) || r.seq <= (a.revoked?.seq ?? -1)) return;
+    if (a.revoked?.revoked.some(pk => !r.revoked.includes(pk))) return;
+    this.revoke({ v: 1, acct: a.acct, seq: r.seq, revoked: r.revoked, sig: r.sig });
+  }
+
+  private transaction(incoming?: Snapshot, edit?: (prefs: Y.Map<string>, members: AccountCred[]) => void) {
+    const a = this.current();
+    const db = new Database(this.file);
+    try {
+      db.exec("PRAGMA busy_timeout=2000; CREATE TABLE IF NOT EXISTS replicas(root TEXT PRIMARY KEY, data TEXT)");
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const row = db.query("SELECT data FROM replicas WHERE root=?").get(a.acct) as { data: string } | null;
+        const saved: Snapshot | undefined = row ? JSON.parse(row.data) : undefined;
+        const doc = new Y.Doc();
+        const prefs = doc.getMap<string>("preferences");
+        const devices = new Map<string, AccountCred>();
+        for (const source of [saved, incoming]) {
+          if (!source) continue;
+          if (!Array.isArray(source.members) || source.members.length > 400 || typeof source.update !== "string" || source.update.length > 262144) throw new Error("Invalid replica");
+          for (const c of source.members) {
+            if (!credValid(c, a.acct, "device", a.revoked)) continue;
+            const old = devices.get(c.pk);
+            if (!old || c.iat > old.iat || (c.iat === old.iat && c.sig > old.sig)) {
+              devices.set(c.pk, { v: 1, acct: a.acct, kind: "device", dev: c.dev, pk: c.pk, label: c.label, iat: c.iat, sig: c.sig });
+            }
+          }
+          Y.applyUpdate(doc, Buffer.from(source.update, "base64"));
+        }
+        devices.set(a.cred.pk, { ...a.cred });
+        const members = [...devices.values()].sort((x,y) => x.pk.localeCompare(y.pk));
+        edit?.(prefs, members);
+        if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
+        for (const [k,v] of prefs) {
+          if (!key.test(k) || (k.startsWith("name:") ? !label(v) : v !== "yes")) throw new Error("Invalid preference");
+        }
+        const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
+        if (update.length > 262144) throw new Error("Preference history too large");
+        const snapshot = { members, update };
+        const data = JSON.stringify(snapshot);
+        if (row?.data !== data) db.query("INSERT OR REPLACE INTO replicas VALUES (?,?)").run(a.acct, data);
+        db.exec("COMMIT");
+        return { snapshot, prefs };
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    } finally { db.close(true); }
+  }
+
+  snapshot() { return this.transaction().snapshot; }
+  merge(value: unknown) { this.transaction(value as Snapshot); }
+
+  settings(args: string[]) {
+    const { snapshot, prefs } = this.transaction(undefined, (map, members) => {
+      if (!args.length) return;
+      const [field, id, ...rest] = args;
+      const matches = members.filter(c => c.dev === id);
+      if (matches.length !== 1) throw new Error("Choose a unique device id from doroko mesh");
+      const k = field + ":" + matches[0]!.pk;
+      const value = rest.join(" ");
+      if (field === "name" && label(value)) map.set(k, value);
+      else if (field === "favorite" && value === "on") map.set(k, "yes");
+      else if ((field === "favorite" && value === "off") || (field === "name" && !value)) map.delete(k);
+      else throw new Error("usage: doroko mesh name <id> [name] or doroko mesh favorite <id> on|off");
+    });
+    return snapshot.members.map(c => ({
+      id: c.dev!, name: prefs.get("name:" + c.pk) ?? c.label, favorite: prefs.has("favorite:" + c.pk), pk: c.pk,
+    })).sort((a,b) => Number(b.favorite) - Number(a.favorite) || a.id.localeCompare(b.id));
+  }
+}

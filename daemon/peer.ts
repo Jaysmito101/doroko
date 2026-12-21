@@ -119,7 +119,7 @@ export class Channel {
     wire.onMessage((m) => {
       const x = m as { k?: unknown; id?: unknown; env?: unknown };
       this.lastReceived = Date.now();
-      if (x.k !== "o" && x.k !== "mesh") this.lastUsed = Date.now();
+      if (x.k !== "o" && x.k !== "mesh" && x.k !== "replica1") this.lastUsed = Date.now();
       if (x.k === "r" && typeof x.id === "string" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS)) { const p = this.pending.get(x.id); if (p) { this.pending.delete(x.id); p.resolve(x.env); } }
       else if (x.k === "f" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === this.sid) this.node.handleFrame(this.contact.id, x.env);
     });
@@ -233,6 +233,7 @@ export class PeerNode {
      * under the same account root, for exactly the key and id they present: a device of another account, or a key the server swapped in,
      * is refused, whatever this device remembers.
      */
+    replica?: import("./replica.ts").Replica;
     account?: () => { acct: string; cred: AccountCred; revoked?: Revocations } | null;
     /**
      * The WebRTC wire under channels (daemon/peerrtc.ts). When given, the server relays only a channel's setup: requests, replies and stream

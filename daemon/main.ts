@@ -470,6 +470,9 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko expose [port]      let your other devices reach 127.0.0.1:<port> here through a tunnel (no argument: list); unexpose <port> to stop
   doroko tunnel add <device> <port> [local]   open localhost:<local> here that reaches <port> on another of your devices (also: tunnel list | remove <local>)
   doroko fingerprint        this device's encryption key fingerprint (compare it with what another device shows before trusting it)
+  doroko mesh               list known authorized devices, favorites first
+  doroko mesh name <id> [name]  set a shared display name (omit to clear)
+  doroko mesh favorite <id> on|off  share a favorite across devices
   doroko account            which account key this device belongs to (compare its fingerprint with Account in the dashboard)
   doroko account trust <code>  trust the account key shown in the dashboard, then enter the printed pairing code there
   doroko account reset      forget it (to move this device to another account); only possible here, on the device
@@ -566,6 +569,12 @@ async function main() {
   ${s.fingerprint}
 In the dashboard, Account shows your account key's fingerprint: the two must match. Only browsers trusted for it can reach this device.`
         : "This device has no account key yet: any signed-in dashboard of its owner can reach it. Set one up in the dashboard (Account → Account key), then authorize this device.");
+      return;
+    }
+    case "mesh": {
+      for (const d of peerruntime.replica().settings(rest)) {
+        console.log(`${d.favorite ? "*" : " "} ${d.id}  ${d.name}  ${fingerprint(d.pk)}`);
+      }
       return;
     }
     case "peers": {
