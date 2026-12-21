@@ -297,6 +297,9 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
+  if (pathname === "/api/account/key") return method === "GET" || method === "POST";
+  if (["/api/account/key/creds", "/api/account/key/reset", "/api/account/key/revocations"].includes(pathname)) return method === "POST";
+  if (pathname === "/api/ice") return method === "GET";
   if (pathname === "/api/admin/users") return method === "GET" || method === "POST";
   if (/^\/api\/admin\/users\/\d+\/password-reset$/.test(pathname)) return method === "POST";
   if (/^\/api\/admin\/users\/\d+$/.test(pathname)) return method === "DELETE";
