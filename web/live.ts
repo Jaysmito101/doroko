@@ -1,9 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
-import { authenticate, deviceNameOf } from "./devicekeys.ts";
+import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
-import { closeAllChannels, configureRtc, rtcRequest, setWatch } from "./rtcrpc.ts";
+import { closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, setWatch } from "./rtcrpc.ts";
 import { currentInbox, currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
@@ -273,20 +273,7 @@ async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
   const inflight = devHandshakes.get(deviceId);
   if (inflight) return inflight;
   const task = (async () => {
-    const kx = initiateKeyExchange();
-    let ans: any;
-    try {
-      const client = await proofFor(deviceId, "rpc", kx.offer); // this browser's account credential, when it has one
-      const revoked = client ? await currentRevocations() : undefined; // and the newest revocations, for a device that missed them
-      const inbox = client ? await currentInbox() : undefined;        // and the inbox key it seals notices to
-      ans = await rawDashRpc(deviceId, "e2e.open", { ...kx.offer, ...(client ? { client } : {}), ...(revoked ? { revoked } : {}), ...(inbox ? { inbox } : {}) }, 20_000);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (/invalid rpc|unknown method|invalid request/i.test(msg)) {
-        throw new Error("Update this device daemon for post-quantum E2E encryption. Plaintext device RPC is disabled.");
-      }
-      throw e;
-    }
+    const { kx, ans } = await offerDeviceE2e(deviceId);
     // the device must prove it is the device (see web/devicekeys.ts)
     const o = await authenticate({ deviceId, deviceName: deviceNameOf(deviceId), kind: "rpc", scope: String(ans?.sid ?? ""), offer: kx.offer, answer: ans, auth: ans?.auth, requireSigned: true });
     if (!o.ok) throw new Error(o.message);
@@ -296,6 +283,33 @@ async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
   })().finally(() => devHandshakes.delete(deviceId));
   devHandshakes.set(deviceId, task);
   return task;
+}
+
+async function offerDeviceE2e(deviceId: string) {
+  const kx = initiateKeyExchange();
+  try {
+    const client = await proofFor(deviceId, "rpc", kx.offer);
+    const revoked = client ? await currentRevocations() : undefined;
+    const inbox = client ? await currentInbox() : undefined;
+    const ans = await rawDashRpc<Parameters<typeof kx.finish>[0] & { auth?: unknown }>(
+      deviceId, "e2e.open", { ...kx.offer, ...(client ? { client } : {}), ...(revoked ? { revoked } : {}), ...(inbox ? { inbox } : {}) }, 20_000);
+    return { kx, ans };
+  } catch (e) {
+    if (e instanceof Error && /invalid rpc|unknown method|invalid request/i.test(e.message)) {
+      throw new Error("Update Doroko on this device before connecting.");
+    }
+    throw e;
+  }
+}
+
+export async function devicePairRpc<T>(deviceId: string, method: "account.status" | "account.pin", params: Record<string, unknown>, expectedKey?: string): Promise<{ result: T; idpk: string }> {
+  const { kx, ans } = await offerDeviceE2e(deviceId);
+  const peer = await checkDevice({ deviceId, kind: "rpc", scope: String(ans?.sid ?? ""), offer: kx.offer, answer: ans, auth: ans?.auth, requireSigned: true, pairing: true });
+  if (!peer.ok) throw new Error(peer.message);
+  if (!peer.idpk || (expectedKey && peer.idpk !== expectedKey)) throw new Error("The device key changed. Start pairing again and check the code on the device.");
+  const session = await kx.finish(ans);
+  const result = await rtcPairRequest<T>(deviceId, (_id, setup) => relayRequest(deviceId, session, "rtc.open", setup), method, params);
+  return { result, idpk: peer.idpk };
 }
 
 /**
@@ -317,15 +331,10 @@ configureRtc({
 
 /** One request through the device E2E session the server relays: the direct channel's setup (and requests to a daemon too old for one). */
 async function relayCall<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
-  const timeout = RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS;
   for (let attempt = 0; attempt < 2; attempt++) {
     const sess = await ensureDeviceE2e(deviceId);
-    const env = await sess.encrypt("c", { method, params });
     try {
-      const resEnv = await rawDashRpc<PqEnvelope>(deviceId, "e2e.rpc", env, timeout);
-      const inner = await sess.decrypt<{ ok: boolean; result?: unknown; error?: string }>("s", resEnv);
-      if (inner.ok) return inner.result as T;
-      throw new Error(inner.error ?? "device error");
+      return await relayRequest<T>(deviceId, sess, method, params);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (attempt === 0 && /unknown e2e session|mismatched e2e session|replayed|out-of-window/i.test(msg)) {
@@ -336,6 +345,14 @@ async function relayCall<T = unknown>(deviceId: string, method: string, params: 
     }
   }
   throw new Error("e2e handshake failed");
+}
+
+async function relayRequest<T>(deviceId: string, sess: PqSession, method: string, params: Record<string, unknown>): Promise<T> {
+  const env = await sess.encrypt("c", { method, params });
+  const resEnv = await rawDashRpc<PqEnvelope>(deviceId, "e2e.rpc", env, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
+  const inner = await sess.decrypt<{ ok: boolean; result?: T; error?: string }>("s", resEnv);
+  if (!inner.ok) throw new Error(inner.error ?? "device error");
+  return inner.result as T;
 }
 
 export type DashboardApiResult<T> = { ok: boolean; status: number; data: T };

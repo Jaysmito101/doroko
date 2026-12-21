@@ -1,7 +1,7 @@
 {
   "name": "doroko",
   "private": true,
-  "version": "0.3.28",
+  "version": "0.3.29",
   "type": "module",
   "scripts": {
     "build:web": "bun scripts/build-web.ts",

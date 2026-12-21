@@ -16,6 +16,7 @@ import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
 import { handleTurn, iceFor } from "./turn.ts";
+import { handlePair } from "./pair.ts";
 import { handleAccountKey } from "./accountkey.ts";
 import { clearLogs, parseLogQuery, pruneLogs, queryLogs, syncedUpTo } from "./logs.ts";
 import { slog } from "./slog.ts";
@@ -293,6 +294,7 @@ async function dashboardRpc(userId: number, deviceId: string, method: unknown, r
 function dashboardApiAllowed(path: string, method: string): boolean {
   const pathname = new URL(path, config.origin).pathname;
   if (pathname === "/api/enroll") return method === "POST";
+  if (pathname === "/api/enroll/status") return method === "GET";
   if (pathname === "/api/devices") return method === "GET";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/logs$/.test(pathname)) return method === "GET" || method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
@@ -312,6 +314,8 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/shares/upload") return method === "POST";
   if (pathname === "/api/account/turn") return method === "GET" || method === "POST";
   if (pathname === "/api/account/turn/delete") return method === "POST";
+  if (pathname === "/api/account/pair/requests") return method === "GET";
+  if (["/api/account/pair/request", "/api/account/pair/status", "/api/account/pair/answer", "/api/account/pair/cancel"].includes(pathname)) return method === "POST";
   if (pathname === "/api/shares/tracker") return method === "POST";
   if (pathname === "/api/shares/revoke") return method === "POST";
   if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
@@ -506,11 +510,15 @@ async function handleApi(c: Ctx): Promise<Response> {
       const r = db.query("UPDATE enroll_tokens SET used = 1 WHERE hash = ? AND used = 0 AND expires_at > ?").run(th, now);
       if (r.changes !== 1) return null;
       const t = db.query<{ user_id: number }, [string]>("SELECT user_id FROM enroll_tokens WHERE hash = ?").get(th)!;
+      const redeemed = (deviceId: string, how: Out["how"], secret?: string): Out => {
+        db.query("UPDATE enroll_tokens SET device_id = ? WHERE hash = ?").run(deviceId, th);
+        return { userId: t.user_id, deviceId, how, secret };
+      };
       const mine = current ? db.query<{ owner_id: number }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(current) : null;
       if (current && mine?.owner_id === t.user_id) {
         // the name stays: it may have been renamed in the dashboard
         db.query("UPDATE devices SET os = ?, arch = ?, hw = CASE WHEN ? = '' THEN hw ELSE ? END WHERE id = ?").run(b.os, b.arch, hw, hw, current);
-        return { userId: t.user_id, deviceId: current, how: "kept" };
+        return redeemed(current, "kept");
       }
       const secret = token(32);
       if (hw) {
@@ -518,13 +526,13 @@ async function handleApi(c: Ctx): Promise<Response> {
           .find((d) => !conns.has(d.id));
         if (same) {
           db.query("UPDATE devices SET secret_hash = ?, os = ?, arch = ? WHERE id = ?").run(sha256(secret), b.os, b.arch, same.id);
-          return { userId: t.user_id, deviceId: same.id, secret, how: "renewed" };
+          return redeemed(same.id, "renewed", secret);
         }
       }
       const deviceId = token(12);
       db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at, hw) VALUES (?,?,?,?,?,?,?,?)")
         .run(deviceId, t.user_id, b.name, b.os, b.arch, sha256(secret), now, hw);
-      return { userId: t.user_id, deviceId, secret, how: "new" };
+      return redeemed(deviceId, "new", secret);
     })();
     if (!out) return err(401, "invalid or expired token");
     audit(out.userId, out.how === "new" ? "device_enrolled" : "device_reenrolled", `${b.name} (${b.os}/${b.arch})${out.how === "new" ? "" : `: ${out.how} existing device`}`, ip);
@@ -570,6 +578,7 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
   if (path.startsWith("/api/account/key")) { const r = await handleAccountKey(req, s, path, ip); if (r) return r; }
   if (path === "/api/account/turn" || path === "/api/account/turn/delete") { const r = await handleTurn(req, s, path, ip); if (r) return r; }
+  if (path.startsWith("/api/account/pair/")) { const r = await handlePair(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/admin/")) return await handleAdmin(req, s, path, ip, (_userId, deviceIds) => {
     for (const deviceId of revalidate()) pushWatch(deviceId);
     for (const deviceId of deviceIds) {
@@ -623,14 +632,25 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (path === "/api/enroll" && method === "POST") {
     if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
     const t = token(32);
+    const enrollment = sha256(t);
     audit(s.userId, "enroll_token_created", "install command generated", ip);
     db.query("INSERT INTO enroll_tokens (hash, user_id, expires_at) VALUES (?,?,?)")
-      .run(sha256(t), s.userId, Date.now() + config.enrollTtlMs);
+      .run(enrollment, s.userId, Date.now() + config.enrollTtlMs);
     const win = (await readJson(req))?.platform === "windows";
     const command = win
       ? `$env:DOROKO_TOKEN='${t}'; irm ${config.origin}/install.ps1 | iex`
       : `curl -fsSL ${config.origin}/install.sh | DOROKO_TOKEN='${t}' sh`;
-    return json({ command, expiresInSec: config.enrollTtlMs / 1000 });
+    return json({ command, enrollment, expiresInSec: config.enrollTtlMs / 1000 });
+  }
+  if (path === "/api/enroll/status" && method === "GET") {
+    const enrollment = url.searchParams.get("id") ?? "";
+    if (!/^[0-9a-f]{64}$/.test(enrollment)) return err(400, "invalid enrollment");
+    const row = db.query<{ expires_at: number; id: string | null; name: string | null }, [string, number]>(`
+      SELECT e.expires_at, d.id, d.name FROM enroll_tokens e
+      LEFT JOIN devices d ON d.id = e.device_id AND d.owner_id = e.user_id
+      WHERE e.hash = ? AND e.user_id = ?`).get(enrollment, s.userId);
+    if (!row || row.expires_at <= Date.now()) return err(404, "This install command expired. Generate a new one.");
+    return json({ device: row.id && conns.has(row.id) ? { id: row.id, name: row.name } : null });
   }
   const lg = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/logs$/.exec(path);
   if (lg && method === "GET") {

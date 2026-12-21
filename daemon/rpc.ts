@@ -72,18 +72,19 @@ const UNPINNED_RTC = new Set(["account.status", "account.pin"]);
 function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.closeAll(); terminal.closeAll(); }, 1500); }
 
 /** Entry point for every request. Re-validates everything: the server is not trusted. */
-export async function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server"): Promise<RpcResponse> {
+export async function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server", pairingOnly = false): Promise<RpcResponse> {
   if (via === "e2e" && !E2E_ONLY.has(method)) return { ok: false, error: "use the direct connection" }; // the server negotiates; it does not carry requests
   if (via !== "e2e" && E2E_ONLY.has(method)) return { ok: false, error: "invalid request" };
   if (via === "rtc" && (method.startsWith("peer.") || method.startsWith("e2e.") || method.startsWith("rtc."))) return { ok: false, error: "not available from the dashboard" };
   if (via !== "rtc" && RTC_ONLY.has(method)) return { ok: false, error: "invalid request" };
   const pinned = account.pinned();
-  if (!pinned && ((via === "server" && !UNPINNED_SERVER.has(method)) || (via === "rtc" && !UNPINNED_RTC.has(method)))) return { ok: false, error: account.NOT_AUTHORIZED };
+  if ((!pinned && via === "server" && !UNPINNED_SERVER.has(method)) ||
+      ((!pinned || pairingOnly) && via === "rtc" && !UNPINNED_RTC.has(method))) return { ok: false, error: account.NOT_AUTHORIZED };
   if (via === "server" && !SERVER_ALLOWED.has(method) && pinned) { logger.warn(`rpc refused (server, account key): ${method.slice(0, 40)}`); return { ok: false, error: "this device only takes that from its account's trusted browsers" }; }
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
   if (method === "rtc.open") {
-    try { return { ok: true, result: await rtcrpc.open(logger, p as any, (m, params) => handleRpc(logger, m, params, "rtc")) }; }
+    try { return { ok: true, result: await rtcrpc.open(logger, p as any, (m, params) => handleRpc(logger, m, params, "rtc", pairingOnly), pairingOnly) }; }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.open") {
@@ -92,7 +93,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
   }
   if (method === "e2e.rpc") {
     try {
-      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw) => handleRpc(logger, innerM, innerRaw, "e2e"));
+      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw, onlyPair) => handleRpc(logger, innerM, innerRaw, "e2e", onlyPair));
       return { ok: true, result };
     }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }

@@ -31,6 +31,14 @@ import { migrateLocalSchedules } from "./bridge/legacyschedules.ts";
 
 export const VERSION = DAEMON_VERSION;
 
+/** Trust the account from DOROKO_ACCOUNT and print the pairing code to enter in the dashboard. */
+async function trustFromInstall() {
+  const code = process.env.DOROKO_ACCOUNT;
+  if (!code) return;
+  const t = (await import("./account.ts")).trust(code);
+  console.log(`\nAccount key ${t.fingerprint}\nEnter this pairing code in the dashboard:\n\n     ${t.pairing}\n`);
+}
+
 async function enroll(serverArg: string) {
   const server = checkServer(serverArg).origin;
   const tok = process.env.DOROKO_TOKEN; // via env, never argv (argv is visible to other local users)
@@ -55,6 +63,7 @@ async function enroll(serverArg: string) {
   if (r.kept === true) {
     if (!prev || r.deviceId !== prev.deviceId) throw new Error("the server answered for a different device; nothing was changed");
     console.log(`already enrolled with ${server}: kept this device (no duplicate added)`);
+    await trustFromInstall();
     return;
   }
   if (typeof r.deviceId !== "string" || !ID.test(r.deviceId) || typeof r.secret !== "string" || !SECRET.test(r.secret)) throw new Error("the server sent an invalid enrollment");
@@ -62,6 +71,7 @@ async function enroll(serverArg: string) {
   writeFileSync(configPath(), JSON.stringify({ server, deviceId: r.deviceId, secret: r.secret } satisfies Config), { mode: 0o600 });
   try { chmodSync(configPath(), 0o600); } catch {}
   console.log(r.renewed === true ? `enrolled with ${server}: renewed this machine's existing device (no duplicate added)` : "enrolled with " + server);
+  await trustFromInstall();
 }
 
 // After this many failed connection attempts in a row the process restarts itself. In the field a long-running
@@ -469,7 +479,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko tunnel add <device> <port> [local]   open localhost:<local> here that reaches <port> on another of your devices (also: tunnel list | remove <local>)
   doroko fingerprint        this device's encryption key fingerprint (compare it with what another device shows before trusting it)
   doroko account            which account key this device belongs to (compare its fingerprint with Account in the dashboard)
-  doroko account reset      forget it (the next trusted browser of an account sets it again); only possible here, on the device
+  doroko account trust <code>  trust the account key shown in the dashboard, then enter the printed pairing code there
+  doroko account reset      forget it (to move this device to another account); only possible here, on the device
   doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
@@ -547,7 +558,18 @@ async function main() {
         console.log("Account key forgotten. Restart the daemon (doroko restart) so open sessions end.");
         return;
       }
+      if (rest[0] === "trust") {
+        if (!rest[1]) throw new Error("usage: doroko account trust <code>   (the code is shown in the dashboard when you add or authorize this device)");
+        const t = account.trust(rest.slice(1).join(""));
+        console.log(`Account key ${t.fingerprint}\nEnter this pairing code in the dashboard:\n\n     ${t.pairing}\n`);
+        return;
+      }
       const s = account.status();
+      if (!s.acct && "expect" in s && s.expect) {
+        const { pairingCode } = await import("../shared/account.ts");
+        console.log(`Waiting for account key ${fingerprint(s.expect)}.\nEnter this pairing code in the dashboard: ${pairingCode(s.expect, loadConfig().deviceId, peerruntime.identity().publicHex)}`);
+        return;
+      }
       console.log(s.acct
         ? `This device belongs to the account key:
   ${s.fingerprint}

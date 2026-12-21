@@ -6,6 +6,8 @@ import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { onRtcChange, rtcRoute } from "./rtcrpc.ts";
 import { usePageTitle } from "./prefs.ts";
+import { localState, myAccountCode } from "./accountkey.ts";
+import { PairDevice } from "./pairui.tsx";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
 import { WorkspaceStoragePanel } from "./storage.tsx";
@@ -19,28 +21,70 @@ export type Device = {
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
 const updateCommand = (os: string) => (os === "win32" ? `irm ${location.origin}/install.ps1 | iex` : `curl -fsSL ${location.origin}/install.sh | sh`);
 
+/**
+ * Add a device, in one flow: the install command (which also tells the device which account key it joins), then, once the device is online,
+ * enter the code printed by the device in a browser that holds the account key.
+ */
 function AddDevice({ onClose }: { onClose: () => void }) {
-  const [cmd, setCmd] = useState("");
+  const [install, setInstall] = useState<{ command: string; enrollment: string; expiresInSec: number } | null>(null);
   const [plat, setPlat] = useState(/Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux");
   const [busy, setBusy] = useState(false);
+  const [found, setFound] = useState<{ id: string; name: string } | null>(null);
+  const [canAuthorize, setCanAuthorize] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!install || found) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const r = await api<{ device: Pick<Device, "id" | "name"> | null; error?: string }>(`/api/enroll/status?id=${install.enrollment}`).catch(() => null);
+      if (!active) return;
+      if (r?.ok && r.data.device) { setFound(r.data.device); return; }
+      if (r?.status === 404) { setError(r.data.error ?? "This install command expired."); return; }
+      timer = setTimeout(poll, 2500);
+    };
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [install, found]);
   const gen = async () => {
     setBusy(true);
-    const r = await api("/api/enroll", "POST", { platform: plat });
-    setBusy(false);
-    if (r.ok) setCmd(r.data.command); else toast("Could not create token", true);
+    setError("");
+    try {
+      const [r, code, local] = await Promise.all([
+        api<NonNullable<typeof install> & { error?: string }>("/api/enroll", "POST", { platform: plat }), myAccountCode(), localState(),
+      ]);
+      if (!r.ok) throw new Error(r.data.error ?? "Could not generate the install command.");
+      if (!code || !local.trusted) throw new Error("Trust this browser for your account before adding a device.");
+      const c = r.data.command;
+      const command = plat === "windows" ? `$env:DOROKO_ACCOUNT='${code}'; ${c}` : c.replace("| DOROKO_TOKEN=", `| DOROKO_ACCOUNT='${code}' DOROKO_TOKEN=`);
+      setCanAuthorize(local.hasRoot);
+      setInstall({ ...r.data, command });
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   };
-  const copy = async () => { try { await navigator.clipboard.writeText(cmd); toast("Copied"); } catch { toast("Select and copy manually", true); } };
+  const copy = async () => { if (!install) return; try { await navigator.clipboard.writeText(install.command); toast("Copied"); } catch { toast("Select and copy manually", true); } };
   return (
-    <Sheet title="Add device" onClose={onClose}>
-      {!cmd ? <>
+    <Sheet title={found ? `Authorize ${found.name}` : "Add device"} onClose={onClose}>
+      {found ? (canAuthorize ? <PairDevice deviceId={found.id} name={found.name} onDone={onClose} />
+        : <Notice tone="warn">{found.name} is online. Authorize it from a browser that holds your account key, or enter your recovery code in Account to do it here.</Notice>)
+      : !install ? <>
         <Field label="Target platform" id="plat">
           <Select id="plat" value={plat} onChange={setPlat} options={[{ value: "windows", label: "Windows", hint: "PowerShell" }, { value: "linux", label: "Linux", hint: "shell" }, { value: "macos", label: "macOS", hint: "shell" }]} />
         </Field>
+        {error && <Notice tone="warn">{error}</Notice>}
         <Button primary block disabled={busy} onClick={gen}>Generate install command</Button>
       </> : <>
-        <p class="muted small">Run this on the device. It works once and expires in 15 minutes. Re-run the same command later to update.</p>
-        <pre class="codeblock">{cmd}</pre>
-        <Button primary block icon="check" onClick={copy}>Copy command</Button>
+        <ol class="steps-list small">
+          <li>Run this on the device within {Math.ceil(install.expiresInSec / 60)} minutes.</li>
+          <li>{canAuthorize
+            ? "Keep this open and enter the pairing code from the install output when the device comes online."
+            : "Save the pairing code from the install output. In a browser that holds your account key, open Account → Account key and select Authorize beside the device."}</li>
+        </ol>
+        <pre class="codeblock">{install.command}</pre>
+        {error ? <><Notice tone="warn">{error}</Notice><Button block onClick={() => { setInstall(null); setError(""); }}>Generate another command</Button></> : <>
+          <Button primary block icon="copy" onClick={copy}>Copy command</Button>
+          <div class="pair-wait"><Spinner /><span class="faint small">Waiting for the device to come online…</span></div>
+        </>}
       </>}
     </Sheet>
   );

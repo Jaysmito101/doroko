@@ -8,6 +8,7 @@ import { Login } from "./login.tsx";
 import { LogsPage } from "./logs.tsx";
 import { TopBar } from "./topbar.tsx";
 import { KeyGate } from "./keygate.tsx";
+import { useBrowserApprovals } from "./browserpairui.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
 import { SharedAssetsPage } from "./shared-assets.tsx";
@@ -80,8 +81,9 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     void import("./browser.tsx").then((module) => { if (alive) setBrowserPage(() => module.BrowserPage); });
     return () => { alive = false; };
   }, [a, BrowserPage]);
+  const browserRequests = useBrowserApprovals();
   let page;
-  if (a === "account") page = <AccountPage onLogout={onLogout} />;
+  if (a === "account") page = <AccountPage onLogout={onLogout} browserRequests={browserRequests} />;
   else if (a === "shares") page = <SharedAssetsPage id={b} />;
   else if (a === "terminal") page = RemoteShellPage ? <RemoteShellPage /> : <p class="loading">Loading terminal…</p>;
   else if (a === "browser") page = BrowserPage ? <BrowserPage /> : <p class="loading">Loading browser…</p>;

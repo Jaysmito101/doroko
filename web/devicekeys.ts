@@ -27,7 +27,7 @@ export async function listRemembered(): Promise<{ id: string; name: string; fing
   return Promise.all(Object.entries(load()).map(async ([id, p]) => ({ id, name: p.name, at: p.at, fingerprint: await fingerprintOf(p.idpk) })));
 }
 export const forgetDeviceKey = (deviceId: string) => { const p = load(); delete p[deviceId]; save(p); };
-const remember = (deviceId: string, name: string, idpk: string) => { const p = load(); p[deviceId] = { idpk, name: name.slice(0, 64), at: Date.now() }; save(p); };
+export const rememberDeviceKey = (deviceId: string, name: string, idpk: string) => { const p = load(); p[deviceId] = { idpk, name: name.slice(0, 64), at: Date.now() }; save(p); };
 
 const unhex = (s: string) => Uint8Array.from(s.match(/.{2}/g)!, (h) => parseInt(h, 16));
 
@@ -37,14 +37,13 @@ export async function fingerprintOf(idpk: string): Promise<string> {
   const hex = Array.from(d.subarray(0, 20), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
   return hex.match(/.{4}/g)!.join(" ");
 }
-
 export type Verdict =
   | { ok: true; state: "known" | "new" | "unsigned"; idpk?: string; fingerprint?: string }
   | { ok: false; reason: "bad-signature" | "changed" | "unsigned-after-signed" | "unsigned"; message: string };
 
 /** Does this handshake really come from the device? (Nothing is remembered here: see `authenticate`.) */
-export async function checkDevice(a: { deviceId: string; kind: HandshakeKind; scope: string; offer: PqOffer; answer: PqAnswer; auth: unknown; requireSigned?: boolean }): Promise<Verdict> {
-  const pinned = rememberedKey(a.deviceId);
+export async function checkDevice(a: { deviceId: string; kind: HandshakeKind; scope: string; offer: PqOffer; answer: PqAnswer; auth: unknown; requireSigned?: boolean; pairing?: boolean }): Promise<Verdict> {
+  const pinned = a.pairing ? undefined : rememberedKey(a.deviceId);
   if (!isDeviceAuth(a.auth)) {
     if (pinned) return { ok: false, reason: "unsigned-after-signed", message: "This device has signed its encrypted sessions before, but this one was not signed. The server may be trying to sit in the middle, so the session was not used." };
     if (a.requireSigned) return { ok: false, reason: "unsigned", message: "This device did not authenticate itself: update Doroko on it." };
@@ -68,13 +67,14 @@ export async function authenticate(a: { deviceId: string; deviceName: string; ki
   const v = await checkDevice(a);
   if (!v.ok) return { ok: false, message: v.message, changed: v.reason === "changed" };
   if (v.state === "unsigned") return { ok: true, verified: false };
+  let accountVerified: boolean;
+  try { accountVerified = await checkDeviceAccount(a.deviceId, v.idpk, (a.auth as { cred?: unknown }).cred); }
+  catch (e) { return { ok: false, message: (e as Error).message }; }
   if (v.state === "new") {
     const ask = a.confirm ?? ((t: string) => (typeof confirm === "function" ? confirm(t) : false));
-    const yes = ask(`First time connecting to "${a.deviceName}" with a key that only that device can sign.\n\nIts key fingerprint is:\n\n   ${v.fingerprint}\n\nOn that device run:  doroko fingerprint\nand check the two match exactly. If they do not, someone is intercepting: choose Cancel.`);
+    const yes = accountVerified || ask(`First time connecting to "${a.deviceName}" with a key that only that device can sign.\n\nIts key fingerprint is:\n\n   ${v.fingerprint}\n\nOn that device run:  doroko fingerprint\nand check the two match exactly. If they do not, someone is intercepting: choose Cancel.`);
     if (!yes) return { ok: false, message: "You did not confirm the device's key, so the session was not used." };
-    remember(a.deviceId, a.deviceName, v.idpk!);
+    rememberDeviceKey(a.deviceId, a.deviceName, v.idpk!);
   }
-  try { await checkDeviceAccount(a.deviceId, v.idpk, (a.auth as { cred?: unknown }).cred); } // and it must be one of this account's devices
-  catch (e) { return { ok: false, message: (e as Error).message }; }
   return { ok: true, verified: true };
 }

@@ -1,10 +1,10 @@
 import { noteDeviceNames } from "./devicekeys.ts";
-import { dashboardApi, dashboardRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
+import { dashboardApi, dashboardRpc, devicePairRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { configureAccountKey } from "./accountkey.ts";
 
 let csrf = "";
-configureAccountKey((path, method, body) => api(path, method, body), (dev, method, params) => rpc(dev, method, params));
+configureAccountKey((path, method, body) => api(path, method, body), (dev, method, params) => rpc(dev, method, params), devicePairRpc);
 export const setCsrf = (c: string) => { csrf = c; };
 
 export type ApiResult<T> = { ok: boolean; status: number; data: T };

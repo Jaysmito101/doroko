@@ -107,5 +107,5 @@ function parseCookie(h: string): Record<string, string> {
 setInterval(() => {
   const now = Date.now();
   db.query("DELETE FROM sessions WHERE created_at < ? OR last_seen < ?").run(now - config.sessionAbsoluteMs, now - config.sessionIdleMs);
-  db.query("DELETE FROM enroll_tokens WHERE expires_at < ? OR used = 1").run(now);
+  db.query("DELETE FROM enroll_tokens WHERE expires_at < ?").run(now);
 }, 60_000).unref();

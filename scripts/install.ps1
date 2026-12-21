@@ -17,6 +17,8 @@ $New            = Join-Path $Dir 'doroko.exe.new'
 $Launcher       = Join-Path $Dir 'launch.vbs'
 $Token          = $env:DOROKO_TOKEN
 $env:DOROKO_TOKEN = $null   # don't leak into child processes
+$AccountCode = $env:DOROKO_ACCOUNT
+$env:DOROKO_ACCOUNT = $null
 $Total          = 9
 $n              = 0
 
@@ -235,8 +237,9 @@ function Install-Doroko {
   Step 'Enrolling this device'
   if ($Token) {
     $env:DOROKO_TOKEN = $Token
-    try { & $Exe enroll --server $Server; if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed (the token may have expired or been used already). Generate a new command in the dashboard.' } }
-    finally { $env:DOROKO_TOKEN = $null }
+    $env:DOROKO_ACCOUNT = $AccountCode
+    try { & $Exe enroll --server $Server; if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed. Check the error above before generating a new command in the dashboard.' } }
+    finally { $env:DOROKO_TOKEN = $null; $env:DOROKO_ACCOUNT = $null }
   } else { Ok 'already enrolled; keeping the existing identity' }
 
   Step 'Setting up the background service (starts at logon, restarts after a crash)'

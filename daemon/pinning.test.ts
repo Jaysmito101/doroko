@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { clientProofText, credText, revocationsText, type AccountCred } from "../shared/account.ts";
+import { accountCode, clientProofText, credText, pairingCode, revocationsText, type AccountCred } from "../shared/account.ts";
 import { initiateKeyExchange } from "../shared/pqc.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "doroko-acct-"));
@@ -41,7 +41,14 @@ test("an unauthorized device only gets authorized; once pinned, only its account
 
   expect(() => account.pin(cred(root, "device", identity().publicHex, "devB"))).toThrow(/another device/);
   expect(() => account.pin(cred(root, "device", stranger.pk, "devA"))).toThrow(/another device/);
-  account.pin(cred(root, "device", identity().publicHex, "devA"));
+  const ownCredential = cred(root, "device", identity().publicHex, "devA");
+  expect(() => account.pin(ownCredential)).toThrow(/account trust/);
+  account.trust(accountCode(otherRoot.pk));
+  expect(() => account.pin(ownCredential)).toThrow(/account trust/);
+  expect(account.trust(accountCode(root.pk)).pairing).toBe(pairingCode(root.pk, "devA", identity().publicHex));
+  expect(account.requireClient(undefined, "rpc", kx.offer, true)).toBe(false);
+  account.pin(ownCredential);
+  expect(await handleRpc(log, "ws.list", {}, "rtc", true)).toMatchObject({ ok: false });
   expect(account.pinned()).toBe(root.pk);
   expect(() => account.pin(cred(otherRoot, "device", identity().publicHex, "devA"))).toThrow(/another account/); // the server cannot re-pin it
 
@@ -69,4 +76,5 @@ test("an unauthorized device only gets authorized; once pinned, only its account
 
   account.reset();
   expect(account.pinned()).toBeNull();
+  expect(account.expected()).toBeNull();
 });

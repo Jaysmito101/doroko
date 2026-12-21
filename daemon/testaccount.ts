@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { clientProofText, credText, type AccountCred, type ClientProof } from "../shared/account.ts";
+import { accountCode, clientProofText, credText, type AccountCred, type ClientProof } from "../shared/account.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 
 /**
@@ -21,6 +21,7 @@ export async function authorizeTestDevice(deviceId = "devTest"): Promise<{ proof
   const signed = (body: Omit<AccountCred, "sig">): AccountCred => ({ ...body, sig: root.sign(credText(body)) });
   const { identity } = await import("./peerruntime.ts");
   const account = await import("./account.ts");
+  account.trust(accountCode(root.pk));
   account.pin(signed({ v: 1, acct: root.pk, kind: "device", pk: identity().publicHex, dev, label: "test device", iat: Date.now() }));
   const client = signed({ v: 1, acct: root.pk, kind: "client", pk: browser.pk, label: "test browser", iat: Date.now() });
   return { proof: (scope, offer) => ({ cred: client, sig: browser.sign(clientProofText(dev, scope, offer)) }) };

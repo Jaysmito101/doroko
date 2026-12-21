@@ -1,22 +1,27 @@
 import { useEffect, useState } from "preact/hooks";
 import type { AccountCred } from "../shared/account.ts";
 import { api, toast } from "./api.ts";
-import { authorizeDevice, createAccountKey, forgetHere, localState, pushRevocations, resetAccountKey, revoke, serverKey, trustWithRecoveryCode, type LocalState, type ServerKey } from "./accountkey.ts";
-import { fingerprintOf, rememberedKey } from "./devicekeys.ts";
+import { createAccountKey, forgetHere, localState, pushRevocations, resetAccountKey, revoke, serverKey, trustWithRecoveryCode, type ApprovalRequest, type LocalState, type ServerKey } from "./accountkey.ts";
+import { ApproveBrowserSheet, RequestBrowserSheet } from "./browserpairui.tsx";
+import { fingerprintOf } from "./devicekeys.ts";
+import { PairDevice } from "./pairui.tsx";
 import { Badge, Button, Card, Field, Notice, Section, Sheet, Spinner } from "./ui.tsx";
 
 type Device = { id: string; name: string; online: boolean };
 const when = (t: number) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 /** Account → Account key: create it, trust this browser, authorize devices, revoke what is lost. See web/accountkey.ts. */
-export function AccountKeySection({ onReady }: { onReady?: () => void } = {}) {
+export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => void; requests?: ApprovalRequest[] } = {}) {
   const [local, setLocal] = useState<LocalState | null>(null);
   const [key, setKey] = useState<ServerKey | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [fp, setFp] = useState("");
   const [busy, setBusy] = useState("");
-  const [sheet, setSheet] = useState<"" | "create" | "trust" | "reset">("");
+  const [sheet, setSheet] = useState<"" | "create" | "trust" | "link" | "reset">("");
   const [code, setCode] = useState("");
+  const [pairingDev, setPairing] = useState<Device | null>(null);
+  const [reviewing, setReviewing] = useState<ApprovalRequest | null>(null);
+  const [approved, setApproved] = useState<string[]>([]);
   const reload = async () => {
     const [k, l, d] = await Promise.all([serverKey(true).catch(() => null), localState(), api<Device[]>("/api/devices")]);
     setKey(k); setLocal(l); setDevices(d.ok ? d.data : []);
@@ -54,45 +59,58 @@ export function AccountKeySection({ onReady }: { onReady?: () => void } = {}) {
           <div class="row-end"><Button primary sm icon="shield" disabled={!!busy} onClick={() => setSheet("create")}>Create account key</Button></div>
         </> : <>
           <div class="faint small">Fingerprint <span class="mono">{fp}</span>. On a device, <code>doroko account</code> shows the key it belongs to: the two must match.</div>
-          {!local.trusted && <Notice tone="warn" action={<Button sm onClick={() => setSheet("trust")}>Enter recovery code</Button>}>Devices with this account key refuse this browser until you trust it with your recovery code.</Notice>}
-
-          <div class="card-title">Devices</div>
+          {!local.trusted && <div class="stack">
+            <Button primary block onClick={() => setSheet("link")}>Approve from another browser</Button>
+            <Button block onClick={() => setSheet("trust")}>Use recovery code</Button>
+          </div>}
+          {local.trusted && <><div class="card-title">Devices</div>
           <div class="list">{devices.map((d) => {
             const c = authorized.get(d.id);
             return (
               <div class="item" key={d.id}>
                 <span class="item-main"><span class="item-title">{d.name} {c ? <Badge tone="ok">Authorized</Badge> : <Badge tone="warn">Not authorized</Badge>}</span>
                   <span class="item-sub">{c ? `since ${when(c.iat)}` : d.online ? "Refused by your trusted browsers until authorized" : "Offline: authorize it when it is online"}</span></span>
-                {!c && local.hasRoot && <Button sm disabled={!d.online || !!busy} onClick={() => void run("authorize", async () => { await authorizeDevice(d.id, d.name, rememberedKey); toast(`${d.name} authorized`); })}>{busy === "authorize" ? "Authorizing…" : "Authorize"}</Button>}
+                {!c && local.hasRoot && <Button sm disabled={!d.online || !!busy} onClick={() => setPairing(d)}>Authorize</Button>}
                 {c && local.hasRoot && <Button sm ghost danger disabled={!!busy} onClick={() => doRevoke(c)}>Revoke</Button>}
               </div>
             );
           })}</div>
 
           <div class="card-title">Trusted browsers</div>
+          {local.hasRoot && requests.filter((req) => !approved.includes(req.id)).map((req) => (
+            <Notice key={req.id} tone="accent" action={<Button sm onClick={() => setReviewing(req)}>Review request</Button>}>
+              {req.label} is requesting access.
+            </Notice>
+          ))}
           <div class="list">{browsers.map((c) => (
             <div class="item" key={c.pk}>
               <span class="item-main"><span class="item-title">{c.label} {c.pk === local.clientPk && <Badge tone="ok">This browser</Badge>}</span><span class="item-sub">trusted {when(c.iat)}</span></span>
               {local.hasRoot && <Button sm ghost danger disabled={!!busy} onClick={() => doRevoke(c)}>Revoke</Button>}
             </div>
           ))}</div>
-          {!local.hasRoot && local.trusted && <p class="faint xs">To authorize devices or revoke from this browser, enter the recovery code here too.</p>}
+          {!local.hasRoot && <p class="faint xs">Use the recovery code here to authorize devices or approve and revoke browsers.</p>}
           <div class="row-end">
-            {!local.hasRoot && <Button sm onClick={() => setSheet("trust")}>Enter recovery code</Button>}
-            <Button sm ghost danger onClick={() => setSheet("reset")}>Reset account key</Button>
+            <Button sm onClick={() => setSheet("trust")}>Enter recovery code</Button>
           </div>
+          </>}
+          <div class="row-end"><Button sm ghost danger onClick={() => setSheet("reset")}>Reset account key</Button></div>
         </>}
       </Card>
+      {pairingDev && <Sheet title={`Authorize ${pairingDev.name}`} onClose={() => setPairing(null)}><PairDevice deviceId={pairingDev.id} name={pairingDev.name} onDone={() => { setPairing(null); void reload(); }} /></Sheet>}
       {sheet === "create" && <CreateSheet onClose={() => setSheet("")} onCode={(c) => { setCode(c); void reload(); }} />}
       {code && <Sheet title="Your recovery code" onClose={() => { if (confirm("Did you store the recovery code somewhere safe? It is not shown again.")) setCode(""); }}>
         <div class="stack">
-          <p class="small">Store this code somewhere safe (a password manager). It is the only way to trust another browser with your account key; Doroko cannot recover it.</p>
+          <p class="small">Save this code in your password manager. It restores full account access if you lose the browsers that hold your account key.</p>
           <div class="mono recovery-code">{code}</div>
           <Button block onClick={() => { void navigator.clipboard.writeText(code).then(() => toast("Copied")); }}>Copy</Button>
           <Button block primary onClick={() => { setCode(""); onReady?.(); }}>I stored it</Button>
         </div>
       </Sheet>}
       {sheet === "trust" && <TrustSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
+      {sheet === "link" && <RequestBrowserSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
+      {reviewing && <ApproveBrowserSheet request={reviewing} onClose={() => setReviewing(null)} onDone={() => {
+        setApproved((ids) => [...ids, reviewing.id]); setReviewing(null); toast("Browser approved"); void reload();
+      }} />}
       {sheet === "reset" && <ResetSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); }} />}
     </Section>
   );

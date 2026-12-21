@@ -8,6 +8,7 @@ import { href } from "./router.ts";
 import { AdminUsers } from "./adminusers.tsx";
 import { clearChatCache } from "./chats-cache.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
+import type { ApprovalRequest } from "./accountkey.ts";
 import { TurnRelays } from "./turnui.tsx";
 import { closeAllChannels } from "./rtcrpc.ts";
 import { forgetConversations } from "./chat/thread.tsx";
@@ -234,7 +235,7 @@ function Totp({ enabled, onChange }: { enabled: boolean; onChange: () => void })
   );
 }
 
-export function AccountPage({ onLogout }: { onLogout: () => void }) {
+export function AccountPage({ onLogout, browserRequests }: { onLogout: () => void; browserRequests: ApprovalRequest[] }) {
   usePageTitle("Account");
   const { data, error, loading, reload } = useLoad(async () => {
     const r = await api<Account>("/api/account");
@@ -251,9 +252,9 @@ export function AccountPage({ onLogout }: { onLogout: () => void }) {
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}
         {data && <>
+          <AccountKeySection requests={browserRequests} />
           <Appearance />
           <EncryptedDashboard />
-          <AccountKeySection />
           <TurnRelays />
           <DeviceKeys />
           <Notifications />

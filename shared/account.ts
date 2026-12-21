@@ -1,4 +1,5 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import type { PqOffer } from "./pqc.ts";
 import { isInboxPublic, type InboxPublic } from "./sealbox.ts";
 
@@ -88,3 +89,40 @@ export function inboxValid(r: unknown, acct: string): r is InboxRecord {
 }
 export const isInboxRecordShape = (r: unknown): r is InboxRecord => !!r && typeof r === "object" && (r as InboxRecord).v === 1 && typeof (r as InboxRecord).acct === "string" && HEX32.test((r as InboxRecord).acct)
   && isInboxPublic((r as InboxRecord).pub) && typeof (r as InboxRecord).sig === "string" && HEX64.test((r as InboxRecord).sig);
+
+// ---------------- pairing a device: both sides check ----------------
+// The DEVICE learns which account it belongs to from a code its owner types on it (copied from a trusted browser: `doroko account trust
+// <code>`, or part of the install command). The browser checks the pairing code against the one printed locally on the device.
+const B32 = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const toB32 = (b: Uint8Array) => { let bits = 0, v = 0, o = ""; for (const x of b) { v = (v << 8) | x; bits += 8; while (bits >= 5) { o += B32[(v >>> (bits - 5)) & 31]; bits -= 5; } } if (bits) o += B32[(v << (5 - bits)) & 31]; return o; };
+const fromB32 = (s: string) => { let bits = 0, v = 0; const o: number[] = []; for (const c of s) { const i = B32.indexOf(c); if (i < 0) return null; v = (v << 5) | i; bits += 5; if (bits >= 8) { o.push((v >>> (bits - 8)) & 255); bits -= 8; } } return new Uint8Array(o); };
+
+/** The account's code for a device: its root public key in base32 with a 2-character check, in groups ("ABCDE-FGHJK-..."). */
+export function accountCode(rootPk: string): string {
+  const raw = unhex(rootPk), check = sha256(raw).subarray(0, 1);
+  return toB32(new Uint8Array([...raw, ...check])).match(/.{1,5}/g)!.join("-");
+}
+/** The root public key in an account code, or null when it is mistyped (the check catches most typos). */
+export function parseAccountCode(code: string): string | null {
+  const clean = normalizePairCode(code);
+  const b = fromB32(clean);
+  if (!b || b.length !== 33 || toB32(b) !== clean) return null;
+  const raw = b.subarray(0, 32);
+  if (sha256(raw)[0] !== b[32]) return null;
+  return Array.from(raw, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+export const normalizePairCode = (code: string) => code.toUpperCase().replace(/[\s-]/g, "");
+
+function verificationCode(text: string): string {
+  return toB32(sha256(enc.encode(text)).subarray(0, 16)).match(/.{1,5}/g)!.join("-");
+}
+
+export function pairingCode(rootPk: string, deviceId: string, devicePk: string): string {
+  return verificationCode(JSON.stringify(["doroko-device-pair-v1", rootPk, deviceId, devicePk]));
+}
+
+export function browserPairCode(rootPk: string, id: string, clientPk: string, box: InboxPublic): string {
+  return verificationCode(JSON.stringify(["doroko-browser-pair-v1", rootPk, id, clientPk, box.mlkem, box.x25519]));
+}
+
+export const browserApprovalText = (id: string, sealed: string) => `doroko-browser-approval-v1|${id}|${sealed}`;

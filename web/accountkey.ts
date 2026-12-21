@@ -1,5 +1,5 @@
-import { clientProofText, clientSdpText, credText, credValid, inboxText, inboxValid, revocationsText, type AccountCred, type ClientProof, type InboxRecord, type Revocations } from "../shared/account.ts";
-import { generateInboxKey, open as openSealed, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
+import { accountCode, browserApprovalText, browserPairCode, clientProofText, clientSdpText, credText, credValid, inboxText, inboxValid, normalizePairCode, pairingCode, revocationsText, type AccountCred, type ClientProof, type InboxRecord, type Revocations } from "../shared/account.ts";
+import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 
 /**
@@ -96,8 +96,9 @@ async function wrapKeyFor(code: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayB
 // ---------- what the server holds ----------
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<{ ok: boolean; status: number; data: T }>;
 type Rpc = <T>(deviceId: string, method: string, params?: Record<string, unknown>) => Promise<T>;
-let api: Api | null = null, rpc: Rpc | null = null;
-export const configureAccountKey = (a: Api, r: Rpc) => { api = a; rpc = r; };
+type PairRpc = <T>(deviceId: string, method: "account.status" | "account.pin", params: Record<string, unknown>, expectedKey?: string) => Promise<{ result: T; idpk: string }>;
+let api: Api | null = null, rpc: Rpc | null = null, pairRpc: PairRpc;
+export const configureAccountKey = (a: Api, r: Rpc, p: PairRpc) => { api = a; rpc = r; pairRpc = p; };
 let server: { at: number; v: ServerKey } | undefined;
 export async function serverKey(fresh = false): Promise<ServerKey> {
   if (!fresh && server && Date.now() - server.at < 60_000) return server.v;
@@ -134,17 +135,26 @@ async function unwrapInbox(b: InboxBundle, rootPk: string, codeBytes: Uint8Array
 /** Keep the inbox secret in this browser, encrypted with a key that cannot be read out of it. */
 async function keepInbox(secret: InboxSecret, pub: InboxPublic) {
   const s = await me();
-  const wrap = s.inboxWrap ?? await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  await store({ ...s, ...await protectInbox(secret, pub, s.inboxWrap) });
+}
+async function protectInbox(secret: InboxSecret, pub: InboxPublic, existing?: CryptoKey) {
+  const wrap = existing ?? await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, enc.encode(JSON.stringify(secret)));
-  await store({ ...s, inboxWrap: wrap, inboxSealed: { iv: iv.buffer, ct }, inboxPub: pub });
+  return { inboxWrap: wrap, inboxSealed: { iv: iv.buffer, ct }, inboxPub: pub };
+}
+async function loadInboxSecret(s: Stored): Promise<InboxSecret | undefined> {
+  if (!s.inboxWrap || !s.inboxSealed) return;
+  const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(s.inboxSealed.iv) }, s.inboxWrap, s.inboxSealed.ct);
+  return JSON.parse(new TextDecoder().decode(bytes)) as InboxSecret;
 }
 /** Open a sealed notice (title and body), or null when this browser does not hold the inbox key. */
 export async function openNotice(sealed: string): Promise<{ title: string; body: string } | null> {
   const s = await me().catch(() => undefined);
   if (!s?.inboxWrap || !s.inboxSealed || !s.inboxPub) return null;
   try {
-    const secret = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(s.inboxSealed.iv) }, s.inboxWrap, s.inboxSealed.ct))) as InboxSecret;
+    const secret = await loadInboxSecret(s);
+    if (!secret) return null;
     const v = JSON.parse(await openSealed(s.inboxPub, secret, sealed)) as { title?: unknown; body?: unknown };
     return { title: typeof v.title === "string" ? v.title : "", body: typeof v.body === "string" ? v.body : "" };
   } catch { return null; }
@@ -222,14 +232,10 @@ async function rootHere(): Promise<{ root: CryptoKey; rootPk: string; k: ServerK
   return { root: s.root, rootPk: s.rootPk, k };
 }
 
-/** A credential for a device (its identity key, whose fingerprint the owner confirmed), to send it with `account.pin`. */
-export async function deviceCredential(deviceId: string, idpk: string, name: string) {
-  const { root, rootPk, k } = await rootHere();
-  const cred = await signCred(root, rootPk, { kind: "device", pk: idpk, dev: deviceId, label: name.slice(0, 64).replace(/[\x00-\x1f\x7f|]/g, " "), iat: Date.now() });
+async function publishCredential(cred: AccountCred) {
   const r = await api!("/api/account/key/creds", "POST", { cred });
-  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save the device's credential");
+  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save the credential");
   server = undefined;
-  return { cred, revoked: k.revoked ?? undefined };
 }
 
 /** Revoke credentials (a lost browser, a device given away). Devices learn it now (online ones) or at their next session. */
@@ -243,21 +249,51 @@ export async function revoke(pks: string[]): Promise<Revocations> {
   return revoked;
 }
 
+/** This account's code for devices (`doroko account trust <code>`, or DOROKO_ACCOUNT in the install command), from this browser's own key. */
+export async function myAccountCode(): Promise<string | null> {
+  const s = await me().catch(() => undefined);
+  const root = s?.rootPk ?? s?.cred?.acct;
+  return root ? accountCode(root) : null;
+}
+
+export type PairStep =
+  | { step: "trust"; code: string }
+  | { step: "authorized"; idpk: string }
+  | { step: "confirm"; finish: (code: string) => Promise<string> };
+
 /**
- * Authorize a device for the account: a session to it (the owner confirms its fingerprint the first time, as always), then its credential
- * under the root, which the device pins. A device already pinned to another account is refused here and must be reset on the device.
+ * Authorize a device, checked from both sides: the device must have been told this account on the device itself (by the install command or
+ * `doroko account trust`), and the person enters the pairing code shown on that device before the browser signs its credential.
  */
-export async function authorizeDevice(deviceId: string, name: string, idpkOf: (id: string) => string | undefined) {
-  const { rootPk } = await rootHere();
-  await withAuthorizing(deviceId, async () => {
-    const st = await rpc!<{ acct: string | null }>(deviceId, "account.status");
-    if (st.acct && st.acct !== rootPk) throw new Error(`${name} belongs to another account key. To move it, run on it: doroko account reset`);
-    const idpk = idpkOf(deviceId);
-    if (!idpk) throw new Error("The device's key was not confirmed, so it was not authorized.");
-    const { cred, revoked } = await deviceCredential(deviceId, idpk, name);
-    const inbox = await currentInbox();
-    await rpc!(deviceId, "account.pin", { cred, ...(revoked ? { revoked } : {}), ...(inbox ? { inbox } : {}) });
-  });
+export async function pairDevice(deviceId: string, name: string): Promise<PairStep> {
+  const { rootPk, k } = await rootHere();
+  const { result: st, idpk } = await pairRpc<{ acct: string | null; expect?: string | null; cred?: unknown }>(deviceId, "account.status", {});
+  if (st.acct && st.acct !== rootPk) throw new Error(`${name} belongs to another account key. To move it, run doroko account reset on that device.`);
+  if (st.acct === rootPk) {
+    if (!credValid(st.cred, rootPk, "device", k.revoked) || st.cred.pk !== idpk || st.cred.dev !== deviceId) {
+      throw new Error("The device credential is invalid or revoked.");
+    }
+    const cred = st.cred;
+    if (!k.creds.some((c) => c.sig === cred.sig)) await publishCredential(cred);
+    return { step: "authorized", idpk };
+  }
+  if (st.expect !== rootPk) return { step: "trust", code: accountCode(rootPk) };
+  return {
+    step: "confirm",
+    finish: async (code) => {
+      if (normalizePairCode(code) !== normalizePairCode(pairingCode(rootPk, deviceId, idpk))) {
+        throw new Error("The code does not match this device. Check the code printed on the device and try again.");
+      }
+      const current = await rootHere();
+      if (current.rootPk !== rootPk) throw new Error("The account key changed. Start pairing again.");
+      if (current.k.revoked?.revoked.includes(idpk)) throw new Error("This device key was revoked.");
+      const cred = await signCred(current.root, rootPk, { kind: "device", pk: idpk, dev: deviceId, label: name.slice(0, 64).replace(/[\x00-\x1f\x7f|]/g, " "), iat: Date.now() });
+      const inbox = await currentInbox();
+      await pairRpc(deviceId, "account.pin", { cred, revoked: current.k.revoked ?? undefined, inbox }, idpk);
+      await publishCredential(cred);
+      return idpk;
+    },
+  };
 }
 
 /** Tell online devices about a revocation now (the others learn it from the next trusted browser that opens a session with them). */
@@ -284,19 +320,111 @@ export async function proofForSdp(deviceId: string, scope: string, sdp: string):
   return { cred: s.cred, sig: await sign(s.client, clientSdpText(deviceId, scope, h)) };
 }
 
-/** Devices being authorized right now: their first session may lack a credential (the owner confirmed the fingerprint instead). */
-const authorizing = new Set<string>();
-export async function withAuthorizing<T>(deviceId: string, fn: () => Promise<T>): Promise<T> {
-  authorizing.add(deviceId);
-  try { return await fn(); } finally { authorizing.delete(deviceId); }
-}
-
 /** After the device proved its identity key: is it one of this account's devices? Throws when not. The account key is required. */
 export async function checkDeviceAccount(deviceId: string, idpk: string | undefined, cred: unknown) {
-  if (!api) return; // not the dashboard (unit tests of the handshake alone)
-  if (authorizing.has(deviceId)) return;
+  if (!api) return false; // unit tests of the handshake alone
+  const s = await me();
   const k = await serverKey().catch(() => null);
-  if (!k?.rootPk) throw new Error("Set up your account key first (Account → Account key): devices are reached only with it.");
-  if (!idpk || !credValid(cred, k.rootPk, "device", k.revoked) || cred.pk !== idpk || cred.dev !== deviceId)
+  const rootPk = s.cred?.acct;
+  if (!rootPk || !k || rootPk !== k.rootPk || !credValid(s.cred, rootPk, "client", k.revoked)) throw new Error("Trust this browser for your account key to reach devices.");
+  if (!idpk || !credValid(cred, rootPk, "device", k.revoked) || cred.pk !== idpk || cred.dev !== deviceId)
     throw new Error("This device is not authorized for your account key (or belongs to another account), so it was not used. Authorize it in Account → Account key; if it was authorized before, check it with `doroko account` on the device.");
+  return true;
+}
+
+// ---------- trusting a new browser from one already trusted (server/pair.ts is only the mailbox) ----------
+export type ApprovalRequest = { id: string; pk: string; box: InboxPublic; label: string; at: number };
+const isApprovalRequest = (v: unknown): v is ApprovalRequest => {
+  const p = v as Partial<ApprovalRequest> | null;
+  return !!p && typeof p.id === "string" && /^[0-9a-f]{32}$/.test(p.id) &&
+    typeof p.pk === "string" && /^[0-9a-f]{64}$/.test(p.pk) && isInboxPublic(p.box) &&
+    typeof p.label === "string" && p.label.length <= 64 && Number.isSafeInteger(p.at);
+};
+
+/**
+ * The new browser keeps its one-time decryption key in memory until the request ends. The owner enters the verification code in the
+ * approving browser, which signs a credential and seals it with the inbox key to this request.
+ */
+export async function requestApproval(signal: AbortSignal): Promise<{ code: string; done: Promise<void> }> {
+  const k = await serverKey(true);
+  if (!k.rootPk) throw new Error("This account has no account key yet.");
+  const rootPk = k.rootPk, client = await clientKey(), box = generateInboxKey();
+  signal.throwIfAborted();
+  const r = await api!<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label: browserLabel().slice(0, 64) });
+  if (!r.ok || !r.data.id || !/^[0-9a-f]{32}$/.test(r.data.id)) throw new Error(r.data?.error ?? "Could not ask for approval.");
+  const id = r.data.id;
+  const done = (async () => {
+    try {
+      for (const until = Date.now() + 10 * 60_000; Date.now() < until;) {
+        signal.throwIfAborted();
+        await new Promise((res) => setTimeout(res, 2000));
+        signal.throwIfAborted();
+        const st = await api!<{ answer?: string | null; error?: string }>("/api/account/pair/status", "POST", { id }).catch(() => null);
+        signal.throwIfAborted();
+        if (!st || st.status >= 500) continue;
+        if (!st.ok) throw new Error(st.data?.error ?? "The request expired.");
+        if (!st.data.answer) continue;
+        const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
+          id?: string; cred?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
+        };
+        const fresh = await serverKey(true);
+        if (v.id !== id || rootPk !== fresh.rootPk || !credValid(v.cred, rootPk, "client", fresh.revoked) || v.cred.pk !== client.pk) {
+          throw new Error("The approval does not match this browser or account.");
+        }
+        let inbox = {};
+        if (v.inbox) {
+          const { record, secret } = v.inbox;
+          if (!inboxValid(record, rootPk) || fresh.inbox?.record.sig !== record.sig) throw new Error("The approval contains an invalid inbox key.");
+          // Check that the transferred secret opens messages for the signed public key before saving it.
+          const probe = "doroko-browser-inbox-check";
+          if (await openSealed(record.pub, secret, await seal(record.pub, probe)) !== probe) throw new Error("The inbox key could not be verified.");
+          inbox = await protectInbox(secret, record.pub);
+        }
+        signal.throwIfAborted();
+        const s = await me();
+        if (s.clientPk !== client.pk) throw new Error("This browser's key changed. Start a new request.");
+        await publishCredential(v.cred);
+        signal.throwIfAborted();
+        if (s.root && s.rootPk === rootPk) await store({ ...s, cred: v.cred, ...inbox });
+        else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
+        return;
+      }
+      throw new Error("The request expired. Start a new one.");
+    } finally {
+      void api!("/api/account/pair/cancel", "POST", { id }).catch(() => {});
+    }
+  })();
+  return { code: browserPairCode(rootPk, id, client.pk, box.pub), done };
+}
+
+export async function pendingApprovals(): Promise<ApprovalRequest[]> {
+  const s = await me();
+  if (!s.root || !s.rootPk) return [];
+  const r = await api!<ApprovalRequest[]>("/api/account/pair/requests");
+  if (!r.ok) throw new Error("Could not load browser requests.");
+  return Array.isArray(r.data) ? r.data.filter(isApprovalRequest) : [];
+}
+
+export async function approveBrowser(req: ApprovalRequest, code: string) {
+  const { root, rootPk, k } = await rootHere();
+  if (!isApprovalRequest(req) || normalizePairCode(code) !== normalizePairCode(browserPairCode(rootPk, req.id, req.pk, req.box))) {
+    throw new Error("The code does not match this request. Check the code shown in the new browser.");
+  }
+  if (k.revoked?.revoked.includes(req.pk)) throw new Error("This browser key was revoked.");
+  const cred = await signCred(root, rootPk, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() });
+  const s = await me();
+  let inbox: { secret: InboxSecret; record: InboxRecord } | undefined;
+  if (k.inbox) {
+    const record = k.inbox.record;
+    const secret = await loadInboxSecret(s);
+    if (!secret || !inboxValid(record, rootPk) || s.inboxPub?.mlkem !== record.pub.mlkem || s.inboxPub?.x25519 !== record.pub.x25519) {
+      throw new Error("Enter your recovery code in Account to load the inbox key, then approve this browser.");
+    }
+    inbox = { secret, record };
+  }
+  const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox }));
+  const sig = await sign(root, browserApprovalText(req.id, sealed));
+  const r = await api!("/api/account/pair/answer", "POST", { id: req.id, sealed, sig });
+  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not send the approval");
+  server = undefined;
 }

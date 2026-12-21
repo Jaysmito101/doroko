@@ -14,7 +14,7 @@ import { setWatched } from "./watch.ts";
  */
 type Exec = (method: string, params: unknown) => Promise<RpcResponse>;
 type Conn = {
-  id: string; client: string; pc: RTCPeerConnection; ch?: RTCDataChannel; sess: PqSession; exec: Exec;
+  id: string; client: string; pc: RTCPeerConnection; ch?: RTCDataChannel; sess: PqSession; exec: Exec; pairingOnly: boolean;
   at: number; born: number; inflight: number; frame: number; rx: Promise<void>; tx: Promise<void>; asm: Reassembler; closed: boolean;
   /** Workspaces this tab watches: their changes are pushed to it on this channel (never through the server). */
   watch: Set<string>;
@@ -76,7 +76,10 @@ async function handle(c: Conn, text: string) {
   let req: { id?: unknown; method?: unknown; params?: unknown };
   try { req = await c.sess.decrypt("c", env); } catch { return close(c); } // not from the tab this channel was opened with
   if (!req || typeof req.id !== "string" || !RTC_ID.test(req.id) || typeof req.method !== "string" || req.method.length > 64) return close(c);
-  const id = req.id, key = `${c.client}:${id}`;
+  const id = req.id, key = `${c.pairingOnly ? "pair:" : ""}${c.client}:${id}`;
+  if (c.pairingOnly && req.method !== "account.status" && req.method !== "account.pin") {
+    return send(c, { id, ok: false, error: "only device authorization is available on this connection" });
+  }
   if (req.method === "watch.set") { // this tab's open workspaces: their changes come back on this channel
     const list = Array.isArray((req.params as { ws?: unknown })?.ws) ? ((req.params as { ws: unknown[] }).ws).filter((w): w is string => typeof w === "string" && WS_ID.test(w)).slice(0, MAX_WATCH) : [];
     c.watch = new Set(list); rewatch();
@@ -117,14 +120,14 @@ function attach(logger: Logger, c: Conn, ch: RTCDataChannel) {
  * Answer a tab's `rtc.open`. Called only from inside an authenticated device E2E session (daemon/rpc.ts), so the offer and the key
  * exchange come from the verified tab, never from the server.
  */
-export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; client: string; ice: RtcIceServer[] }, exec: Exec): Promise<{ sdp: string; answer: PqAnswer }> {
+export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; client: string; ice: RtcIceServer[] }, exec: Exec, pairingOnly: boolean): Promise<{ sdp: string; answer: PqAnswer }> {
   if (!validDataChannelSdp(a.sdp) || !RTC_ID.test(a.client)) throw new Error("invalid direct connection offer");
   while (conns.size >= RTC_LIMITS.channels) { const oldest = [...conns.values()].sort((x, y) => x.at - y.at)[0]; if (!oldest) break; close(oldest); }
   const { answer, session } = await acceptKeyExchange(a.offer);
   const servers = [...iceServers(), ...a.ice.filter((s) => s.urls.startsWith("turn"))];
   const pc = new RTCPeerConnection({ iceServers: servers as any });
   const now = Date.now();
-  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false, watch: new Set() };
+  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false, watch: new Set() };
   conns.set(c.id, c);
   sweeper ??= setInterval(sweep, 10_000);
   pc.onDataChannel.subscribe((ch) => attach(logger, c, ch));

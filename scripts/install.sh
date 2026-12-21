@@ -9,6 +9,7 @@ HASHES='{{HASHES}}'
 PUBKEYS='{{PUBKEYS}}'
 KEY_FINGERPRINT='{{RELEASE_FINGERPRINT}}'
 TOKEN="${DOROKO_TOKEN:-}"; unset DOROKO_TOKEN
+ACCOUNT="${DOROKO_ACCOUNT:-}"; unset DOROKO_ACCOUNT
 ALLOW_UNSIGNED="${DOROKO_ALLOW_UNSIGNED_INSTALL:-0}"
 TOTAL=9; N=0
 
@@ -162,7 +163,7 @@ case ":$PATH:" in
 esac
 
 step "Enrolling this device"
-if [ -n "$TOKEN" ]; then DOROKO_TOKEN="$TOKEN" "$BIN" enroll --server "$SERVER" || die "enrollment failed (the token may have expired or been used already). Generate a new command in the dashboard."
+if [ -n "$TOKEN" ]; then DOROKO_TOKEN="$TOKEN" DOROKO_ACCOUNT="$ACCOUNT" "$BIN" enroll --server "$SERVER" || die "enrollment failed. Check the error above before generating a new command in the dashboard."
 else ok "already enrolled; keeping the existing identity"; fi
 
 step "Setting up the background service (starts at login, restarts on failure)"

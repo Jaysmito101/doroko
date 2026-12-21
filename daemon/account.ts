@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
-import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, revocationsValid, type AccountCred, type InboxRecord, type Revocations } from "../shared/account.ts";
+import { createHash, randomUUID } from "node:crypto";
+import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, pairingCode, parseAccountCode, revocationsValid, type AccountCred, type InboxRecord, type Revocations } from "../shared/account.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 import { loadConfig } from "./config.ts";
@@ -12,7 +12,7 @@ import { identity } from "./peerruntime.ts";
  * Which account this device belongs to, cryptographically (shared/account.ts). Once a root is pinned here, a dashboard session is accepted
  * only from a browser holding a credential under it, and the server can no longer send its own requests beyond what its features need.
  *
- * The first root is pinned over a dashboard session (trust on first use): a browser of the account sends this device's credential. A root
+ * The owner sets the expected root locally before a browser can pin this device's signed credential. A root
  * that was pinned can only be changed here, on the device: `doroko account reset`. A browser always checks the device's credential against
  * its own account's root, so a device pinned to anyone else is refused, never used.
  */
@@ -41,6 +41,30 @@ function save(s: State) {
 
 export const pinned = () => state()?.acct ?? null;
 
+// ---------------- the account this device's owner said it belongs to (typed here, never from the server) ----------------
+const expectFile = () => join(configDir(), "account-expect.json");
+export function expected(): string | null {
+  try { const j = JSON.parse(readFileSync(expectFile(), "utf8")); return typeof j?.acct === "string" && /^[0-9a-f]{64}$/.test(j.acct) ? j.acct : null; } catch { return null; }
+}
+/**
+ * `doroko account trust <code>` (or the install command): this device will accept being authorized only by that account. Returns the
+ * pairing code to enter in the dashboard.
+ */
+export function trust(code: string): { acct: string; fingerprint: string; pairing: string } {
+  const acct = parseAccountCode(code);
+  if (!acct) throw new Error("that is not an account code (copy it again from the dashboard: it has a check that catches typos)");
+  const cur = state();
+  if (cur && cur.acct !== acct) throw new Error("this device already belongs to another account key; to move it, first run: doroko account reset");
+  const pairing = pairingCode(acct, loadConfig().deviceId, identity().publicHex);
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  const tmp = expectFile() + "." + randomUUID();
+  try {
+    writeFileSync(tmp, JSON.stringify({ v: 1, acct }), { mode: 0o600 });
+    renameSync(tmp, expectFile());
+  } finally { rmSync(tmp, { force: true }); }
+  return { acct, fingerprint: fingerprint(acct), pairing };
+}
+
 /** Pin (or refresh) this device's credential. The first one pins the root; afterwards only credentials under that same root are taken. */
 export function pin(cred: unknown, revoked?: unknown, inbox?: unknown): { acct: string; fingerprint: string } {
   if (!credValid(cred, (cred as AccountCred)?.acct ?? "", "device")) throw new Error("not a valid device credential");
@@ -48,6 +72,8 @@ export function pin(cred: unknown, revoked?: unknown, inbox?: unknown): { acct: 
   if (cred.pk !== me || cred.dev !== dev) throw new Error("that credential is for another device");
   const cur = state();
   if (cur && cur.acct !== cred.acct) throw new Error("this device belongs to another account; to move it, run on the device: doroko account reset");
+  // both sides: the device's owner told it which account (here, not over the network); the browser checked the pairing code
+  if (!cur && expected() !== cred.acct) throw new Error("On the device, run the account trust command shown in the dashboard to approve this account.");
   const r = revocationsValid(revoked, cred.acct) && (!cur?.revoked || revoked.seq >= cur.revoked.seq) ? revoked : cur?.revoked;
   if (r?.revoked.includes(cred.pk)) throw new Error("this device's credential was revoked");
   const ib = inboxValid(inbox, cred.acct) ? inbox : cur?.acct === cred.acct ? cur.inbox : undefined;
@@ -78,12 +104,12 @@ export const inboxKey = () => state()?.inbox?.pub ?? null;
 
 export function status() {
   const s = state();
-  return s ? { acct: s.acct, fingerprint: fingerprint(s.acct), cred: s.cred, seq: s.revoked?.seq ?? 0 } : { acct: null };
+  return s ? { acct: s.acct, fingerprint: fingerprint(s.acct), cred: s.cred, seq: s.revoked?.seq ?? 0 } : { acct: null, expect: expected() };
 }
 
 /** `doroko account reset`, on the device only. */
-export function reset() { rmSync(file(), { force: true }); cache = undefined; }
-export const hasState = () => existsSync(file());
+export function reset() { rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); cache = undefined; }
+export const hasState = () => existsSync(file()) || existsSync(expectFile());
 
 const REFUSED = "This device accepts only browsers trusted for its owner's account key. Trust this browser in Account, or (on the device) see: doroko account";
 export const NOT_AUTHORIZED = "This device is not authorized for its owner's account key yet: authorize it in the dashboard (Account → Account key).";
@@ -93,8 +119,9 @@ export const NOT_AUTHORIZED = "This device is not authorized for its owner's acc
  */
 export function requireClient(proof: unknown, scope: string, offer: Pick<PqOffer, "mlkemPk" | "x25519Pk" | "nonce">, unpinnedOk = false) {
   const s = state();
-  if (!s) { if (unpinnedOk) return; throw new Error(NOT_AUTHORIZED); }
+  if (!s) { if (unpinnedOk) return false; throw new Error(NOT_AUTHORIZED); }
   if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientProofText(loadConfig().deviceId, scope, offer))) throw new Error(REFUSED);
+  return true;
 }
 /** Gate for the desktop, whose session starts from a WebRTC offer. */
 export function requireClientSdp(proof: unknown, scope: string, sdp: string) {

@@ -134,7 +134,7 @@ async function iceServers(): Promise<RtcIceServer[]> {
   return iceCache.servers;
 }
 
-async function connect(deviceId: string, l: Link): Promise<Channel> {
+async function connect(deviceId: string, l: Link, pairingSignal?: Signal): Promise<Channel> {
   if (!deps) throw new Error("direct connections are not set up");
   if (typeof RTCPeerConnection === "undefined") throw new Error("This browser does not support WebRTC, which Doroko needs to reach devices.");
   const ice = await iceServers();
@@ -145,7 +145,7 @@ async function connect(deviceId: string, l: Link): Promise<Channel> {
     const sdp = await makeShellOffer(pc);
     const kx = initiateKeyExchange();
     let res: any;
-    try { res = await deps.signal(deviceId, { sdp, offer: kx.offer, client: CLIENT, ice }); }
+    try { res = await (pairingSignal ?? deps.signal)(deviceId, { sdp, offer: kx.offer, client: pairingSignal ? rid() : CLIENT, ice }); }
     catch (e) {
       const m = e instanceof Error ? e.message : String(e);
       if (/invalid request|unknown method|invalid rpc/i.test(m)) { l.unsupported = true; throw new RtcUnsupported("This device's daemon is too old for direct connections: update Doroko on it."); }
@@ -153,7 +153,7 @@ async function connect(deviceId: string, l: Link): Promise<Channel> {
     }
     if (!res || !validDataChannelSdp(res.sdp) || !isPqAnswer(res.answer)) throw new Error("the device sent an invalid direct connection answer");
     const sess = await kx.finish(res.answer as PqAnswer);
-    const ch = new Channel(deviceId, pc, dc, sess, (c) => { if (l.ch === c) l.ch = undefined; if (watching.get(deviceId)?.length) setTimeout(() => void syncWatch(deviceId), 1000); });
+    const ch = new Channel(deviceId, pc, dc, sess, (c) => { if (l.ch === c) l.ch = undefined; if (!pairingSignal && watching.get(deviceId)?.length) setTimeout(() => void syncWatch(deviceId), 1000); });
     await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
     await new Promise<void>((resolve, reject) => {
       if (dc.readyState === "open") return resolve();
@@ -171,6 +171,23 @@ async function connect(deviceId: string, l: Link): Promise<Channel> {
     try { dc.close(); } catch {}
     try { pc.close(); } catch {}
     throw e;
+  }
+}
+
+/** One account RPC on a separate peer connection, closed when the reply arrives. */
+export async function rtcPairRequest<T>(deviceId: string, signal: Signal, method: "account.status" | "account.pin", params: unknown): Promise<T> {
+  const ch = await connect(deviceId, { failures: 0, nextTry: 0 }, signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const reply = await Promise.race([
+      ch.request(rid(), method, params),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Device authorization request timed out.")), RPC_DEFAULT_TIMEOUT_MS); }),
+    ]);
+    if (!reply.ok) throw new Error(reply.error ?? "Device authorization failed.");
+    return reply.result as T;
+  } finally {
+    clearTimeout(timer);
+    ch.lose();
   }
 }
 

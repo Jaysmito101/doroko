@@ -12,13 +12,18 @@ import { hit } from "./ratelimit.ts";
  */
 type Wrapped = { salt: string; iv: string; ct: string };
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
-const isWrapped = (v: unknown): v is Wrapped => !!v && typeof v === "object"
-  && ["salt", "iv", "ct"].every((k) => typeof (v as any)[k] === "string" && B64.test((v as any)[k]) && (v as any)[k].length <= 1024);
+function isWrapped(v: unknown, maxCiphertext = 1024): v is Wrapped {
+  if (!v || typeof v !== "object") return false;
+  const { salt, iv, ct } = v as Partial<Wrapped>;
+  return typeof salt === "string" && salt.length <= 1024 && B64.test(salt)
+    && typeof iv === "string" && iv.length <= 1024 && B64.test(iv)
+    && typeof ct === "string" && ct.length <= maxCiphertext && B64.test(ct);
+}
 const HEX32 = /^[0-9a-f]{64}$/;
 // the inbox key (shared/sealbox.ts): its public record signed by the root, and its secret encrypted with the recovery code (unreadable here)
 try { db.run("ALTER TABLE account_keys ADD COLUMN inbox TEXT"); } catch { /* already there */ }
 type Inbox = { record: InboxRecord; wrapped: Wrapped };
-const isInbox = (v: unknown, acct: string): v is Inbox => !!v && typeof v === "object" && inboxValid((v as Inbox).record, acct) && isWrapped((v as Inbox).wrapped);
+const isInbox = (v: unknown, acct: string): v is Inbox => !!v && typeof v === "object" && inboxValid((v as Inbox).record, acct) && isWrapped((v as Inbox).wrapped, 8192);
 const MAX_CREDS = 200;
 
 type Row = { root_pk: string; wrapped: string; revoked: string | null; inbox: string | null };
@@ -63,7 +68,9 @@ export async function handleAccountKey(req: Request, s: Session, path: string, i
     const c = b?.cred;
     if (!isAccountCred(c) || !credValid(c, r.root_pk, c.kind, revoked)) return err(400, "not a credential of this account's key");
     const n = db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM account_creds WHERE user_id = ?").get(s.userId)!.n;
-    if (n >= MAX_CREDS) return err(409, `at most ${MAX_CREDS} credentials; revoke old ones first`);
+    if (n >= MAX_CREDS && !db.query("SELECT 1 FROM account_creds WHERE user_id = ? AND pk = ?").get(s.userId, c.pk)) {
+      return err(409, `at most ${MAX_CREDS} credentials`);
+    }
     db.query("INSERT OR REPLACE INTO account_creds (user_id, pk, cred, at) VALUES (?, ?, ?, ?)").run(s.userId, c.pk, JSON.stringify(c), Date.now());
     audit(s.userId, c.kind === "device" ? "account_device_authorized" : "account_browser_trusted", c.label, ip);
     return json({ ok: true });
