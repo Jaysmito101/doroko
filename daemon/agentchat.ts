@@ -490,8 +490,6 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
   }
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
-  const there = agentlock.active(a.ws); // one agent per workspace; other workspaces may run side by side (the device limit is checked when the slot is claimed)
-  if (there) throw new Error(`an agent is busy in this workspace (${there.mode} mode); wait for it to finish or stop it before sending another request`);
   const c = CONNECTORS.find((x) => x.id === a.agent);
   const bin = c && findBinary(c);
   if (!c || !bin) throw new Error("agent not installed");

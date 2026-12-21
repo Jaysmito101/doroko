@@ -49,7 +49,6 @@ type TaskAction = "pause" | "resume" | "stop" | "delete";
 export function ContinuousPanel({ devId, wsId, installed, base }: { devId: string; wsId: string; installed: AgentInfo[]; base: string[] }) {
   const tasks = useLoad<ContinuousTaskSummary[]>(() => rpc(devId, "continuous.list", { ws: wsId }), [devId, wsId], 4000,
     (event) => event.t === "changed" && event.dev === devId && event.ws === wsId && event.ev === "continuous");
-  const otherBusy = useLoad<{ mode: string; ws: string } | null>(() => rpc(devId, "agent.status", { ws: wsId }), [devId, wsId], 5000);
   const [setupOpen, setSetupOpen] = useState<boolean | null>(null); // null: decide from whether there are runs yet
   const off = installed.length > 0 && installed.every((agent) => agent.enabled === false);
   const activeTask = tasks.data?.find((task) => runningState(task.state));
@@ -61,16 +60,14 @@ export function ContinuousPanel({ devId, wsId, installed, base }: { devId: strin
     try {
       await rpc(devId, `continuous.${action}`, { task: task.id });
       if (action === "delete") toast("Run deleted");
-      void tasks.reload(); void otherBusy.reload();
+      void tasks.reload();
     } catch (error) { toast((error as Error).message, true); }
   };
 
   if (tasks.error && /invalid request|unknown method/i.test(tasks.error)) return <div class="pad"><Notice tone="warn">Update the device daemon to use continuous development and workspace notes (<span class="mono">doroko update</span> on the device).</Notice></div>;
 
-  const busyElsewhere = otherBusy.data && (otherBusy.data.mode !== "continuous development" || otherBusy.data.ws !== wsId) ? otherBusy.data : null;
   const blocked = off ? "Agent sessions are switched off on this device. Run `doroko agents on` there to enable them."
-    : activeTask ? "A run is already going. Pause or stop it before starting another."
-    : otherBusy.data ? `The agent is busy in ${otherBusy.data.mode} mode.` : "";
+    : activeTask ? "A run is already going. Pause or stop it before starting another." : "";
 
   return (
     <div class="cx">
@@ -82,11 +79,10 @@ export function ContinuousPanel({ devId, wsId, installed, base }: { devId: strin
         <Button primary icon={setupVisible ? "x" : "plus"} onClick={() => setSetupOpen(!setupVisible)}>{setupVisible ? "Close" : "New run"}</Button>
       </header>
 
-      {busyElsewhere && <Notice tone="warn">{busyElsewhere.mode === "continuous development" ? "A run is active in another workspace. Open that workspace to pause or stop it." : `Another agent is active in ${busyElsewhere.mode} mode. Pause or stop it before starting a run.`}</Notice>}
       {off && <Notice tone="warn">Agent sessions are switched off on this device. Run <span class="mono">doroko agents on</span> on the device to enable them.</Notice>}
       {tasks.error && <ErrorBox msg={tasks.error} retry={tasks.reload} />}
 
-      {setupVisible && <SetupForm devId={devId} wsId={wsId} installed={installed} blocked={blocked} onStarted={() => { setSetupOpen(false); void tasks.reload(); void otherBusy.reload(); }} />}
+      {setupVisible && <SetupForm devId={devId} wsId={wsId} installed={installed} blocked={blocked} onStarted={() => { setSetupOpen(false); void tasks.reload(); }} />}
 
       {queue.length > 0 && <section class="cx-section" aria-label="Patches ready for review">
         <h3 class="cx-h">Ready for your review <span class="cx-count">{queue.length}</span></h3>

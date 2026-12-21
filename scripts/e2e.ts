@@ -553,13 +553,11 @@ try {
   ok(/shared the conversation .{1,3}Color talk/.test(jobTxt) && /context:has-question/.test(jobTxt), "the agent is pointed at the shared transcript and can read it", jobTxt.slice(0, 400));
   const slowC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "SLOW hold the agent" });
   const ev2 = await call("/api/calendar", "POST", { ...task, title: "Waits", prompt: "after the slow one", at: Date.now() - 1000, context: undefined });
-  const held = await waitJob((j) => j.eventId === ev2.data.id && j.state === "waiting");
-  ok(held?.lastError === "agent busy" && held.attempts === 0, "a task waits in the queue while the agent is busy");
   const lanes = (await call("/api/queue")).data as any[];
   ok(lanes.length === 1 && lanes[0].busy?.mode === "chat" && lanes[0].agent === "claude-code", "the queue view says what the agent is busy with");
+  ok(!!(await waitJob((j) => j.eventId === ev2.data.id && j.state === "done")), "a task runs beside a chat that is still answering in the same workspace (agents share a workspace)");
   await rpc("chat.stop", { thread: slowC.data.result.id });
   await Bun.sleep(800);
-  ok((await call(`/api/queue/${held?.id}/top`, "POST", {})).status === 200 && !!(await waitJob((j) => j.id === held?.id && j.state === "done")), "and runs once it is free");
 
   // ---- handover: the conversation moves to another agent with its history ----
   const hoC = await call("/api/handover", "POST", { from: { dev: devId, thread: brT }, to: { dev: devId, ws, agent: "claude-code" }, note: "finish it please" });

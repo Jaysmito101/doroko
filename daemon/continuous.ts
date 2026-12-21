@@ -1076,15 +1076,13 @@ function launch(logger: Logger, task: ContinuousTask) {
 export async function start(logger: Logger, wsId: string, uploadId: string) {
   load();
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
-  const there = agentlock.active(wsId);
-  if (there) throw new Error(`an agent is busy in this workspace (${there.mode} mode)`);
   const input = config(uploadId);
   const connector = CONNECTORS.find((item) => item.id === input.agent), bin = connector && findBinary(connector);
   if (!connector || !bin) throw new Error("agent not installed");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("only a .cmd/.bat shim was found for this agent, and Doroko never runs those through a shell. Install the native build (for opencode: scoop install opencode, or the .exe from its releases page) so its .exe is on PATH");
   const root = ws.get(wsId).path;
   const now = Date.now(), id = randomBytes(8).toString("hex"), privateDir = join(dir(), id), lockOwner = owner(id);
-  // Reserve this workspace's agent slot (and one of the device's) before asynchronous Git checks can race another start.
+  // Reserve one of the device's agent slots before asynchronous Git checks can race another start.
   agentlock.claim(lockOwner, "continuous development", wsId);
   let task: ContinuousTask | undefined;
   try {

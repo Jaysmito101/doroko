@@ -11,9 +11,10 @@ const policy = await import("./policy.ts");
 const cli = await import("./policycli.ts");
 afterEach(() => { for (const o of ["a", "b", "c", "d", "e"]) lock.release(o); });
 
-test("one agent per workspace; other workspaces run beside it", () => {
+test("agents share a workspace and run in others beside it", () => {
   lock.claim("a", "chat", "w1");
-  expect(() => lock.claim("b", "single run", "w1")).toThrow(/busy in this workspace \(chat mode\)/);
+  lock.claim("e", "single run", "w1"); // a second agent in the same workspace is allowed
+  lock.release("e");
   lock.claim("b", "chat", "w2");
   expect(lock.all().length).toBe(2);
   expect(lock.active("w1")).toEqual({ mode: "chat", ws: "w1" });
