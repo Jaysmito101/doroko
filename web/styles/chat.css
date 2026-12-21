@@ -42,7 +42,7 @@
 .thread-day { margin: 0; padding: var(--sp-3) 8px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
 .threads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .thread { position: relative; display: flex; align-items: center; border-radius: var(--r-3); transition: background .12s, opacity .12s; }
-.thread.sel { background: var(--surface-2); box-shadow: inset 2px 0 0 var(--accent); border-radius: 0 var(--r-3) var(--r-3) 0; }
+.thread.sel { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .thread.going { opacity: .45; pointer-events: none; }
 .thread-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px; }
 .thread-mark { position: relative; display: inline-flex; }
@@ -203,8 +203,8 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 
 /* ---- message box ---- */
 .composer { position: relative; padding: var(--sp-2) var(--sp-3); }
-.composer-box { display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); transition: border-color .12s, box-shadow .12s; }
-.composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.composer-box { box-shadow: var(--shadow-soft); display: flex; flex-direction: column; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); transition: border-color .12s, box-shadow .12s; }
+.composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .composer.drag .composer-box { border-style: dashed; border-color: var(--accent); background: var(--accent-soft); }
 .composer textarea { resize: none; min-height: 44px; max-height: 220px; padding: 11px 14px 4px; border: 0; background: transparent; line-height: 1.5; }
 .composer textarea:focus { box-shadow: none; }

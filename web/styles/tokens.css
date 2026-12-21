@@ -9,14 +9,14 @@
 
   /* space (4px scale), radii, sizes */
   --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
-  --r-1: 2px; --r-2: 3px; --r-3: 4px; --r-4: 6px;   /* deliberately tight: this is a tool, not a toy */
+  --r-1: 3px; --r-2: 6px; --r-3: 8px; --r-4: 12px;
   --ctl-h: 36px; --ctl-h-sm: 30px;   /* pointer devices */
   --hit: 44px;                       /* minimum touch target */
   --header-h: 52px; --topbar-h: 0px; --nav-h: 56px; --sidebar-w: 232px;
   --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
 
   /* light theme (default) */
-  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #f0f2f5; --surface-3: #e6e9ee;
+  --bg: #f5f6fa; --surface: #ffffff; --surface-2: #f0f2f5; --surface-3: #e6e9ee;
   --border: #e1e4ea; --border-strong: #cbd1da;
   --text: #14171c; --text-2: #485160; --text-3: #5c6674;
   --accent: #3550d4; --accent-fg: #ffffff; --accent-soft: rgba(53, 80, 212, .10);
@@ -25,7 +25,7 @@
   --diff-add-bg: rgba(23, 131, 90, .11); --diff-del-bg: rgba(199, 50, 63, .10);
   --tk-comment: #5c6674; --tk-string: #12724e; --tk-number: #3550d4; --tk-keyword: #b3263a;
   --overlay: rgba(15, 18, 24, .45);
-  --shadow: 0 1px 2px rgba(15, 18, 24, .06), 0 8px 24px rgba(15, 18, 24, .14); --shadow-soft: 0 1px 3px rgba(15, 18, 24, .07);
+  --shadow: 0 1px 2px rgba(15, 18, 24, .06), 0 14px 40px rgba(15, 18, 24, .15); --shadow-soft: 0 1px 3px rgba(15, 18, 24, .07);
   --mark-1: #b4532a; --mark-2: #0f766e; --mark-3: #6d4bc3; --mark-4: #2563c9;   /* agent marks (chat/threadlist.tsx) */
   color-scheme: light;
 }
