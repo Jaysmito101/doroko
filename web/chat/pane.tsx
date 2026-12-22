@@ -7,7 +7,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { useSeenThread } from "../inbox.tsx";
 import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
-import { go } from "../router.ts";
+import { closeLayer, go, openLayer, useRoute } from "../router.ts";
 import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
 import { Composer, type Outgoing, type Prefill, type SlashCommand } from "./composer.tsx";
 import { conversationMarkdown } from "./export.ts";
@@ -67,8 +67,11 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const [peek, setPeek] = useState<{ path: string; line?: number } | null>(null);
   useEffect(() => setPeek(null), [threadId]);
   // side threads: open beside this conversation (over it on a phone); a new one starts from a reply
-  const [side, setSide] = useState<string | null>(null);
-  useEffect(() => setSide(null), [threadId]);
+  // the open side thread is part of the address (?side=<id>), so a reload, a shared link or Back keeps it in step
+  const route = useRoute();
+  const sideQ = onClose ? null : route.q.get("side");
+  const side = sideQ && HEX16.test(sideQ) && sideQ !== threadId ? sideQ : null;
+  const setSide = (id: string | null) => { if (id) openLayer("side", id); else closeLayer("side"); };
   const [sideW, setSideW] = useState(() => { try { return Number(localStorage.getItem(SIDE_W_KEY)) || 0; } catch { return 0; } });
   const openThread = async (turn: Turn, open?: string) => {
     // one thread per reply: if it already has one (an empty one is hidden), open that
@@ -221,7 +224,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {meta && <Menu label="Conversation options" title="Conversation" items={[
           toWorkspace && { icon: "folder-open", label: "Open workspace", hint: "files", onClick: () => go([...wsBase, "files"]) },
           toWorkspace && { icon: "branch", label: "Open workspace · Git", onClick: () => go([...wsBase, "git"]) },
-          toWorkspace && { icon: "message", label: "Open in the workspace's Agent tab", onClick: () => go([...wsBase, "agent", "chat"], { t: threadId }) },
+          toWorkspace && { icon: "message", label: "Open in the workspace's Agent tab", onClick: () => go([...wsBase, "agent", "chat"], { t: threadId, side: side ?? undefined }) },
           { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
           { icon: "list", label: "Usage limits", onClick: () => setSheet("usage") },
           !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
@@ -440,6 +443,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
 }
 
 const SIDE_W_KEY = "doroko.sideThreadWidth";
+const HEX16 = /^[0-9a-f]{16}$/;
 
 /** The border between a conversation and its side thread: drag it (or use the arrow keys) to resize; double-click puts it back. */
 function PanelResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {

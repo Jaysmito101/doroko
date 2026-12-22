@@ -25,3 +25,36 @@ export function href(parts: string[], q?: Record<string, string | undefined>): s
 }
 export const go = (parts: string[], q?: Record<string, string | undefined>) => { location.hash = href(parts, q); };
 export const back = () => history.length > 1 ? history.back() : go([]);
+
+/** The current address with one query value changed (or removed), whatever page it is. */
+function withQuery(key: string, value: string | null): string {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [path = "", query = ""] = h.split("?");
+  const q = new URLSearchParams(query);
+  if (value === null) q.delete(key); else q.set(key, value);
+  const qs = q.toString();
+  return "#/" + path + (qs ? "?" + qs : "");
+}
+
+/**
+ * Open something layered over the page (a side panel) as part of the address, so a reload or a shared link keeps it open.
+ * The first open adds a history step, so Back closes it (on a phone it covers the page); switching to another replaces it.
+ */
+export function openLayer(key: string, value: string) {
+  const to = withQuery(key, value);
+  if (to === location.hash) return;
+  const had = new URLSearchParams(location.hash.split("?")[1] ?? "").has(key);
+  if (had) history.replaceState(history.state, "", to);
+  else history.pushState({ layer: key, from: location.hash }, "", to);
+  dispatchEvent(new HashChangeEvent("hashchange"));
+}
+
+/** Close it again: back to the step it was opened from when that is the one before, otherwise drop it from the address in place. */
+export function closeLayer(key: string) {
+  const to = withQuery(key, null);
+  if (to === location.hash) return;
+  const s = history.state as { layer?: string; from?: string } | null;
+  if (s?.layer === key && s.from === to) { history.back(); return; }
+  history.replaceState(history.state, "", to);
+  dispatchEvent(new HashChangeEvent("hashchange"));
+}
