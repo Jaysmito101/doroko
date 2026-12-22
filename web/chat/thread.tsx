@@ -45,6 +45,23 @@ export function forgetConversations() { seen.clear(); }
 
 const byStart = (a: Turn, b: Turn) => a.startedAt - b.startedAt;
 
+/**
+ * What an open conversation last heard from its device, for lists that show the same conversation: the list asks every device now and
+ * then (and falls back to a saved copy when one does not answer), the open view asks this one device every few seconds, so its word is
+ * newer. Only recent answers count: once the view closes, the list is the source again.
+ */
+const fresh = new Map<string, { meta: ThreadSummary; at: number }>();
+const freshSubs = new Set<() => void>();
+const FRESH_MS = 20_000;
+export function useFreshThreads() {
+  const [, tick] = useState(0);
+  useEffect(() => { const f = () => tick((n) => n + 1); freshSubs.add(f); return () => { freshSubs.delete(f); }; }, []);
+  return (devId: string, threadId: string): ThreadSummary | undefined => {
+    const f = fresh.get(seenKey(devId, threadId));
+    return f && Date.now() - f.at < FRESH_MS ? f.meta : undefined;
+  };
+}
+
 /** Follows one thread: shows the cached copy, then refetches only what changed, whenever the device says it did (live) or on a timer if the live connection is down. */
 export function useThread(devId: string, wsId: string, threadId: string) {
   useWatch(devId, wsId); // Thread views outside a workspace page still need the device's chat change hints.
@@ -79,6 +96,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
         // or the daemon restarted since (its revisions started over from what it had saved)
         if (from && (r.rev < from || m.size !== r.total || (r.boot && boot.current && r.boot !== boot.current))) { rev.current = 0; again.current = true; continue; }
         rev.current = r.rev; boot.current = r.boot; setMeta(r.thread); setError("");
+        fresh.set(seenKey(devId, r.thread.id), { meta: r.thread, at: Date.now() }); for (const f of freshSubs) f();
         if (r.turns.length || !from) show([...m.values()].sort(byStart));
         const c: CachedThread = { meta: r.thread, turns: cur.current, rev: r.rev, ...(r.boot ? { boot: r.boot } : {}) };
         remember(devId, c);

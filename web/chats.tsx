@@ -5,9 +5,9 @@ import { rpc, toast } from "./api.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
-import { forgetConversation } from "./chat/thread.tsx";
+import { forgetConversation, useFreshThreads } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
-import { groupThreads, shortWhen } from "./chat/threads.ts";
+import { asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
@@ -63,6 +63,12 @@ function useAllChats(dir: Directory) {
   for (const id of answered) if (known.has(id)) for (const t of live[id]!) rows.push({ ...t, dev: id, ...(!online.has(id) ? { cached: true } : {}) });
   let stale = 0;
   for (const t of saved ?? []) if (!answered.has(t.dev) && (dir.loading || known.has(t.dev))) { rows.push({ ...t, running: false, waiting: false, cached: true }); stale++; }
+  // The open conversation's own, newer answer wins over the list's (which may be a saved copy when its device did not answer the list).
+  const freshOf = useFreshThreads();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!, f = freshOf(r.dev, r.id);
+    if (f && (r.cached || f.updatedAt >= r.updatedAt)) rows[i] = { ...r, ...f, dev: r.dev, ...(r.threads && !f.threads ? { threads: r.threads } : {}), cached: false };
+  }
   const failed = dir.devices.filter((d) => live[d.id] === null && d.online).map((d) => d.name);
   return { rows, failed, stale, ready: saved !== null || answered.size > 0, settled: !pending && !dir.loading && saved !== null };
 }
@@ -123,14 +129,14 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
     return rows.filter((t) => {
       if (device && t.dev !== device) return false;
       if (agent && t.agent !== agent) return false;
-      if (status === "active" && !t.running) return false;
-      if (status === "waiting" && !t.waiting) return false;
+      if (status === "active" && !busy(t)) return false;
+      if (status === "waiting" && !asking(t)) return false;
       const text = `${t.title} ${t.preview ?? ""} ${workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? ""}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [rows, q, device, agent, status, dir.devices.length]);
   const picked = !!(device || agent || status), filtering = !!q || picked;
-  const sorted = [...filtered].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || b.updatedAt - a.updatedAt).slice(0, shown);
+  const sorted = [...filtered].sort((a, b) => Number(asking(b)) - Number(asking(a)) || b.updatedAt - a.updatedAt).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
   if (!all.ready) return <Spinner />;
   if (!rows.length && !all.failed.length) return !all.settled ? <Spinner /> : (
@@ -174,7 +180,7 @@ function ChatRow({ t, dir, sel }: { t: Row; dir: Directory; sel: boolean }) {
   return (
     <li class={"thread" + (sel ? " sel" : "")}>
       <a class="thread-link" href={href(["c", t.dev, t.ws, t.id])} aria-current={sel ? "true" : undefined}>
-        <span class="thread-mark"><AgentMark agent={t.agent} name={name} />{t.running && <i class={"live" + (t.waiting ? " ask" : "")} />}</span>
+        <span class="thread-mark"><AgentMark agent={t.agent} name={name} />{busy(t) && <i class={"live" + (asking(t) ? " ask" : "")} />}</span>
         <span class="thread-main">
           <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
           <span class="thread-sub truncate">{t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>

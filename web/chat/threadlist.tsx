@@ -3,7 +3,7 @@ import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { Icon } from "../icons.tsx";
 import { Menu } from "../menu.tsx";
 import { Empty } from "../ui.tsx";
-import { groupThreads, shortWhen } from "./threads.ts";
+import { asking, busy, groupThreads, shortWhen } from "./threads.ts";
 
 /** Two letters on a tint: which agent this is, at a glance, without borrowing anyone's logo. */
 const MARK: Record<string, string> = { "claude-code": "CC", codex: "CX", opencode: "OC", antigravity: "AG" };
@@ -29,10 +29,10 @@ export function ThreadList({ threads, agentName, current, hrefFor, onRename, onD
             {list.map((t) => (
               <li key={t.id} class={"thread" + (t.id === current ? " sel" : "") + (busyId === t.id ? " going" : "")}>
                 <a class="thread-link" href={hrefFor(t.id)} aria-current={t.id === current ? "true" : undefined}>
-                  <span class="thread-mark"><AgentMark agent={t.agent} name={agentName(t.agent)} />{t.running && <i class={"live" + (t.waiting ? " ask" : "")} />}</span>
+                  <span class="thread-mark"><AgentMark agent={t.agent} name={agentName(t.agent)} />{busy(t) && <i class={"live" + (asking(t) ? " ask" : "")} />}</span>
                   <span class="thread-main">
                     <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
-                    <span class="thread-sub truncate">{t.waiting ? <b class="warn-text">Needs your answer</b> : t.running ? <b class="live-text">Working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || agentName(t.agent)}</span>
+                    <span class="thread-sub truncate">{t.waiting ? <b class="warn-text">Needs your answer</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.waiting) ? <b class="warn-text">A thread needs your answer</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || agentName(t.agent)}</span>
                   </span>
                 </a>
                 <Menu class="thread-menu" label={`Options for ${t.title}`} title={t.title} items={[
