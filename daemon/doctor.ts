@@ -97,7 +97,7 @@ export async function runDoctor(): Promise<number> {
   add(browserPolicy().enabled && !exeBrowser ? "warn" : "info", `remote browser: ${browserPolicy().enabled ? "ON" : "off"}${exeBrowser ? `, browser found (${exeBrowser.split(/[\\/]/).pop()})` : ", no Chromium-based browser found (install Microsoft Edge, Google Chrome or Chromium, or set DOROKO_BROWSER_PATH)"}`, "Turn it on or off with `doroko browser on|off`.");
   const ps = policyStatus();
   if (ps.error) add("warn", `the policy file ${ps.file} cannot be read (${ps.error}): every setting is at its default until it is fixed`, "Fix or delete the file, then `doroko policy` shows what applies.");
-  add("info", `other devices' agents here: commands ${a.remoteShell ? "ALLOWED" : "off"}, messages ${a.remoteMessages ? "ALLOWED" : "off"} (policy file: ${ps.file}${ps.exists ? "" : ", not created yet"})`, "Change with `doroko policy set agents.remoteShell on` / `agents.remoteMessages on`, on THIS device.");
+  add("info", `other devices' agents here: commands ${a.remoteShell ? "ALLOWED" : "off"}, messages ${a.remoteMessages ? "ALLOWED" : "off"}, files ${a.remoteFiles ? "ALLOWED" : "off"} (policy file: ${ps.file}${ps.exists ? "" : ", not created yet"})`, "Change with `doroko policy set agents.remoteShell on` / `agents.remoteMessages on` / `agents.remoteFiles on`, on THIS device.");
   add("info", `policy: ${roots.length} allowed folder${roots.length === 1 ? "" : "s"}, agents ${a.enabled ? "on" : "off"}, remote updates ${u.allowRemote ? "allowed" : "blocked"}${o.readOnly ? ", READ-ONLY" : ""}${o.gitNetwork ? "" : ", git network BLOCKED"}`, "Details: `doroko policy`.");
 
   out();

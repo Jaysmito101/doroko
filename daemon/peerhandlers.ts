@@ -9,7 +9,9 @@ import { respond as respondToTunnel } from "./tunnel.ts";
 import type { Logger } from "./log.ts";
 import type { PeerHandlers } from "./peer.ts";
 import { PEER_FS_CHUNK } from "../shared/peerops.ts";
-import { executeRemoteFs, handleOffer, type RemoteFsParams } from "./p2p.ts";
+import { executeRemoteFs, handleOffer, remotePullFile, type RemoteFsParams } from "./p2p.ts";
+import { existsSync } from "node:fs";
+import { resolveWriteTarget } from "./policy.ts";
 import { queryNotes, type NotesQuery } from "./workspacenotes.ts";
 import * as schedule from "./schedule.ts";
 import { detectAgents } from "./agents.ts";
@@ -103,6 +105,24 @@ export function makeHandlers(logger: () => Logger): PeerHandlers {
       chat.stop(logger(), t.id);
       logger().info(`conversation ${t.id} stopped by an agent on "${clean(peer.name)}"`);
       return { ...described, running: false, stopped: true };
+    },
+    // a file an agent on the sending device wants written into a workspace here: its own switch (off by default), never on a read-only
+    // device; this device pulls it from the sender over the read-only transfer and writes it only inside the workspace (no secrets, no .git)
+    async fetch(peer, op) {
+      if (!agentPolicy().remoteFiles) throw new Error(notAllowed("send files", "agents.remoteFiles"));
+      if (ownerPolicy().readOnly) throw new Error("this device is read-only, so agents elsewhere cannot send files to it (the owner can change that there: doroko readonly off)");
+      let root: string, wsName: string;
+      try { const w = workspaces.get(op.ws); root = w.path; wsName = w.name; } catch { throw new Error(`no workspace "${op.ws.slice(0, 40)}" on this device`); }
+      let dest: string;
+      try { dest = resolveWriteTarget(root, op.path); } catch (e) { throw new Error(`cannot write "${op.path.slice(0, 200)}" there: ${(e as Error).message}`); }
+      const described = { device: hostname(), workspace: wsName, path: op.path, replaces: existsSync(dest) };
+      if (op.dry) return described;
+      const pulling = remotePullFile(peer.name, op.fromWs, op.fromPath, dest, { logger: logger() });
+      // a big file can take longer than the sender waits for an answer: it keeps coming in, and the answer says so
+      const r = await Promise.race([pulling, new Promise<null>((res) => setTimeout(() => res(null), 150_000))]);
+      logger().info(`file ${op.path} in "${wsName}" ${r ? "received" : "still arriving"} from an agent on "${clean(peer.name)}"`);
+      if (!r) { pulling.catch((e) => logger().warn(`file from "${clean(peer.name)}" failed: ${(e as Error).message}`)); return { ...described, done: false }; }
+      return { ...described, done: true, bytes: r.bytes, sha256: r.sha256, transport: r.transport, durationMs: r.durationMs };
     },
     // a conversation's model here: the same switch as messages, and never on a read-only device
     async model(peer, op) {

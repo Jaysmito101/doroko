@@ -3,7 +3,7 @@
  * ciphertext, so it cannot check any of this: the RECEIVING device validates every request itself, after decrypting it.
  */
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
-import { validNotesQuery, validateRpc } from "./rpc.ts";
+import { relPath, validNotesQuery, validateRpc } from "./rpc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
 import { validIceServers, type RtcIceServer } from "./rtcrpc.ts";
 
@@ -36,9 +36,14 @@ export type ScheduleOp = { op: "schedule"; prompt: string; at: number; every?: n
 export type StopOp = { op: "stop"; thread: string; dry?: boolean };
 /** Set the model (and effort) a conversation on the receiving device uses from its next reply; none: back to the agent's default. */
 export type ModelOp = { op: "model"; thread: string; model?: string; effort?: string; dry?: boolean };
+/**
+ * Fetch a file from the SENDING device into a workspace on the receiving one ("send this file there"): the receiving device pulls it over the
+ * usual read-only transfer, so the sender's own rules (no secrets, no .git, workspaces only) apply to what leaves it.
+ */
+export type FetchOp = { op: "fetch"; ws: string; path: string; fromWs: string; fromPath: string; dry?: boolean };
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
-export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | RtcOp;
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | FetchOp | RtcOp;
 /** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
 export const PEER_FS_CHUNK = 192 * 1024;
 
@@ -79,6 +84,12 @@ export function validPeerOp(v: unknown): PeerOp | null {
       case "p2p": { const p = validateRpc("remote.p2p", { sdp: v.sdp }); return p && typeof p.sdp === "string" ? { op: "query", q: "p2p", sdp: p.sdp, ...dry } : null; }
       default: return null;
     }
+  }
+  if (v.op === "fetch") {
+    const ws = typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
+    const fromWs = typeof v.fromWs === "string" && v.fromWs.length >= 1 && v.fromWs.length <= 100 && !/[\x00-\x1f\x7f]/.test(v.fromWs) ? v.fromWs : null;
+    const path = relPath(v.path), fromPath = relPath(v.fromPath);
+    return ws && fromWs && path && fromPath ? { op: "fetch", ws, path, fromWs, fromPath, ...dry } : null;
   }
   if (v.op === "stop") return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "stop", thread: v.thread, ...dry } : null;
   if (v.op === "model") {

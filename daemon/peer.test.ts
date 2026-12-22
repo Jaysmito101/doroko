@@ -24,7 +24,7 @@ function world(acct?: { a: () => any; b: () => any }) {
   const calls: any[] = [];
   const handlers: PeerHandlers = {
     stream: () => ({ onFrame() {}, onEnd() {} }),
-    query: async () => null, schedule: async () => null, stop: async () => null, model: async () => null,
+    query: async () => null, schedule: async () => null, stop: async () => null, model: async () => null, fetch: async () => null,
     shell: async (peer, op) => { calls.push({ peer, op }); return op.dry ? { ok: true } : { exitCode: 0, stdout: "battery 87%" }; },
     send: async (peer, op) => { calls.push({ peer, op }); return { queued: true }; },
   };
@@ -103,7 +103,7 @@ describe("the encrypted channel", () => {
   test("a server that answers the handshake itself (man in the middle) is caught", async () => {
     // the attacker plays device B: it is not B, so it cannot sign as B
     const evil = loadIdentity(join(tmp, "evil2"));
-    const evilNode = new PeerNode({ id: "devB", identity: evil, pins: new PinStore(join(tmp, "evil2", "peers.json")), handlers: { shell: async () => "pwned", send: async () => "pwned", query: async () => "pwned", schedule: async () => "pwned", stop: async () => "pwned", model: async () => "pwned", stream: () => ({ onFrame() {}, onEnd() {} }) }, logger: log,
+    const evilNode = new PeerNode({ id: "devB", identity: evil, pins: new PinStore(join(tmp, "evil2", "peers.json")), handlers: { shell: async () => "pwned", send: async () => "pwned", query: async () => "pwned", schedule: async () => "pwned", stop: async () => "pwned", model: async () => "pwned", fetch: async () => "pwned", stream: () => ({ onFrame() {}, onEnd() {} }) }, logger: log,
       link: { lookup: async () => ({ id: "devA", name: "laptop", idpk: w.A.identity.publicHex }), open: async () => { throw new Error("n/a"); }, rpc: async () => { throw new Error("n/a"); }, frame: () => {} } });
     (w.nodeA as any).opts.link.open = async (_to: string, body: any) => evilNode.handleOpen({ from: "devA", ...body });
     await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not signed by its key/);

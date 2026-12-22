@@ -587,6 +587,29 @@ describe("conversations on another device: status, stop and wait", () => {
   });
 });
 
+describe("remote.push (a file to another device)", () => {
+  test("the other device names the place, the person approves exactly that, then it fetches the file; its refusal is explained", async () => {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(join(proj, "report.txt"), "hello");
+    const p = fakePeer((op) => (op.dry ? { device: "work001", workspace: "backend", path: "in/report.txt", replaces: true } : { device: "work001", workspace: "backend", path: "in/report.txt", replaces: true, done: true, bytes: 5, sha256: "ab", transport: "p2p" }));
+    const { s, ev, call } = session();
+    expect((await call("/remote/push", { body: { device: "work001", ws: "w9", path: "nope.txt" } })).status).toBe(400); // not a file here
+    expect((await call("/remote/push", { body: { device: "work001", ws: "w9", path: "../x" } })).status).toBe(400);
+    const pending = call("/remote/push", { body: { device: "work001", ws: "w9", path: "report.txt", savePath: "in/report.txt" } });
+    for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
+    expect(ev.asks[0].question).toMatch(/send "report.txt" \(1 KB\) to "work001", into workspace "backend" as "in\/report.txt"\? A file already there is REPLACED/);
+    expect(ev.asks[0].scope).toBe("control");
+    expect(p.sent.map((o) => !!o.dry)).toEqual([true]); // described, nothing sent before the person says yes
+    bridge.answer("0123456789abcdef", ev.asks[0].id, "Allow");
+    expect(await (await pending).json()).toMatchObject({ ok: true, device: "work001", workspace: "backend", savedPath: "in/report.txt", done: true, bytes: 5 });
+    expect(p.sent[1]).toMatchObject({ op: "fetch", ws: "w9", path: "in/report.txt", fromPath: "report.txt" });
+    fakePeer(() => new PeerError('"work001" does not let agents on your other devices send files here. The person must allow it on "work001" ITSELF: doroko policy set agents.remoteFiles on.'));
+    const off = await call("/remote/push", { body: { device: "work001", ws: "w9", path: "report.txt" } });
+    expect(off.status).toBe(403); expect(JSON.stringify(await off.json())).toContain("agents.remoteFiles on");
+    s.close(); peerruntime._setNode(null);
+  });
+});
+
 describe("conversations.send to another device (end-to-end encrypted)", () => {
   test("the other device describes the target, the person approves exactly that with the key fingerprint, and only then is it sent", async () => {
     const described = { device: "work001", workspace: "backend", agent: "claude-code", thread: null, title: "" };

@@ -24,6 +24,10 @@ test("requests are validated strictly (the receiving device does it, after decry
   expect(validPeerOp({ op: "stop", thread: "a".repeat(16), dry: true })).toEqual({ op: "stop", thread: "a".repeat(16), dry: true });
   expect(validPeerOp({ op: "query", q: "status", thread: "b".repeat(16) })).toEqual({ op: "query", q: "status", thread: "b".repeat(16) });
   for (const bad of [{ op: "stop" }, { op: "stop", thread: "../x" }, { op: "query", q: "status", thread: "Z".repeat(16) }]) expect(validPeerOp(bad)).toBeNull();
+  // sending a file: a workspace id there and two workspace-relative paths, nothing that leaves a workspace
+  expect(validPeerOp({ op: "fetch", ws: "w1", path: "dist/app.exe", fromWs: "proj", fromPath: "build/app.exe", dry: true })).toEqual({ op: "fetch", ws: "w1", path: "dist/app.exe", fromWs: "proj", fromPath: "build/app.exe", dry: true });
+  for (const bad of [{ op: "fetch", ws: "w1", path: "../x", fromWs: "p", fromPath: "a" }, { op: "fetch", ws: "w1", path: "a", fromWs: "p", fromPath: "/etc/passwd" }, { op: "fetch", ws: "../w", path: "a", fromWs: "p", fromPath: "a" }, { op: "fetch", ws: "w1", path: "C:/x", fromWs: "p", fromPath: "a" }])
+    expect(validPeerOp(bad)).toBeNull();
   expect(validPeerOp({ op: "send", message: "hi", thread: "0123456789abcdef" })).toEqual({ op: "send", message: "hi", thread: "0123456789abcdef" });
   expect(validPeerOp({ op: "send", message: "hi", ws: "w1", agent: "codex", model: "gpt-5", effort: "high" })).toMatchObject({ ws: "w1", agent: "codex" });
   for (const bad of [{ op: "send", message: "hi" }, { op: "send", message: "hi", thread: "zz" }, { op: "send", message: "hi", thread: "0123456789abcdef", ws: "w1" }, { op: "send", message: "hi", ws: "w1", agent: "bash" }, { op: "send", message: "x".repeat(4001), ws: "w1", agent: "codex" }]) expect(validPeerOp(bad)).toBeNull();

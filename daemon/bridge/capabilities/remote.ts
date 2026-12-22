@@ -1,9 +1,11 @@
 import { hostname } from "node:os";
 import { relPath } from "../../../shared/rpc.ts";
 import * as p2p from "../../p2p.ts";
-import { resolveWriteTarget } from "../../policy.ts";
+import { resolveIn, resolveWriteTarget } from "../../policy.ts";
+import { statSync } from "node:fs";
 import { ApiError, bad, spend, type Capability, type Field, type Session } from "../types.ts";
-import { approve } from "./ask.ts";
+import { approve, requireApproval } from "./ask.ts";
+import { ask, openChannel, trustLine } from "./peerutil.ts";
 
 /**
  * Fast P2P remote workspace access and file transfer across the person's online Doroko devices.
@@ -58,17 +60,19 @@ export const remote: Capability = {
   base: "/remote",
   section: "The person's setup",
   title: "Remote workspace files (P2P)",
-  summary: "Browse, search, read, and pull files from a workspace on another of your online devices over fast P2P WebRTC DataChannels.",
+  summary: "Browse, search, read, pull files from, or push files to a workspace on another of your online devices over fast P2P WebRTC DataChannels.",
   use: [
     "Reading or copying files, builds, assets, logs, or configs from a workspace on another Doroko device without manual copying.",
     "Discovering which files exist in a remote device's workspace (`remote.tree` / `remote.find`) before reading or transferring them.",
+    "Sending a file you made here (a build, a report, an asset) into a workspace on another device (`remote.push`).",
   ],
   avoid: [
     "Accessing files on the current device (read local files directly).",
     "Calling on another device needlessly (each remote device asks the person once per reply for approval).",
   ],
   rules: [
-    "Strictly scoped to registered workspaces on the remote peer and read-only on that peer.",
+    "Strictly scoped to registered workspaces. Reading and pulling are read-only on the peer.",
+    "remote.push writes ONE file into a workspace on the other device: the person approves each push (they see the device, workspace and path), and that device's owner must have allowed it ON THAT DEVICE (`doroko policy set agents.remoteFiles on`, off by default; never on a read-only device). If you are told it is off, tell the person what to run and where; never change a setting yourself.",
     "Secret files (.env, *.pem, *.key, credentials, etc.), `.git`, symlinks, and paths outside the workspace are always blocked.",
     `At most ${MAX_REMOTE_CALLS_PER_TURN} remote workspace requests per reply; P2P transfers have no file size limit (relay fallback up to ${Math.round(p2p.MAX_RELAY_FILE / (1024 * 1024))} MB).`,
     "The person approves once per target device per reply (only in chat mode).",
@@ -196,6 +200,48 @@ export const remote: Capability = {
             ...(r.fallbackReason ? { fallbackReason: r.fallbackReason } : {}),
           };
         } catch (e) { s.hooks.progress?.({ label, done: true }); mapPeerError(e); }
+      },
+    },
+    {
+      name: "push",
+      method: "POST",
+      path: "/push",
+      summary: "Send one file from this workspace into a workspace on another device (that device pulls it over P2P, SHA-256 verified). The person approves each push.",
+      input: [
+        deviceField,
+        { ...wsField, desc: "Workspace id or name on that device to write into (devices.list shows them)." },
+        { name: "path", type: "string", required: true, max: 500, desc: "The file to send, relative to THIS workspace." },
+        { name: "savePath", type: "string", max: 500, desc: "Where to write it in that workspace (default: the same relative path). An existing file there is replaced." },
+      ],
+      answer: `{"ok": true, "device", "workspace", "savedPath", "replaced", "done", "bytes"?, "sha256"?, "transport"?}: done false means a big file is still arriving there.`,
+      async run(s, i) {
+        spend(s, "remote", MAX_REMOTE_CALLS_PER_TURN, "remote workspace requests");
+        const name = i.device.trim();
+        if (!name || name.toLowerCase() === hostname().toLowerCase()) throw bad(`"${i.device}" is this device: copy the file locally instead`);
+        const localRel = cleanRel(i.path, false, "path");
+        const remoteRel = i.savePath ? cleanRel(i.savePath, false, "savePath") : localRel;
+        let abs: string;
+        try { abs = resolveIn(s.cwd, localRel, { forRead: true }); } catch (e) { throw bad((e as Error).message); }
+        let size: number;
+        try { const st = statSync(abs); if (!st.isFile()) throw new Error("not a file"); size = st.size; } catch { throw bad(`"${localRel}" is not a file in this workspace`); }
+        const ch = await openChannel(name);
+        const op = { op: "fetch" as const, ws: i.ws, path: remoteRel, fromWs: s.ws, fromPath: localRel };
+        let where: { workspace: string; path: string; replaces: boolean };
+        try { where = await ask<typeof where>(ch, { ...op, dry: true }); }
+        catch (e) { if (/invalid request/i.test((e as Error).message)) throw new ApiError(409, `"${name}" runs an older Doroko that cannot receive files: update it there`); throw e; }
+        const mb = size >= 1024 * 1024 ? `${(size / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`;
+        await requireApproval(s, `push:${ch.contact.id}:${i.ws}:${remoteRel}:${localRel}:${size}`,
+          `Let this ${s.agent} agent send "${localRel}" (${mb}) to "${ch.contact.name}", into workspace "${where.workspace}" as "${where.path}"?${where.replaces ? " A file already there is REPLACED." : ""}\n\n${trustLine(ch.contact)}`,
+          "The person did not allow sending that file. Continue without it.", true, "control");
+        ch.commit();
+        const label = `Sending ${localRel.split("/").pop()} to ${ch.contact.name}`;
+        s.hooks.progress?.({ label, done: false });
+        try {
+          const r = await ask<{ done: boolean; bytes?: number; sha256?: string; transport?: string; durationMs?: number }>(ch, op);
+          s.logger?.info(`bridge: pushed ${localRel} -> ${ch.contact.name}:${where.workspace}/${where.path}${r.done ? ` (${r.bytes}B via ${r.transport})` : " (still arriving)"}`);
+          return { ok: true, device: ch.contact.name, workspace: where.workspace, savedPath: where.path, replaced: where.replaces, ...r };
+        } catch (e) { mapPeerError(e); }
+        finally { s.hooks.progress?.({ label, done: true }); }
       },
     },
     {
