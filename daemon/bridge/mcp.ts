@@ -1,6 +1,6 @@
 import { DAEMON_VERSION } from "../../shared/version.ts";
 import * as docs from "./docs.ts";
-import { capabilities, directChildren, invoke, resolve, type Target } from "./registry.ts";
+import { available, capabilities, directChildren, invoke, resolve, type Target } from "./registry.ts";
 import { ApiError, MCP_CONTENT, type McpContentItem, type Session } from "./types.ts";
 
 /**
@@ -19,6 +19,13 @@ const TOOL = {
   description: "Doroko bridge (reach the person, screen/window/video capture, send media, notes, calendar, tools). No arguments: index. {path}: docs. {action, input}: run.",
   inputSchema: { type: "object", properties: { action: { type: "string" }, input: { type: "object" }, path: { type: "string" }, group: { type: "string" } }, required: [] },
 };
+
+/** The one tool, described with what this session can actually do, by section, so an agent sees the capabilities in its tool list. */
+function toolDescription(s: Session): string {
+  const sections = new Map<string, string[]>();
+  for (const c of capabilities()) if (available(c, s)) (sections.get(c.section) ?? sections.set(c.section, []).get(c.section)!).push(c.id);
+  return `Doroko bridge: reach the person (they may be on their phone) and use their setup. ${[...sections].map(([t, ids]) => `${t}: ${ids.join(", ")}.`).join(" ")} No arguments: the index. {path: "<capability>"}: its rules and actions (read before first use). {action: "<capability>.<action>", input}: run it.`;
+}
 
 function guide(s: Session, a: Record<string, unknown>): string {
   const path = typeof a.path === "string" ? a.path.replace(/^\/?(skill\/?)?/, "") : "";
@@ -57,7 +64,7 @@ export async function handle(s: Session, msg: unknown): Promise<unknown | null> 
       return ok({ protocolVersion: want, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "doroko", version: DAEMON_VERSION }, instructions: docs.preamble(s) });
     }
     case "ping": return ok({});
-    case "tools/list": return ok({ tools: [TOOL] });
+    case "tools/list": return ok({ tools: [{ ...TOOL, description: toolDescription(s) }] });
     case "tools/call": {
       try {
         const r = await call(s, typeof p.name === "string" ? p.name : "", isObj(p.arguments) ? p.arguments : {});

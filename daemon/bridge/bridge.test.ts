@@ -124,7 +124,7 @@ describe("the skill tree", () => {
     const root = await (await call("/skill")).text();
     for (const c of CAPABILITIES) expect(root).toContain(`(/skill/${c.id})`);
     expect(root).not.toContain("## Use it for"); // details live one level down
-    expect(s.preamble()).toContain("GET /skill for the index"); expect(s.preamble().length).toBeLessThan(700);
+    expect(s.preamble()).toContain("GET /skill for the index"); expect(s.preamble().length).toBeLessThan(1200); // names what exists and when to use it
     const ask = await (await call("/skill/ask")).text();
     expect(ask).toContain("## Rules (enforced)"); expect(ask).toContain("At most 6 questions per reply");
     expect(ask).toContain("address `ask.create`"); expect(ask).toContain("MCP `doroko_ask`");
@@ -258,7 +258,7 @@ describe("MCP", () => {
     expect((await mcp("notifications/initialized", {}, null)).status).toBe(202);
     const list = await mcpTools();
     expect(list.map((t) => t.name)).toEqual(["doroko"]);
-    expect(JSON.stringify(list).length).toBeLessThan(600); // re-sent with every model call
+    expect(JSON.stringify(list).length).toBeLessThan(900); // re-sent with every model call: names the capabilities by section, nothing more
     expect((await mcpCall("doroko", {})).content[0]!.text).toContain("# Doroko bridge");
     expect((await mcpCall("doroko", { path: "notes" })).content[0]!.text).toContain("# Notes");
     expect((await mcpCall("doroko", { action: "notify.send", input: { title: "Via one tool" } })).isError).toBe(false); expect(ev.notices.at(-1).title).toBe("Via one tool");

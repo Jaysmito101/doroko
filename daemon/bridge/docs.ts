@@ -124,12 +124,37 @@ export function catalog(s: Session) {
   };
 }
 
-/** Added to every agent's instructions: capability names and counts, where the skills are; never the whole tree. */
+/**
+ * When to reach for a capability, in a few words: agents use what they are told about at the moment it helps, not what they would have to
+ * look up first. Only available capabilities are mentioned (outside chat nobody can answer a question, so that one is left out).
+ */
+const CUES: Record<string, string> = {
+  skills: "their instructions; read any matching the task first",
+  tools: "their scripts and APIs",
+  ask: "a choice or form instead of guessing",
+  notify: "when long work ends or needs them",
+  widget: "charts, previews, small forms inline",
+  media: "screenshots, images, video",
+  plan: "sign-off before big changes",
+  calendar: "follow-ups, recurring work",
+  devices: "their other devices",
+  shell: "commands on another device",
+  remote: "files on another device",
+  conversations: "their other chats",
+  notes: "workspace notes",
+  process: "dev servers, watchers",
+  checkpoint: "a restore point before risky steps",
+};
+
+/** Added to every agent's instructions: what exists and when to use it, where the skills are; never the whole tree. */
 export function preamble(s: Session): string {
-  const caps = capabilities().filter((c) => available(c, s)).map((c) => { const n = childCount(c, s); return n && !n.startsWith("no ") ? `${c.id} (${n})` : c.id; });
+  const caps = capabilities().filter((c) => available(c, s)).map((c) => {
+    const n = childCount(c, s), name = n && !n.startsWith("no ") ? `${c.id} (${n})` : c.id;
+    return CUES[c.id] ? `${name}: ${CUES[c.id]}` : name;
+  });
   const direct = capabilities().flatMap((c) => directChildren(c, s).map((ch) => childAddress(c, ch)));
   // Short on purpose: it is in every model call. Everything else is discovered when needed.
-  return `Doroko bridge: reaches the person using Doroko (they may be on their phone) and their setup. Capabilities: ${caps.join(", ")}.` +
+  return `Doroko bridge: reaches the person using Doroko (they may be on their phone) and their setup. Use it unasked whenever it helps. Capabilities: ${caps.join("; ")}.` +
     `${direct.length ? ` Their tools: ${direct.join(", ")}.` : ""} ` +
     `MCP tool "doroko": no arguments for the index, {path: "<capability>"} for its rules (read before first use), {action, input} to run. ` +
     `Without MCP: HTTP at env DOROKO_BRIDGE_URL, header "Authorization: Bearer <DOROKO_BRIDGE_TOKEN>" (curl.exe on Windows), GET /skill for the index. Never print the token.`;
