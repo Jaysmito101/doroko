@@ -47,7 +47,16 @@ export function parseCtlReply(raw: unknown): CtlReply | null {
   return null;
 }
 
-const DOWN_AFTER = 2;   // consecutive bad samples before stepping down (one blip is not a trend)
+/** Why the device is ending the video (it says so on the control channel before closing), or null for any other message. */
+export function parseCtlError(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 1200) return null;
+  try {
+    const m = JSON.parse(raw);
+    return m?.t === "error" && typeof m.message === "string" ? m.message.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500) : null;
+  } catch { return null; }
+}
+
+const DOWN_AFTER = 2;  // consecutive bad samples before stepping down (one blip is not a trend)
 const UP_AFTER = 8;     // consecutive good samples before trying one step up (~16 s at a sample every 2 s)
 const MIN_HOLD_MS = 6_000;
 

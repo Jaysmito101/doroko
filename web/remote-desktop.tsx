@@ -8,7 +8,8 @@ import type { Device } from "./devices.tsx";
 import { liveActive, sendDesktop, subscribeDesktop } from "./live.ts";
 import type { DashEvent, DesktopInput } from "../shared/protocol.ts";
 import { validDesktopSdp } from "../shared/protocol.ts";
-import { parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
+import { parseCtlError, parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
+import { VideoStatsPanel } from "./videostats.tsx";
 import { chooseVideoQuality, createVideoReceiver, makeVideoOffer, reportVideoStats, videoQualityOptions, type VideoStats } from "./video.ts";
 
 const REQUIRED_PROTOCOL = 16;
@@ -65,6 +66,7 @@ export function RemoteDesktopPage() {
   const [touch] = useState(coarsePointer);
   const [quality, setQuality] = useState<CtlReply | null>(null); // what the device is encoding now
   const [rx, setRx] = useState<VideoStats | null>(null); // what this browser is receiving
+  const [showStats, setShowStats] = useState(false);
   const selectedDevice = devices.data?.find((device) => device.id === deviceId);
   const availableDevices = devices.data ?? [];
   const desktopSupported = (selectedDevice?.protocol ?? 1) >= REQUIRED_PROTOCOL;
@@ -285,7 +287,13 @@ export function RemoteDesktopPage() {
     const { pc, ctl } = receiver;
     const run: ActiveSession = { id, deviceId, pc, dc, ctl };
     active.current = run;
-    ctl.onmessage = (event) => { const r = parseCtlReply(event.data); if (r && active.current === run) setQuality(r); };
+    ctl.onmessage = (event) => {
+      if (active.current !== run) return;
+      const r = parseCtlReply(event.data);
+      if (r) return setQuality(r);
+      const reason = parseCtlError(event.data); // the device is ending the video: say why
+      if (reason) finishSession(false, "error", reason);
+    };
     pc.ontrack = (event) => {
       if (active.current !== run || event.track.kind !== "video") return;
       try { (event.receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null }).jitterBufferTarget = 0; } catch {} // live view: play frames as soon as they decode
@@ -553,6 +561,8 @@ export function RemoteDesktopPage() {
                 <Icon name="pointer" size={16} /><span>{controlOn ? "Control" : "View"}</span></button>}
               {viewState === "connected" && quality && <Select sm inline id="desktop-quality" value={quality.auto ? "auto" : String(quality.tier)} onChange={(value) => chooseVideoQuality(active.current?.ctl, value)}
                 options={videoQualityOptions(quality.tier)} />}
+              {viewState === "connected" && <button type="button" class={`rd-tool${showStats ? " is-on" : ""}`} aria-pressed={showStats} title="Video statistics: where the delay comes from" onClick={() => setShowStats(!showStats)}>
+                <Icon name="info" size={16} /><span>Stats</span></button>}
               {controlling && touch && <button type="button" class="rd-tool" title={touchMode === "trackpad" ? "Trackpad: drag to move the pointer, tap to click" : "Touch: tap where you want to click"} onClick={() => setTouchMode(touchMode === "trackpad" ? "touch" : "trackpad")}>
                 <Icon name={touchMode === "trackpad" ? "mouse" : "pointer"} size={16} /><span>{touchMode === "trackpad" ? "Trackpad" : "Touch"}</span></button>}
               {controlling && (touch
@@ -583,6 +593,7 @@ export function RemoteDesktopPage() {
               </div>}
             {viewState === "connected" && <div class="rd-badge" role="status" aria-label="Remote desktop is live"><i aria-hidden="true" /><b>LIVE</b>
               {rx && <span>{rx.w ? `${rx.h}p · ` : ""}{Math.round(rx.fps)} fps · {rx.kbps >= 1000 ? (rx.kbps / 1000).toFixed(1) + " Mbps" : Math.round(rx.kbps) + " kbps"}{rx.loss >= 1 ? ` · ${rx.loss.toFixed(0)}% loss` : ""}</span>}</div>}
+            {viewState === "connected" && showStats && <VideoStatsPanel rx={rx} encoder={quality?.encoder} />}
             {controlling && touch && touchMode === "trackpad" && videoStream && <div class="remote-desktop-cursor" ref={cursorDot} aria-hidden="true" />}
             <textarea ref={ime} class="remote-desktop-ime" aria-label="Type on the remote device" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellcheck={false}
               onInput={onImeInput} onKeyDown={onImeKey} onBlur={() => { if (ime.current) ime.current.value = IME_SENTINEL; }} />

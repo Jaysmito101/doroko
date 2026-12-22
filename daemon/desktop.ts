@@ -7,7 +7,7 @@ import { parseDesktopInput, validDesktopSdp, type DesktopDeviceMsg, type Desktop
 import { inputSupported, startInput, type InputSink } from "./desktopinput.ts";
 import { showIndicator, type Indicator } from "./desktopoverlay.ts";
 import type { Tier } from "../shared/desktopquality.ts";
-import { VideoSender, ffmpegBin, startVideoEncoder, type Encoder, type VideoOutput } from "./video.ts";
+import { VideoSender, encoderOrder, ffmpegBin, hasGpuScale, pipelineMemory, probe, startVideoEncoder, type Encoder, type VideoOutput } from "./video.ts";
 
 const SESSION_LIMIT_MS = 15 * 60_000;
 const MAX_DIMENSION = 7680;
@@ -31,7 +31,20 @@ let current: DesktopRun | null = null;
 const opening = new Set<string>();
 const cancelled = new Set<string>();
 
-async function discover() {
+/**
+ * The displays, cached for a short while: listing them is slow on Windows (screenshot-desktop compiles and runs a helper each time), and
+ * the dashboard has just listed them when the person presses Connect.
+ */
+type Discovered = Awaited<ReturnType<typeof discoverNow>>;
+let displayCache: { at: number; list: Discovered } | null = null;
+let displayListing: Promise<Discovered> | null = null;
+async function discover(maxAgeMs = 0): Promise<Discovered> {
+  if (displayCache && Date.now() - displayCache.at <= maxAgeMs) return displayCache.list;
+  return displayListing ??= discoverNow().then((list) => { displayCache = { at: Date.now(), list }; return list; }).finally(() => { displayListing = null; });
+}
+const DISPLAY_CACHE_MS = 60_000;
+
+async function discoverNow() {
   const displays = await screenshot.listDisplays();
   return displays.slice(0, 32).map((display, index) => {
     const details = display as typeof display & {
@@ -61,7 +74,17 @@ async function discover() {
 export async function listMonitors(): Promise<Monitor[]> {
   if (!remoteDesktopPolicy().enabled) throw new Error("Remote desktop is disabled on this device. Enable it locally with `doroko desktop on`.");
   const discovered = await discover();
+  if (!current) void warm(discovered).catch(() => {}); // the person is about to press Connect: find out how to capture now, not then
   return discovered.map(({ target: _target, ...monitor }) => monitor);
+}
+
+/** Work out the capture pipeline for every display ahead of time (it is remembered, so this is quick after the first time). */
+let warming: Promise<void> | null = null;
+function warm(displays: Discovered) {
+  return warming ??= (async () => {
+    await Promise.all([encoderOrder(), process.platform === "win32" ? hasGpuScale() : Promise.resolve(false)]);
+    if (process.platform === "win32") for (const d of displays) await ddagrabIndexFor(d.target, layoutOf(displays));
+  })().finally(() => { warming = null; });
 }
 
 function sendError(send: DesktopRun["send"] | ((message: DesktopDeviceMsg) => void), session: string, message: string) {
@@ -82,6 +105,7 @@ function stop(run: DesktopRun) {
 function fail(run: DesktopRun, message: string) {
   if (run.stopped) return;
   sendError(run.send, run.session, message);
+  run.video.reportError(message); // once the answer has gone, this is the way the viewer learns why
   run.logger.warn(`remote desktop session ${run.session} ended: ${message.slice(0, 180)}`);
   stop(run);
 }
@@ -89,53 +113,37 @@ function fail(run: DesktopRun, message: string) {
 // ---------------- capture pipelines ----------------
 // A pipeline is where frames come from (capture) and what turns them into H.264 (encoder). The best one this machine can run is
 // tried first and the next one takes over if it fails to start, so a missing or unsupported GPU never means "no remote desktop".
-type Capture = "ddagrab" | "gdigrab" | "avfoundation" | "x11grab";
+// The GPU variant ("ddagrab-gpu") scales on the GPU and hands frames straight to the hardware encoder: no copy to system memory and back.
+type Capture = "ddagrab" | "ddagrab-gpu" | "gdigrab" | "avfoundation" | "x11grab";
 type Pipeline = { capture: Capture; encoder: Encoder; outputIdx?: number };
 const pipeKey = (p: Pipeline) => `${p.capture}/${p.encoder}`;
-const badPipelines = new Set<string>();      // failed to start on this machine: not tried again until the daemon restarts
-let lastGood: string | null = null;           // tried first next time
+const KIND = "desktop";
 
-/** Run ffmpeg to completion for a short probe; resolves with its output (never rejects). */
-function probe(args: string[], ms = 6000): Promise<string> {
-  return new Promise((resolve) => {
-    let out = "";
-    try {
-      const c = spawn(ffmpegBin(), ["-hide_banner", "-nostdin", ...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-      const t = setTimeout(() => { try { c.kill(); } catch {} }, ms);
-      const take = (d: Buffer) => { out = (out + d.toString("utf8")).slice(-40_000); }; // lists go to stdout, diagnostics to stderr
-      c.stdout?.on("data", take); c.stderr?.on("data", take);
-      c.on("error", () => { clearTimeout(t); resolve(out); });
-      c.on("close", () => { clearTimeout(t); resolve(out); });
-    } catch { resolve(out); }
-  });
-}
+/** The display arrangement: what the remembered Desktop Duplication numbering belongs to. */
+const layoutOf = (displays: Discovered) => displays.map((d) => `${d.target.left},${d.target.top},${d.target.width}x${d.target.height}`).sort().join(";");
+const DDA_TRUST_MS = 24 * 3600_000;
+type DdaSaved = { layout: string; at: number; sizes: ({ width: number; height: number } | null)[]; index: Record<string, number | null> };
+const ddaSaved = (layout: string) => { const s = pipelineMemory.get<DdaSaved>("dda"); return s && s.layout === layout && Date.now() - s.at < DDA_TRUST_MS && Array.isArray(s.sizes) ? s : null; };
 
-let encoderList: Promise<Set<Encoder>> | null = null;
-/** The H.264 encoders this FFmpeg build has (a hardware one only helps if the machine has the hardware, which the first start finds out). */
-function availableEncoders(): Promise<Set<Encoder>> {
-  return encoderList ??= probe(["-encoders"]).then((text) => {
-    const have = new Set<Encoder>(["x264"]);
-    if (/\bh264_nvenc\b/.test(text)) have.add("nvenc");
-    if (/\bh264_amf\b/.test(text)) have.add("amf");
-    if (/\bh264_qsv\b/.test(text)) have.add("qsv");
-    if (/\bh264_videotoolbox\b/.test(text)) have.add("videotoolbox");
-    return have;
-  });
-}
-
-let ddaSizes: { at: number; sizes: ({ width: number; height: number } | null)[] } | null = null;
+let ddaSizes: { at: number; layout: string; sizes: ({ width: number; height: number } | null)[] } | null = null;
+let ddaProbing: Promise<({ width: number; height: number } | null)[]> | null = null;
 /** The size of each Desktop Duplication output (Windows), found by grabbing one frame from each (in parallel): ddagrab numbers outputs its own way. */
-async function ddagrabOutputs() {
-  if (ddaSizes && Date.now() - ddaSizes.at < 5 * 60_000) return ddaSizes.sizes;
-  const found = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
-    const text = await probe(["-f", "lavfi", "-i", `ddagrab=output_idx=${i}:framerate=5,hwdownload,format=bgra`, "-frames:v", "1", "-f", "null", "-"], 8000);
-    const m = /Video:[^\n]*?(\d{3,5})x(\d{3,5})/.exec(text);
-    return m && !/Error opening input/i.test(text) ? { width: Number(m[1]), height: Number(m[2]) } : null;
-  }));
-  const end = found.findIndex((x) => x === null); // outputs are numbered from 0 without gaps
-  const sizes = end < 0 ? found : found.slice(0, end);
-  ddaSizes = { at: Date.now(), sizes };
-  return sizes;
+async function ddagrabOutputs(layout: string) {
+  if (ddaSizes && ddaSizes.layout === layout && Date.now() - ddaSizes.at < 5 * 60_000) return ddaSizes.sizes;
+  const kept = ddaSaved(layout);
+  if (kept) { ddaSizes = { at: Date.now(), layout, sizes: kept.sizes }; return kept.sizes; }
+  return ddaProbing ??= (async () => {
+    const found = await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+      const text = await probe(["-f", "lavfi", "-i", `ddagrab=output_idx=${i}:framerate=5,hwdownload,format=bgra`, "-frames:v", "1", "-f", "null", "-"], 8000);
+      const m = /Video:[^\n]*?(\d{3,5})x(\d{3,5})/.exec(text);
+      return m && !/Error opening input/i.test(text) ? { width: Number(m[1]), height: Number(m[2]) } : null;
+    }));
+    const end = found.findIndex((x) => x === null); // outputs are numbered from 0 without gaps
+    const sizes = end < 0 ? found : found.slice(0, end);
+    ddaSizes = { at: Date.now(), layout, sizes };
+    if (sizes.length) pipelineMemory.set("dda", { layout, at: Date.now(), sizes, index: {} } satisfies DdaSaved);
+    return sizes;
+  })().finally(() => { ddaProbing = null; });
 }
 
 /** One tiny grayscale frame (32x18) from an ffmpeg input, to compare what two grabbers see. */
@@ -158,16 +166,20 @@ function tinyFrame(input: string[], ms = 8000): Promise<Buffer | null> {
  * (always correct) GDI grabber sees of this monitor. If that is not clear, there is no answer and GDI is used.
  */
 const ddaIndex = new Map<string, { at: number; idx: number | null }>();
-async function ddagrabIndexFor(target: CaptureTarget): Promise<number | null> {
+async function ddagrabIndexFor(target: CaptureTarget, layout: string): Promise<number | null> {
   const key = `${target.left},${target.top},${target.width}x${target.height}`;
   const known = ddaIndex.get(key);
   if (known && Date.now() - known.at < 5 * 60_000) return known.idx;
-  const idx = await findDdagrabIndex(target);
+  const kept = ddaSaved(layout);
+  if (kept && key in kept.index) { ddaIndex.set(key, { at: Date.now(), idx: kept.index[key]! }); return kept.index[key]!; }
+  const idx = await findDdagrabIndex(target, layout);
   ddaIndex.set(key, { at: Date.now(), idx });
+  const now = ddaSaved(layout);
+  if (now) pipelineMemory.set("dda", { ...now, index: { ...now.index, [key]: idx } } satisfies DdaSaved);
   return idx;
 }
-async function findDdagrabIndex(target: CaptureTarget): Promise<number | null> {
-  const sizes = await ddagrabOutputs();
+async function findDdagrabIndex(target: CaptureTarget, layout: string): Promise<number | null> {
+  const sizes = await ddagrabOutputs(layout);
   const same = sizes.flatMap((x, i) => (x && x.width === target.width && x.height === target.height ? [i] : []));
   if (same.length <= 1) return same[0] ?? null;
   // all grabs at the same moment (a live screen changes between grabs taken a second apart), and a clear winner is required
@@ -187,24 +199,31 @@ async function findDdagrabIndex(target: CaptureTarget): Promise<number | null> {
   return !next || next.d - best.d >= Math.max(1, next.d * 0.25) ? best.i : null;
 }
 
-async function pipelines(target: CaptureTarget): Promise<Pipeline[]> {
-  const forced = (process.env.DOROKO_DESKTOP_ENCODER || "").toLowerCase();
-  const have = await availableEncoders();
-  const hw: Encoder[] = process.platform === "win32" ? ["nvenc", "amf", "qsv"] : process.platform === "darwin" ? ["videotoolbox"] : [];
-  const encoders: Encoder[] = forced === "x264" ? ["x264"] : [...hw.filter((e) => have.has(e)), "x264"];
+async function pipelines(target: CaptureTarget, layout: string): Promise<Pipeline[]> {
+  const encoders = await encoderOrder();
   const out: Pipeline[] = [];
   if (process.platform === "win32") {
-    const idx = await ddagrabIndexFor(target);
-    if (idx !== null) for (const encoder of encoders) out.push({ capture: "ddagrab", encoder, outputIdx: idx });
+    const [idx, gpu] = await Promise.all([ddagrabIndexFor(target, layout), hasGpuScale()]);
+    if (idx !== null) {
+      // NVENC and AMF take the GPU frames directly (QSV would need a different device setup, so it keeps the copy)
+      if (gpu) for (const encoder of encoders) if (encoder === "nvenc" || encoder === "amf") out.push({ capture: "ddagrab-gpu", encoder, outputIdx: idx });
+      for (const encoder of encoders) out.push({ capture: "ddagrab", encoder, outputIdx: idx });
+    }
     out.push({ capture: "gdigrab", encoder: "x264" });
   } else {
     const capture: Capture = process.platform === "darwin" ? "avfoundation" : "x11grab";
     for (const encoder of encoders) out.push({ capture, encoder });
   }
-  const live = out.filter((p) => !badPipelines.has(pipeKey(p)));
-  const first = live.findIndex((p) => pipeKey(p) === lastGood);
+  const live = out.filter((p) => !pipelineMemory.isBad(pipeKey(p)));
+  const first = live.findIndex((p) => pipeKey(p) === pipelineMemory.lastGood(KIND));
   if (first > 0) live.unshift(...live.splice(first, 1));
   return live.length ? live : [out[out.length - 1]!];
+}
+
+/** The size the GPU scaler produces: at most the preset's width, the display's shape, both even (the encoder needs that). */
+export function scaledSize(width: number, height: number, maxWidth: number) {
+  const w = Math.max(2, Math.floor(Math.min(maxWidth, width) / 2) * 2);
+  return { w, h: Math.max(2, Math.round((height * w) / width / 2) * 2) };
 }
 
 function captureInputArgs(target: CaptureTarget, tier: Tier, pipe: Pipeline): string[] {
@@ -219,6 +238,10 @@ function captureInputArgs(target: CaptureTarget, tier: Tier, pipe: Pipeline): st
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || height < 200 || width > MAX_DIMENSION || height > MAX_DIMENSION)
     throw new Error("The selected display has invalid or unsupported dimensions. Refresh the monitor list and try again.");
 
+  if (pipe.capture === "ddagrab-gpu") {
+    const { w, h } = scaledSize(width, height, tier.maxWidth);
+    return ["-f", "lavfi", "-i", `ddagrab=output_idx=${pipe.outputIdx ?? 0}:framerate=${tier.fps}:draw_mouse=1,scale_d3d11=width=${w}:height=${h}:format=nv12`];
+  }
   if (pipe.capture === "ddagrab") // Desktop Duplication: the GPU hands over each frame (GDI grabbing manages only about half the frame rate)
     return ["-f", "lavfi", "-i", `ddagrab=output_idx=${pipe.outputIdx ?? 0}:framerate=${tier.fps}:draw_mouse=1,hwdownload,format=bgra`];
   if (pipe.capture === "gdigrab")
@@ -229,22 +252,23 @@ function captureInputArgs(target: CaptureTarget, tier: Tier, pipe: Pipeline): st
 }
 
 /** Try each compatible desktop capture/encoder pair until FFmpeg produces video. */
-async function startCapture(target: CaptureTarget, tier: Tier, output: VideoOutput, logger: Logger) {
+async function startCapture(target: CaptureTarget, layout: string, tier: Tier, output: VideoOutput, logger: Logger) {
   let lastError: Error = new Error("No video pipeline could start.");
-  for (const pipe of await pipelines(target)) {
+  for (const pipe of await pipelines(target, layout)) {
     output.signal.throwIfAborted();
     try {
       const input = captureInputArgs(target, tier, pipe);
-      const capture = await startVideoEncoder({ input }, tier, pipe.encoder, output);
-      lastGood = pipeKey(pipe);
-      logger.info(`remote desktop video pipeline: ${pipeKey(pipe)}${pipe.outputIdx !== undefined ? ` (output ${pipe.outputIdx})` : ""}`);
+      const t0 = Date.now();
+      const capture = await startVideoEncoder({ input, prescaled: pipe.capture === "ddagrab-gpu" }, tier, pipe.encoder, output);
+      pipelineMemory.good(KIND, pipeKey(pipe));
+      logger.info(`remote desktop video pipeline: ${pipeKey(pipe)}${pipe.outputIdx !== undefined ? ` (output ${pipe.outputIdx})` : ""}, first frame in ${Date.now() - t0} ms`);
       return capture;
     } catch (error) {
       output.signal.throwIfAborted();
       lastError = error as Error;
       logger.info(`remote desktop pipeline ${pipeKey(pipe)} did not start (${lastError.message.replace(/\s+/g, " ").slice(0, 160)}); trying the next`);
       if (/FFmpeg was not found|Could not start FFmpeg|invalid or unsupported dimensions|display index is invalid|X11 display/.test(lastError.message)) throw lastError;
-      if (pipe.capture === "ddagrab" || pipe.encoder !== "x264") badPipelines.add(pipeKey(pipe));
+      if (pipe.encoder !== "x264" || pipe.capture.startsWith("ddagrab")) pipelineMemory.bad(pipeKey(pipe)); // the last resort is never skipped
     }
   }
   throw lastError;
@@ -257,14 +281,18 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
   if (!viaChannel) { try { requireClientSdp(message.client, "desktop", message.sdp); } catch (e) { return sendError(send, message.session, (e as Error).message); } }
   opening.add(message.session);
   try {
-    const displays = await discover();
+    let displays = await discover(DISPLAY_CACHE_MS); // the list the dashboard just showed, unless it is old
+    let found = displays.find((item) => item.id === message.monitor);
+    if (!found && displayCache) { displays = await discover(); found = displays.find((item) => item.id === message.monitor); } // plugged in since
     if (cancelled.has(message.session)) return;
-    const display = displays.find((item) => item.id === message.monitor);
-    if (!display) return sendError(send, message.session, "That monitor is no longer available. Refresh the monitor list and try again.");
+    if (!found) return sendError(send, message.session, "That monitor is no longer available. Refresh the monitor list and try again.");
+    const display = found;
+    const target = display.target, layout = layoutOf(displays);
 
     const video = new VideoSender(
-      (tier, output) => startCapture(display.target, tier, output, logger),
-      (reason) => fail(run, `Live screen capture stopped: ${reason}`),
+      (tier, output) => startCapture(target, layout, tier, output, logger),
+      (reason, starting) => fail(run, starting ? `Could not start live desktop video: ${reason}` : `Live screen capture stopped: ${reason}`),
+      () => pipelines(target, layout), // probing overlaps the network setup
     );
     const { pc } = video;
     const run: DesktopRun = {
@@ -312,7 +340,7 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
     if (current !== run || run.stopped) return;
     if (!remoteDesktopPolicy().enabled) throw new Error("Remote desktop was disabled locally.");
     if (current === run && !run.stopped) {
-      logger.info(`remote desktop video connected (${display.name}, H.264 via ${video.encoder}${control ? ", control allowed" : ", view only"})`);
+      logger.info(`remote desktop answered (${display.name}${control ? ", control allowed" : ", view only"}); video starts when the connection opens`);
       // always visible on the shared screen while anyone is watching; not something the dashboard can switch off
       run.indicator = showIndicator({ left: display.target.left, top: display.target.top, width: display.target.width || 1280, height: display.target.height || 720 }, logger);
       send({ t: "desktop", session: run.session, event: "answer", sdp, control });

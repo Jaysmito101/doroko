@@ -86,3 +86,9 @@
 .rd-badge span { opacity: .85; font-variant-numeric: tabular-nums; }
 @keyframes rd-blink { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .rd-badge i { animation: none; } }
+
+/* video statistics (remote desktop and the remote browser) */
+.vstats { position: absolute; top: 40px; left: 8px; z-index: 4; display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin: 0; padding: 8px 10px; border-radius: var(--r-2); background: rgba(20, 20, 24, .84); color: #fff; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; pointer-events: none; backdrop-filter: blur(4px); }
+.vstats dt { opacity: .7; }
+.vstats dd { margin: 0; text-align: right; }
+.browser-stage .vstats { top: 8px; }

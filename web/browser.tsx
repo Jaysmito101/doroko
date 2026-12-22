@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { proofFor } from "./accountkey.ts";
 import { validDesktopSdp } from "../shared/protocol.ts";
 import { parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
-import { chooseVideoQuality, createVideoReceiver, makeVideoOffer, reportVideoStats, videoQualityOptions } from "./video.ts";
+import { chooseVideoQuality, createVideoReceiver, makeVideoOffer, reportVideoStats, videoQualityOptions, type VideoStats } from "./video.ts";
+import { VideoStatsPanel } from "./videostats.tsx";
 import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
 import { api, toast, useLoad } from "./api.ts";
 import { authenticate, forgetDeviceKey } from "./devicekeys.ts";
@@ -53,6 +54,8 @@ export function BrowserPage() {
   const video = useRef<HTMLVideoElement>(null);
   const [videoReady, setVideoReady] = useState(false);
   const [quality, setQuality] = useState<CtlReply | null>(null);
+  const [rx, setRx] = useState<VideoStats | null>(null);
+  const [showStats, setShowStats] = useState(false);
   const run = useRef<{ id: string; dev: string; kx?: ReturnType<typeof initiateKeyExchange>; pq?: PqSession; tx: Promise<void>; rx: Promise<void>; vp: { w: number; h: number }; pc?: RTCPeerConnection; ctl?: RTCDataChannel; videoTimer?: ReturnType<typeof setTimeout>; ping?: ReturnType<typeof setInterval> } | null>(null);
   const touch = useRef({ x: 0, y: 0, t: 0, px: 0, py: 0, down: false, moved: false });
 
@@ -82,7 +85,7 @@ export function BrowserPage() {
     r.pc?.close();
     if (video.current) video.current.srcObject = null;
     setVideoReady(false);
-    setQuality(null);
+    setQuality(null); setRx(null);
     return r;
   };
 
@@ -216,7 +219,7 @@ export function BrowserPage() {
 
   useEffect(() => {
     const r = run.current;
-    if (videoReady && r?.pc && r.ctl) return reportVideoStats(r.pc, r.ctl);
+    if (videoReady && r?.pc && r.ctl) return reportVideoStats(r.pc, r.ctl, setRx);
   }, [videoReady]);
 
   // the page is as big as the stage: tell the device when that changes
@@ -331,10 +334,12 @@ export function BrowserPage() {
               <span class="truncate">{page.title || (busy ? "Connecting…" : "")}</span>
               {live && quality && <Select sm inline id="browser-quality" label="Video quality" value={quality.auto ? "auto" : String(quality.tier)}
                 onChange={(value) => chooseVideoQuality(run.current?.ctl, value)} options={videoQualityOptions(quality.tier)} />}
+              {live && videoReady && <IconButton icon="info" label={showStats ? "Hide video statistics" : "Video statistics"} aria-pressed={showStats} onClick={() => setShowStats(!showStats)} />}
             </div>
             <div class="browser-stage" ref={stage} onClick={() => kbd.current?.focus({ preventScroll: true })}>
               <video ref={video} class="browser-video" muted playsInline aria-label="Remote browser" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onWheel={onWheel} onContextMenu={(e) => e.preventDefault()} />
               <textarea ref={kbd} class="browser-kbd" aria-label="Keyboard input for the remote browser (Shift+Esc leaves it)" autocapitalize="off" autocorrect="off" spellcheck={false} onKeyDown={onKey(true)} onKeyUp={onKey(false)} onInput={onText} onPaste={onPaste} />
+              {videoReady && showStats && <VideoStatsPanel rx={rx} encoder={quality?.encoder} />}
               {!videoReady && <div class="browser-wait" role="status">{busy ? `Connecting to ${device?.name ?? "the device"}…` : "Starting browser video…"}</div>}
             </div>
             {note && <div class="browser-note"><Icon name="info" size={14} /><span>{note}</span><button type="button" class="link" onClick={() => setNote("")}>dismiss</button></div>}

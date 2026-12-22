@@ -1,4 +1,4 @@
-import { VideoSender, startVideoEncoder, type VideoOutput } from "./video.ts";
+import { VideoSender, encoderOrder, pipelineMemory, startVideoEncoder, type FrameFeed, type VideoOutput } from "./video.ts";
 import type { Tier } from "../shared/desktopquality.ts";
 import { validDesktopSdp, type TerminalDeviceMsg, type TerminalServerMsg } from "../shared/protocol.ts";
 import { authFor } from "./dashauth.ts";
@@ -145,6 +145,11 @@ class BrowserSession {
   private appliedViewport?: typeof this.viewport;
   private screencasting = false;
   private latestFrame?: Buffer;
+  private frameListeners = new Set<() => void>();
+  private readonly feed: FrameFeed = {
+    latest: () => this.latestFrame,
+    onFrame: (fn) => { this.frameListeners.add(fn); return () => { this.frameListeners.delete(fn); }; },
+  };
   started_ = false;
 
   constructor(readonly id: string, private pq: PqSession, private emit: Emit, private logger: Logger) { this.watchdog = setInterval(() => this.tick(), 5000); }
@@ -265,18 +270,45 @@ class BrowserSession {
     const { w, h, dpr } = this.appliedViewport!;
     const scale = Math.min(dpr, tier.maxWidth / w);
     this.screencasting = true;
-    await cdp.send("Page.startScreencast", { format: "png", maxWidth: Math.round(w * scale), maxHeight: Math.round(h * scale) }, this.page);
-    return startVideoEncoder({
-      input: ["-f", "image2pipe", "-framerate", String(tier.fps), "-c:v", "png", "-i", "pipe:0"],
-      readPng: () => this.latestFrame,
-    }, tier, "x264", output);
+    // JPEG, not PNG: Chrome makes a JPEG of a large page several times faster, and FFmpeg decodes it faster too. The quality is high
+    // enough that the H.264 encoder, not the JPEG step, decides what the viewer sees.
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: tier.kbps >= 1500 ? 90 : 80, maxWidth: Math.round(w * scale), maxHeight: Math.round(h * scale) }, this.page);
+    await this.firstFrame(output.signal); // the encoder's start-up timer then measures the encoder, not how long the page takes to paint
+    const input = ["-f", "image2pipe", "-framerate", String(tier.fps), "-c:v", "mjpeg", "-i", "pipe:0"];
+    let last: Error = new Error("No video encoder could start.");
+    for (const encoder of await encoderOrder()) { // the same hardware encoder remote desktop uses, when this machine has one
+      const key = `frames/${encoder}`;
+      if (encoder !== "x264" && pipelineMemory.isBad(key)) continue;
+      output.signal.throwIfAborted();
+      try {
+        const capture = await startVideoEncoder({ input, frames: this.feed }, tier, encoder, output);
+        pipelineMemory.good("browser", key);
+        return capture;
+      } catch (error) {
+        output.signal.throwIfAborted();
+        last = error as Error;
+        if (/FFmpeg was not found|Could not start FFmpeg/.test(last.message)) throw last;
+        if (encoder !== "x264") { pipelineMemory.bad(key); this.logger.info(`remote browser encoder ${encoder} did not start; trying the next`); }
+      }
+    }
+    throw last;
+  }
+
+  private firstFrame(signal: AbortSignal) {
+    if (this.latestFrame) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const done = () => { clearTimeout(t); this.frameListeners.delete(done); signal.removeEventListener("abort", done); if (signal.aborted) reject(signal.reason); else resolve(); };
+      const t = setTimeout(done, 10_000); // a page that never paints still gets a (blank) stream, and the encoder reports what it can
+      this.frameListeners.add(done);
+      signal.addEventListener("abort", done, { once: true });
+    });
   }
 
   private onEvent(method: string, p: any, sid?: string) {
     if (this.closed) return;
     if (method === "Page.screencastFrame" && sid === this.page) {
       void this.cdp?.send("Page.screencastFrameAck", { sessionId: p.sessionId }, this.page).catch(() => {}); // the browser keeps producing; we send only the newest
-      if (this.screencasting) this.latestFrame = Buffer.from(p.data, "base64");
+      if (this.screencasting) { this.latestFrame = Buffer.from(p.data, "base64"); for (const f of [...this.frameListeners]) f(); }
     } else if (method === "Target.targetInfoChanged") {
       const ti = p.targetInfo;
       if (ti?.targetId === this.targetId) this.scheduleState();
@@ -321,7 +353,7 @@ class BrowserSession {
     let video: VideoSender | undefined;
     const fail = (reason: string) => { if (!this.closed && this.video === video) this.failVideo(reason); };
     try {
-      const sender = video = this.video = new VideoSender((tier, output) => this.startCapture(tier, output), fail);
+      const sender = video = this.video = new VideoSender((tier, output) => this.startCapture(tier, output), fail, () => encoderOrder());
       const { pc } = sender;
       pc.onDataChannel.subscribe((channel) => { if (!sender.attachControl(channel)) channel.close(); });
       pc.onconnectionstatechange = () => { if (pc.connectionState === "failed") fail("The WebRTC video connection failed."); };
