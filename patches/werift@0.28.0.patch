@@ -1,0 +1,66 @@
+diff --git a/lib/index.mjs b/lib/index.mjs
+index 0efad2382f44cfe3dde9c5a899afd61d7013687a..0e56bb54fe481e93e10ccd4f9343117d5e149dee 100644
+--- a/lib/index.mjs
++++ b/lib/index.mjs
+@@ -19260,7 +19260,7 @@ var SCTP = class _SCTP {
+     this.mtu = options.mtu ?? DEFAULT_SCTP_MTU;
+     validateSctpMtu(this.mtu);
+     this.maxPayloadSize = maxPayloadSizeForMtu(this.mtu);
+-    this.cwnd = 3 * this.maxPayloadSize;
++    this.cwnd = 10 * this.maxPayloadSize; // doroko: initial window of 10 packets (RFC 6928) instead of 3
+     this.localPort = this.port;
+     this.transport.onData = (buf) => {
+       this.handleData(buf);
+@@ -19831,7 +19831,7 @@ var SCTP = class _SCTP {
+     if (this.fastRecoveryExit === void 0) {
+       if (done && cwndFullyUtilized) {
+         if (this.cwnd <= this.ssthresh) {
+-          this.cwnd += Math.min(doneBytes, this.maxPayloadSize);
++          this.cwnd += Math.min(doneBytes, 2 * this.maxPayloadSize); // doroko: byte counting with L=2 (RFC 3465), so delayed SACKs still double cwnd per round trip
+         } else {
+           this.partialBytesAcked += doneBytes;
+           if (this.partialBytesAcked >= this.cwnd) {
+@@ -20049,7 +20049,7 @@ var SCTP = class _SCTP {
+         this.timer3Start();
+       }
+     }
+-    const burstSize = this.fastRecoveryExit != void 0 ? 2 * this.maxPayloadSize : 4 * this.maxPayloadSize;
++    const burstSize = this.fastRecoveryExit != void 0 ? 4 * this.maxPayloadSize : 16 * this.maxPayloadSize; // doroko: larger bursts per SACK (was 2 / 4)
+     const cwnd = Math.min(this.flightSize + burstSize, this.cwnd);
+     let abandoned = false;
+     let retransmitEarliest = true;
+diff --git a/lib/sctp/src/sctp.js b/lib/sctp/src/sctp.js
+index 28cb4f777040433383808c3c54c85abeb09e9ec4..3aa4c572fa31066373c5b808d6bd31fb3aeebb0a 100644
+--- a/lib/sctp/src/sctp.js
++++ b/lib/sctp/src/sctp.js
+@@ -808,7 +808,7 @@ class SCTP {
+         this.mtu = options.mtu ?? exports.DEFAULT_SCTP_MTU;
+         validateSctpMtu(this.mtu);
+         this.maxPayloadSize = maxPayloadSizeForMtu(this.mtu);
+-        this.cwnd = 3 * this.maxPayloadSize;
++        this.cwnd = 10 * this.maxPayloadSize; // doroko: initial window of 10 packets (RFC 6928) instead of 3
+         this.localPort = this.port;
+         this.transport.onData = (buf) => {
+             this.handleData(buf);
+@@ -1460,7 +1460,7 @@ class SCTP {
+         if (this.fastRecoveryExit === undefined) {
+             if (done && cwndFullyUtilized) {
+                 if (this.cwnd <= this.ssthresh) {
+-                    this.cwnd += Math.min(doneBytes, this.maxPayloadSize);
++                    this.cwnd += Math.min(doneBytes, 2 * this.maxPayloadSize); // doroko: byte counting with L=2 (RFC 3465), so delayed SACKs still double cwnd per round trip
+                 }
+                 else {
+                     this.partialBytesAcked += doneBytes;
+@@ -1648,9 +1648,9 @@ class SCTP {
+                 this.timer3Start();
+             }
+         }
+-        const burstSize = this.fastRecoveryExit != undefined
+-            ? 2 * this.maxPayloadSize
+-            : 4 * this.maxPayloadSize;
++        const burstSize = this.fastRecoveryExit != undefined // doroko: larger bursts per SACK (was 2 / 4)
++            ? 4 * this.maxPayloadSize
++            : 16 * this.maxPayloadSize;
+         const cwnd = Math.min(this.flightSize + burstSize, this.cwnd);
+         // Set when expired data is abandoned here, so the FORWARD-TSN goes out.
+         let abandoned = false;

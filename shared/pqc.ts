@@ -96,24 +96,35 @@ export function isPqEnvelope(v: unknown, maxCtChars = 16 * 1024 * 1024): v is Pq
     && typeof o.ct === "string" && o.ct.length >= 24 && o.ct.length <= maxCtChars && B64.test(o.ct);
 }
 
-/** Sliding 64-packet replay guard so concurrent RPCs cannot replay or reuse sequence numbers. */
+/** Sliding replay guard (64 packets unless widened) so concurrent RPCs cannot replay or reuse sequence numbers. */
 class ReplayWindow {
   private max = 0;
   private mask = 0n;
+  private readonly width: bigint;
+  private readonly full: bigint;
+
+  constructor(width = 64) {
+    this.width = BigInt(width);
+    this.full = (1n << this.width) - 1n;
+  }
+
+  /** Whether `seq` is new and inside the window, without recording it. */
+  fresh(seq: number): boolean {
+    if (!Number.isSafeInteger(seq) || seq < 1) return false;
+    if (seq > this.max) return true;
+    const diff = BigInt(this.max - seq);
+    return diff < this.width && (this.mask & (1n << diff)) === 0n;
+  }
 
   checkAndMark(seq: number): boolean {
-    if (!Number.isSafeInteger(seq) || seq < 1) return false;
+    if (!this.fresh(seq)) return false;
     if (seq > this.max) {
       const shift = BigInt(seq - this.max);
-      this.mask = shift >= 64n ? 1n : ((this.mask << shift) | 1n) & ((1n << 64n) - 1n);
+      this.mask = shift >= this.width ? 1n : ((this.mask << shift) | 1n) & this.full;
       this.max = seq;
-      return true;
+    } else {
+      this.mask |= 1n << BigInt(this.max - seq);
     }
-    const diff = this.max - seq;
-    if (diff >= 64) return false;
-    const bit = 1n << BigInt(diff);
-    if ((this.mask & bit) !== 0n) return false;
-    this.mask |= bit;
     return true;
   }
 }
@@ -143,8 +154,9 @@ export class PqSession {
   readonly sid: string;
   private readonly keys: Record<PqDir, CryptoKey>;
   private readonly txSeq: Record<PqDir, number> = { c: 0, s: 0 };
-  private readonly rxWin: Record<PqDir, ReplayWindow> = { c: new ReplayWindow(), s: new ReplayWindow() };
+  private rxWin: Record<PqDir, ReplayWindow> = { c: new ReplayWindow(), s: new ReplayWindow() };
   private readonly ivPrefix: Record<PqDir, Uint8Array<ArrayBuffer>>;
+  private received = false;
 
   constructor(sid: string, keyC2S: CryptoKey, keyS2C: CryptoKey) {
     this.sid = sid;
@@ -152,14 +164,39 @@ export class PqSession {
     this.ivPrefix = { c: randBytes(4), s: randBytes(4) };
   }
 
-  async encrypt(dir: PqDir, payload: unknown): Promise<PqEnvelope> {
-    const seq = ++this.txSeq[dir];
+  /**
+   * Accept messages up to `width` sequence numbers behind the newest one (default 64). A channel whose sender interleaves many
+   * messages (small replies overtaking a big one) agrees on a wider window when it opens; only allowed before anything arrived.
+   */
+  widenReplayWindow(width: number) {
+    if (this.received || !Number.isInteger(width) || width < 64 || width > 4096) throw new Error("invalid replay window");
+    this.rxWin = { c: new ReplayWindow(width), s: new ReplayWindow(width) };
+  }
+
+  /**
+   * Takes the next sequence number for `dir` now, so a sender can fix its place in the order before the (asynchronous) sealing.
+   * Each number must be passed to exactly one `encryptAt` / `sealAt`.
+   */
+  reserve(dir: PqDir): number {
+    return ++this.txSeq[dir];
+  }
+
+  private iv(dir: PqDir, seq: number): Uint8Array<ArrayBuffer> {
+    if (!Number.isSafeInteger(seq) || seq < 1 || seq > this.txSeq[dir]) throw new Error("sequence number was not reserved");
     const iv = new Uint8Array(12);
     iv.set(this.ivPrefix[dir], 0);
     const view = new DataView(iv.buffer);
     view.setUint32(4, Math.floor(seq / 0x1_0000_0000), false);
     view.setUint32(8, seq >>> 0, false);
+    return iv;
+  }
 
+  encrypt(dir: PqDir, payload: unknown): Promise<PqEnvelope> {
+    return this.encryptAt(dir, this.reserve(dir), payload);
+  }
+
+  async encryptAt(dir: PqDir, seq: number, payload: unknown): Promise<PqEnvelope> {
+    const iv = this.iv(dir, seq);
     const aad = enc.encode(`${PQ_ALGO}|${this.sid}|${dir}|${seq}`);
     const pt = enc.encode(JSON.stringify(payload));
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, this.keys[dir], pt));
@@ -168,6 +205,7 @@ export class PqSession {
 
   async decrypt<T = unknown>(dir: PqDir, env: PqEnvelope): Promise<T> {
     if (env.sid !== this.sid) throw new Error("mismatched e2e session");
+    this.received = true;
     if (!this.rxWin[dir].checkAndMark(env.seq)) throw new Error("replayed or out-of-window e2e message");
     const iv = fromB64(env.iv);
     if (iv.length !== 12) throw new Error("invalid e2e iv");
@@ -176,6 +214,48 @@ export class PqSession {
     const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, this.keys[dir], ct);
     return JSON.parse(dec.decode(new Uint8Array(pt))) as T;
   }
+
+  /**
+   * Binary form, for channels that carry raw bytes (shared/rtcrpc.ts, wire 2): sid (8 bytes) | seq (u64 BE) | iv (12) | AES-GCM ct.
+   * Its additional data differs from the JSON form's, so a message sealed one way never opens the other way.
+   */
+  async sealAt(dir: PqDir, seq: number, pt: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+    const iv = this.iv(dir, seq);
+    const aad = enc.encode(`${PQ_ALGO}|${this.sid}|${dir}|${seq}|bin`);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, this.keys[dir], pt));
+    const out = new Uint8Array(SEALED_HEAD + ct.length);
+    out.set(fromHex(this.sid), 0);
+    const view = new DataView(out.buffer);
+    view.setUint32(8, Math.floor(seq / 0x1_0000_0000), false);
+    view.setUint32(12, seq >>> 0, false);
+    out.set(iv, 16);
+    out.set(ct, SEALED_HEAD);
+    return out;
+  }
+
+  /** Opens a `sealAt` message: checked against the replay window first, recorded in it only once it authenticates. */
+  async open(dir: PqDir, msg: Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
+    if (msg.length < SEALED_HEAD + 16) throw new Error("short e2e message");
+    if (toHex(msg.subarray(0, 8)) !== this.sid) throw new Error("mismatched e2e session");
+    const view = new DataView(msg.buffer, msg.byteOffset, msg.byteLength);
+    const seq = view.getUint32(8, false) * 0x1_0000_0000 + view.getUint32(12, false);
+    this.received = true;
+    if (!this.rxWin[dir].fresh(seq)) throw new Error("replayed or out-of-window e2e message");
+    const iv = msg.slice(16, SEALED_HEAD);
+    const aad = enc.encode(`${PQ_ALGO}|${this.sid}|${dir}|${seq}|bin`);
+    const pt = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, this.keys[dir], msg.slice(SEALED_HEAD)));
+    if (!this.rxWin[dir].checkAndMark(seq)) throw new Error("replayed or out-of-window e2e message");
+    return pt;
+  }
+}
+
+/** sid + seq + iv in front of a binary sealed message. */
+export const SEALED_HEAD = 8 + 8 + 12;
+
+function fromHex(h: string): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
 }
 
 /** Browser / initiator creates an ephemeral ML-KEM-768 + X25519 offer and finishes once the peer answers. */

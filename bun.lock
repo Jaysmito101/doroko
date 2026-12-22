@@ -42,6 +42,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "werift@0.28.0": "patches/werift@0.28.0.patch",
+  },
   "packages": {
     "@cipherman/pake-js": ["@cipherman/pake-js@0.1.1", "", { "dependencies": { "@noble/curves": "^1.6.0" } }, "sha512-iutxMCmRXYacl3fc19SKFisk1sRD1FNQi7+GWPlnQnFit6l3sUagYOCU2IgRPD8MF3s1HwnkSpqARFUp04+GVQ=="],
 

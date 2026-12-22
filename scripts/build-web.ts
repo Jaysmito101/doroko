@@ -4,7 +4,12 @@ import { join, resolve } from "node:path";
 
 const outDir = join(resolve(process.env.DOROKO_DIST ?? "./dist"), "web");
 rmSync(outDir, { recursive: true, force: true });
-const p = Bun.spawnSync([process.execPath, "build", "web/index.html", "--outdir", outDir, "--minify", "--splitting"], { stdout: "inherit", stderr: "inherit" });
+// The direct channels' worker (web/rtcworker.ts) is its own bundle: the HTML build does not follow `new Worker(...)`. Its hashed name is
+// passed to the dashboard as DOROKO_RTC_WORKER.
+const w = Bun.spawnSync([process.execPath, "build", "web/rtcworker.ts", "--outdir", outDir, "--minify", "--target=browser", "--entry-naming", "rtc-worker-[hash].[ext]"], { stdout: "pipe", stderr: "inherit" });
+const workerFile = w.exitCode === 0 ? readdirSync(outDir).find(f => /^rtc-worker-[a-z0-9]+\.js$/.test(f)) : undefined;
+if (!workerFile) { console.error("could not build the connection worker"); process.exit(1); }
+const p = Bun.spawnSync([process.execPath, "build", "web/index.html", "--outdir", outDir, "--minify", "--splitting", "--define", `DOROKO_RTC_WORKER=${JSON.stringify("/" + workerFile)}`], { stdout: "inherit", stderr: "inherit" });
 // stable paths for the files manifest.webmanifest points at (the bundler does not rewrite addresses inside a manifest)
 if (p.exitCode === 0) for (const f of ["icon.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png"]) copyFileSync("web/" + f, join(outDir, f));
 if (p.exitCode === 0) {

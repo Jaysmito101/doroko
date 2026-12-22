@@ -254,6 +254,16 @@ describe("remote P2P and workspace RPC validation", () => {
 });
 
 describe("e2e PQ RPC validation", () => {
+  test("rtc.open: the optional wire version is a small whole number, absent from older tabs", () => {
+    const sdp = ["v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0", "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
+      "a=ice-ufrag:abcd", "a=ice-pwd:abcdefghijklmnopqrstuvwx",
+      "a=fingerprint:sha-256 00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF", "a=setup:actpass", ""].join("\r\n");
+    const base = { sdp, offer: initiateKeyExchange().offer, client: "client-abcdefgh", ice: [] };
+    expect(validateRpc("rtc.open", base)).not.toHaveProperty("wire");
+    expect(validateRpc("rtc.open", { ...base, wire: 2 })).toMatchObject({ wire: 2 });
+    for (const wire of [0, -1, 2.5, "2", 1e9, null]) expect(validateRpc("rtc.open", { ...base, wire })).toBeNull();
+  });
+
   test("accepts valid e2e.open offers and e2e.rpc envelopes, rejects malformed inputs", () => {
     const kx = initiateKeyExchange();
     expect(validateRpc("e2e.open", kx.offer)).toEqual(kx.offer);

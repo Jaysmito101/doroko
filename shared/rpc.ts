@@ -722,7 +722,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "rtc.open": { // the tab's direct channel (shared/rtcrpc.ts); only ever accepted inside an authenticated E2E session
       const ice = validIceServers(p.ice);
       if (!validDataChannelSdp(p.sdp) || !isPqOffer(p.offer) || typeof p.client !== "string" || !RTC_ID.test(p.client) || !ice) return null;
-      return { sdp: p.sdp, offer: { mlkemPk: p.offer.mlkemPk, x25519Pk: p.offer.x25519Pk, nonce: p.offer.nonce }, client: p.client, ice };
+      if (p.wire !== undefined && (!Number.isSafeInteger(p.wire) || (p.wire as number) < 1 || (p.wire as number) > 99)) return null;
+      // `wire`: the newest channel format the tab speaks (shared/rtcrpc.ts); absent from older tabs
+      return { sdp: p.sdp, offer: { mlkemPk: p.offer.mlkemPk, x25519Pk: p.offer.x25519Pk, nonce: p.offer.nonce }, client: p.client, ice, ...(p.wire !== undefined ? { wire: p.wire as number } : {}) };
     }
     case "daemon.uninstall": return {};
     case "daemon.update": {

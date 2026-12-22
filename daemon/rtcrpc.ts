@@ -1,10 +1,14 @@
 import { RTCPeerConnection, type RTCDataChannel } from "werift";
 import { randomBytes } from "node:crypto";
+import { deflateRaw, inflateRaw } from "node:zlib";
 import { acceptKeyExchange, isPqEnvelope, type PqAnswer, type PqOffer, type PqSession } from "../shared/pqc.ts";
 import * as terminal from "./terminal.ts";
 import { parseServerMsg, validDataChannelSdp } from "../shared/protocol.ts";
 import type { RpcResponse } from "../shared/rpc.ts";
-import { PING, PONG, RPC_CHANNEL, RTC_ID, RTC_LIMITS, Reassembler, toFrames, type RtcIceServer, type RtcReply } from "../shared/rtcrpc.ts";
+import {
+  BinReassembler, PING, PONG, RPC_CHANNEL, RTC_ID, RTC_LIMITS, RTC_REPLAY_WIDE, RTC_WIRE, Reassembler, SEND_HIGH, SEND_LOW, SendQueue,
+  mayCompress, maxLagFor, packPlain, toBinFrames, toFrames, unpackPlain, type Codec, type RtcIceServer, type RtcReply,
+} from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
 import { iceServers, setLocalAndGather } from "./shellrtc.ts";
 import { setWatched } from "./watch.ts";
@@ -16,7 +20,11 @@ import { setWatched } from "./watch.ts";
 type Exec = (method: string, params: unknown) => Promise<RpcResponse>;
 type Conn = {
   id: string; client: string; pc: RTCPeerConnection; ch?: RTCDataChannel; sess: PqSession; exec: Exec; pairingOnly: boolean;
-  at: number; born: number; inflight: number; frame: number; rx: Promise<void>; tx: Promise<void>; asm: Reassembler; closed: boolean;
+  at: number; born: number; inflight: number; frame: number; rx: Promise<void>; asm: Reassembler; bin: BinReassembler; closed: boolean;
+  /** 1: text frames; 2: binary, compressed frames (shared/rtcrpc.ts). */
+  wire: 1 | 2;
+  /** Sealed replies waiting for room in the channel; small ones go before big ones. */
+  q: SendQueue;
   /** Workspaces this tab watches: their changes are pushed to it on this channel (never through the server). */
   sessions: Set<string>; logger: Logger;
   watch: Set<string>;
@@ -69,22 +77,61 @@ function sweep() {
   if (!conns.size && sweeper) { clearInterval(sweeper); sweeper = undefined; }
 }
 
-function send(c: Conn, reply: RtcReply) {
-  c.tx = c.tx.then(async () => {
-    if (c.closed || c.ch?.readyState !== "open") return;
-    const env = await c.sess.encrypt("s", reply); // sequence numbers are assigned in send order
-    for (const f of toFrames(JSON.stringify(env), c.frame++)) c.ch.send(f);
-  }).catch(() => close(c));
+const codec: Codec = {
+  deflate: (b) => new Promise((res, rej) => deflateRaw(b, { level: b.length > 1 << 20 ? 1 : 6 }, (e, out) => e ? rej(e) : res(new Uint8Array(out.buffer, out.byteOffset, out.byteLength) as Uint8Array<ArrayBuffer>))),
+  inflate: (b, max) => new Promise((res, rej) => inflateRaw(b, { maxOutputLength: max }, (e, out) => e ? rej(e) : res(new Uint8Array(out.buffer, out.byteOffset, out.byteLength) as Uint8Array<ArrayBuffer>))),
+};
+
+/**
+ * Queue one reply (or push) for the tab. Its sequence number is taken now, so messages keep their order within a lane; sealing
+ * (and compressing) runs in the background, and `pump` hands frames to the channel only while it has room.
+ * `method` is the request this answers (pushes have none): it decides whether the reply may be compressed.
+ */
+function send(c: Conn, reply: RtcReply, method?: string) {
+  if (c.closed) return;
+  const seq = c.sess.reserve("s");
+  const held = c.q.hold(seq, reply.id ? `r:${reply.id}` : "push"); // pushes (terminal output, changes) keep their order
+  void (async () => {
+    if (c.wire === 2) {
+      const pt = await packPlain(JSON.stringify(reply), codec, mayCompress(method));
+      c.q.fill(held, toBinFrames(await c.sess.sealAt("s", seq, pt), c.frame++));
+    } else {
+      c.q.fill(held, toFrames(JSON.stringify(await c.sess.encryptAt("s", seq, reply)), c.frame++));
+    }
+    pump(c);
+  })().catch(() => { c.q.drop(held); close(c); });
 }
 
-async function handle(c: Conn, text: string) {
-  let env: unknown;
-  try { env = JSON.parse(text); } catch { return close(c); }
-  if (!isPqEnvelope(env, RTC_LIMITS.doneChars * 4)) return close(c);
+function pump(c: Conn) {
+  const ch = c.ch;
+  if (c.closed || !ch || ch.readyState !== "open") return;
+  try {
+    for (;;) {
+      const f = c.q.next(ch.bufferedAmount < SEND_HIGH); // pongs go even when the channel is full
+      if (f === undefined) break;
+      ch.send(typeof f === "string" ? f : Buffer.from(f.buffer, f.byteOffset, f.byteLength));
+    }
+  } catch { close(c); }
+}
+
+/** One whole incoming message: decrypted (and on wire 2 decompressed), then run. */
+async function receive(c: Conn, whole: string | Uint8Array) {
   let req: { id?: unknown; method?: unknown; params?: unknown };
-  try { req = await c.sess.decrypt("c", env); } catch { return close(c); } // not from the tab this channel was opened with
+  try {
+    if (typeof whole === "string") {
+      const env: unknown = JSON.parse(whole);
+      if (!isPqEnvelope(env, RTC_LIMITS.doneChars * 4)) return close(c);
+      req = await c.sess.decrypt("c", env);
+    } else {
+      req = JSON.parse(await unpackPlain(await c.sess.open("c", whole), codec));
+    }
+  } catch { return close(c); } // not from the tab this channel was opened with
+  return handle(c, req);
+}
+
+function handle(c: Conn, req: { id?: unknown; method?: unknown; params?: unknown }) {
   if (!req || typeof req.id !== "string" || !RTC_ID.test(req.id) || typeof req.method !== "string" || req.method.length > 64) return close(c);
-  const id = req.id, key = `${c.pairingOnly ? "pair:" : ""}${c.client}:${id}`;
+  const id = req.id, method = req.method, key = `${c.pairingOnly ? "pair:" : ""}${c.client}:${id}`;
   if (c.pairingOnly && req.method !== "account.status" && req.method !== "account.pin") {
     return send(c, { id, ok: false, error: "only device authorization is available on this connection" });
   }
@@ -115,9 +162,9 @@ async function handle(c: Conn, text: string) {
     return send(c, { id, ok: true, result: { watching: list.length } });
   }
   const kept = done.get(key);
-  if (kept) return send(c, { id, ...kept.res });
+  if (kept) return send(c, { id, ...kept.res }, method);
   const pending = running.get(key);
-  if (pending) { void pending.then((res) => send(c, { id, ...res })); return; } // resent while still running: answered when it ends
+  if (pending) { void pending.then((res) => send(c, { id, ...res }, method)); return; } // resent while still running: answered when it ends
   if (c.inflight >= RTC_LIMITS.inflight) return send(c, { id, ok: false, error: "device busy" });
   c.inflight++;
   const run = c.exec(req.method, req.params).catch((e): RpcResponse => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
@@ -125,38 +172,49 @@ async function handle(c: Conn, text: string) {
   void run.then((res) => { // not awaited: the next request is decrypted and started while this one runs
     running.delete(key); c.inflight--;
     if (res.ok || res.error !== "device busy") remember(key, res); // "device busy" ran nothing: asking again must try again
-    send(c, { id, ...res });
+    send(c, { id, ...res }, method);
   });
 }
 
 function attach(logger: Logger, c: Conn, ch: RTCDataChannel) {
   if (c.closed || ch.label !== RPC_CHANNEL || c.ch) { try { ch.close(); } catch {} return; }
   c.ch = ch;
-  ch.stateChange.subscribe((state) => { if (state === "closed") close(c); });
+  ch.stateChange.subscribe((state) => { if (state === "closed") close(c); else if (state === "open") pump(c); });
+  ch.bufferedAmountLowThreshold = SEND_LOW;
+  ch.bufferedAmountLow.subscribe(() => pump(c));
   ch.onMessage.subscribe((raw) => {
     if (c.closed) return;
     c.at = Date.now();
-    const text = typeof raw === "string" ? raw : Buffer.from(raw as Uint8Array).toString("utf8");
-    if (text === PING) { try { ch.send(PONG); } catch {} return; }
-    const whole = c.asm.add(text);
+    let whole: string | Uint8Array | null | "bad";
+    if (typeof raw === "string") {
+      if (raw === PING) { c.q.ping(PONG); return pump(c); }
+      whole = c.wire === 1 ? c.asm.add(raw) : "bad";
+    } else {
+      const b = raw as Uint8Array;
+      whole = c.wire === 2 ? c.bin.add(b) : c.asm.add(Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString("utf8"));
+    }
     if (whole === "bad") return close(c);
     if (whole === null) return;
-    c.rx = c.rx.then(() => handle(c, whole)).catch(() => close(c)); // decrypted in arrival order; requests then run side by side
+    const msg = whole;
+    c.rx = c.rx.then(() => receive(c, msg)).catch(() => close(c)); // decrypted in arrival order; requests then run side by side
   });
+  pump(c); // anything queued before the channel arrived (pushes)
 }
 
 /**
  * Answer a tab's `rtc.open`. Called only from inside an authenticated device E2E session (daemon/rpc.ts), so the offer and the key
  * exchange come from the verified tab, never from the server.
  */
-export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; client: string; ice: RtcIceServer[] }, exec: Exec, pairingOnly: boolean): Promise<{ sdp: string; answer: PqAnswer }> {
+export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; client: string; ice: RtcIceServer[]; wire?: number }, exec: Exec, pairingOnly: boolean): Promise<{ sdp: string; answer: PqAnswer; wire?: number }> {
   if (!validDataChannelSdp(a.sdp) || !RTC_ID.test(a.client)) throw new Error("invalid direct connection offer");
   while (conns.size >= RTC_LIMITS.channels) { const oldest = [...conns.values()].sort((x, y) => x.at - y.at)[0]; if (!oldest) break; close(oldest); }
   const { answer, session } = await acceptKeyExchange(a.offer);
+  const wire = (a.wire ?? 1) >= RTC_WIRE ? 2 : 1; // the newest format both ends speak
+  if (wire === 2) session.widenReplayWindow(RTC_REPLAY_WIDE);
   const servers = [...iceServers(), ...a.ice.filter((s) => s.urls.startsWith("turn"))];
   const pc = new RTCPeerConnection({ iceServers: servers as any });
   const now = Date.now();
-  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), tx: Promise.resolve(), asm: new Reassembler(), closed: false, logger, sessions: new Set(), watch: new Set() };
+  const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), asm: new Reassembler(), bin: new BinReassembler(), closed: false, wire, q: new SendQueue(maxLagFor(wire)), logger, sessions: new Set(), watch: new Set() };
   conns.set(c.id, c);
   sweeper ??= setInterval(sweep, 10_000);
   pc.onDataChannel.subscribe((ch) => attach(logger, c, ch));
@@ -167,8 +225,8 @@ export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; cli
     await setLocalAndGather(pc, await pc.createAnswer(), servers.length > 0);
     const sdp = pc.localDescription?.sdp;
     if (!validDataChannelSdp(sdp)) throw new Error("could not create a direct connection answer");
-    logger.info(`direct dashboard channel ${c.id} negotiating`);
-    return { sdp, answer };
+    logger.info(`direct dashboard channel ${c.id} negotiating (wire ${wire})`);
+    return { sdp, answer, ...(wire === 2 ? { wire } : {}) };
   } catch (e) { close(c); throw e; }
 }
 
