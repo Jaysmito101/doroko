@@ -43,9 +43,11 @@ function parse(line: string): any | null {
 /** Tool result content comes as a string or as a list of {type:"text"} parts. */
 function textOf(c: unknown): string {
   if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" ? str((p as any).text) : "")).filter(Boolean).join("\n");
+  if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" ? str((p as any).text) || ((p as any).type === "image" ? "[image]" : "") : "")).filter(Boolean).join("\n");
   return "";
 }
+/** A tool or server name as part of an "mcp__server__tool" name: letters, digits, _ and - only. */
+const part = (v: unknown) => str(v).replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 40) || "tool";
 
 /** What went wrong, from Claude Code's final "result" message: its own text, its error list, or a plain reading of its subtype. */
 function resultError(m: any): string {
@@ -103,24 +105,39 @@ export function claudeParser(): LineParser {
 
 // ---------------- OpenAI Codex: exec --json ----------------
 export function codexParser(): LineParser {
-  const seen = new Set<string>();
+  const sent = new Map<string, string>(); // call id → the input last sent: a call is sent again when its input changes (a plan's items, a patch)
+  const done = new Set<string>();
   return (line) => {
     const m = parse(line); if (!m) return [];
     const out: AgentEvent[] = [];
     if (m.type === "thread.started" && sid(m.thread_id)) out.push({ t: "session", id: m.thread_id });
     else if ((m.type === "item.started" || m.type === "item.completed" || m.type === "item.updated") && m.item && typeof m.item === "object") {
-      const it = m.item, id = sid(it.id), kind = str(it.type);
-      if (kind === "agent_message") { if (m.type === "item.completed" && str(it.text)) out.push({ t: "textstart" }, { t: "text", delta: clean(str(it.text)) }); }
+      const it = m.item, id = sid(it.id), kind = str(it.type), completed = m.type === "item.completed";
+      if (kind === "agent_message") { if (completed && str(it.text)) out.push({ t: "textstart" }, { t: "text", delta: clean(str(it.text)) }); }
       else if (kind === "reasoning" || !id) { /* thinking is not shown */ }
-      else {
-        const name = kind === "command_execution" ? "shell" : kind;
-        if (!seen.has(id)) {
-          seen.add(id);
-          const input = kind === "command_execution" ? cut(clean(str(it.command)), LIMITS.toolInput) : json({ ...it, id: undefined, type: undefined, aggregated_output: undefined }, LIMITS.toolInput);
-          out.push({ t: "tool", id, name: cut(clean(name), 80), input });
+      else if (kind === "error") { // a non-fatal problem Codex reports along the way: an error line, not a tool
+        if (completed && !done.has(id)) { done.add(id); out.push({ t: "error", text: cut(clean(str(it.message) || "the agent reported an error"), 500) }); }
+      } else {
+        let name = kind, input: string, output = "";
+        const changes = Array.isArray(it.changes) ? it.changes.filter((c: any) => c && typeof c === "object" && typeof c.path === "string") : [];
+        if (kind === "command_execution") { name = "shell"; input = cut(clean(str(it.command)), LIMITS.toolInput); output = str(it.aggregated_output) || str(it.output); }
+        else if (kind === "mcp_tool_call") {
+          name = `mcp__${part(it.server)}__${part(it.tool)}`;
+          input = json(it.arguments ?? {}, LIMITS.toolInput);
+          const err = it.error && typeof it.error === "object" ? str(it.error.message) : str(it.error);
+          output = err || textOf(it.result?.content) || (it.result?.structured_content !== undefined ? json(it.result.structured_content, LIMITS.toolOutput) : "");
         }
-        if (m.type === "item.completed")
-          out.push({ t: "toolres", id, ok: it.status ? it.status === "completed" : (it.exit_code ?? 0) === 0, output: cut(clean(str(it.aggregated_output) || str(it.output) || str(it.text)), LIMITS.toolOutput) });
+        else if (kind === "web_search") input = json({ query: str(it.query) }, LIMITS.toolInput);
+        else if (kind === "file_change") { input = json({ changes: changes.map((c: any) => ({ path: c.path, kind: str(c.kind) })) }, LIMITS.toolInput); output = changes.map((c: any) => `${str(c.kind) || "update"} ${c.path}`).join("\n"); }
+        else if (kind === "todo_list") input = json({ items: Array.isArray(it.items) ? it.items : [] }, LIMITS.toolInput);
+        else input = json({ ...it, id: undefined, type: undefined, status: undefined, aggregated_output: undefined }, LIMITS.toolInput);
+        if (sent.get(id) !== input) { sent.set(id, input); out.push({ t: "tool", id, name: cut(clean(name), 80), input }); }
+        if (completed && !done.has(id)) {
+          done.add(id);
+          const exit = typeof it.exit_code === "number" ? it.exit_code : 0;
+          const ok = (it.status ? it.status === "completed" : true) && exit === 0 && !(kind === "mcp_tool_call" && it.error);
+          out.push({ t: "toolres", id, ok, output: cut(clean(output || str(it.text)), LIMITS.toolOutput) });
+        }
       }
     } else if (m.type === "turn.completed") {
       const u = m.usage;
@@ -133,7 +150,7 @@ export function codexParser(): LineParser {
 
 // ---------------- opencode: run --format json ----------------
 export function opencodeParser(): LineParser {
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
   const finished = new Set<string>();
   return (line) => {
     const m = parse(line); if (!m) return [];
@@ -144,7 +161,8 @@ export function opencodeParser(): LineParser {
     else if ((m.type === "tool_use" || m.type === "tool") && p && typeof p === "object") {
       const id = sid(p.callID) || sid(p.id); if (!id) return out;
       const st = p.state ?? {};
-      if (!seen.has(id)) { seen.add(id); out.push({ t: "tool", id, name: cut(clean(str(p.tool) || "tool"), 80), input: json(st.input ?? {}, LIMITS.toolInput) }); }
+      const input = json(st.input ?? {}, LIMITS.toolInput);
+      if (seen.get(id) !== input) { seen.set(id, input); out.push({ t: "tool", id, name: cut(clean(str(p.tool) || "tool"), 80), input }); } // again when its input fills in
       if ((st.status === "completed" || st.status === "error") && !finished.has(id)) {
         finished.add(id);
         out.push({ t: "toolres", id, ok: st.status === "completed", output: cut(clean(str(st.output) || str(st.error)), LIMITS.toolOutput) });

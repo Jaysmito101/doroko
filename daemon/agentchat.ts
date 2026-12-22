@@ -20,6 +20,7 @@ import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { notesKey, promptContext } from "./workspacenotes.ts";
 import { listClaude, readClaude } from "./nativechats.ts";
+import * as undo from "./turnundo.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
@@ -116,7 +117,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}) });
 
 /** Whether a conversation still exists (a schedule continues it, or starts a new one when it was deleted). */
 export function exists(id: string) { load(); return threads.has(id); }
@@ -190,6 +191,21 @@ export function rename(id: string, title: string) {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   t.title = title; t.rev++; save(t); notify(t.ws, "chat");
+  return summary(t);
+}
+
+/** Pin files or folders to a conversation: each must be readable under the normal workspace rules (no secrets, no protected places). */
+export function setPins(id: string, pins: string[]) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const root = ws.get(t.ws).path, clean: string[] = [];
+  for (const rel of [...new Set(pins)].slice(0, 20)) {
+    try { resolveIn(root, rel, { forRead: true }); } catch (e) { throw new Error(`cannot pin ${rel}: ${(e as Error).message}`); }
+    clean.push(rel);
+  }
+  if (clean.length) t.pins = clean; else delete t.pins;
+  t.rev++; save(t); notify(t.ws, "chat");
   return summary(t);
 }
 
@@ -440,6 +456,26 @@ export async function sendQueued(logger: Logger, thread: string, id: string): Pr
 }
 
 /** Remove a waiting message (the dashboard puts its text back in the message box). */
+/** Undo one reply: the files its edits touched go back to how they were when it started (daemon/turnundo.ts). */
+export async function undoTurn(logger: Logger, thread: string, turnId: string) {
+  load();
+  const t = threads.get(thread);
+  if (!t) throw new Error("unknown thread");
+  if (t.running) throw new Error("wait for the agent to finish (or stop it) before undoing a reply");
+  const turn = t.turnList.find((x) => x.id === turnId);
+  if (!turn) throw new Error("unknown reply");
+  if (turn.undone) throw new Error("this reply was already undone");
+  if (!turn.snapshot) throw new Error("this reply cannot be undone: the workspace is not a git repository, or the reply is older than this feature");
+  const root = ws.get(t.ws).path;
+  const { files, created } = undo.touched(turn, root);
+  if (!files.length) throw new Error("this reply did not change any files");
+  const r = await undo.restore(root, turn.snapshot, files, created);
+  turn.undone = { at: Date.now(), restored: r.restored.length, removed: r.removed.length, skipped: r.skipped.slice(0, 50) };
+  turn.rev = ++t.rev; t.updatedAt = Date.now(); save(t); notify(t.ws, "chat");
+  logger.info(`agent thread ${t.id}: reply ${turn.id} undone (${r.restored.length} restored, ${r.removed.length} removed, ${r.skipped.length} skipped)`);
+  return { ...r };
+}
+
 export function removeQueued(thread: string, id: string): ThreadSummary {
   load();
   const t = threads.get(thread);
@@ -568,6 +604,11 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     try { resolveIn(root, rel, { forRead: true }); } catch (e) { throw new Error(`cannot reference ${rel}: ${(e as Error).message}`); }
     mentions.push(rel);
   }
+  // pinned to the conversation: with every message, unless one has since gone (moved, deleted, now protected)
+  for (const rel of t?.pins ?? []) {
+    if (mentions.includes(rel)) continue;
+    try { resolveIn(root, rel, { forRead: true }); mentions.push(rel); } catch { /* gone: skipped this time */ }
+  }
   const images = (a.images ?? []).map(uploadPath);
   if (images.length && !IMAGE_AGENTS.has(a.agent)) throw new Error(`${c.name} cannot take images here`);
 
@@ -655,6 +696,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
+  // what "undo this reply" goes back to: recorded now, before the agent (which needs a model round-trip first) can change anything
+  if (via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
   if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
@@ -674,7 +717,17 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     const last = turn.blocks[turn.blocks.length - 1];
     if (e.t === "textstart") { if (!(last?.k === "text" && last.text === "")) turn.blocks.push({ k: "text", text: "" }); }
     else if (e.t === "text") { if (last?.k === "text") last.text += e.delta; else turn.blocks.push({ k: "text", text: e.delta }); }
-    else if (e.t === "tool") turn.blocks.push({ k: "tool", id: e.id, name: e.name, input: e.input, status: "running", output: "" });
+    else if (e.t === "tool") { // the same call again: its name or input arrived (or grew) after it started, so update it in place
+      const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined;
+      if (b) { if (e.name) b.name = e.name; if (e.input && e.input !== "{}") b.input = e.input; }
+      else turn.blocks.push({ k: "tool", id: e.id, name: e.name, input: e.input, status: "running", output: "" });
+    }
+    else if (e.t === "step") { // an agent step that is not a tool call (Antigravity): shown as one, updated as it moves on
+      const id = `step:${e.stepIndex ?? e.name}`;
+      const b = turn.blocks.find((x) => x.k === "tool" && x.id === id) as Extract<Block, { k: "tool" }> | undefined;
+      if (b) { b.status = e.state; if (e.detail) b.output = e.detail; }
+      else turn.blocks.push({ k: "tool", id, name: e.name, input: "{}", status: e.state, output: e.detail ?? "" });
+    }
     else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
     else if (e.t === "error") turn.blocks.push({ k: "error", text: e.text });
     else if (e.t === "session") thread.session = e.id;

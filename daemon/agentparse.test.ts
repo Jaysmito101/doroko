@@ -147,3 +147,45 @@ describe("usage reported by the agents (real samples)", () => {
     expect(partial).toContainEqual({ t: "usage", input: 10, output: 0, cost: undefined });
   });
 });
+
+describe("tool calls carry everything, for every agent", () => {
+  test("codex: an MCP call is named server and tool, with its arguments and its result text", () => {
+    const ev = run(codexParser(), [
+      { type: "item.started", item: { id: "item_1", type: "mcp_tool_call", server: "doroko", tool: "doroko", arguments: { action: "notify.create" }, status: "in_progress" } },
+      { type: "item.completed", item: { id: "item_1", type: "mcp_tool_call", server: "doroko", tool: "doroko", arguments: { action: "notify.create" }, result: { content: [{ type: "text", text: "sent" }] }, status: "completed" } },
+    ]);
+    expect(ev).toEqual([
+      { t: "tool", id: "item_1", name: "mcp__doroko__doroko", input: '{"action":"notify.create"}' },
+      { t: "toolres", id: "item_1", ok: true, output: "sent" },
+    ]);
+  });
+  test("codex: a failed MCP call and a non-zero exit are failures; a warning item is an error line, not a tool", () => {
+    const ev = run(codexParser(), [
+      { type: "item.completed", item: { id: "item_2", type: "mcp_tool_call", server: "s", tool: "t", arguments: {}, error: { message: "boom" }, status: "failed" } },
+      { type: "item.completed", item: { id: "item_3", type: "command_execution", command: "npm test", aggregated_output: "1 failing", exit_code: 1, status: "completed" } },
+      { type: "item.completed", item: { id: "item_4", type: "error", message: "model fell back" } },
+    ]);
+    expect(ev.filter((e) => e.t === "toolres").map((e) => [e.id, e.ok, e.output])).toEqual([["item_2", false, "boom"], ["item_3", false, "1 failing"]]);
+    expect(ev.some((e) => e.t === "tool" && e.id === "item_4")).toBe(false);
+    expect(ev).toContainEqual({ t: "error", text: "model fell back" });
+  });
+  test("codex: a plan that changes is sent again with its new items; a patch lists what it changed", () => {
+    const ev = run(codexParser(), [
+      { type: "item.started", item: { id: "item_5", type: "todo_list", items: [{ text: "a", completed: false }] } },
+      { type: "item.updated", item: { id: "item_5", type: "todo_list", items: [{ text: "a", completed: true }] } },
+      { type: "item.updated", item: { id: "item_5", type: "todo_list", items: [{ text: "a", completed: true }] } },
+      { type: "item.completed", item: { id: "item_6", type: "file_change", changes: [{ path: "src/a.ts", kind: "update" }], status: "completed" } },
+    ]);
+    expect(ev.filter((e) => e.t === "tool" && e.id === "item_5").map((e) => JSON.parse(e.input).items[0].completed)).toEqual([false, true]);
+    expect(ev).toContainEqual({ t: "toolres", id: "item_6", ok: true, output: "update src/a.ts" });
+  });
+  test("opencode: a call whose input arrives after it started is sent again with it", () => {
+    const ev = run(opencodeParser(), [
+      { type: "tool_use", part: { callID: "c1", tool: "read", state: { status: "pending", input: {} } } },
+      { type: "tool_use", part: { callID: "c1", tool: "read", state: { status: "running", input: { filePath: "/w/a.ts" } } } },
+      { type: "tool_use", part: { callID: "c1", tool: "read", state: { status: "completed", input: { filePath: "/w/a.ts" }, output: "x" } } },
+    ]);
+    expect(ev.filter((e) => e.t === "tool").map((e) => e.input)).toEqual(["{}", '{"filePath":"/w/a.ts"}']);
+    expect(ev.filter((e) => e.t === "toolres")).toHaveLength(1);
+  });
+});

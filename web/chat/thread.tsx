@@ -4,6 +4,7 @@ import { rpc, toast } from "../api.ts";
 import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
 import { Icon } from "../icons.tsx";
+import { IconButton } from "../ui.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
 import { uploadImage } from "./images.ts";
@@ -141,8 +142,42 @@ const NEAR = 60;
  * hold again when you return or send something. Following is tied to the content's real size, so images, opened steps, a growing message box and
  * an on-screen keyboard are all followed too.
  */
-export function Transcript({ turns, at, from, onRetry, onEdit }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void }) {
-  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null);
+const lastSeenKey = (thread: string) => "doroko-chat-seen-" + thread;
+/** When this browser last showed a conversation (a timestamp per conversation id, nothing else), and keep it current while it is open. */
+function useLastSeen(thread: string): number {
+  const [before] = useState(() => { try { return Number(localStorage.getItem(lastSeenKey(thread))) || 0; } catch { return 0; } });
+  useEffect(() => {
+    const save = () => { try { localStorage.setItem(lastSeenKey(thread), String(Date.now())); } catch { /* private mode */ } };
+    save();
+    const t = setInterval(() => { if (!document.hidden) save(); }, 15_000);
+    addEventListener("pagehide", save);
+    return () => { save(); clearInterval(t); removeEventListener("pagehide", save); };
+  }, [thread]);
+  return before;
+}
+
+export function Transcript({ turns, at, from, onRetry, onEdit, onQuote }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void }) {
+  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
+  // "New since you left": the replies that arrived while this conversation was not open here
+  const seenAt = useLastSeen(at.threadId);
+  const firstNew = seenAt ? turns.findIndex((t, i) => i > 0 && t.startedAt > seenAt && !t.imported) : -1;
+  const newCount = firstNew > 0 ? turns.length - firstNew : 0;
+  const [newShown, setNewShown] = useState(true);
+  // selecting words in a reply offers to quote them in the message box
+  const [quote, setQuote] = useState<{ text: string; x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!onQuote) return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const check = () => {
+      const sel = document.getSelection(), b = box.current, text = sel?.toString().trim() ?? "";
+      if (!sel || !b || !text || !sel.rangeCount || !sel.anchorNode || !b.contains(sel.anchorNode) || !(sel.anchorNode.parentElement?.closest(".reply"))) { setQuote(null); return; }
+      const r = sel.getRangeAt(0).getBoundingClientRect(), w = b.parentElement!.getBoundingClientRect();
+      setQuote({ text: text.slice(0, 2000), x: Math.min(Math.max(r.left + r.width / 2 - w.left, 60), w.width - 60), y: Math.max(r.top - w.top - 40, 4) });
+    };
+    const on = () => { clearTimeout(t); t = setTimeout(check, 180); };
+    document.addEventListener("selectionchange", on);
+    return () => { clearTimeout(t); document.removeEventListener("selectionchange", on); };
+  }, [!!onQuote]);
   const follow = useRef(true), top = useRef(0);
   const [away, setAway] = useState(false), [fresh, setFresh] = useState(false);
   const lastTurn = turns[turns.length - 1], newest = lastTurn?.id;
@@ -174,6 +209,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit }: { turns: Turn[]
             return (
               <div class="turn-wrap" key={t.id}>
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
+                {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
                 <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit} />
                 {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>
@@ -182,6 +218,15 @@ export function Transcript({ turns, at, from, onRetry, onEdit }: { turns: Turn[]
         </div>
       </div>
       {away && <button type="button" class="jump" onClick={jump} aria-label="Go to the latest message"><Icon name="arrow-down" size={16} />{fresh && <span>New</span>}</button>}
+      {newCount > 0 && newShown && <div class="since-pill" role="status">
+        <span>{newCount} new {newCount === 1 ? "reply" : "replies"} since you left</span>
+        <button type="button" class="btn btn-ghost btn-sm" onClick={() => { newMark.current?.scrollIntoView({ behavior: "smooth", block: "start" }); setNewShown(false); }}>Show</button>
+        <IconButton icon="x" label="Dismiss" onClick={() => setNewShown(false)} />
+      </div>}
+      {quote && onQuote && <button type="button" class="quote-btn" style={{ left: quote.x + "px", top: quote.y + "px" }}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => { onQuote(quote.text); document.getSelection()?.removeAllRanges(); setQuote(null); }}>
+        <Icon name="message" size={13} />Ask about this
+      </button>}
     </div>
   );
 }

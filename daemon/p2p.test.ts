@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SignalFn } from "./p2p.ts";
@@ -74,9 +74,11 @@ describe("P2P WebRTC DataChannel workspace transfers", () => {
     expect(p2p.status().outgoing.length).toBeGreaterThanOrEqual(1);
 
     // Secret files remain strictly blocked even over P2P
-    await expect(
-      p2p.remotePullFile("peer-a", "proj", ".env", join(localWs, "stolen.env"), { logger: log, signal: loopbackSignal, relayFallback: false }),
-    ).rejects.toThrow(/protected/);
+    // (captured with .then, not expect().rejects: under Bun 1.3 that matcher never settles on this promise, though it rejects at once)
+    const refused = await p2p.remotePullFile("peer-a", "proj", ".env", join(localWs, "stolen.env"), { logger: log, signal: loopbackSignal, relayFallback: false })
+      .then(() => null, (e: Error) => e);
+    expect(refused?.message).toMatch(/protected/);
+    expect(existsSync(join(localWs, "stolen.env"))).toBe(false);
 
     p2p.closeAll();
     expect(p2p.status().outgoing).toEqual([]);

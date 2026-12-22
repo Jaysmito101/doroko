@@ -40,6 +40,10 @@ export type Turn = {
   job?: string;
   /** This reply was stopped because the person steered the agent with a new message. */
   interrupted?: "steer";
+  /** The workspace as this reply started (a git commit object, daemon/turnundo.ts): what "undo this reply" goes back to. */
+  snapshot?: string;
+  /** The person undid this reply's file changes: when, and what could not be put back. */
+  undone?: { at: number; restored: number; removed: number; skipped: string[] };
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };
@@ -61,6 +65,8 @@ export type ThreadSummary = {
   context?: number;
   /** Messages sent while the agent was answering, oldest first: each starts the next reply when the current one finishes. */
   queued?: QueuedView[];
+  /** Files and folders pinned to this conversation: given to the agent with every message (relative to the workspace). */
+  pins?: string[];
 };
 export type QueuedView = { id: string; prompt: string; images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */

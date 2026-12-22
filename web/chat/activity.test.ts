@@ -48,7 +48,8 @@ test("finished work folds away; the answer, questions and errors do not", () => 
 });
 
 test("an edit's before and after, when they arrived whole", () => {
-  expect(editDiff(JSON.stringify({ old_string: "a", new_string: "b" }))).toEqual({ before: "a", after: "b" });
+  expect(editDiff(JSON.stringify({ old_string: "a", new_string: "b" }))).toEqual([{ before: "a", after: "b" }]);
+  expect(editDiff(JSON.stringify({ file_path: "x", edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "d" }] }))).toHaveLength(2);
   expect(editDiff('{"old_string":"a')).toBeNull();
   expect([900, 61_000, 3_700_000].map(duration)).toEqual(["1s", "1m 1s", "1h 1m"]);
 });

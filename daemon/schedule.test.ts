@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,15 +10,20 @@ afterAll(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefin
 
 // the agent runner, stood in for: what the queue asks of it and what it answers
 let sends: any[] = [], answer: (a: any) => any = () => ({ id: "aaaaaaaaaaaaaaaa", turn: "t1" }), ended: (job: string, state: "done" | "error" | "stopped", thread: string) => void = () => {};
-mock.module("./agentchat.ts", () => ({
+const notices: any[] = [];
+const fakeChat = {
   send: (_l: unknown, a: any) => { sends.push(a); return answer(a); },
-  stop: () => {}, onJobEnded: (f: typeof ended) => { ended = f; }, transcript: () => ({ title: "t", text: "x" }), list: () => [],
-}));
-mock.module("./uplink.ts", () => ({ sendNotice: () => {}, request: async () => { throw new Error("no server"); }, sendJob: () => {} }));
+  stop: () => {}, onJobEnded: (f: typeof ended) => { ended = f; }, list: () => [],
+} as any;
 const { configDir } = await import("./paths.ts");
 mkdirSync(configDir(), { recursive: true });
 writeFileSync(join(configDir(), "config.json"), JSON.stringify({ server: "http://localhost:1", deviceId: "devS", secret: "x".repeat(40) }));
+// From before this device was paired again: an old device id, and a reply that was running when the device stopped.
+const OLD_JOB = { id: "0ld0000000000001", kind: "task", title: "old", prompt: "p", target: { dev: "devOld", ws: "w1", agent: "codex" }, state: "running", attempts: 0, nextTryAt: 0,
+  priority: 0, createdAt: 1, startedAt: 1, thread: "cccccccccccccccc", hasContext: false };
+writeFileSync(join(configDir(), "schedule.json"), JSON.stringify({ v: 1, events: [], jobs: [OLD_JOB] }));
 const schedule = await import("./schedule.ts");
+schedule._setDeps({ chat: fakeChat, sendNotice: (n: any) => { notices.push(n); } });
 schedule.start({ info() {}, warn() {}, error() {} } as any);
 afterAll(() => schedule.stop());
 
@@ -67,9 +72,35 @@ test("a conversation that is gone starts a fresh one; cancel and retry work on t
 
 test("a repeating task moves on and does not pile up while its last run still waits", async () => {
   answer = () => { throw new Error("too many agent runs in progress"); };
-  const ev = schedule.saveEvent({ title: "loop", notes: "", prompt: "p", target, at: Date.now() - 60 * 60_000, every: 5, enabled: true });
+  const ev = schedule.saveEvent({ title: "loop", notes: "", prompt: "p", target, at: Date.now() + 30, every: 5, enabled: true });
+  await Bun.sleep(60); // its first run comes due (a time in the past would start at the next 5-minute step, depending on the millisecond)
   await schedule.tick();
   const e = schedule.list().events.find((x) => x.id === ev.id)!;
   expect(e.nextAt!).toBeGreaterThan(Date.now());
   expect(schedule.list().jobs.filter((j) => j.eventId === ev.id && j.state === "waiting")).toHaveLength(1);
+});
+
+test("tasks saved under this device's old id are its own after it was paired again, and a reply cut off by a restart is closed off", () => {
+  const j = schedule.list().jobs.find((x) => x.id === OLD_JOB.id)!;
+  expect(j.target.dev).toBe("devS");
+  expect(j.state).toBe("cancelled"); // its conversation is not on this device any more
+});
+
+test("a repeating task whose workspace is gone is paused with one notice, instead of failing every few minutes", async () => {
+  notices.length = 0;
+  answer = () => { throw new Error("unknown workspace"); };
+  const ev = schedule.saveEvent({ title: "loop", notes: "", prompt: "p", target, at: Date.now() + 30, every: 5, enabled: true });
+  await Bun.sleep(60); // its first run comes due (a time in the past would start at the next 5-minute step, depending on the millisecond)
+  await schedule.tick(); await schedule.tick();
+  const e = schedule.list().events.find((x) => x.id === ev.id)!;
+  expect(e).toMatchObject({ enabled: false, nextAt: null });
+  expect(e.paused).toMatch(/workspace/);
+  const jobs = schedule.list().jobs.filter((j) => j.eventId === ev.id);
+  expect(jobs.map((j) => j.state)).toEqual(["failed"]); // no retries, no new run
+  expect(notices.filter((n) => /paused/i.test(n.title))).toHaveLength(1);
+  // saving it again (after choosing another workspace) turns it back on and clears the reason
+  answer = () => ({ id: "aaaaaaaaaaaaaaaa", turn: "t1" });
+  const again = schedule.saveEvent({ id: ev.id, title: "loop", notes: "", prompt: "p", target, at: Date.now() + 60_000, every: 5, enabled: true });
+  expect(again.paused).toBeUndefined();
+  expect(again.enabled).toBe(true);
 });

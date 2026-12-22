@@ -21,17 +21,23 @@ export function useSchedules(dir: Directory, pollMs = 20_000) {
   const ids = dir.devices.map((d) => `${d.id}:${d.online ? 1 : 0}`).join(",");
   const reload = async () => {
     const next: Record<string, DeviceSchedule & { stale: boolean }> = {};
+    // A device's tasks always run on it. Ones stamped with an older id of the same device (it was paired again) are shown, changed and
+    // deleted as its own: otherwise they read "removed device" and every action goes to an id nothing answers.
+    const own = (dev: string, s: Schedule): Schedule => ({
+      events: s.events.map((e) => e.target.dev === dev ? e : { ...e, target: { ...e.target, dev } }),
+      jobs: s.jobs.map((j) => j.target.dev === dev ? j : { ...j, target: { ...j.target, dev } }),
+    });
     await Promise.all(dir.devices.map(async (d) => {
       if (d.online) {
         try {
           const s = await rpc<Schedule>(d.id, "schedule.list");
-          next[d.id] = { ...s, stale: false };
+          next[d.id] = { ...own(d.id, s), stale: false };
           void writeCachedSchedule(d.id, s);
           return;
         } catch { /* not authorized yet, or an older daemon: fall back to what we saw last */ }
       }
       const c = await readCachedSchedule<Schedule>(d.id);
-      if (c) next[d.id] = { ...c.value, savedAt: c.savedAt, stale: true };
+      if (c) next[d.id] = { ...own(d.id, c.value), savedAt: c.savedAt, stale: true };
     }));
     if (alive.current) { setByDev(next); setLoading(false); }
   };

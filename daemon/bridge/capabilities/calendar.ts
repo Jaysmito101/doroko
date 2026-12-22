@@ -121,7 +121,10 @@ export const calendar: Capability = {
       summary: "Cancel a task (and its queued runs).",
       input: [{ name: "id", type: "id", required: true, in: "path", desc: "The task's id." }],
       answer: `{"ok": true}`,
-      run: (_s, i) => schedule.deleteEvent(i.id),
+      run: (_s, i) => {
+        if (!schedule.list().events.some((e) => e.id === i.id)) throw new ApiError(404, "unknown task on this device (calendar.list shows them)");
+        return schedule.deleteEvent(i.id);
+      },
     },
   ],
 };

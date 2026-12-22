@@ -127,11 +127,78 @@ export const duration = (ms: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 };
 
-/** Before and after of an edit, when the call carried them (and they arrived whole). */
-export function editDiff(input: string): { before: string; after: string } | null {
+/** Before and after of an edit, when the call carried them (and they arrived whole): one replacement, several (MultiEdit), a new file, a notebook cell. */
+export function editDiff(input: string): { before: string; after: string }[] | null {
   try {
     const o = JSON.parse(input) as Record<string, unknown>;
-    const before = o.old_string ?? o.oldString, after = o.new_string ?? o.newString ?? o.content;
-    return typeof after === "string" ? { before: typeof before === "string" ? before : "", after } : null;
+    const one = (x: Record<string, unknown>) => {
+      const before = x.old_string ?? x.oldString, after = x.new_string ?? x.newString ?? x.content ?? x.new_source;
+      return typeof after === "string" ? { before: typeof before === "string" ? before : "", after } : null;
+    };
+    if (Array.isArray(o.edits)) { const all = o.edits.map((e) => (e && typeof e === "object" ? one(e as Record<string, unknown>) : null)); return all.length && all.every(Boolean) ? all as { before: string; after: string }[] : null; }
+    const d = one(o);
+    return d ? [d] : null;
   } catch { return null; }
+}
+
+/** Lines added and removed by a reply's edits, as far as the calls carried them (an estimate: a whole-file write counts every line as added). */
+export function lineCounts(blocks: Block[]): { add: number; del: number } {
+  let add = 0, del = 0;
+  for (const b of blocks) if (b.k === "tool" && b.status === "ok" && kindOf(b.name) === "edit") for (const d of editDiff(b.input) ?? []) {
+    const before = d.before ? d.before.replace(/\n$/, "").split("\n").length : 0, after = d.after ? d.after.replace(/\n$/, "").split("\n").length : 0;
+    add += after; del += before;
+  }
+  return { add, del };
+}
+
+// ---------------- the agent's plan (Claude Code TodoWrite, opencode todowrite, Codex todo_list / update_plan) ----------------
+export type PlanItem = { text: string; state: "done" | "doing" | "todo" };
+export function planOf(input: string): PlanItem[] | null {
+  try {
+    const o = JSON.parse(input) as Record<string, unknown>;
+    const list = o.todos ?? o.items ?? o.plan;
+    if (!Array.isArray(list)) return null;
+    const items = list.map((x): PlanItem | null => {
+      if (!x || typeof x !== "object") return null;
+      const r = x as Record<string, unknown>;
+      const text = [r.content, r.text, r.step, r.title].find((v): v is string => typeof v === "string" && !!v.trim());
+      if (!text) return null;
+      const st = typeof r.status === "string" ? r.status.toLowerCase() : r.completed === true ? "completed" : "pending";
+      const doing = /progress|active|doing|running/.test(st);
+      return { text: doing && typeof r.activeForm === "string" && r.activeForm ? r.activeForm : text, state: /complete|done/.test(st) ? "done" : doing ? "doing" : "todo" };
+    }).filter((x): x is PlanItem => !!x);
+    return items.length ? items : null;
+  } catch { return null; }
+}
+/** The newest plan in a reply, if the agent kept one. */
+export function latestPlan(blocks: Block[]): PlanItem[] | null {
+  for (let i = blocks.length - 1; i >= 0; i--) { const b = blocks[i]!; if (b.k === "tool" && kindOf(b.name) === "plan") { const p = planOf(b.input); if (p) return p; } }
+  return null;
+}
+
+/** Search output as places: "path:line:text" (grep -n, rg) or bare paths (glob, find), relative to the workspace. Empty when it is neither. */
+export function searchHits(output: string, root = ""): { path: string; line?: number; text?: string }[] {
+  const out: { path: string; line?: number; text?: string }[] = [];
+  for (const raw of output.split("\n").slice(0, 400)) {
+    const l = raw.trimEnd();
+    if (!l) continue;
+    const m = /^((?:[A-Za-z]:)?[^:\n]+?):(\d+):(.*)$/.exec(l);
+    if (m) { out.push({ path: relative(m[1]!, root), line: Number(m[2]), text: m[3]!.trim() }); continue; }
+    if (/^[^\s:]+\.[A-Za-z0-9]{1,8}$|^[^\s:]+\/[^\s:]+$/.test(l)) { out.push({ path: relative(l, root) }); continue; }
+    return []; // anything else: not a list of places, show it as it came
+  }
+  return out;
+}
+
+/** Local web servers a reply's commands reported ("Local: http://localhost:5173/"), newest last, once each: worth a preview. */
+export function previewUrls(blocks: Block[]): string[] {
+  const out: string[] = [];
+  for (const b of blocks) {
+    if (b.k !== "tool" || kindOf(b.name) !== "run") continue;
+    for (const m of b.output.matchAll(/\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d{2,5})(?:\/[^\s"'<>)\]]*)?/g)) {
+      const u = m[0].replace("0.0.0.0", "localhost").replace(/[.,;:]+$/, "");
+      if (!out.includes(u)) out.push(u);
+    }
+  }
+  return out.slice(-3);
 }

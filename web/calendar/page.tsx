@@ -91,7 +91,7 @@ function Agenda({ data, dir, onEdit, onChanged }: ViewProps) {
       {later.length + paused.length > 0 && <Disclosure title="Later and paused" meta={<span class="small">{later.length + paused.length}</span>}>
         <div class="list">
           {later.map((e) => <EventRow key={e.id} e={e} at={e.nextAt!} when={dayLabel(e.nextAt!)} dir={dir} onEdit={onEdit} />)}
-          {paused.map((e) => <EventRow key={e.id} e={e} when="paused" dir={dir} onEdit={onEdit} />)}
+          {paused.map((e) => <EventRow key={e.id} e={e} when={e.paused ? `paused: ${e.paused}` : "paused"} dir={dir} onEdit={onEdit} />)}
         </div>
       </Disclosure>}
     </div>

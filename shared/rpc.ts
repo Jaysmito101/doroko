@@ -65,7 +65,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -492,6 +492,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
       return { thread: p.thread, id: p.id, prompt: p.prompt };
     }
+    case "chat.pins": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || !Array.isArray(p.pins) || p.pins.length > 20) return null;
+      const pins: string[] = [];
+      for (const x of p.pins) { const r = relPath(x); if (!r) return null; pins.push(r); }
+      return { thread: p.thread, pins };
+    }
+    case "chat.undo": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
     case "chat.queue.move":
       return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && HEX16.test(p.id) && Number.isInteger(p.to) && (p.to as number) >= 0 && (p.to as number) < 100
         ? { thread: p.thread, id: p.id, to: p.to as number } : null;

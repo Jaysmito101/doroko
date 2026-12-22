@@ -3,20 +3,20 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Block, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
-import { href } from "../router.ts";
+import { go, href } from "../router.ts";
 import { IconButton, Notice } from "../ui.tsx";
-import { type Part, changedFiles, describe, duration, foldWork, partsOf } from "./activity.ts";
+import { type Part, changedFiles, describe, duration, foldWork, latestPlan, lineCounts, partsOf, previewUrls } from "./activity.ts";
 import { AskCard, MediaCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
 import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { useSmoothText } from "./smooth.ts";
-import { Steps } from "./steps.tsx";
+import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
 
 /** Where a conversation lives: what its messages need to fetch images, answer questions and link to files. `root` is the workspace's folder. */
 export type Place = { devId: string; wsId: string; threadId: string; root?: string };
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined);
-const fileHref = (at: Place, p: string) => href(["d", at.devId, "w", at.wsId, "files"], { view: "file", path: p, dir: dirOf(p) });
+export const fileHref = (at: Place, p: string, line?: number) => href(["d", at.devId, "w", at.wsId, "files"], { view: "file", path: p, dir: dirOf(p), ...(line ? { line: String(line) } : {}) });
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 function CopyButton({ text, label }: { text: string; label: string }) {
@@ -85,15 +85,68 @@ function Text({ text, live, at }: { text: string; live: boolean; at: Place }) {
   return <Markdown text={useSmoothText(text, live)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} />;
 }
 
-/** The files a reply changed, as links: the part of the work you most want to look at. */
-function ChangedFiles({ files, at }: { files: string[]; at: Place }) {
-  const [all, setAll] = useState(false);
-  const inside = files.filter((f) => !/^(\/|[A-Za-z]:)/.test(f)), shown = all ? inside : inside.slice(0, 5);
+/**
+ * What a reply changed: its files as links, about how many lines, and what to do next: look at the diff, commit them, or undo the reply
+ * (the device puts those files back as they were when it started; see daemon/turnundo.ts).
+ */
+function ChangeCard({ turn, files, at }: { turn: Turn; files: string[]; at: Place }) {
+  const [all, setAll] = useState(false), [busy, setBusy] = useState(false);
+  const inside = files.filter((f) => !/^(\/|[A-Za-z]:)/.test(f)), shown = all ? inside : inside.slice(0, 6);
   if (!inside.length) return null;
+  const { add, del } = lineCounts(turn.blocks);
+  const git = (q: Record<string, string>) => go(["d", at.devId, "w", at.wsId, "git"], q);
+  const commit = async () => {
+    setBusy(true);
+    try { await rpc(at.devId, "git.stage", { ws: at.wsId, paths: inside }); git({ g: "changes" }); }
+    catch (e) { toast((e as Error).message, true); } finally { setBusy(false); }
+  };
+  const undo = async () => {
+    if (!confirm(`Undo this reply? ${inside.length === 1 ? inside[0] : `Its ${inside.length} files`} go back to how they were when it started; files it created are removed. Later changes to those same files are lost too.`)) return;
+    setBusy(true);
+    try {
+      const r = await rpc<{ restored: string[]; removed: string[]; skipped: string[] }>(at.devId, "chat.undo", { thread: at.threadId, turn: turn.id });
+      toast(`Undone: ${r.restored.length + r.removed.length} file${r.restored.length + r.removed.length === 1 ? "" : "s"} put back${r.skipped.length ? `, ${r.skipped.length} left as they are` : ""}`);
+    } catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to undo replies" : (e as Error).message, true); }
+    finally { setBusy(false); }
+  };
+  const u = turn.undone;
   return (
-    <div class="changed"><span class="faint xs">Changed</span>
-      {shown.map((f) => <a class="file-chip" key={f} href={fileHref(at, f)} title={f}><Icon name="file" size={12} />{f.split("/").pop()}</a>)}
-      {inside.length > shown.length && <button type="button" class="file-chip" onClick={() => setAll(true)}>+{inside.length - shown.length} more</button>}
+    <div class={"change-card" + (u ? " undone" : "")}>
+      <div class="change-head">
+        <Icon name="changes" size={14} />
+        <span class="change-title">{u ? "Undone" : "Changed"} {inside.length} file{inside.length === 1 ? "" : "s"}</span>
+        {!u && (add > 0 || del > 0) && <span class="change-lines"><span class="add">+{add}</span> <span class="del">−{del}</span></span>}
+        <span class="grow" />
+        {!u && <>
+          <button type="button" class="btn btn-ghost btn-sm" onClick={() => git({ g: "changes" })}>Diff</button>
+          <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => void commit()} title="Stage these files and open the commit box">Commit…</button>
+          {turn.snapshot && <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => void undo()} title="Put these files back as they were before this reply">Undo</button>}
+        </>}
+      </div>
+      {u && <p class="faint xs">{u.restored + u.removed} put back {new Date(u.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}{u.skipped.length ? ` · left as they were: ${u.skipped.join(", ")}` : ""}</p>}
+      <div class="changed">
+        {shown.map((f) => <a class="file-chip" key={f} href={fileHref(at, f)} title={f}><Icon name="file" size={12} />{f.split("/").pop()}</a>)}
+        {inside.length > shown.length && <button type="button" class="file-chip" onClick={() => setAll(true)}>+{inside.length - shown.length} more</button>}
+      </div>
+    </div>
+  );
+}
+
+/** The agent's plan for this reply, as a checklist: open while it works, folded to a count once everything is done. */
+function PlanCard({ turn, running }: { turn: Turn; running: boolean }) {
+  const plan = latestPlan(turn.blocks);
+  const done = plan?.filter((p) => p.state === "done").length ?? 0;
+  const [open, setOpen] = useState<boolean | null>(null);
+  if (!plan) return null;
+  const shown = open ?? (running || done < plan.length);
+  return (
+    <div class="plan-card">
+      <button type="button" class="plan-head" aria-expanded={shown} onClick={() => setOpen(!shown)}>
+        <Icon name="list" size={14} /><span>Plan</span><span class="faint">{done}/{plan.length} done</span>
+        <span class="plan-meter" aria-hidden="true"><i class={`w${Math.round((done / plan.length) * 20) * 5}`} /></span>
+        <Icon name="chevron-right" size={14} class={"chev" + (shown ? " open" : "")} />
+      </button>
+      {shown && <PlanList items={plan} />}
     </div>
   );
 }
@@ -114,7 +167,7 @@ export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at
   const draw = (p: Part): ComponentChildren => {
     const isLast = p === parts[parts.length - 1];
     if (p.t === "text") return <Text key={p.key} text={p.text} live={running && isLast} at={at} />;
-    if (p.t === "steps") return <Steps key={p.key} steps={p.steps} live={running && isLast} root={at.root} />;
+    if (p.t === "steps") return <Steps key={p.key} steps={p.steps} live={running && isLast} root={at.root} link={(f, l) => fileHref(at, f, l)} />;
     const b = p.b;
     switch (b.k) {
       case "error": return <Notice key={p.key} tone="danger">{b.text}</Notice>;
@@ -133,6 +186,7 @@ export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at
   const usage = usageLine(turn), failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class="reply">
+      <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>
           <Icon name="chevron-right" size={14} class={"chev" + (open ? " open" : "")} />
@@ -142,7 +196,12 @@ export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at
       </>}
       {shown.map(draw)}
       {running && <div class="working" role="status"><span class="spark" aria-hidden="true" /><span class="shimmer truncate">{asking ? "Waiting for your answer" : now ? now.verb : last?.k === "text" ? "Writing" : "Thinking"}</span><Elapsed from={turn.startedAt} /></div>}
-      {!running && <ChangedFiles files={changedFiles(turn.blocks, at.root)} at={at} />}
+      {!running && !turn.imported && <ChangeCard turn={turn} files={changedFiles(turn.blocks, at.root)} at={at} />}
+      {!turn.imported && previewUrls(turn.blocks).map((u) => (
+        <a key={u} class="preview-chip" href={href(["browser"], { dev: at.devId, url: u })} title={`Open ${u} in the remote browser on this device`}>
+          <Icon name="globe" size={13} /><span>Preview</span><span class="mono faint">{u.replace(/^https?:\/\//, "")}</span>
+        </a>
+      ))}
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
       {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
       {!running && (text || onRetry || usage) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>

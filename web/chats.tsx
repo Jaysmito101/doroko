@@ -193,13 +193,15 @@ function NewChatPane({ dir, sideToggle, onOpen }: { dir: Directory; sideToggle: 
   const list = dir.ws(device), wsId = list.some((w) => w.id === ws) ? ws : list[0]?.id ?? "";
   const installed = dir.agents(device);
   const choice = useAgentChoice(device, installed);
-  const head = <>
-    <BarHeader class="chat-head bare"><IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} />{sideToggle}<b class="bare-title">New chat</b></BarHeader>
-    <div class="newchat-where">
-      <Select sm label="Device" value={device} onChange={(v) => { setDev(v); setWs(""); }} placeholder={dir.loading ? "Loading…" : "Choose…"} empty="No device online" options={usable.map((d) => ({ value: d.id, label: d.name }))} />
-      <Select sm label="Workspace" value={wsId} onChange={setWs} placeholder="Workspace" empty="No workspaces" options={list.map((w) => ({ value: w.id, label: w.name }))} />
+  // Where the chat runs, in the bar itself: "🖥 device / 📁 workspace", compact, like a path.
+  const head = <BarHeader class="chat-head bare newchat-head">
+    <IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} />{sideToggle}
+    <div class="newchat-where" role="group" aria-label="Where the new chat runs">
+      <span class="nc-pick"><Icon name="monitor" size={14} /><Select sm inline label="Device" value={device} onChange={(v) => { setDev(v); setWs(""); }} placeholder={dir.loading ? "Loading…" : "Device"} empty="No device online" options={usable.map((d) => ({ value: d.id, label: d.name }))} /></span>
+      <span class="nc-sep" aria-hidden="true">/</span>
+      <span class="nc-pick"><Icon name="folder" size={14} /><Select sm inline label="Workspace" value={wsId} onChange={setWs} placeholder="Workspace" empty="No workspaces" options={list.map((w) => ({ value: w.id, label: w.name }))} /></span>
     </div>
-  </>;
+  </BarHeader>;
   if (!dir.loading && !usable.length) return <div class="chat newchat">{head}<div class="pad"><Empty icon="monitor" title="No device is online">Start a chat once one of your devices is connected.</Empty></div></div>;
   if (!device || !wsId || !installed.length) {
     const name = dir.devices.find((d) => d.id === device)?.name ?? "This device";

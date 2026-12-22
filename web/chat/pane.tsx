@@ -9,9 +9,11 @@ import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
 import { go } from "../router.ts";
 import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
-import { Composer, type Outgoing, type Prefill } from "./composer.tsx";
+import { Composer, type Outgoing, type Prefill, type SlashCommand } from "./composer.tsx";
 import { conversationMarkdown } from "./export.ts";
 import { fileSuggester } from "./file-suggester.ts";
+import { ContextSheet, GitChip, useGitStatus } from "./context.tsx";
+import { FilePeek, peekTarget } from "./peek.tsx";
 import { FollowUpSheet, HandedOverNotice, HandoverSheet } from "./handover.tsx";
 import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./picker.tsx";
 import { Transcript, sendMessage, useThread } from "./thread.tsx";
@@ -54,10 +56,20 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context">("");
   const [prefill, setPrefill] = useState<Prefill>(), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
+  const git = useGitStatus(devId, meta?.ws ?? wsId, `${turns.length}:${running}`);
+  // wide screens: a file link in the conversation opens beside it (Ctrl/⌘-click still goes to the file viewer)
+  const [peek, setPeek] = useState<{ path: string; line?: number } | null>(null);
+  useEffect(() => setPeek(null), [threadId]);
+  const peekClick = (e: MouseEvent) => {
+    if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || !matchMedia("(min-width: 1200px)").matches) return;
+    const a = (e.target as Element | null)?.closest?.("a[href]");
+    const t = a && peekTarget(a as HTMLAnchorElement, at);
+    if (t) { e.preventDefault(); setPeek(t); }
+  };
   useFocusView();
   // From the global Chats page (no workspace around it) the conversation's own workspace, files and git are one tap away
   const toWorkspace = base.length === 0;
@@ -106,8 +118,37 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     try { await navigator.clipboard.writeText(conversationMarkdown(meta!.title, name, turns, toolSummary)); toast("Conversation copied"); } catch { toast("Could not copy", true); }
   };
 
+  // "/name" in the message box: the conversation's actions without leaving the keyboard
+  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported);
+  const commands: SlashCommand[] = !meta || moved ? [] : [
+    { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
+    { name: "compact", hint: "Summarise the history to shrink the context", icon: "minimize", run: () => { if (running) toast("Wait for the reply to finish", true); else void compact(); } },
+    { name: "fork", hint: "Copy this conversation, keep this one", icon: "branch", run: () => setSheet("fork") },
+    { name: "handover", hint: "Move it to another agent or device", icon: "share", run: () => setSheet("handover") },
+    { name: "schedule", hint: "Plan a follow-up", icon: "calendar", run: () => setSheet("followup") },
+    { name: "model", hint: "Model for the next message", icon: "settings", run: () => model.item.onClick() },
+    { name: "usage", hint: "Usage limits", icon: "list", run: () => setSheet("usage") },
+    { name: "rename", hint: "Rename this conversation", icon: "pencil", arg: "<title>", run: (a) => {
+      const title = a.trim().slice(0, 80);
+      if (!title) { void onRename(meta).then(refresh); return; }
+      rpc(devId, "chat.rename", { thread: threadId, title }).then(() => { void refresh(); onChanged(); }, (e) => toast((e as Error).message, true));
+    } },
+    { name: "copy", hint: "Copy the conversation as Markdown", icon: "copy", run: () => void copyAll() },
+    { name: "undo", hint: "Undo the last reply's file changes", icon: "undo", run: () => {
+      if (!lastReply?.snapshot || lastReply.undone) { toast(lastReply?.undone ? "The last reply was already undone" : "The last reply has nothing to undo", true); return; }
+      if (!confirm("Undo the last reply? The files it changed go back to how they were when it started; files it created are removed.")) return;
+      rpc<{ restored: string[]; removed: string[]; skipped: string[] }>(devId, "chat.undo", { thread: threadId, turn: lastReply.id })
+        .then((r) => { toast(`Undone: ${r.restored.length + r.removed.length} put back${r.skipped.length ? `, ${r.skipped.length} left as they are` : ""}`); void refresh(); }, (e) => toast((e as Error).message, true));
+    } },
+    { name: "pin", hint: "Pin a file to every message", icon: "attach", arg: "<path>", run: (a) => {
+      const p = a.replace(/^@/, "").trim();
+      if (!p) { setSheet("context"); return; }
+      rpc(devId, "chat.pins", { thread: threadId, pins: [...(meta.pins ?? []), p] }).then(() => { toast(`Pinned ${p}`); void refresh(); }, (e) => toast((e as Error).message, true));
+    } },
+  ];
+
   return (
-    <div class="chat">
+    <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick}>
       <BarHeader class="chat-head">
         <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
         {sideToggle}
@@ -116,6 +157,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           <b class="truncate">{meta?.title ?? "…"}</b>
           <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
+        <GitChip g={git} at={at} />
+        {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
+          <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
+        </button>}
         {meta && !moved && !running && turns.length > 0 && <IconButton icon="minimize" class={big ? "" : "desk-only"} label={compacting ? "Compacting…" : `Compact conversation${ctx ? ` (${tokens(ctx)} context)` : ""}`} disabled={compacting} onClick={() => void compact()} />}
         {toWorkspace && <IconButton icon="folder-open" class="desk-only" label="Open this chat's workspace (files, git)" onClick={() => go([...wsBase, "files"])} />}
         {meta && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
@@ -124,6 +169,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           toWorkspace && { icon: "folder-open", label: "Open workspace", hint: "files", onClick: () => go([...wsBase, "files"]) },
           toWorkspace && { icon: "branch", label: "Open workspace · Git", onClick: () => go([...wsBase, "git"]) },
           toWorkspace && { icon: "message", label: "Open in the workspace's Agent tab", onClick: () => go([...wsBase, "agent", "chat"], { t: threadId }) },
+          { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
           { icon: "list", label: "Usage limits", onClick: () => setSheet("usage") },
           !moved && { icon: "calendar", label: "Schedule a follow-up", onClick: () => setSheet("followup") },
           !moved && turns.length > 0 && { icon: "share", label: "Hand over to another agent", onClick: () => setSheet("handover") },
@@ -136,14 +182,17 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       </BarHeader>
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
-        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })} />}
+        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+          onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
-          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} />}
+          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} commands={commands} />}
       </>}
+      {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {model.sheet}
+      {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
       {meta && (sheet === "handover" || sheet === "fork") && <HandoverSheet global={toWorkspace} devId={devId} wsId={wsId} meta={meta} mode={sheet === "fork" ? "fork" : "move"} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
@@ -161,7 +210,10 @@ function QueueList({ items, running, onSend, onRemove, onEdit, onMove }: {
 }) {
   const [order, setOrder] = useState<QueuedView[]>(items);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
-  const [dragId, setDragId] = useState<string>();
+  // Dragging by the handle (mouse, pen or touch): the row follows the pointer, the others slide aside to show where it will land.
+  const list = useRef<HTMLUListElement>(null);
+  const [drag, setDrag] = useState<{ id: string; from: number; over: number; dy: number; h: number } | null>(null);
+  const grab = useRef<{ y: number; mids: number[]; pointer: number } | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { const el = box.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, [editing?.id]);
   const sig = items.map((q) => q.id + ":" + q.prompt).join("|");
@@ -172,6 +224,41 @@ function QueueList({ items, running, onSend, onRemove, onEdit, onMove }: {
     const next = [...order]; const [q] = next.splice(from, 1); next.splice(to, 0, q!);
     setOrder(next); void onMove(id, to);
   };
+  const startDrag = (e: PointerEvent, id: string, from: number) => {
+    if (order.length < 2 || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const rows = [...(list.current?.querySelectorAll<HTMLElement>(":scope > .queue-item") ?? [])];
+    const rect = rows[from]?.getBoundingClientRect();
+    if (!rect) return;
+    e.preventDefault();
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* the pointer is already gone */ }
+    const gap = rows.length > 1 ? Math.max(0, rows[1]!.getBoundingClientRect().top - rows[0]!.getBoundingClientRect().bottom) : 0;
+    grab.current = { y: e.clientY, mids: rows.map((r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; }), pointer: e.pointerId };
+    setDrag({ id, from, over: from, dy: 0, h: rect.height + gap });
+  };
+  const moveDrag = (e: PointerEvent) => {
+    const g = grab.current;
+    if (!drag || !g || e.pointerId !== g.pointer) return;
+    const dy = e.clientY - g.y, centre = g.mids[drag.from]! + dy;
+    const over = g.mids.filter((m, i) => i !== drag.from && m < centre).length;
+    setDrag({ ...drag, dy, over });
+  };
+  const endDrag = (e: PointerEvent) => {
+    const g = grab.current;
+    if (!drag || !g || e.pointerId !== g.pointer) return;
+    grab.current = null;
+    setDrag(null);
+    if (e.type === "pointerup" && drag.over !== drag.from) move(drag.id, drag.over);
+  };
+  /** How far a row moves while another is dragged: the dragged one follows the pointer, the ones it passed make room. */
+  const shift = (i: number) => {
+    if (!drag) return 0;
+    if (i === drag.from) return drag.dy;
+    if (drag.from < drag.over && i > drag.from && i <= drag.over) return -drag.h;
+    if (drag.from > drag.over && i >= drag.over && i < drag.from) return drag.h;
+    return 0;
+  };
+  /** Where a row will be once the drag ends (its number updates while dragging). */
+  const pos = (i: number) => !drag ? i : i === drag.from ? drag.over : i + Math.sign(shift(i));
   const save = () => {
     if (!editing) return;
     const text = editing.text.trim(), was = order.find((q) => q.id === editing.id);
@@ -181,7 +268,7 @@ function QueueList({ items, running, onSend, onRemove, onEdit, onMove }: {
     void onEdit(was.id, text);
   };
   return (
-    <ul class="queue-list" aria-label="Queued messages">
+    <ul class={"queue-list" + (drag ? " sorting" : "")} aria-label="Queued messages" ref={list}>
       {order.map((q, i) => editing?.id === q.id ? (
         <li class="queue-item queue-editing" key={q.id}>
           <textarea class="queue-edit" rows={Math.min(6, Math.max(2, editing.text.split("\n").length))} maxLength={8000} value={editing.text} aria-label="Edit queued message" ref={box}
@@ -191,16 +278,14 @@ function QueueList({ items, running, onSend, onRemove, onEdit, onMove }: {
             <Button sm ghost onClick={() => setEditing(null)}>Cancel</Button><Button sm primary disabled={!editing.text.trim()} onClick={save}>Save</Button></div>
         </li>
       ) : (
-        <li class={"queue-item" + (dragId === q.id ? " dragging" : "")} key={q.id} draggable={order.length > 1}
-          onDragStart={(e) => { setDragId(q.id); e.dataTransfer?.setData("text/plain", q.id); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}
-          onDragEnd={() => setDragId(undefined)} onDragOver={(e) => { if (dragId) e.preventDefault(); }}
-          onDrop={(e) => { e.preventDefault(); if (dragId) move(dragId, i); setDragId(undefined); }}>
-          <span class="queue-n faint xs">{i === 0 ? "Next" : `#${i + 1}`}</span>
+        <li class={"queue-item" + (drag?.id === q.id ? " dragging" : "")} key={q.id} style={drag ? { transform: `translateY(${shift(i)}px)` } : undefined}>
+          {order.length > 1 && <button type="button" class="queue-grip" aria-label={`Drag to reorder (position ${i + 1} of ${order.length}; arrow keys move it)`} title="Drag to reorder"
+            onPointerDown={(e) => startDrag(e, q.id, i)} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
+            onKeyDown={(e) => { const to = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1; if (to >= 0 && to < order.length) { e.preventDefault(); move(q.id, to); } }}>
+            <Icon name="grip" size={16} />
+          </button>}
+          <span class="queue-n faint xs">{pos(i) === 0 ? "Next" : `#${pos(i) + 1}`}</span>
           <button type="button" class="queue-text truncate" title="Edit this message" onClick={() => setEditing({ id: q.id, text: q.prompt })}>{q.images > 0 && <Icon name="image" size={13} />}{q.prompt}</button>
-          {order.length > 1 && <span class="queue-move">
-            <IconButton icon="chevron-up" label="Move up" disabled={i === 0} onClick={() => move(q.id, i - 1)} />
-            <IconButton icon="chevron-down" label="Move down" disabled={i === order.length - 1} onClick={() => move(q.id, i + 1)} />
-          </span>}
           <IconButton icon="pencil" class="desk-only" label="Edit this message" onClick={() => setEditing({ id: q.id, text: q.prompt })} />
           <button type="button" class="btn btn-ghost btn-sm queue-send" onClick={() => onSend(q.id)} title={running ? "Stop the current reply and send this message now" : "Send this message now"}>Send now</button>
           <IconButton icon="x" label="Remove from the queue (back to the message box)" onClick={() => onRemove(q.id, q.prompt)} />

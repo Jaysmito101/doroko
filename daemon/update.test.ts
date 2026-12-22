@@ -24,7 +24,7 @@ process.env.DOROKO_RELEASE_PUBKEYS = JSON.stringify([{ id: "test-key", pubHex: p
 
 const { configDir } = await import("./paths.ts");
 const { getKey, setKey, setUpdates } = await import("./policycli.ts");
-const { assertSafeExecution, verifyReleaseManifest } = await import("./update.ts");
+const { assertSafeExecution, isServiceAccountSid, verifyReleaseManifest } = await import("./update.ts");
 
 mkdirSync(configDir(), { recursive: true });
 
@@ -64,7 +64,14 @@ describe("signed update policy & safety verification", () => {
     expect(getKey("updates.requireSignature")).toBe(true);
   });
 
-  test("assertSafeExecution succeeds for normal user context", () => {
-    expect(() => assertSafeExecution()).not.toThrow();
+  test("assertSafeExecution succeeds for normal user context, whatever USERNAME claims", () => {
+    const was = process.env.USERNAME;
+    process.env.USERNAME = "SYSTEM"; // a parent process can set this; the real account comes from the token
+    try { expect(() => assertSafeExecution()).not.toThrow(); } finally { if (was === undefined) delete process.env.USERNAME; else process.env.USERNAME = was; }
+  });
+
+  test("service accounts are recognised by SID, not by their (translated) names", () => {
+    for (const sid of ["S-1-5-18", "S-1-5-19", "S-1-5-20"]) expect(isServiceAccountSid(sid)).toBe(true);
+    for (const sid of ["S-1-5-21-1004336348-1177238915-682003330-1001", "S-1-5-180", "S-1-5-1"]) expect(isServiceAccountSid(sid)).toBe(false);
   });
 });

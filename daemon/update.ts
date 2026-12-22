@@ -1,6 +1,6 @@
 import { chmodSync, closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { arch, platform, userInfo } from "node:os";
+import { arch, platform } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
 import { builtLibc, platformKey } from "../shared/platform.ts";
@@ -89,18 +89,29 @@ function reportUpdateEvent(logger: Logger | undefined, event: string, title: str
  *   - Refuses starting if the install folder or binary is group/world-writable on POSIX.
  *   - Hygiene check: compares the running installed binary's hash/size against `release-state.json` if recorded.
  */
+/** LocalSystem, LocalService and NetworkService: well-known SIDs, the same in every language (their names are not). */
+export const isServiceAccountSid = (sid: string) => /^S-1-5-(18|19|20)$/i.test(sid.trim());
+
+/**
+ * The SID of the account this process really runs as, from its token (whoami.exe in System32), or null when it cannot be read.
+ * Not os.userInfo(): under Bun on Windows that returns the USERNAME environment variable, which any parent process can set.
+ */
+function windowsAccountSid(): string | null {
+  try {
+    const exe = join(process.env.SystemRoot || "C:\\Windows", "System32", "whoami.exe");
+    const r = Bun.spawnSync([exe, "/user", "/fo", "csv", "/nh"], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+    if (r.exitCode !== 0) return null;
+    return new TextDecoder().decode(r.stdout).trim().match(/"(S-1-[0-9-]+)"\s*$/)?.[1] ?? null;
+  } catch { return null; }
+}
+
 export function assertSafeExecution(logger?: Logger): void {
   if (platform() !== "win32" && process.getuid?.() === 0) {
     throw new Error("refusing to run daemon as root (uid 0); run as your normal user account.");
   }
   if (platform() === "win32") {
-    try {
-      if (userInfo().username.toUpperCase() === "SYSTEM") {
-        throw new Error("refusing to run daemon as NT AUTHORITY\\SYSTEM; run as your normal user account.");
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message.includes("SYSTEM")) throw e;
-    }
+    const sid = windowsAccountSid();
+    if (sid && isServiceAccountSid(sid)) throw new Error("refusing to run daemon as NT AUTHORITY\\SYSTEM (or another service account); run as your normal user account.");
   }
   if (isInstalledBinary()) {
     const exe = exePath();

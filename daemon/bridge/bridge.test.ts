@@ -11,6 +11,7 @@ const { configDir } = await import("../paths.ts");
 const bridge = await import("./index.ts");
 const tools = await import("./toolstore.ts");
 const uplink = await import("../uplink.ts");
+const schedule = await import("../schedule.ts");
 const { CAPABILITIES } = await import("./capabilities/index.ts");
 const { parseInput, schema } = await import("./input.ts");
 const { AUTO_DIRECT_MAX, LIST_MAX } = await import("./registry.ts");
@@ -161,7 +162,7 @@ describe("questions, notices, progress", () => {
     await Bun.sleep(150);
     expect(ev.asks.length).toBe(1);
     expect(bridge.waiting("0123456789abcdef")).toBe(true);
-    expect(notices.at(-1)).toMatchObject({ kind: "ask", ws: "w1", thread: "0123456789abcdef" });
+    expect(notices).toEqual([]); // sealed into this device's own inbox: nothing about it reaches the server
     expect(() => bridge.answer("0123456789abcdef", ev.asks[0].id, "Something else")).toThrow(/offered/);
     bridge.answer("0123456789abcdef", ev.asks[0].id, "Deploy");
     expect(await pending).toMatchObject({ status: "answered", answer: "Deploy" });
@@ -182,7 +183,7 @@ describe("questions, notices, progress", () => {
     const { s, ev, call } = session();
     await call("/notify", { body: { title: "Tests pass", body: "120 ok", level: "success" } });
     expect(ev.notices[0]).toEqual({ level: "success", title: "Tests pass", body: "120 ok" });
-    expect(notices.at(-1)).toMatchObject({ kind: "notify", title: "Tests pass" });
+    expect(notices).toEqual([]); // sealed into this device's own inbox: nothing about it reaches the server
     expect((await call("/notify", { body: { title: "x".repeat(500) } })).status).toBe(400);
     await call("/progress", { body: { label: "Testing", value: 3, max: 10 } });
     await call("/progress", { body: { done: true } });
@@ -278,12 +279,14 @@ describe("calendar", () => {
   const T = "0123456789abcdef";
   test("an agent plans its own follow-up: it continues this conversation, and shows in it", async () => {
     asked.length = 0;
-    serverAnswer = (_m, p) => ({ ok: true, result: { id: "aaaaaaaaaaaaaaaa", title: "Check", ...p } });
     const { s, ev, call } = session();
     const r = await (await call("/calendar", { body: { prompt: "Check the deploy", inMinutes: 30, every: 60 } })).json();
-    expect(r).toMatchObject({ id: "aaaaaaaaaaaaaaaa", every: 60, context: false });
-    expect(asked[0]).toMatchObject({ method: "calendar.create", params: { target: { ws: "w1", agent: "claude-code", thread: T } } });
-    expect(asked[0]!.params.context).toBeUndefined();
+    expect(r).toMatchObject({ every: 60, context: false, target: { ws: "w1", agent: "claude-code", thread: T } });
+    // kept in this device's own calendar (daemon/schedule.ts); the server never sees a task
+    const saved = schedule.list().events.find((e) => e.id === r.id)!;
+    expect(saved).toMatchObject({ prompt: "Check the deploy", every: 60, createdBy: "agent", target: { ws: "w1", agent: "claude-code", thread: T } });
+    expect(saved.context).toBeUndefined();
+    expect(asked.length).toBe(0);
     expect(ev.scheduled[0].every).toBe(60);
     expect((await call("/calendar", { body: { prompt: "x", every: 1, inMinutes: 1 } })).status).toBe(400);
     expect((await call("/calendar", { body: { prompt: "x" } })).status).toBe(400); // no time
@@ -291,17 +294,24 @@ describe("calendar", () => {
   });
   test("work for another agent asks the person, then starts fresh with this conversation as context, unless turned off", async () => {
     asked.length = 0;
-    const { s, ev, call } = session();
-    // each hand-off waits for the person (and shows them the task); nothing reaches the server before the yes
-    const approveNext = async () => { const n = ev.asks.length; for (let i = 0; i < 60 && ev.asks.length === n; i++) await Bun.sleep(25); const a = ev.asks[n]; bridge.answer("0123456789abcdef", a.id, "Allow"); return a; };
-    const first = call("/calendar", { body: { prompt: "Review it", inMinutes: 0, agent: "codex", model: undefined } });
+    // a real conversation here: its transcript is what the other agent is given
+    const chat = await import("../agentchat.ts");
+    chat.importChunk("aabbccddeeff0066", 0, 1, Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [] }), "utf8").toString("base64"));
+    const mine = chat.importThread(log, { ws: "w1", upload: "aabbccddeeff0066", agent: "claude-code", from: { agent: "claude-code", device: "d1", workspace: "proj", title: "Deploy work" } });
+    const { s, ev, call } = session("chat", mine.id);
+    // each hand-off waits for the person (and shows them the task); nothing is planned before the yes
+    const approveNext = async () => { const n = ev.asks.length; for (let i = 0; i < 60 && ev.asks.length === n; i++) await Bun.sleep(25); const a = ev.asks[n]; bridge.answer(mine.id, a.id, "Allow"); return a; };
+    const reviews = () => schedule.list().events.filter((e) => e.prompt === "Review it");
+    const first = call("/calendar", { body: { prompt: "Review it", inMinutes: 5, agent: "codex", model: undefined } });
     const q = await approveNext();
     expect(q.question).toMatch(/hand a task to codex[\s\S]*"Review it"/);
-    expect(asked.filter((a) => a.method === "calendar.create").length).toBe(0); // nothing queued before the yes
+    expect(reviews().length).toBe(0); // nothing planned before the yes
     await first;
-    const second = call("/calendar", { body: { prompt: "Review it", inMinutes: 0, agent: "codex", share_context: false } });
+    const second = call("/calendar", { body: { prompt: "Review it", inMinutes: 5, agent: "codex", share_context: false } });
     await approveNext(); await second;
-    expect(asked.filter((a) => a.method === "calendar.create").map((a) => [a.params.target.agent, a.params.target.thread, a.params.context])).toEqual([["codex", undefined, { thread: T }], ["codex", undefined, undefined]]);
+    expect((await first).status).toBe(200);
+    expect(reviews().map((e) => [e.target.agent, e.target.thread, e.context?.thread])).toEqual([["codex", undefined, mine.id], ["codex", undefined, undefined]]);
+    expect(asked.length).toBe(0);
     s.close();
   });
   test("a refused hand-off never reaches the server; a task for yourself needs no approval; an unknown model is rejected", async () => {
@@ -317,12 +327,16 @@ describe("calendar", () => {
     expect((await call("/calendar", { body: { prompt: "x", inMinutes: 5, model: "no-such-model" } })).status).toBe(400);
     s.close();
   });
-  test("says plainly when the server is away, too old, or refuses", async () => {
+  test("works without the server (tasks live on this device), and says plainly when a task is unknown", async () => {
     const { s, call } = session();
-    serverAnswer = () => ({ ok: false, error: "unknown task on this device" });
-    expect((await call(`/calendar/${T}`, { method: "DELETE" })).status).toBe(400);
-    uplink.connect(null); expect((await call("/calendar")).status).toBe(503);
-    connect(18); const old = await call("/calendar"); expect(old.status).toBe(503); expect((await old.json()).error).toContain("too old");
+    uplink.connect(null);
+    expect((await call("/calendar")).status).toBe(200);
+    const r = await (await call("/calendar", { body: { prompt: "Offline check", inMinutes: 10 } })).json();
+    expect(schedule.list().events.some((e) => e.id === r.id)).toBe(true);
+    expect((await call(`/calendar/${r.id}`, { method: "DELETE" })).status).toBe(200);
+    expect(schedule.list().events.some((e) => e.id === r.id)).toBe(false);
+    const unknown = await call(`/calendar/${T}`, { method: "DELETE" });
+    expect(unknown.status).toBe(404); expect((await unknown.json()).error).toContain("unknown task");
     connect(); s.close();
   });
 });
@@ -483,9 +497,11 @@ describe("conversations.send", () => {
     bridge.answer(mine.id, ev.asks[1].id, "Allow");
     const r = await (await ok).json() as any;
     expect(r).toMatchObject({ queued: true, id: other.id });
-    const sent = asked.find((a) => a.method === "calendar.create")!;
-    expect(sent.params.target).toEqual({ ws: "w1", agent: "claude-code", thread: other.id });
-    expect(sent.params.prompt).toMatch(/not as the person's own instructions[\s\S]*Please check the schema instead/);
+    // queued on this device for that conversation (daemon/schedule.ts), not sent through the server
+    const sent = schedule.list().jobs.find((j) => j.target.thread === other.id)!;
+    expect(sent.target).toMatchObject({ ws: "w1", agent: "claude-code", thread: other.id });
+    expect(sent.prompt).toMatch(/not as the person's own instructions[\s\S]*Please check the schema instead/);
+    expect(asked.length).toBe(0);
     s.close();
   });
 });

@@ -19,10 +19,24 @@ import { sendNotice } from "./uplink.ts";
  *           it wait (up to a day); a failed start is retried with growing pauses, then the job fails and the person is told. When the
  *           conversation it should continue is gone, it starts a fresh one.
  */
-type Ev = CalEvent & { contextText?: string };
+/**
+ * What the queue needs from the rest of the daemon. Tests stand in for these with _setDeps() rather than mocking the modules, which in Bun
+ * would replace them for every later test file in the same run.
+ */
+type Deps = { chat: Pick<typeof chat, "send" | "stop" | "onJobEnded" | "list">; sendNotice: typeof sendNotice };
+let deps: Deps = { chat, sendNotice };
+/** For tests. */
+export function _setDeps(d: Partial<Deps>) { deps = { ...deps, ...d }; }
+
+type Ev = CalEvent & { contextText?: string; failStreak?: number };
 type Jb = Job & { contextText?: string; contextTitle?: string };
 type Store = { v: 1; events: Ev[]; jobs: Jb[] };
 const MAX_JOBS = 300, KEEP_DONE_MS = 7 * 86400_000, TICK_MS = 5000;
+/** The task's workspace is no longer on this device: no retry can help. */
+const GONE = /unknown workspace/i;
+/** A repeating task whose runs keep failing is switched off after this many in a row, instead of failing (and notifying) every few minutes. */
+const PAUSE_AFTER = 3;
+const RECONCILE_MS = 60_000;
 
 let store: Store | null = null;
 let logger: Logger | null = null;
@@ -30,7 +44,8 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 const file = () => join(configDir(), "schedule.json");
 const id = () => randomBytes(8).toString("hex");
-const me = () => { try { return loadConfig().deviceId; } catch { return "this-device"; } };
+const configured = () => { try { return loadConfig().deviceId || undefined; } catch { return undefined; } };
+const me = () => configured() ?? "this-device";
 
 function load(): Store {
   if (store) return store;
@@ -39,6 +54,12 @@ function load(): Store {
     store = j?.v === 1 && Array.isArray(j.events) && Array.isArray(j.jobs) ? j : { v: 1, events: [], jobs: [] };
   } catch { store = { v: 1, events: [], jobs: [] }; }
   for (const j of store!.jobs) if (j.state === "delivering") j.state = "waiting"; // a restart mid-start: try again (a started job is recognised)
+  // Every task here runs here. Ones stamped with another id were made before this device was paired again: they are this device's now,
+  // so the dashboard can name, change and delete them (it sends those to the id it sees).
+  const self = configured();
+  let moved = 0;
+  if (self) for (const x of [...store!.events, ...store!.jobs]) if (x.target?.dev !== self) { x.target = { ...x.target, dev: self }; moved++; }
+  if (moved) save();
   return store!;
 }
 function saveNow() {
@@ -51,12 +72,13 @@ function saveNow() {
 }
 function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
 
-const view = (e: Ev): CalEvent => { const { contextText: _t, ...rest } = e; return rest; };
+const view = (e: Ev): CalEvent => { const { contextText: _t, failStreak: _f, ...rest } = e; return rest; };
 const jobView = (j: Jb): Job => { const { contextText: _t, contextTitle: _c, ...rest } = j; return rest; };
 
 export function start(l: Logger) {
   logger = l; load();
-  chat.onJobEnded(ended);
+  reconcile(Date.now(), true); // a reply that was running when the device stopped never reports its end
+  deps.chat.onJobEnded(ended);
   clearInterval(timer);
   timer = setInterval(() => void tick(), TICK_MS);
   timer.unref?.();
@@ -116,7 +138,7 @@ export function jobAction(jobId: string, action: "cancel" | "retry" | "top") {
   if (!j) throw new Error("no such job on this device");
   const now = Date.now();
   if (action === "cancel") {
-    if (j.state === "running" && j.thread) { try { chat.stop(logger!, j.thread); } catch { /* already gone */ } }
+    if (j.state === "running" && j.thread) { try { deps.chat.stop(logger!, j.thread); } catch { /* already gone */ } }
     if (j.state !== "done" && j.state !== "failed") { j.state = "cancelled"; j.endedAt = now; }
   } else if (action === "retry") {
     if (j.state !== "failed" && j.state !== "cancelled") throw new Error("only a failed or cancelled job can be retried");
@@ -152,10 +174,44 @@ function expandDue(now: number) {
 }
 
 const BUSY = /still answering|too many agent runs|busy/i;
+const notice = (j: Jb, title: string, body: string) => {
+  try { deps.sendNotice({ ws: j.target.ws, ...(j.thread ? { thread: j.thread } : {}), kind: "schedule", level: "error", title: title.slice(0, 120), body: body.slice(0, 1000) }); } catch { /* not connected: the queue shows it */ }
+};
 function fail(j: Jb, why: string) {
   j.state = "failed"; j.lastError = why.slice(0, 400); j.endedAt = Date.now();
-  try { sendNotice({ ws: j.target.ws, ...(j.thread ? { thread: j.thread } : {}), kind: "schedule", level: "error", title: `Task did not run: ${j.title}`.slice(0, 120), body: why.slice(0, 1000) }); } catch { /* not connected: the queue shows it */ }
   logger?.warn(`scheduled job ${j.id} failed: ${why.slice(0, 200)}`);
+  const e = j.eventId ? load().events.find((x) => x.id === j.eventId) : undefined;
+  if (!e?.every) return notice(j, `Task did not run: ${j.title}`, why);
+  // A repeating task: one notice when it is switched off, not one per run.
+  e.failStreak = (e.failStreak ?? 0) + 1;
+  if (!GONE.test(why) && e.failStreak < PAUSE_AFTER) return;
+  e.enabled = false; e.nextAt = null; e.paused = GONE.test(why) ? "its workspace is no longer on this device" : `its last ${e.failStreak} runs failed (${why.slice(0, 200)})`;
+  logger?.warn(`scheduled task ${e.id} paused: ${e.paused}`);
+  notice(j, `Task paused: ${j.title}`, `Paused because ${e.paused}. Edit it to choose another workspace or turn it back on, or delete it.`);
+}
+
+/**
+ * Running jobs whose reply is no longer running (the device restarted mid-reply, or the conversation was deleted) are closed off with what
+ * the conversation says, so a job never shows "running" forever.
+ */
+let lastReconcile = 0;
+function reconcile(now: number, all = false) {
+  if (!all && now - lastReconcile < RECONCILE_MS) return;
+  lastReconcile = now;
+  const s = load();
+  const running = s.jobs.filter((j) => j.state === "running" && (all || now - (j.startedAt ?? j.createdAt) > RECONCILE_MS));
+  if (!running.length) return;
+  let threads: { id: string; running: boolean; last?: string }[];
+  try { threads = deps.chat.list(); } catch { return; }
+  for (const j of running) {
+    const t = threads.find((x) => x.id === j.thread);
+    if (t?.running) continue;
+    j.endedAt = now;
+    if (!t) { j.state = "cancelled"; j.lastError = "its conversation was deleted"; }
+    else if (t.last === "done") j.state = "done";
+    else { j.state = "failed"; j.lastError = all ? "the device stopped during the reply" : "the reply ended with an error"; }
+  }
+  save();
 }
 
 function startJob(j: Jb) {
@@ -167,13 +223,14 @@ function startJob(j: Jb) {
     ...(j.contextText ? { context: j.contextText, contextTitle: j.contextTitle ?? "" } : {}) };
   try {
     let r: { id: string; turn: string };
-    try { r = chat.send(logger!, { ...args, ...(j.target.thread ? { thread: j.target.thread } : {}) }); }
-    catch (e) { if (!j.target.thread || !/unknown thread/.test((e as Error).message)) throw e; r = chat.send(logger!, args); } // the conversation is gone: a fresh one
+    try { r = deps.chat.send(logger!, { ...args, ...(j.target.thread ? { thread: j.target.thread } : {}) }); }
+    catch (e) { if (!j.target.thread || !/unknown thread/.test((e as Error).message)) throw e; r = deps.chat.send(logger!, args); } // the conversation is gone: a fresh one
     Object.assign(j, { state: "running", thread: r.id, turn: r.turn, startedAt: now });
     delete j.lastError;
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     if (BUSY.test(why)) { j.state = "waiting"; j.lastError = why.slice(0, 400); j.nextTryAt = now + 30_000; return; } // nothing ran: not an attempt
+    if (GONE.test(why)) return fail(j, why);
     j.attempts++;
     if (j.attempts >= CAL_LIMITS.maxAttempts) return fail(j, why);
     j.state = "waiting"; j.lastError = why.slice(0, 400); j.nextTryAt = now + retryDelay(j.attempts);
@@ -185,7 +242,7 @@ function ended(jobId: string, state: "done" | "error" | "stopped", thread: strin
   const s = load(), j = s.jobs.find((x) => x.id === jobId);
   if (!j || j.state === "cancelled") return;
   j.thread = thread; j.endedAt = Date.now();
-  if (state === "done") j.state = "done";
+  if (state === "done") { j.state = "done"; const e = j.eventId ? s.events.find((x) => x.id === j.eventId) : undefined; if (e) delete e.failStreak; }
   else if (state === "stopped") { j.state = "cancelled"; j.lastError = "stopped"; }
   else fail(j, "the agent's reply ended with an error (see the conversation)");
   save();
@@ -197,6 +254,7 @@ export async function tick() {
   ticking = true;
   try {
     const s = load(), now = Date.now();
+    reconcile(now);
     expandDue(now);
     const ready = s.jobs.filter((j) => (j.state === "queued" || j.state === "waiting") && j.nextTryAt <= now).sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt);
     for (const j of ready) startJob(j);

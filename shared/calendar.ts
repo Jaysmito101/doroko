@@ -41,6 +41,8 @@ export type CalEvent = {
   context?: { dev: string; thread: string; title: string; chars: number };
   createdBy: "user" | "agent";
   createdAt: number; updatedAt: number; runs: number; lastRun?: number;
+  /** Why the device switched it off by itself (its workspace is gone, or its runs kept failing). Saving it again clears this. */
+  paused?: string;
 };
 
 export type JobState = "queued" | "delivering" | "running" | "waiting" | "done" | "failed" | "cancelled";

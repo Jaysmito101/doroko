@@ -11,6 +11,8 @@ export type Outgoing = { text: string; images: Picked[]; mentions: string[] };
 /** Words to put in the box from outside (a starter, "edit and send again"). A new `n` applies it, even with the same text. */
 /** Text put in the box from outside; `append` keeps what was already typed. */
 export type Prefill = { text: string; n: number; append?: boolean };
+/** A "/name" command the box runs instead of sending ("/compact", "/fork"…). `arg`: what it takes after the name, if anything. */
+export type SlashCommand = { name: string; hint: string; icon?: Suggestion["icon"]; arg?: string; run: (arg: string) => void };
 
 const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 const HIST = "doroko-sent";
@@ -39,7 +41,7 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill }: {
+export function Composer({ id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands }: {
   id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
   /** While running: queue the message to be sent when the reply finishes. Without it, a running reply can only be stopped. */
   onQueue?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
@@ -48,6 +50,8 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
   more?: MenuItem[];
   /** A quiet line under the box (wide screens). */
   foot?: ComponentChildren; floating?: boolean; prefill?: Prefill;
+  /** Slash commands: typing "/" at the start offers them; Enter on "/name …" runs one instead of sending. */
+  commands?: SlashCommand[];
 }) {
   const [text, setText] = useState(() => readDraft(id));
   const [images, setImages] = useState<Picked[]>([]);
@@ -70,7 +74,13 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
 
   const m = mentionAt(text, caret);
   const [listShown, setListShown] = useState(false);
-  const open = !!m && !!suggestFiles && listShown;
+  // "/com…" at the very start, before any space: the commands that match
+  const slashQ = commands?.length && /^\/[^\s]*$/.test(text.slice(0, caret)) && !text.includes("\n") ? text.slice(1, caret).toLowerCase() : null;
+  const slashItems = slashQ === null ? [] : commands!.filter((c) => c.name.startsWith(slashQ)).map((c): Suggestion => ({ id: c.name, label: "/" + c.name + (c.arg ? ` ${c.arg}` : ""), hint: c.hint, icon: c.icon }));
+  const [slashOff, setSlashOff] = useState(false);
+  useEffect(() => { setSlashOff(false); setActive(0); }, [slashQ]);
+  const slashOpen = slashItems.length > 0 && !slashOff;
+  const open = !slashOpen && !!m && !!suggestFiles && listShown;
   useEffect(() => {
     if (!m || !suggestFiles) { setListShown(false); return; }
     const my = ++token.current;
@@ -117,9 +127,21 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
     placeCaret(next, pos);
   };
 
+  /** "/name rest": the command and what follows it, when the text is one. */
+  const commandIn = (t: string) => { const c = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(t.trim()); const cmd = c && commands?.find((x) => x.name === c[1]!.toLowerCase()); return cmd ? { cmd, arg: (c![2] ?? "").trim() } : null; };
+  const runCommand = (cmd: SlashCommand, arg: string) => { setText(""); writeDraft(id, ""); cmd.run(arg); };
+  const pickSlash = (sug: Suggestion | undefined) => {
+    const cmd = sug && commands?.find((c) => c.name === sug.id);
+    if (!cmd) return;
+    if (cmd.arg) { const next = "/" + cmd.name + " "; setText(next); placeCaret(next, next.length); setSlashOff(true); }
+    else runCommand(cmd, "");
+  };
+
   const queueing = !!running && !!onQueue;
-  const canSend = !disabled && !sending && (!running || queueing) && (text.trim().length > 0) && text.length <= maxLength;
+  const canSend = !disabled && !sending && (!running || queueing || !!commandIn(text)) && (text.trim().length > 0) && text.length <= maxLength;
   const send = async () => {
+    const c = commandIn(text);
+    if (c && !disabled) { runCommand(c.cmd, c.arg); return; }
     if (!canSend) return;
     setSending(true);
     try {
@@ -130,6 +152,7 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
   };
 
   const onKey = (e: KeyboardEvent) => {
+    if (slashOpen && suggestKey(e, { count: slashItems.length, active, setActive, pick: () => pickSlash(slashItems[active]), close: () => setSlashOff(true) })) return;
     if (open && suggestKey(e, { count: items.length, active, setActive, pick: () => pick(items[active]), close: () => setListShown(false) })) return;
     if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !open) {
       const step = e.key === "ArrowUp" ? back(loadHistory(), recall.current, text) : forward(loadHistory(), recall.current);
@@ -146,6 +169,7 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
       onDrop={(e) => { setDragging(false); if (allowImages && e.dataTransfer?.files.length) { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); } }}>
       {notice}
       {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty="No matching files" />}
+      {slashOpen && <SuggestList id={id + "-sug"} items={slashItems} active={active} onPick={pickSlash} onHover={setActive} above empty="No such command" />}
       <div class="composer-box">
         {images.length > 0 && (
           <div class="composer-imgs">

@@ -30,11 +30,17 @@ export function BrowserPage() {
     if (!r.ok) throw new Error("Could not load devices");
     return r.data;
   }, [], 5000, (event) => event.t === "online");
-  const [deviceId, setDeviceId] = useState("");
+  // linked from a chat's "Preview" chip: which device, and the local address to open (it still waits for Start)
+  const [linked] = useState(() => {
+    const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
+    const url = q.get("url") ?? "", dev = q.get("dev") ?? "";
+    return { dev: /^[A-Za-z0-9_-]{1,64}$/.test(dev) ? dev : "", url: /^https?:\/\/[^\s]{1,300}$/i.test(url) ? url : "" };
+  });
+  const [deviceId, setDeviceId] = useState(linked.dev);
   const [view, setView] = useState<View>("idle");
   const [error, setError] = useState("");
   const [page, setPage] = useState<PageState>({ url: "", title: "", canBack: false, canForward: false });
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(linked.url);
   const [browsers, setBrowsers] = useState<{ id: string; name: string }[]>([]);
   const [browserId, setBrowserId] = useState("");
   const [note, setNote] = useState("");
