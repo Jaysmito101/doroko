@@ -5,7 +5,7 @@ import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/
 import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
-import { browserRoutes, onRtcChange, closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, setWatch } from "./rtcrpc.ts";
+import { browserRoutes, onRtcChange, closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, rtcWake, setWatch } from "./rtcrpc.ts";
 import { currentInbox, currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
@@ -130,6 +130,7 @@ function dispatchDashEvent(e: DashEvent) {
   if (e.t === "terminal" || e.t === "notice" || e.t === "inbox_read") return;
   if (e.t === "desktop") { desktopListeners.forEach((f) => f(e)); return; }
   if (e.t === "e2e" || e.t === "e2e_open") return;
+  if (e.t === "online" && e.online) rtcWake(e.dev); // a device that just came back: try it now, not after a backoff
   listeners.forEach((f) => f(e));
 }
 
@@ -187,6 +188,7 @@ function connect() {
         wsSession = pq;
         handshakeFinishing = false;
         open = true; everOpen = true; emitConn();
+        rtcWake(); // direct channels that failed while the server was away can be set up again now
         retry = 0;
         reportNetwork();
         sendSubs();

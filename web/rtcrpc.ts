@@ -284,7 +284,7 @@ async function channel(deviceId: string): Promise<Channel> {
   }, (e) => {
     if (!(e instanceof RtcUnsupported)) {
       l.failures++;
-      l.nextTry = Date.now() + Math.min(30_000, 500 * 2 ** Math.min(l.failures - 1, 6)) * (0.75 + Math.random() * 0.5);
+      l.nextTry = Date.now() + Math.min(10_000, 500 * 2 ** Math.min(l.failures - 1, 5)) * (0.75 + Math.random() * 0.5); // devices are often on the same network: never wait long
       l.lastError = e instanceof Error ? e.message : String(e);
     }
     throw e;
@@ -409,6 +409,17 @@ export const rtcRoute = (deviceId: string) => { const c = links.get(deviceId)?.c
 function wake() {
   if (typeof document !== "undefined" && document.hidden) return;
   for (const l of links.values()) { l.nextTry = 0; l.failures = Math.min(l.failures, 1); l.ch?.ping(); }
+}
+/**
+ * Something that makes a failed device worth trying again at once: the server is back (it carries a new channel's setup, so every attempt
+ * during its restart failed), or a device came online. Without a device, all of them.
+ */
+export function rtcWake(deviceId?: string) {
+  for (const [id, l] of links) {
+    if (deviceId && id !== deviceId) continue;
+    if (!l.ch?.open) { l.nextTry = 0; l.failures = Math.min(l.failures, 1); }
+  }
+  changed();
 }
 if (typeof addEventListener === "function") {
   addEventListener("online", wake);

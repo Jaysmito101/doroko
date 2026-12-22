@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { configDir } from "./paths.ts";
@@ -57,8 +56,9 @@ const clean = (b: Uint8Array) => new TextDecoder("utf-8", { fatal: false }).deco
 
 function killTree(proc: Bun.Subprocess) {
   try {
-    if (platform() === "win32") spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    else { spawnSync("pkill", ["-KILL", "-P", String(proc.pid)], { stdio: "ignore" }); proc.kill("SIGKILL"); }
+    // not spawnSync: blocking here would stall the daemon, and every direct connection running in it, until taskkill returns
+    if (platform() === "win32") Bun.spawn(["taskkill", "/PID", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+    else { Bun.spawn(["pkill", "-KILL", "-P", String(proc.pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }); proc.kill("SIGKILL"); }
   } catch { /* the process may already be gone */ }
 }
 

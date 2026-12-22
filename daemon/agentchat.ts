@@ -86,6 +86,13 @@ const pendingSave: Thread[] = [];
 const BOOT = randomBytes(6).toString("hex");
 
 /** Stop a process and everything it started (an agent's tools too). */
+/** Ending a process tree without blocking the daemon: its direct connections (WebRTC in this process) keep running meanwhile. */
+function killTreeAsync(pid: number) {
+  try {
+    if (process.platform === "win32") Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+    else { Bun.spawn(["pkill", "-TERM", "-P", String(pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }); process.kill(pid, "SIGTERM"); setTimeout(() => { try { process.kill(pid, "SIGKILL"); } catch {} }, 3000); }
+  } catch { /* already gone */ }
+}
 function killTree(pid: number) {
   try {
     if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 5000 });
@@ -409,7 +416,7 @@ export function stop(logger: Logger, id: string) {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   const l = live.get(id);
-  if (l?.proc) { l.stopped = true; killTree(l.proc.pid); logger.info(`agent thread ${id} stopped`); }
+  if (l?.proc) { l.stopped = true; killTreeAsync(l.proc.pid); logger.info(`agent thread ${id} stopped`); }
   return summary(t);
 }
 
@@ -596,7 +603,7 @@ export async function steer(logger: Logger, a: SendArgs & { thread: string }): P
   if (l?.proc) {
     const was = t.turnList.findLast((x) => x.state === "running")?.prompt;
     l.stopped = true; l.steered = true;
-    killTree(l.proc.pid);
+    killTreeAsync(l.proc.pid);
     logger.info(`agent thread ${t.id} interrupted to steer`);
     await Promise.race([l.done, Bun.sleep(STEER_WAIT_MS)]);
     if (live.get(t.id)?.proc) throw new Error("the agent did not stop in time; try again in a moment");

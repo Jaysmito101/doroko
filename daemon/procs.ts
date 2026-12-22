@@ -29,6 +29,13 @@ const URL_RE = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[a-z0
 const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*\x07/g;
 const clean = (s: string) => s.replace(ANSI, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 
+/** Ending a process tree without blocking the daemon: its direct connections (WebRTC in this process) keep running meanwhile. */
+function killTreeAsync(pid: number) {
+  try {
+    if (process.platform === "win32") Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+    else { Bun.spawn(["pkill", "-TERM", "-P", String(pid)], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }); process.kill(pid, "SIGTERM"); setTimeout(() => { try { process.kill(pid, "SIGKILL"); } catch {} }, 3000); }
+  } catch { /* already gone */ }
+}
 function killTree(pid: number) {
   try {
     if (platform() === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, timeout: 5000 });
@@ -102,7 +109,7 @@ function stopProc(p: Proc) {
   if (p.state !== "running") return;
   p.state = "stopped"; p.code = null;
   clearTimeout(p.timer);
-  killTree(p.proc.pid);
+  killTreeAsync(p.proc.pid);
   show(p);
 }
 
