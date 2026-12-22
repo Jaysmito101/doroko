@@ -19,8 +19,15 @@ const when = (at: number) => {
   return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
+/**
+ * Replies whose remote commands this browser allows without asking each time. Kept only in this tab, for the reply that is running: the
+ * daemon still asks for every command, and this tab answers it. Nothing is stored, so a reload or another browser asks again.
+ */
+const allowAll = new Set<string>();
+const allowKey = (devId: string, threadId: string, reply: string) => `${devId}:${threadId}:${reply}`;
+
 /** A question the agent is waiting on: buttons for its options, a text box when it accepts free text. Answered once. */
-export function AskCard({ b, devId, threadId }: { b: Ask; devId: string; threadId: string }) {
+export function AskCard({ b, devId, threadId, reply, live }: { b: Ask; devId: string; threadId: string; reply?: string; live?: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState("");
   const [sent, setSent] = useState("");
@@ -33,6 +40,10 @@ export function AskCard({ b, devId, threadId }: { b: Ask; devId: string; threadI
     setBusy("");
   };
   const waiting = b.state === "waiting" && !sent;
+  const key = reply ? allowKey(devId, threadId, reply) : "";
+  const canAllowAll = waiting && b.scope === "shell" && !!reply && !!live && b.options.includes("Allow");
+  useEffect(() => { if (canAllowAll && allowAll.has(key)) void send("Allow"); }, [canAllowAll, key]);
+  useEffect(() => { if (key && live === false) allowAll.delete(key); }, [key, live]); // the reply ended: the next one asks again
   return (
     <div class={"ask" + (waiting ? " ask-open" : "")} role="group" aria-label="Question from the agent">
       <div class="ask-head"><Icon name="message" size={14} /><span>{waiting ? "The agent is asking" : "The agent asked"}</span>
@@ -41,7 +52,8 @@ export function AskCard({ b, devId, threadId }: { b: Ask; devId: string; threadI
       {waiting ? <>
         {b.options.length > 0 && <div class="ask-opts">{b.options.map((o, i) => (
           <button type="button" key={o} class={"btn btn-sm" + (i === 0 ? " btn-primary" : "")} disabled={!!busy} onClick={() => void send(o)}>{busy === o ? "Sending…" : o}</button>
-        ))}</div>}
+        ))}{canAllowAll && <button type="button" class="btn btn-sm" disabled={!!busy} title="Allow every command this agent runs on your devices until this reply ends. Only this browser tab remembers it."
+          onClick={() => { allowAll.add(key); void send("Allow"); }}>Allow all this reply</button>}</div>}
         {b.allowText && <form class="ask-text" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
           <input class="input" value={text} maxLength={4000} placeholder={b.options.length ? "Or type an answer…" : "Type your answer…"} aria-label="Your answer" onInput={(e) => setText(e.currentTarget.value)} />
           <button type="submit" class="btn btn-sm btn-primary" disabled={!text.trim() || !!busy} aria-label="Send answer"><Icon name="send" size={14} /></button>

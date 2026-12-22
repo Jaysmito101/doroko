@@ -39,15 +39,16 @@ const ALLOW = "Allow", DENY = "Deny";
  * The person's explicit yes for something the agent may not do on its own (reading another device's notes). Asked once per key per reply,
  * as a card only they can answer; the answer holds for the rest of the reply. "waiting": not answered yet, call again to keep waiting.
  */
-export async function approve(s: Session, key: string, question: string, secret = false): Promise<"yes" | "no" | "waiting"> {
+export async function approve(s: Session, key: string, question: string, secret = false, scope?: AskExtra["scope"]): Promise<"yes" | "no" | "waiting"> {
   if (!s.hooks.ask) throw new ApiError(409, "this needs the person's approval, and nobody is following this run live");
   let m = approvals.get(s);
   if (!m) approvals.set(s, (m = new Map()));
   let a = m.get(key);
   if (!a || a.state === "expired") {
     if ([...asks.values()].filter((x) => x.session === s && x.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
-    spend(s, "approvals", 3, "approval requests");
-    m.set(key, (a = post(s, question, [ALLOW, DENY], false, 10, secret)));
+    if (scope === "shell") spend(s, "shell-approvals", 500, "remote command approvals"); // every command is still approved by the person, one by one
+    else spend(s, "approvals", 3, "approval requests");
+    m.set(key, (a = post(s, question, [ALLOW, DENY], false, 10, secret, scope ? { scope } : {})));
   }
   await waitFor(a, DEFAULT_WAIT_S);
   return a.state === "answered" ? (a.answer === ALLOW ? "yes" : "no") : a.state === "waiting" ? "waiting" : "no";
@@ -57,8 +58,8 @@ export async function approve(s: Session, key: string, question: string, secret 
  * approve(), turned into what an action needs: return when the person said yes, otherwise throw the refusal the agent should see.
  * `key` should name the exact thing approved (include a digest of any message), so a different message asks again.
  */
-export async function requireApproval(s: Session, key: string, question: string, refused: string, secret = false): Promise<void> {
-  const ok = await approve(s, key, question.slice(0, L.question), secret);
+export async function requireApproval(s: Session, key: string, question: string, refused: string, secret = false, scope?: AskExtra["scope"]): Promise<void> {
+  const ok = await approve(s, key, question.slice(0, L.question), secret, scope);
   if (ok === "waiting") throw new ApiError(409, "Waiting for the person to approve: repeat the same call to keep waiting.");
   if (ok === "no") throw new ApiError(403, refused);
 }

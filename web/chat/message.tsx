@@ -194,7 +194,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
       case "error": return <Notice key={p.key} tone="danger">{b.text}</Notice>;
       case "ask": {
         const props = { key: p.key, b, devId: at.devId, threadId: at.threadId };
-        return b.kind === "form" ? <FormCard {...props} /> : b.kind === "plan" ? <PlanSignoff {...props} /> : b.kind === "review" ? <ReviewCard {...props} /> : b.kind === "secret" ? <SecretCard {...props} /> : <AskCard {...props} />;
+        return b.kind === "form" ? <FormCard {...props} /> : b.kind === "plan" ? <PlanSignoff {...props} /> : b.kind === "review" ? <ReviewCard {...props} /> : b.kind === "secret" ? <SecretCard {...props} /> : <AskCard {...props} reply={turn.id} live={running} />;
       }
       case "process": return <ProcessCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "checkpoint": return <CheckpointCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} running={running} />;

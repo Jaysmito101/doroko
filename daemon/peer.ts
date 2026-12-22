@@ -423,7 +423,7 @@ export class PeerNode {
   private async execute(entry: Entry, op: Exclude<PeerOp, { op: "rtc" }>): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
     const reply = (r: { ok: true; result: unknown } | { ok: false; error: string }) => r;
     const peer = { id: entry.peerId, name: entry.name };
-    const perHour = op.op === "shell" ? 30 : op.op === "query" ? 3000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
+    const perHour = op.op === "shell" ? 300 : op.op === "query" ? 3000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
     if (!op.dry && !this.allow(`${entry.peerId}:${op.op}`, perHour)) return reply({ ok: false, error: `too many ${op.op === "shell" ? "commands" : op.op === "query" ? "requests" : op.op === "schedule" ? "tasks" : "messages"} from "${entry.name}" in the last hour` });
     const h = this.opts.handlers;
     try { return reply({ ok: true, result: op.op === "shell" ? await h.shell(peer, op) : op.op === "send" ? await h.send(peer, op) : op.op === "query" ? await h.query(peer, op) : await h.schedule(peer, op) }); }

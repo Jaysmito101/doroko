@@ -35,6 +35,8 @@ export type AskState = "waiting" | "open" | "answered" | "expired" | "cancelled"
 /** What a structured question carries besides its text (shared/asks.ts). `answer` is then JSON (a form, plan or review) or "saved" (a secret). */
 export type AskExtra = {
   kind?: AskKind; title?: string;
+  /** What an approval is for. "shell": a command on another device; the dashboard can then offer to allow the rest of this reply's commands (each one is still asked here and answered by that browser). */
+  scope?: "shell";
   fields?: FormField[];
   /** A plan, as markdown. */
   markdown?: string;
