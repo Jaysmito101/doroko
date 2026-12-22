@@ -162,9 +162,9 @@ function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: s
     <div class="thread-chips">
       {threads.slice(0, 3).map((k) => (
         <button type="button" key={k.id} class={"thread-chip" + (k.running ? " is-running" : "")} onClick={() => onOpen(k.id)} title={k.title}>
-          <Icon name="message" size={13} />
+          <Icon name="thread" size={13} />
           <span class="thread-chip-n">{k.turns} {k.turns === 1 ? "reply" : "replies"}</span>
-          <span class="truncate faint">{k.waiting ? "needs your answer" : k.running ? "working…" : k.preview ?? k.title}</span>
+          {(k.waiting || k.running) && <span class={k.waiting ? "warn-text" : "faint"}>{k.waiting ? "needs your answer" : "working…"}</span>}
         </button>
       ))}
       {threads.length > 3 && <span class="faint xs">+{threads.length - 3} more threads · {turns} replies{live ? " · working" : ""}</span>}
@@ -225,7 +225,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread 
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
       {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {text && <CopyButton text={text} label="Copy reply" />}
-        {onThread && turn.state !== "running" && <IconButton icon="message" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
+        {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
         {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}

@@ -43,8 +43,7 @@
 .remote-desktop-loader { width: 23px; height: 23px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: remote-desktop-spin .8s linear infinite; }
 @keyframes remote-desktop-spin { to { transform: rotate(360deg); } }
 
-.remote-desktop-keys { display: flex; gap: 4px; padding: 6px 8px; overflow-x: auto; border-top: 1px solid #25282d; background: #111317; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-.remote-desktop-keys::-webkit-scrollbar { display: none; }
+.remote-desktop-keys { display: flex; gap: 4px; padding: 6px 8px; overflow-x: auto; border-top: 1px solid #25282d; background: #111317; -webkit-overflow-scrolling: touch; }
 .rd-key { flex: none; min-width: 44px; height: 40px; padding: 0 9px; border: 1px solid #2c313a; border-radius: var(--r-2); color: #d5dae3; background: #1c2027; font: 500 13px/1 var(--font-mono); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .rd-key:active { background: #2a303a; }
 .rd-key.is-on { border-color: var(--accent); color: #fff; background: color-mix(in srgb, var(--accent) 45%, #1c2027); }

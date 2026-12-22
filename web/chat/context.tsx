@@ -84,49 +84,62 @@ export function ContextSheet({ meta, turns, at, git, warn, onCompact, onClose, o
   const images = turns.reduce((n, t) => n + t.attachments.length, 0);
   const shown = all ? used : used.slice(0, 12);
 
+  const level = pct >= 100 ? "over" : pct >= 75 ? "high" : "ok";
+  const edited = used.filter((u) => u.edits > 0).length;
   return (
     <Sheet title="Context" large scrollable onClose={onClose}>
-      <div class="ctx">
-        <section class="ctx-sec">
-          <h3>Active context</h3>
-          <div class="ctx-meter"><span class={pct >= 100 ? "over" : pct >= 75 ? "high" : ""}><i class={`w${Math.min(100, Math.round(pct / 5) * 5)}`} /></span><b>{ctx ? tokens(ctx) : "–"}</b><span class="faint xs">tokens re-read with every message</span></div>
-          {ctx >= warn * 0.75 && onCompact && <p class="small">The conversation is getting long. Compacting replaces the history with a summary, so each message costs less. <Button sm onClick={onCompact}>Compact now</Button></p>}
+      <div class="cpanel">
+        <div class="cp-stats">
+          <div class={"cp-tile " + level}>
+            <span class="cp-label">Context</span>
+            <span class="cp-value">{ctx ? tokens(ctx) : "–"}<small> tokens</small></span>
+            <span class="cp-meter" aria-hidden="true"><i class={`w${Math.min(100, Math.round(pct / 5) * 5)}`} /></span>
+            <span class="cp-sub">{level === "over" ? "Long: every message re-reads all of it" : level === "high" ? "Getting long" : "Re-read with every message"}</span>
+            {level !== "ok" && onCompact && <Button sm onClick={onCompact}>Compact</Button>}
+          </div>
+          <div class="cp-tile">
+            <span class="cp-label">Branch</span>
+            <span class="cp-value truncate" title={git?.branch}>{git?.branch || "–"}</span>
+            <span class="cp-sub">{!git ? "Not a git workspace" : git.entries.length ? <a href={`#/d/${at.devId}/w/${at.wsId}/git?g=changes`}>{git.entries.length} uncommitted</a> : "Clean"}{git?.ahead ? ` · ↑${git.ahead}` : ""}{git?.behind ? ` · ↓${git.behind}` : ""}</span>
+          </div>
+          <div class="cp-tile">
+            <span class="cp-label">Files</span>
+            <span class="cp-value">{used.length}</span>
+            <span class="cp-sub">{used.length ? `${edited} edited · ${used.length - edited} only read` : "None opened yet"}</span>
+          </div>
+        </div>
+
+        <section class="cp-sec">
+          <div class="cp-head"><h3>Pinned</h3><span class="cp-hint">sent with every message</span></div>
+          {pins.length > 0 && <ul class="cp-list">{pins.map((p) => (
+            <li key={p}><Icon name={p.includes(".") ? "file" : "folder"} size={14} /><a href={fileHref(at, p)} class="mono truncate">{p}</a><IconButton icon="x" label={`Unpin ${p}`} disabled={busy} onClick={() => void savePins(pins.filter((x) => x !== p))} /></li>
+          ))}</ul>}
+          <div class="cp-search">
+            <Icon name="plus" size={14} />
+            <input type="search" value={q} placeholder={pins.length ? "Pin another file or folder" : "Pin a file or folder"} aria-label="Find a file or folder to pin" onInput={(e) => setQ(e.currentTarget.value)} />
+          </div>
+          {found.length > 0 && <ul class="cp-list cp-found">{found.map((f) => <li key={f}><button type="button" onClick={() => pin(f)} disabled={busy}><Icon name={f.endsWith("/") ? "folder" : "file"} size={14} /><span class="mono truncate">{f}</span><span class="cp-hint">Pin</span></button></li>)}</ul>}
         </section>
 
-        {git?.branch && <section class="ctx-sec">
-          <h3>Workspace</h3>
-          <p class="small"><Icon name="branch" size={13} /> <b>{git.branch}</b>{git.upstream && <span class="faint"> · tracking {git.upstream}</span>}{git.ahead ? ` · ${git.ahead} to push` : ""}{git.behind ? ` · ${git.behind} to pull` : ""}</p>
-          <p class="small">{git.entries.length ? <a href={`#/d/${at.devId}/w/${at.wsId}/git?g=changes`}>{git.entries.length} uncommitted change{git.entries.length === 1 ? "" : "s"}</a> : <span class="faint">Nothing uncommitted.</span>}</p>
+        {used.length > 0 && <section class="cp-sec">
+          <div class="cp-head"><h3>Files</h3><span class="cp-hint">read or edited here</span></div>
+          <ul class="cp-list">{shown.map((u) => (
+            <li key={u.path}>
+              <Icon name={u.edits ? "pencil" : "file"} size={14} />
+              <a href={fileHref(at, u.path)} class="mono truncate" title={u.path}>{u.path}</a>
+              <span class="cp-count">{u.edits > 0 ? `${u.edits} edit${u.edits > 1 ? "s" : ""}` : `read${u.reads > 1 ? ` ×${u.reads}` : ""}`}</span>
+              {pins.includes(u.path) ? <span class="cp-pad" title="Pinned"><Icon name="check" size={13} /></span> : <IconButton icon="plus" label={`Pin ${u.path}`} disabled={busy} onClick={() => pin(u.path)} />}
+            </li>
+          ))}</ul>
+          {used.length > shown.length && <button type="button" class="cp-more" onClick={() => setAll(true)}>Show all {used.length}</button>}
         </section>}
 
-        <section class="ctx-sec">
-          <h3>Pinned <span class="faint xs">given to the agent with every message</span></h3>
-          {pins.length > 0 ? <ul class="ctx-files">{pins.map((p) => (
-            <li key={p}><a href={fileHref(at, p)} class="mono truncate">{p}</a><IconButton icon="x" label={`Unpin ${p}`} disabled={busy} onClick={() => void savePins(pins.filter((x) => x !== p))} /></li>
-          ))}</ul> : <p class="faint small">Nothing pinned. Pin the files this conversation keeps coming back to.</p>}
-          <div class="ctx-add">
-            <Icon name="search" size={14} />
-            <input type="search" value={q} placeholder="Find a file or folder to pin" aria-label="Find a file or folder to pin" onInput={(e) => setQ(e.currentTarget.value)} />
-          </div>
-          {found.length > 0 && <ul class="ctx-found">{found.map((f) => <li key={f}><button type="button" onClick={() => pin(f)} disabled={busy}><Icon name={f.endsWith("/") ? "folder" : "file"} size={13} /><span class="mono truncate">{f}</span><Icon name="plus" size={13} /></button></li>)}</ul>}
-        </section>
-
-        <section class="ctx-sec">
-          <h3>Files in this conversation <span class="faint xs">{used.length}</span></h3>
-          {used.length ? <ul class="ctx-files">{shown.map((u) => (
-            <li key={u.path}>
-              <a href={fileHref(at, u.path)} class="mono truncate" title={u.path}>{u.path}</a>
-              <span class="ctx-use">{u.edits > 0 && <span class="badge badge-accent">edited{u.edits > 1 ? ` ×${u.edits}` : ""}</span>}{u.reads > 0 && <span class="badge">read{u.reads > 1 ? ` ×${u.reads}` : ""}</span>}</span>
-              {!pins.includes(u.path) && <IconButton icon="plus" label={`Pin ${u.path}`} disabled={busy} onClick={() => pin(u.path)} />}
-            </li>
-          ))}</ul> : <p class="faint small">The agent has not opened any files yet.</p>}
-          {used.length > shown.length && <Button sm ghost onClick={() => setAll(true)}>Show all {used.length}</Button>}
-        </section>
-
-        {(meta.from || images > 0) && <section class="ctx-sec">
-          <h3>Brought in</h3>
-          {meta.from && <p class="small"><Icon name="share" size={13} /> {meta.from.fork ? "Forked" : "Handed over"} from {meta.from.agent} on {meta.from.device} ({meta.from.workspace}): the agent read that history first.</p>}
-          {images > 0 && <p class="small"><Icon name="image" size={13} /> {images} image{images === 1 ? "" : "s"} attached in this conversation.</p>}
+        {(meta.from || images > 0) && <section class="cp-sec">
+          <div class="cp-head"><h3>Brought in</h3></div>
+          <ul class="cp-list cp-plain">
+            {meta.from && <li><Icon name="share" size={14} /><span>{meta.from.fork ? "Forked" : "Handed over"} from <b>{meta.from.agent}</b> on {meta.from.device}</span></li>}
+            {images > 0 && <li><Icon name="image" size={14} /><span>{images} image{images === 1 ? "" : "s"} attached</span></li>}
+          </ul>
         </section>}
       </div>
     </Sheet>

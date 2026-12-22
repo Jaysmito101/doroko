@@ -183,6 +183,9 @@ export function branch(logger: Logger, parentId: string, turnId: string): Thread
   const idx = p.turnList.findIndex((x) => x.id === turnId);
   if (idx < 0) throw new Error("unknown reply");
   if (p.turnList[idx]!.state === "running") throw new Error("wait for that reply to finish before opening a thread on it");
+  // one thread per reply: asking again opens the one it already has
+  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId);
+  if (existing) return summary(existing);
   if ([...threads.values()].filter((c) => c.branch?.parent === parentId).length >= 50) throw new Error("this conversation already has 50 threads");
   const from = Math.min(p.compactedAt ?? 0, idx);
   const meta = { title: p.title, agent: agentName(p.agent), device: hostname(), workspace: wsLabel(p.ws) };

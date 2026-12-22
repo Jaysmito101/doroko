@@ -15,7 +15,7 @@
 .sa-report-end { display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
 .sa-report-end .btn-icon { margin: -6px -8px -6px 0; color: var(--text-3); }
 
-.sa-strip { display: flex; gap: var(--sp-2); padding: 0 14px 12px; overflow-x: auto; scrollbar-width: thin; }
+.sa-strip { display: flex; gap: var(--sp-2); padding: 0 14px 12px; overflow-x: auto; }
 .sa-tile { display: flex; flex-direction: column; gap: 2px; width: 104px; flex-shrink: 0; min-width: 0; color: inherit; }
 .sa-tile-img { display: flex; align-items: center; justify-content: center; aspect-ratio: 4 / 3; overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-2); color: var(--text-3);
   background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 12px 12px; transition: border-color .12s; }

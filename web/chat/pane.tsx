@@ -70,10 +70,24 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const [side, setSide] = useState<string | null>(null);
   useEffect(() => setSide(null), [threadId]);
   const openThread = async (turn: Turn, open?: string) => {
+    // one thread per reply: if it already has one (an empty one is hidden), open that
+    open ??= meta?.threads?.find((k) => k.turn === turn.id)?.id;
     if (open) { setPeek(null); setSide(open); return; }
     try { const t = await rpc<ThreadSummary>(devId, "chat.branch", { thread: threadId, turn: turn.id }); setPeek(null); setSide(t.id); void refresh(); }
     catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to open side threads" : (e as Error).message, true); }
   };
+  // Esc closes the side thread, unless something inside it (a field, a menu, a sheet) takes it first
+  useEffect(() => {
+    if (!side) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".sheet, [role=dialog], [role=menu]")) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.("input, textarea, select, [contenteditable=true]")) return;
+      setSide(null);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [side]);
   // a side thread's answer, for the main conversation: only when the person passes it on
   const lastAnswer = () => {
     for (let i = turns.length - 1; i >= 0; i--) { const tx = turns[i]!.blocks.filter((b) => b.k === "text").map((b) => (b as { text: string }).text).join("\n\n").trim(); if (tx) return tx; }
@@ -164,14 +178,11 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
 
   return (
     <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick}>
-      <BarHeader class="chat-head">
-        {onClose ? <IconButton icon="x" label="Close the thread" onClick={onClose} /> : <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />}
-        {!onClose && sideToggle}
-        {meta && <AgentMark agent={meta.agent} name={name} />}
+      {onClose ? <header class="chat-head thread-head">
+        <span class="thread-head-mark" aria-hidden="true"><Icon name="thread" size={16} /></span>
         <div class="chat-title">
-          <b class="truncate">{meta?.branch ? "Thread" : meta?.title ?? "…"}</b>
-          {meta?.branch && <span class="chat-sub truncate" title={meta.title}>from reply {meta.branch.n} of “{meta.branch.title}”</span>}
-          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
+          <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
+          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : meta?.branch ? <>Side thread · reply {meta.branch.n}</> : "Side thread"}</span>
         </div>
         {onSendBack && meta && turns.length > 0 && !running && (() => {
           const back = (direct: boolean) => { const a = lastAnswer(); if (!a) { toast("This thread has no answer yet", true); return; } onSendBack(`From the side thread on reply ${meta.branch?.n ?? "?"}:\n\n${a.slice(0, 3000).split("\n").map((l) => "> " + l).join("\n")}`, direct); };
@@ -180,7 +191,22 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
             <IconButton icon="pencil" label="Put it in the main conversation's message box to edit first" onClick={() => back(false)} />
           </span>;
         })()}
-        {!onClose && <GitChip g={git} at={at} />}
+        {meta && <Menu label="Thread options" title="Thread" items={[
+          { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
+          turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
+          { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
+          { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
+        ]} />}
+        <IconButton icon="x" label="Close the thread (Esc)" class="thread-close" onClick={onClose} />
+      </header> : <BarHeader class="chat-head">
+        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
+        {sideToggle}
+        {meta && <AgentMark agent={meta.agent} name={name} />}
+        <div class="chat-title">
+          <b class="truncate">{meta?.title ?? "…"}</b>
+          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
+        </div>
+        <GitChip g={git} at={at} />
         {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
         </button>}
@@ -202,7 +228,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
-      </BarHeader>
+      </BarHeader>}
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}

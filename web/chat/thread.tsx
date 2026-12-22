@@ -164,9 +164,12 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
   threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
   // "New since you left": the replies that arrived while this conversation was not open here
+  // (only replies from while you were away: ones that start while it is open here, your own included, you watch arrive)
   const seenAt = useLastSeen(at.threadId);
-  const firstNew = seenAt ? turns.findIndex((t, i) => i > 0 && t.startedAt > seenAt && !t.imported) : -1;
-  const newCount = firstNew > 0 ? turns.length - firstNew : 0;
+  const [openedAt] = useState(() => Date.now());
+  const firstNew = seenAt ? turns.findIndex((t, i) => i > 0 && t.startedAt > seenAt && t.startedAt <= openedAt && !t.imported) : -1;
+  const lastNew = firstNew > 0 ? turns.findLastIndex((t) => t.startedAt <= openedAt) : -1;
+  const newCount = firstNew > 0 ? lastNew - firstNew + 1 : 0;
   const [newShown, setNewShown] = useState(true);
   // selecting words in a reply offers to quote them in the message box
   const [quote, setQuote] = useState<{ text: string; x: number; y: number } | null>(null);
@@ -216,7 +219,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
                 <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
-                  threads={threads?.filter((k) => k.turn === t.id)} onThread={t.imported ? undefined : onThread} />
+                  threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={t.imported ? undefined : onThread} />
                 {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>
             );
@@ -224,7 +227,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
         </div>
       </div>
       {away && <button type="button" class="jump" onClick={jump} aria-label="Go to the latest message"><Icon name="arrow-down" size={16} />{fresh && <span>New</span>}</button>}
-      {newCount > 0 && newShown && <div class="since-pill" role="status">
+      {newCount > 0 && newShown && !(lastTurn && lastTurn.startedAt > openedAt) && <div class="since-pill" role="status">
         <span>{newCount} new {newCount === 1 ? "reply" : "replies"} since you left</span>
         <button type="button" class="btn btn-ghost btn-sm" onClick={() => { newMark.current?.scrollIntoView({ behavior: "smooth", block: "start" }); setNewShown(false); }}>Show</button>
         <IconButton icon="x" label="Dismiss" onClick={() => setNewShown(false)} />

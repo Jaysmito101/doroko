@@ -30,10 +30,8 @@
 .terminal-search-count { flex: none; min-width: 80px; color: var(--text-3); font-size: var(--fs-xs); text-align: right; white-space: nowrap; }
 .terminal-viewport { flex: 1 1 auto; height: min(72vh, 860px); min-height: 380px; padding: 16px; overflow: hidden; background: #0c0e11; }
 .terminal-viewport .xterm { height: 100%; }
-.terminal-viewport .xterm-viewport { scrollbar-width: thin; }
 .terminal-viewport .xterm:focus { outline: none; }
-.terminal-keys { display: none; gap: 4px; padding: 6px 8px; overflow-x: auto; border-top: 1px solid #282c34; background: #14171c; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-.terminal-keys::-webkit-scrollbar { display: none; }
+.terminal-keys { display: none; gap: 4px; padding: 6px 8px; overflow-x: auto; border-top: 1px solid #282c34; background: #14171c; -webkit-overflow-scrolling: touch; }
 .terminal-key { flex: none; min-width: 40px; height: 40px; padding: 0 8px; border: 1px solid #2c313a; border-radius: var(--r-2); color: #d5dae3; background: #1c2027; font: 500 13px/1 var(--font-mono); touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .terminal-key.wide { min-width: 48px; }
 .terminal-key:active:not(:disabled) { background: #2a303a; }

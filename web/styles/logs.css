@@ -8,8 +8,7 @@
 .logbar { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .logbar-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); }
 .logtools { margin-left: auto; flex-wrap: nowrap; }
-.logbar .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
-.logbar .seg::-webkit-scrollbar { display: none; }
+.logbar .seg { max-width: 100%; overflow-x: auto; }
 .logbar .seg button { white-space: nowrap; }
 
 .logrows { position: relative; flex: 1; min-height: 0; overflow-y: auto; font: 12.5px/1.5 var(--font-mono); font-variant-numeric: tabular-nums; }

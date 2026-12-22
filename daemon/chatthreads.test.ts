@@ -139,6 +139,7 @@ describe("side threads", () => {
     const parent = chat.list().find((x) => x.id === PARENT)!;
     expect(parent.threads?.map((k) => [k.id, k.turn])).toEqual([[t.id, "aaaaaaaaaaa1"]]); // (checked before the sibling below is opened)
     expect(() => chat.branch(log, t.id, "aaaaaaaaaaa1")).toThrow(/side threads of its own/);
+    expect(chat.branch(log, PARENT, "aaaaaaaaaaa1").id).toBe(t.id); // one thread per reply: asking again opens the same one
     // a family: the conversation, its threads, and threads of the same conversation; nothing else
     const sib = chat.branch(log, PARENT, "aaaaaaaaaaa2");
     expect([chat.sameFamily(PARENT, t.id), chat.sameFamily(t.id, PARENT), chat.sameFamily(t.id, sib.id)]).toEqual([true, true, true]);

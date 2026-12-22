@@ -39,7 +39,7 @@
 .gh-search-busy { position: absolute; right: 11px; pointer-events: none; }
 
 .gh-filters { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); }
-.gh-filters .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.gh-filters .seg { max-width: 100%; overflow-x: auto; }
 
 .gh-rows { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); overflow: hidden; transition: opacity .15s; }
 .gh-rows-busy { opacity: .7; }
@@ -100,7 +100,7 @@
 .gh-dlayout { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
 .gh-dmain { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .gh-daside { min-width: 0; }
-.gh-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.gh-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .gh-tabs .tab { background: none; border: 0; cursor: pointer; font: inherit; font-size: var(--fs-sm); font-weight: 500; }
 .gh-tabs .count { background: var(--surface-2); color: var(--text-2); }
 .gh-tabs .tab[aria-selected="true"] .count { background: var(--accent-soft); color: var(--accent); }
@@ -120,7 +120,7 @@
 .gh-composer { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); margin-top: var(--sp-2); }
 .gh-composer textarea { min-height: 5rem; }
 .gh-composer-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); }
-.gh-composer-foot .seg { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.gh-composer-foot .seg { max-width: 100%; overflow-x: auto; }
 .gh-composer-foot .btn { margin-left: auto; }
 
 .gh-files { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }

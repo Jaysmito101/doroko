@@ -1,6 +1,9 @@
 /* Resets and element defaults. Bare <button> is intentionally unstyled: use the Button component. */
 *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; }
+/* no visible scrollbars anywhere: everything still scrolls by wheel, touch, keyboard and trackpad */
+* { scrollbar-width: none !important; }
+::-webkit-scrollbar { display: none; width: 0; height: 0; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: var(--fs-md)/var(--lh) var(--font-sans); font-feature-settings: "cv11", "ss01"; font-variant-numeric: tabular-nums;
