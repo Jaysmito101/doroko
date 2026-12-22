@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import screenshot from "screenshot-desktop";
+import { ffmpegBin } from "./video.ts";
 
 /**
  * Local screen, window and video capture helpers for coding agents via the Doroko bridge.
@@ -45,7 +46,6 @@ const DEFAULT_FPS = 15;
 const DEFAULT_MAX_WIDTH = 1280;
 const MAX_DIMENSION = 7680;
 
-const ffmpegBin = () => process.env.DOROKO_FFMPEG_PATH || "ffmpeg";
 const cleanLine = (s: string, max = 200) => s.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, max);
 
 function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {

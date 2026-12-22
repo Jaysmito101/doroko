@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "./atomicfile.ts";
 import { configDir } from "./paths.ts";
@@ -37,7 +37,30 @@ function waitForIceGathering(pc: RTCPeerConnection) {
 }
 
 export type Encoder = "nvenc" | "amf" | "qsv" | "videotoolbox" | "x264";
-export const ffmpegBin = () => process.env.DOROKO_FFMPEG_PATH || "ffmpeg";
+/**
+ * The FFmpeg to run. A Scoop install puts a small launcher ("shim") on PATH that starts the real ffmpeg.exe as its own child: run the real
+ * one directly, so stopping a capture stops FFmpeg itself (not only the launcher, which can leave FFmpeg holding the screen) and every
+ * start skips the extra process.
+ */
+let resolvedFfmpeg: { from: string; to: string } | null = null;
+export function ffmpegBin(): string {
+  const configured = process.env.DOROKO_FFMPEG_PATH || "ffmpeg";
+  if (process.platform !== "win32") return configured;
+  if (resolvedFfmpeg?.from === configured) return resolvedFfmpeg.to;
+  let to = configured;
+  try {
+    const exe = Bun.which(configured);
+    if (exe && /\.exe$/i.test(exe)) {
+      const shim = exe.replace(/\.exe$/i, ".shim");
+      if (existsSync(shim)) {
+        const target = /^\s*path\s*=\s*"?([^"\r\n]+?)"?\s*$/m.exec(readFileSync(shim, "utf8"))?.[1];
+        if (target && /\.exe$/i.test(target) && existsSync(target)) to = target;
+      }
+    }
+  } catch { /* use what PATH gives */ }
+  resolvedFfmpeg = { from: configured, to };
+  return to;
+}
 
 /**
  * Real-time settings: no frame may wait inside the encoder. Hardware encoders buffer frames by default for throughput (NVENC's `delay`
@@ -79,7 +102,9 @@ export function probe(args: string[], ms = 6000): Promise<string> {
 let encoderList: Promise<Set<Encoder>> | null = null;
 /** The H.264 encoders this FFmpeg build has (a hardware one only helps if the machine has the hardware, which the first start finds out). */
 export function availableEncoders(): Promise<Set<Encoder>> {
-  return encoderList ??= probe(["-encoders"]).then((text) => {
+  // a busy machine can be slow to answer: an incomplete list is used this time but not kept, so the next session asks again
+  return encoderList ??= probe(["-encoders"], 15_000).then((text) => {
+    if (!/\blibx264\b/.test(text)) encoderList = null;
     const have = new Set<Encoder>(["x264"]);
     if (/\bh264_nvenc\b/.test(text)) have.add("nvenc");
     if (/\bh264_amf\b/.test(text)) have.add("amf");
@@ -90,7 +115,10 @@ export function availableEncoders(): Promise<Set<Encoder>> {
 }
 let gpuScale: Promise<boolean> | null = null;
 /** FFmpeg 8+ can scale Desktop Duplication frames on the GPU and hand them straight to the hardware encoder. */
-export const hasGpuScale = () => gpuScale ??= probe(["-filters"]).then((text) => /\bscale_d3d11\b/.test(text));
+export const hasGpuScale = () => gpuScale ??= probe(["-filters"], 15_000).then((text) => {
+  if (!/\bnullsink\b/.test(text)) gpuScale = null; // no complete answer: ask again next time
+  return /\bscale_d3d11\b/.test(text);
+});
 
 /** The encoders to try, best first (a hardware one this FFmpeg has, then x264, which always works). */
 export async function encoderOrder(): Promise<Encoder[]> {
@@ -241,7 +269,7 @@ export async function startVideoEncoder(source: VideoSource, tier: Tier, encoder
         frameTimer = setInterval(() => { if (Date.now() - last >= gap) push(); }, gap);
         push();
       }
-      startupTimer = setTimeout(() => fail("FFmpeg started but produced no live video in time"), encoder === "x264" ? 10_000 : 6_000);
+      startupTimer = setTimeout(() => fail("FFmpeg started but produced no live video in time"), encoder === "x264" ? 15_000 : 8_000); // a busy machine can take a while to start FFmpeg
     });
   });
   try { await ready; } catch (error) { stop(); throw error; }
