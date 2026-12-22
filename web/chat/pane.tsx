@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { QueuedView, ThreadSummary } from "../../shared/agentchat.ts";
+import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
 import { UsageSheet } from "../agentusage.tsx";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -48,9 +48,11 @@ function useModelPicker(choice: AgentChoice, installed: AgentInfo[], current?: s
 }
 
 /** One open conversation. On a phone it has the whole screen; Back returns to the list. */
-export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideToggle, onChanged, onDelete, onRename }: {
+export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideToggle, onChanged, onDelete, onRename, onClose, onSendBack }: {
   devId: string; wsId: string; root?: string; base: string[]; threadId: string; installed: AgentInfo[]; sideToggle: ComponentChildren;
   onChanged: () => void; onDelete: (t: ThreadSummary) => void; onRename: (t: ThreadSummary) => Promise<void>;
+  /** Shown as a side thread beside its conversation: Close instead of Back, and its answer can be passed back to the main conversation. */
+  onClose?: () => void; onSendBack?: (text: string, direct: boolean) => void;
 }) {
   const { turns, meta, error, refresh } = useThread(devId, wsId, threadId);
   const choice = useAgentChoice(devId, installed, meta?.agent);
@@ -64,6 +66,19 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   // wide screens: a file link in the conversation opens beside it (Ctrl/⌘-click still goes to the file viewer)
   const [peek, setPeek] = useState<{ path: string; line?: number } | null>(null);
   useEffect(() => setPeek(null), [threadId]);
+  // side threads: open beside this conversation (over it on a phone); a new one starts from a reply
+  const [side, setSide] = useState<string | null>(null);
+  useEffect(() => setSide(null), [threadId]);
+  const openThread = async (turn: Turn, open?: string) => {
+    if (open) { setPeek(null); setSide(open); return; }
+    try { const t = await rpc<ThreadSummary>(devId, "chat.branch", { thread: threadId, turn: turn.id }); setPeek(null); setSide(t.id); void refresh(); }
+    catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to open side threads" : (e as Error).message, true); }
+  };
+  // a side thread's answer, for the main conversation: only when the person passes it on
+  const lastAnswer = () => {
+    for (let i = turns.length - 1; i >= 0; i--) { const tx = turns[i]!.blocks.filter((b) => b.k === "text").map((b) => (b as { text: string }).text).join("\n\n").trim(); if (tx) return tx; }
+    return "";
+  };
   const peekClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || !matchMedia("(min-width: 1200px)").matches) return;
     const a = (e.target as Element | null)?.closest?.("a[href]");
@@ -150,14 +165,22 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   return (
     <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick}>
       <BarHeader class="chat-head">
-        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
-        {sideToggle}
+        {onClose ? <IconButton icon="x" label="Close the thread" onClick={onClose} /> : <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />}
+        {!onClose && sideToggle}
         {meta && <AgentMark agent={meta.agent} name={name} />}
         <div class="chat-title">
-          <b class="truncate">{meta?.title ?? "…"}</b>
+          <b class="truncate">{meta?.branch ? "Thread" : meta?.title ?? "…"}</b>
+          {meta?.branch && <span class="chat-sub truncate" title={meta.title}>from reply {meta.branch.n} of “{meta.branch.title}”</span>}
           <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{name}{meta?.model ? ` · ${meta.model}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
-        <GitChip g={git} at={at} />
+        {onSendBack && meta && turns.length > 0 && !running && (() => {
+          const back = (direct: boolean) => { const a = lastAnswer(); if (!a) { toast("This thread has no answer yet", true); return; } onSendBack(`From the side thread on reply ${meta.branch?.n ?? "?"}:\n\n${a.slice(0, 3000).split("\n").map((l) => "> " + l).join("\n")}`, direct); };
+          return <span class="send-main">
+            <button type="button" class="ctx-btn" title="Send this thread's answer to the main conversation now (queued if it is busy)" onClick={() => back(true)}><Icon name="arrow-left" size={14} /><span>Send to main</span></button>
+            <IconButton icon="pencil" label="Put it in the main conversation's message box to edit first" onClick={() => back(false)} />
+          </span>;
+        })()}
+        {!onClose && <GitChip g={git} at={at} />}
         {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
         </button>}
@@ -183,6 +206,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+          threads={meta?.threads} onThread={moved || meta?.branch || onClose ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
@@ -191,6 +215,18 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} commands={commands} />}
       </>}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
+      {side && meta && <div class="thread-panel" role="complementary" aria-label="Side thread">
+        <ThreadPane key={side} devId={devId} wsId={meta.ws} root={root} base={base} threadId={side} installed={installed} sideToggle={null}
+          onChanged={() => { void refresh(); onChanged(); }} onRename={onRename} onClose={() => setSide(null)}
+          onDelete={(t) => {
+            if (!confirm(`Delete this side thread? It is removed from the device and cannot be recovered.`)) return;
+            rpc(devId, "chat.delete", { thread: t.id }).then(() => { setSide(null); void refresh(); }, (e) => toast((e as Error).message, true));
+          }}
+          onSendBack={(text, direct) => {
+            if (!direct) { setPrefill({ text: text + "\n\n", n: Date.now(), append: true }); setSide(null); return; }
+            void post({ text, images: [], mentions: [] }, running).then((ok) => { if (ok) { toast(running ? "Queued for the main conversation" : "Sent to the main conversation"); setSide(null); } });
+          }} />
+      </div>}
       {model.sheet}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}

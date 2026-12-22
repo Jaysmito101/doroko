@@ -116,7 +116,7 @@ export function ChatsPage({ route }: { route: Route }) {
 function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fresh: boolean }) {
   const all = useAllChats(dir);
   const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
-  const rows = all.rows;
+  const rows = useMemo(() => all.rows.filter((t) => !t.branch), [all.rows]); // side threads live inside their conversation
   const agentsSeen = useMemo(() => [...new Set(rows.map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -177,8 +177,8 @@ function ChatRow({ t, dir, sel }: { t: Row; dir: Directory; sel: boolean }) {
         <span class="thread-mark"><AgentMark agent={t.agent} name={name} />{t.running && <i class={"live" + (t.waiting ? " ask" : "")} />}</span>
         <span class="thread-main">
           <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
-          <span class="thread-sub truncate">{t.waiting ? <b class="warn-text">Needs your answer</b> : t.running ? <b class="live-text">Working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>
-          <span class="thread-sub faint truncate">{where}</span>
+          <span class="thread-sub truncate">{t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>
+          <span class="thread-sub faint truncate">{where}{t.threads?.length ? ` · ${t.threads.length} thread${t.threads.length === 1 ? "" : "s"}` : ""}</span>
         </span>
       </a>
     </li>

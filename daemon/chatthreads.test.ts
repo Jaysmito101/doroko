@@ -33,6 +33,11 @@ put(CORRUPT, "{ this is not json");
 put(MISMATCH, thread("ffffffffffffffff")); // the file name and the id inside disagree
 const QUEUED = "9a9a9a9a9a9a9a9a", Q1 = "0000000000000001", Q2 = "0000000000000002", Q3 = "0000000000000003";
 put(QUEUED, thread(QUEUED, { queue: [Q1, Q2, Q3].map((id, i) => ({ id, prompt: "message " + (i + 1), at: i, ...(i === 1 ? { images: [ATT] } : {}) })) }));
+const PARENT = "7a7a7a7a7a7a7a7a";
+put(PARENT, thread(PARENT, { title: "Auth work", turnList: [
+  { id: "aaaaaaaaaaa1", prompt: "first question", attachments: [], startedAt: 1, endedAt: 2, state: "done", blocks: [{ k: "text", text: "first answer" }], rev: 1 },
+  { id: "aaaaaaaaaaa2", prompt: "second question", attachments: [], startedAt: 3, endedAt: 4, state: "done", blocks: [{ k: "text", text: "second answer" }], rev: 2 },
+] }));
 writeFileSync(join(uploadsDir, ATT + ".png"), PNG);
 writeFileSync(join(uploadsDir, "1111111111111111.png"), PNG); // never attached
 
@@ -55,10 +60,10 @@ describe("saved conversations", () => {
   });
   test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
     const ids = chat.list().map((t) => t.id).sort();
-    expect(ids).toEqual([RUNNING, DONE, QUEUED].sort());
+    expect(ids).toEqual([RUNNING, DONE, QUEUED, PARENT].sort());
   });
   test("listing is newest first and can be limited to one workspace", () => {
-    expect(chat.list("w1").length).toBe(3);
+    expect(chat.list("w1").length).toBe(4);
     expect(chat.list("other").length).toBe(0);
   });
   test("polling with the current revision returns no turns", () => {
@@ -119,6 +124,30 @@ describe("handing over", () => {
     expect(exp.images).toEqual([ATT]);
     const bundle = JSON.parse(Buffer.from(exp.bundle, "base64").toString("utf8"));
     expect(bundle.turns[0].attachments.map((a: any) => a.id)).toEqual([ATT]);
+  });
+});
+
+describe("side threads", () => {
+  test("a thread gets a pointer and an index, not the whole conversation; the parent lists it", () => {
+    const t = chat.branch(log, PARENT, "aaaaaaaaaaa1");
+    expect(t.branch).toMatchObject({ parent: PARENT, turn: "aaaaaaaaaaa1", n: 1, title: "Auth work" });
+    expect(t.turns).toBe(0);
+    const ctx = readFileSync(join(configDir(), "handovers", `thread-${t.id}.md`), "utf8");
+    expect(ctx).toContain("first question"); expect(ctx).toContain("first answer");
+    expect(ctx).not.toContain("second question"); // the parent's later turns are not the thread's context
+    expect(ctx.startsWith('# Index of "Auth work" up to reply 1\n\n1. You: first question → first answer')).toBe(true); // an index first, the full text below it
+    const parent = chat.list().find((x) => x.id === PARENT)!;
+    expect(parent.threads?.map((k) => [k.id, k.turn])).toEqual([[t.id, "aaaaaaaaaaa1"]]); // (checked before the sibling below is opened)
+    expect(() => chat.branch(log, t.id, "aaaaaaaaaaa1")).toThrow(/side threads of its own/);
+    // a family: the conversation, its threads, and threads of the same conversation; nothing else
+    const sib = chat.branch(log, PARENT, "aaaaaaaaaaa2");
+    expect([chat.sameFamily(PARENT, t.id), chat.sameFamily(t.id, PARENT), chat.sameFamily(t.id, sib.id)]).toEqual([true, true, true]);
+    expect([chat.sameFamily(PARENT, DONE), chat.sameFamily(t.id, DONE), chat.sameFamily(PARENT, PARENT)]).toEqual([false, false, false]);
+  });
+  test("deleting a conversation deletes its side threads and their context files", () => {
+    const kids = chat.list().find((x) => x.id === PARENT)!.threads!.map((k) => k.id);
+    chat.del(log, PARENT);
+    for (const id of kids) { expect(chat.list().some((x) => x.id === id)).toBe(false); expect(existsSync(join(configDir(), "handovers", `thread-${id}.md`))).toBe(false); }
   });
 });
 

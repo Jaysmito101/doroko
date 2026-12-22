@@ -38,7 +38,7 @@ const MAX_ACTIVE = 4;
 const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
-  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.queue.send", "chat.queue.edit", "chat.undo", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "daemon.uninstall",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
@@ -232,6 +232,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.queue.send": return chat.sendQueued(logger, p.thread as string, p.id as string);
     case "chat.queue.remove": return chat.removeQueued(p.thread as string, p.id as string);
     case "chat.pins": return chat.setPins(p.thread as string, p.pins as string[]);
+    case "chat.branch": return chat.branch(logger, p.thread as string, p.turn as string);
     case "chat.undo": return chat.undoTurn(logger, p.thread as string, p.turn as string);
     case "chat.queue.edit": return chat.editQueued(p.thread as string, p.id as string, p.prompt as string);
     case "chat.queue.move": return chat.moveQueued(p.thread as string, p.id as string, p.to as number);

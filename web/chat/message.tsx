@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { Block, Turn } from "../../shared/agentchat.ts";
+import type { Block, BranchView, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { go, href } from "../router.ts";
@@ -41,7 +41,7 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
   </>;
 }
 
-const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"] };
+const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {
@@ -155,7 +155,25 @@ function PlanCard({ turn, running }: { turn: Turn; running: boolean }) {
  * An agent's reply. While it runs you see everything as it happens; once it is done, the working-out folds into one line above the answer.
  * A reply you watched stays open until the next message, so nothing jumps while you read.
  */
-export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at: Place; latest: boolean; onRetry?: () => void }) {
+/** A reply's side threads: how many, how they stand, and the newest one's last words; opens the thread. */
+function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: string) => void }) {
+  const turns = threads.reduce((n, k) => n + k.turns, 0), live = threads.some((k) => k.running);
+  return (
+    <div class="thread-chips">
+      {threads.slice(0, 3).map((k) => (
+        <button type="button" key={k.id} class={"thread-chip" + (k.running ? " is-running" : "")} onClick={() => onOpen(k.id)} title={k.title}>
+          <Icon name="message" size={13} />
+          <span class="thread-chip-n">{k.turns} {k.turns === 1 ? "reply" : "replies"}</span>
+          <span class="truncate faint">{k.waiting ? "needs your answer" : k.running ? "working…" : k.preview ?? k.title}</span>
+        </button>
+      ))}
+      {threads.length > 3 && <span class="faint xs">+{threads.length - 3} more threads · {turns} replies{live ? " · working" : ""}</span>}
+    </div>
+  );
+}
+
+export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread }: { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
+  threads?: BranchView[]; onThread?: (open?: string) => void }) {
   const running = turn.state === "running";
   const watched = useRef(running);
   if (running) watched.current = true;
@@ -204,8 +222,10 @@ export function AssistantMessage({ turn, at, latest, onRetry }: { turn: Turn; at
       ))}
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
       {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
-      {!running && (text || onRetry || usage) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
+      {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
+      {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {text && <CopyButton text={text} label="Copy reply" />}
+        {onThread && turn.state !== "running" && <IconButton icon="message" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
         {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}

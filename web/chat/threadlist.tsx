@@ -17,7 +17,7 @@ export function ThreadList({ threads, agentName, current, hrefFor, onRename, onD
 }) {
   const [q, setQ] = useState("");
   if (!threads.length) return <Empty icon="message" title="No conversations yet">Start one and it stays here, so you can come back to it.</Empty>;
-  const groups = groupThreads(threads, q);
+  const groups = groupThreads(threads.filter((t) => !t.branch), q); // side threads live inside their conversation
   return (
     <>
       {threads.length > 5 && <div class="thread-search"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search conversations" aria-label="Search conversations" onInput={(e) => setQ(e.currentTarget.value)} /></div>}

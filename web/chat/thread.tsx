@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { HandoverFrom, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
+import type { BranchView, HandoverFrom, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
 import { rpc, toast } from "../api.ts";
 import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
@@ -125,15 +125,18 @@ export function useThread(devId: string, wsId: string, threadId: string) {
 }
 
 /** One exchange. Redrawn only when it changed: while a reply streams, the rest of a long conversation costs nothing. */
-function TurnView({ turn, at, latest, canRetry, onRetry, onEdit }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void }) {
-  const fn = useRef({ onRetry, onEdit }); fn.current = { onRetry, onEdit };
+function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void;
+  threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
+  const fn = useRef({ onRetry, onEdit, onThread }); fn.current = { onRetry, onEdit, onThread };
   const edit = !!onEdit && latest && turn.state !== "running";
+  const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => (
     <div class="turn">
       <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />
-      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry ? () => fn.current.onRetry(turn) : undefined} />
+      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry ? () => fn.current.onRetry(turn) : undefined}
+        threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined} />
     </div>
-  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root]);
+  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, tKey, !!onThread]);
 }
 
 const NEAR = 60;
@@ -156,7 +159,9 @@ function useLastSeen(thread: string): number {
   return before;
 }
 
-export function Transcript({ turns, at, from, onRetry, onEdit, onQuote }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void }) {
+export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads, onThread }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
+  /** This conversation's side threads, and opening one (or a new one, without `open`) from a reply. */
+  threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
   // "New since you left": the replies that arrived while this conversation was not open here
   const seenAt = useLastSeen(at.threadId);
@@ -210,7 +215,8 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote }: { turn
               <div class="turn-wrap" key={t.id}>
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
-                <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit} />
+                <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
+                  threads={threads?.filter((k) => k.turn === t.id)} onThread={t.imported ? undefined : onThread} />
                 {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>
             );

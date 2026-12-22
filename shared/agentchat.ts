@@ -33,7 +33,7 @@ export type Turn = {
   /** cached: tokens read from the prompt cache (cheap), counted apart from input. */
   usage?: { input: number; output: number; cost?: number; cached?: number };
   /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
-  via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact";
+  via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -67,16 +67,26 @@ export type ThreadSummary = {
   queued?: QueuedView[];
   /** Files and folders pinned to this conversation: given to the agent with every message (relative to the workspace). */
   pins?: string[];
+  /** A side thread: opened from one reply of another conversation, with that conversation's history up to it as its starting context. */
+  branch?: BranchOf;
+  /** This conversation's side threads, by the reply each was opened from. */
+  threads?: BranchView[];
 };
+export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number };
+export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string };
 export type QueuedView = { id: string; prompt: string; images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
-export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number };
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" };
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string; fork?: true };
 export type Thread = ThreadSummary & {
   effort?: string; session?: string; rev: number; turnList: Turn[];
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
+  /** A side thread's starting context: the parent conversation up to the reply it was opened from (a private file on this device). */
+  branchCtx?: { file: string; briefed: boolean; excerpt?: string };
+  /** Which state of its side threads this conversation's agent session was last told about (an index, never their content). */
+  threadsKey?: string;
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */
   notesKey?: string;
   /** Claude Code's running total cost for this thread's session, as last reported (its turns show the difference). */

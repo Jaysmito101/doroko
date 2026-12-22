@@ -537,3 +537,22 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .pk-n { flex: none; width: 52px; padding-right: 12px; text-align: right; color: var(--text-3); user-select: none; }
 .step-out.failed { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
 .step-out.failed .ol-good { color: var(--ok); }
+
+/* ---- side threads ---- */
+.thread-chips { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 8px; }
+.thread-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 30px; padding: 0 10px; border: 1px solid var(--border); border-left: 2px solid var(--accent); border-radius: var(--r-2); background: var(--surface); color: var(--text-2); font: inherit; font-size: var(--fs-xs); cursor: pointer; text-align: left; }
+.thread-chip:hover { border-color: var(--border-strong); border-left-color: var(--accent); color: var(--text); }
+.thread-chip svg { flex: none; color: var(--accent); }
+.thread-chip-n { flex: none; font-weight: 600; color: var(--accent); }
+.thread-chip.is-running .thread-chip-n::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out infinite; vertical-align: 1px; }
+.thread-chip .truncate { min-width: 0; }
+.thread-panel { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; background: var(--bg); }
+.thread-panel > .chat { flex: 1; min-height: 0; }
+.thread-panel .chat-head { padding-top: calc(4px + var(--sat)); }
+@media (min-width: 1100px) {
+  .thread-panel { position: absolute; inset: 0 0 0 auto; width: min(48%, 680px); border-left: 1px solid var(--border); box-shadow: var(--shadow); }
+  .chat:has(> .thread-panel) > .transcript-wrap, .chat:has(> .thread-panel) > .composer { margin-right: min(48%, 680px); }
+  .thread-panel .chat-head { padding-top: 4px; }
+}
+.send-main { display: inline-flex; align-items: center; gap: 0; flex: none; }
+.send-main .btn-icon { width: 30px; min-height: 30px; }
