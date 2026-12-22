@@ -1,3 +1,5 @@
+import type { AskKind, FormField } from "./asks.ts";
+
 // Agent chat: the normalised shape of a conversation with a coding agent, shared by the daemon (which produces it from each
 // CLI's own output format) and the dashboard (which renders it). Every agent, however different its CLI, ends up as these blocks.
 
@@ -8,7 +10,7 @@ export type Block =
   | { k: "error"; text: string }
   // Sent by the agent through the Doroko bridge (shared/bridge.ts):
   /** A question for the person, with optional buttons and/or a free-text answer. The agent waits for it. */
-  | { k: "ask"; id: string; question: string; options: string[]; allowText: boolean; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; at: number }
+  | { k: "ask"; id: string; question: string; options: string[]; allowText: boolean; state: AskState; answer?: string; at: number } & AskExtra
   /** Something the agent wants the person to notice (also goes to their inbox). */
   | { k: "notice"; level: "info" | "success" | "warn" | "error"; title: string; body: string }
   /** One progress indicator per reply, updated in place. */
@@ -17,7 +19,30 @@ export type Block =
   | { k: "scheduled"; id: string; title: string; at: number; every?: number }
   /** A small interactive page the agent wrote (shared/widget.ts), run in a sandboxed frame. `data` is JSON text the agent can replace. */
   | { k: "widget"; id: string; title: string; html: string; data?: string; height?: number }
-  | { k: "media"; id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string };
+  | { k: "media"; id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string }
+  /** A background process the agent started in the workspace (a dev server, a watcher); updated in place as it runs and ends. */
+  | { k: "process"; id: string; name: string; command: string; state: "running" | "exited" | "stopped"; code?: number | null; urls?: string[]; at: number; endedAt?: number }
+  /** A named point the agent saved before a risky step; the workspace can be put back to it. */
+  | { k: "checkpoint"; id: string; name: string; tree: string; at: number; files: number; restoredAt?: number }
+  /** Something the agent is waiting for (a process ending, a port opening, a file changing, a delay); updated when it happens. */
+  | { k: "wait"; id: string; what: string; state: "waiting" | "happened" | "timeout" | "cancelled"; resume: boolean; at: number; until: number; detail?: string };
+
+/**
+ * How a question stands. "open": the reply that asked has ended, but the card can still be answered (a plan, review or form): the answer
+ * then starts the next message in the conversation.
+ */
+export type AskState = "waiting" | "open" | "answered" | "expired" | "cancelled";
+/** What a structured question carries besides its text (shared/asks.ts). `answer` is then JSON (a form, plan or review) or "saved" (a secret). */
+export type AskExtra = {
+  kind?: AskKind; title?: string;
+  fields?: FormField[];
+  /** A plan, as markdown. */
+  markdown?: string;
+  /** A review: the diff (git's unified format), whether it was cut, and the files in it. */
+  diff?: string; truncated?: boolean; files?: string[];
+  /** A secret: the variable and the env file it is written to (the value itself is never stored here). */
+  secret?: { name: string; file: string; ignored?: boolean };
+};
 
 export type Attachment = { name: string; mime: string; size: number; id: string };
 
@@ -33,7 +58,7 @@ export type Turn = {
   /** cached: tokens read from the prompt cache (cheap), counted apart from input. */
   usage?: { input: number; output: number; cost?: number; cached?: number };
   /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
-  via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent";
+  via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -76,7 +101,7 @@ export type BranchOf = { parent: string; turn: string; n: number; title: string;
 export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string };
 export type QueuedView = { id: string; prompt: string; images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
-export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" };
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" };
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string; fork?: true };
 export type Thread = ThreadSummary & {
@@ -131,11 +156,14 @@ export function blockBytes(b: Block): number {
   switch (b.k) {
     case "text": case "error": return b.text.length;
     case "tool": return b.input.length + b.output.length;
-    case "ask": return b.question.length + (b.answer?.length ?? 0) + b.options.join("").length;
+    case "ask": return b.question.length + (b.answer?.length ?? 0) + b.options.join("").length + (b.markdown?.length ?? 0) + (b.diff?.length ?? 0) + (b.fields ? JSON.stringify(b.fields).length : 0);
     case "notice": return b.title.length + b.body.length;
     case "progress": return b.label.length;
     case "scheduled": return b.title.length;
     case "widget": return b.html.length + (b.data?.length ?? 0);
     case "media": return b.name.length + (b.caption?.length ?? 0) + 64;
+    case "process": return b.name.length + b.command.length + (b.urls?.join("").length ?? 0) + 64;
+    case "checkpoint": return b.name.length + 96;
+    case "wait": return b.what.length + (b.detail?.length ?? 0) + 64;
   }
 }

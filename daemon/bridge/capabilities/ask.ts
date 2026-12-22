@@ -1,30 +1,34 @@
 import { createHash, randomBytes } from "node:crypto";
 import { BRIDGE_LIMITS as L } from "../../../shared/bridge.ts";
+import type { AskExtra } from "../../../shared/agentchat.ts";
+import { ASK_LIMITS, checkStructured, describeAnswer, parseFormFields } from "../../../shared/asks.ts";
 import { sendNotice } from "../../uplink.ts";
-import { ApiError, spend, type AskBlock, type Capability, type Session } from "../types.ts";
+import { ApiError, bad, spend, type AskBlock, type Capability, type Session } from "../types.ts";
 import { wsName } from "./util.ts";
 
-type Ask = AskBlock & { session: Session; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; waiters: Set<() => void>; timer: ReturnType<typeof setTimeout> };
+type Ask = AskBlock & { session: Session; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; value?: unknown; waiters: Set<() => void>; timer: ReturnType<typeof setTimeout> };
+/** Kinds whose card stays answerable after the reply ends: the answer then starts the next message in the conversation. */
+const LASTING = new Set(["form", "plan", "review"]);
 const asks = new Map<string, Ask>();
 const MAX_WAIT_S = 100, DEFAULT_WAIT_S = 90, MAX_OPEN = 2;
 
-function settle(a: Ask, state: "answered" | "expired" | "cancelled", answer?: string) {
+function settle(a: Ask, state: "answered" | "expired" | "cancelled", answer?: string, extra?: Partial<AskBlock>) {
   if (a.state !== "waiting") return;
   a.state = state; if (answer !== undefined) a.answer = answer;
   clearTimeout(a.timer);
-  try { a.session.hooks.settle?.(a.id, state, answer); } catch {}
+  try { a.session.hooks.settle?.(a.id, state, answer, extra); } catch {}
   for (const w of a.waiters) w();
   a.waiters.clear();
 }
 
-function post(s: Session, question: string, options: string[], allowText: boolean, minutes: number, secret = false): Ask {
+function post(s: Session, question: string, options: string[], allowText: boolean, minutes: number, secret = false, extra: AskExtra = {}, noticeBody?: string): Ask {
   const id = randomBytes(8).toString("hex");
-  const a: Ask = { id, question, options, allowText, session: s, state: "waiting", waiters: new Set(), timer: setTimeout(() => settle(a, "expired"), minutes * 60_000) };
+  const a: Ask = { id, question, options, allowText, ...extra, session: s, state: "waiting", waiters: new Set(), timer: setTimeout(() => settle(a, "expired"), minutes * 60_000) };
   asks.set(id, a);
-  s.hooks.ask!({ id, question, options, allowText });
+  s.hooks.ask!({ id, question, options, allowText, ...extra });
   // `secret`: the question holds something that must not reach the server (a command, a message for another device). The card itself is shown in the conversation as always;
   // only the notification that goes through the server (inbox, push) says nothing about what is being asked.
-  sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: secret ? "An agent needs your approval to use an encrypted channel to another device. Open the conversation to see what it is." : question + (options.length ? `\n[${options.join(" / ")}]` : "") });
+  sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: noticeBody ?? (secret ? "An agent needs your approval to use an encrypted channel to another device. Open the conversation to see what it is." : question + (options.length ? `\n[${options.join(" / ")}]` : "")) });
   s.logger?.info(`bridge: question ${id} asked in conversation ${s.thread}`);
   return a;
 }
@@ -68,6 +72,15 @@ export function answer(thread: string, id: string, text: string) {
   const a = asks.get(id);
   if (!a || a.session.thread !== thread) throw new Error("that question is no longer waiting");
   if (a.state !== "waiting") throw new Error(`that question was already ${a.state}`);
+  if (a.kind === "secret") throw new Error("a secret is entered in its own card");
+  if (a.kind) { // a form, plan or review: JSON, checked against what was asked
+    const r = checkStructured(a, text);
+    a.value = r.value;
+    settle(a, "answered", r.json);
+    a.session.logger?.info(`bridge: ${a.kind} ${id} answered`);
+    return { ok: true };
+  }
+  if (text.length > L.answer) throw new Error("that answer is too long");
   if (!a.allowText && a.options.length && !a.options.includes(text)) throw new Error("pick one of the offered answers");
   settle(a, "answered", text);
   a.session.logger?.info(`bridge: question ${id} answered`);
@@ -85,19 +98,48 @@ async function waitFor(a: Ask, seconds: number) {
       a.waiters.add(done);
     });
   }
-  return { id: a.id, status: a.state, ...(a.state === "answered" ? { answer: a.answer } : {}), ...(a.state === "waiting" ? { hint: `Not answered yet: call ask.wait (GET /ask/${a.id}) to keep waiting.` } : {}) };
+  const answered = a.state === "answered" ? (a.kind && a.kind !== "secret" ? { answer: a.value, summary: describeAnswer(a.kind, a.title ?? a.question, a.value) } : { answer: a.kind === "secret" ? a.value : a.answer }) : {};
+  const hint = a.state !== "waiting" ? {} : { hint: `Not answered yet: call ask.wait (GET /ask/${a.id}) to keep waiting.${a.kind && LASTING.has(a.kind) ? " Or end your reply saying what you are waiting for: when the person answers later, their answer arrives as the next message." : ""}` };
+  return { id: a.id, status: a.state, ...answered, ...hint };
+}
+
+/**
+ * A structured card (form, plan, review, secret): the same rules and budget as a question, a longer default timeout, and the answer as data.
+ * Used by the plan, review and secret capabilities.
+ */
+export async function postStructured(s: Session, o: { question: string; extra: AskExtra; minutes?: number; wait?: number; notice: string }) {
+  if (!s.hooks.ask) throw new ApiError(409, "Nobody is following this run live, so there is nobody to show this to. Decide sensibly and explain your choice.");
+  if ([...asks.values()].filter((a) => a.session === s && a.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
+  spend(s, "asks", L.asksPerTurn, "questions");
+  return waitFor(post(s, o.question, [], false, o.minutes ?? 24 * 60, false, o.extra, o.notice), o.wait ?? DEFAULT_WAIT_S);
+}
+
+/** A secret the person entered (rpc chat.secret): the caller stores it; only "saved" and where reach the agent and the conversation. */
+export function secretEntered(thread: string, id: string): { session: Session; name: string; file: string; done(ignored: boolean | undefined): void } {
+  const a = asks.get(id);
+  if (!a || a.session.thread !== thread || a.kind !== "secret" || !a.secret) throw new Error("that request is no longer waiting");
+  if (a.state !== "waiting") throw new Error(`that request was already ${a.state}`);
+  return {
+    session: a.session, name: a.secret.name, file: a.secret.file,
+    done(ignored) {
+      a.value = { saved: true, name: a.secret!.name, file: a.secret!.file, ...(ignored !== undefined ? { gitignored: ignored } : {}) };
+      a.secret = { ...a.secret!, ...(ignored !== undefined ? { ignored } : {}) };
+      settle(a, "answered", "saved", { secret: a.secret });
+      a.session.logger?.info(`bridge: secret ${a.secret.name} saved to ${a.secret.file}`);
+    },
+  };
 }
 
 const waitField = { name: "wait", type: "integer", min: 0, maxValue: MAX_WAIT_S, in: "query", desc: `Seconds to wait for the answer in this call (default ${DEFAULT_WAIT_S}).` } as const;
 
 export const ask: Capability = {
   id: "ask", base: "/ask", section: "Reach the person", title: "Ask the person",
-  summary: "Show a question card (buttons and/or a text box) and wait for the answer.",
+  summary: "Show a question card (buttons and/or a text box), or a form with several fields, and wait for the answer.",
   modes: ["chat"],
   use: ["A decision you cannot sensibly make yourself (deploy now? which of two designs? delete these files?).", "Information only the person has (a name, where a credential lives, a preference)."],
   avoid: ["Confirming routine steps or asking permission for normal work.", "Questions the code or docs answer.", "Status updates: use notify."],
-  rules: [`At most ${L.asksPerTurn} questions per reply, and at most ${MAX_OPEN} waiting at once.`, "With options and no allowText, only one of the options is accepted.", "Only in chat: elsewhere nobody is watching live, so it answers 409."],
-  related: ["notify", "calendar"],
+  rules: [`At most ${L.asksPerTurn} questions per reply (forms, plans, reviews and secrets count too), and at most ${MAX_OPEN} waiting at once.`, "With options and no allowText, only one of the options is accepted.", "Several things to ask at once: one ask.form, not several questions.", "A form stays answerable after your reply ends: if you stop waiting, the answers arrive as the next message.", "Only in chat: elsewhere nobody is watching live, so it answers 409."],
+  related: ["plan", "review", "secret", "notify"],
   example: { action: "ask.create", input: { question: "Deploy to production now?", options: ["Deploy", "Wait"], timeoutMinutes: 60 } },
   actions: [
     {
@@ -122,6 +164,23 @@ export const ask: Capability = {
       },
     },
     {
+      name: "form", method: "POST", path: "/form",
+      summary: "Ask for several things at once: one card with fields (text, long text, number, choice, multiple choice, checkbox); the answers come back as one object.",
+      input: [
+        { name: "title", type: "string", required: true, max: ASK_LIMITS.title, desc: "What the form is for, shown as its heading." },
+        { name: "intro", type: "text", max: L.question, desc: "A sentence or two above the fields (optional)." },
+        { name: "fields", type: "object[]", required: true, maxItems: ASK_LIMITS.fields, desc: `Each {"name", "label", "type": "text" | "textarea" | "number" | "choice" | "multi" | "checkbox", "options"? (for choice and multi), "required"?, "placeholder"?, "help"?, "default"?}. At most ${ASK_LIMITS.fields}.` },
+        { name: "timeoutMinutes", type: "integer", min: 1, maxValue: 7 * 24 * 60, desc: "Stop waiting after this long (default 1 day)." },
+        waitField,
+      ],
+      answer: `Like ask.create; "answer" is {fieldName: value or null}, with a "summary" in words.`,
+      async run(s, i) {
+        let fields;
+        try { fields = parseFormFields(i.fields); } catch (e) { throw bad((e as Error).message); }
+        return postStructured(s, { question: i.intro ?? i.title, extra: { kind: "form", title: i.title, fields }, minutes: i.timeoutMinutes, wait: i.wait, notice: `A form to fill in: ${i.title}` });
+      },
+    },
+    {
       name: "wait", method: "GET", path: "/{id}", mcp: "doroko_ask_wait",
       summary: "Keep waiting (up to ~100 s per call) for an earlier question's answer.",
       input: [{ name: "id", type: "id", required: true, in: "path", desc: "The id ask.create returned." }, waitField],
@@ -134,6 +193,14 @@ export const ask: Capability = {
     },
   ],
   onClose(s) {
-    for (const [id, a] of asks) if (a.session === s) { settle(a, "cancelled"); clearTimeout(a.timer); asks.delete(id); }
+    for (const [id, a] of asks) {
+      if (a.session !== s) continue;
+      if (a.state === "waiting" && a.kind && LASTING.has(a.kind)) { // still answerable from the conversation (daemon/agentchat.ts answer)
+        a.state = "cancelled"; clearTimeout(a.timer);
+        try { s.hooks.settle?.(a.id, "open"); } catch {}
+        for (const w of a.waiters) w();
+      } else { settle(a, "cancelled"); clearTimeout(a.timer); }
+      asks.delete(id);
+    }
   },
 };

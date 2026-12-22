@@ -41,15 +41,15 @@ const CHANGES_THINGS = new Set([
   "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
-  "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
+  "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.secret", "chat.checkpoint.restore", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
   "fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
 ]);
 /** Direct workspace file edits/creations/deletions require `doroko files write on` (and readOnly off). */
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -246,7 +246,12 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.compact": return chat.compact(logger, p.thread as string);
     case "chat.delete": return chat.del(logger, p.thread as string);
     case "chat.widget": return chat.widgetEvent(logger, p.thread as string, p.widget as string, p.data as string);
-    case "chat.answer": return chat.answer(p.thread as string, p.ask as string, p.answer as string);
+    case "chat.answer": return chat.answer(logger, p.thread as string, p.ask as string, p.answer as string);
+    case "chat.secret": return chat.secret(logger, p.thread as string, p.ask as string, p.value);
+    case "chat.process.stop": return chat.processStop(p.thread as string, p.id as string);
+    case "chat.process.logs": return chat.processLogs(p.thread as string, p.id as string, p.tail as number);
+    case "chat.wait.cancel": return chat.cancelWait(p.thread as string, p.id as string);
+    case "chat.checkpoint.restore": return chat.restoreCheckpoint(logger, p.thread as string, p.id as string);
     case "tools.list": return tools.listViews();
     case "tools.save": return tools.save(p);
     case "tools.delete": return tools.remove(p.id as string);

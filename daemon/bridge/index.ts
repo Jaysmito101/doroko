@@ -28,7 +28,7 @@ import type { BridgeHooks, BridgeMode, Session } from "./types.ts";
  * capability that can bother the person has a per-reply budget.
  */
 export type { BridgeHooks, BridgeMode, AskBlock } from "./types.ts";
-export { answer, waiting, deliverWidgetEvent } from "./capabilities/index.ts";
+export { answer, waiting, deliverWidgetEvent, secretEntered, cancelWait } from "./capabilities/index.ts";
 
 const sessions = new Map<string, Session>(); // sha256(token) -> session
 const MAX_SESSIONS = 16, SESSION_MAX_MS = 24 * 3600_000;

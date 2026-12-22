@@ -1,3 +1,4 @@
+import type { AskExtra, Block } from "../../shared/agentchat.ts";
 import type { NoticeLevel } from "../../shared/bridge.ts";
 import type { Logger } from "../log.ts";
 
@@ -14,12 +15,22 @@ import type { Logger } from "../log.ts";
  */
 
 export type BridgeMode = "chat" | "run" | "continuous";
-export type AskBlock = { id: string; question: string; options: string[]; allowText: boolean };
+export type AskBlock = { id: string; question: string; options: string[]; allowText: boolean } & AskExtra;
+export type ProcessBlock = Extract<Block, { k: "process" }>;
+export type CheckpointBlock = Extract<Block, { k: "checkpoint" }>;
+export type WaitBlock = Extract<Block, { k: "wait" }>;
+/** What an agent can learn about its own use (usage.self). */
+export type SelfUsage = {
+  context?: number; replies: number; compacted: boolean;
+  thisReply: { input: number; output: number; cached?: number; cost?: number; seconds: number };
+  conversation: { input: number; output: number; cached?: number; cost?: number };
+};
 
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {
   ask?(a: AskBlock): void;
-  settle?(id: string, state: "answered" | "expired" | "cancelled", answer?: string): void;
+  /** "open": the reply ended but the card stays answerable (its answer then starts the next message). */
+  settle?(id: string, state: "answered" | "expired" | "cancelled" | "open", answer?: string, extra?: Partial<AskBlock>): void;
   notice?(n: { level: NoticeLevel; title: string; body: string }): void;
   progress?(p: { label: string; value?: number; max?: number; done: boolean }): void;
   scheduled?(s: { id: string; title: string; at: number; every?: number }): void;
@@ -27,6 +38,18 @@ export type BridgeHooks = {
   widget?(w: { id: string; title?: string; html?: string; data?: string; height?: number }): void;
   /** Attach an image or video directly to the current reply (captured screen/window, recorded video, or workspace media). */
   media?(m: { id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string }): void;
+  /** Show a background process, or update the one with this id (wherever it is in the conversation, even after the reply ended). */
+  process?(p: ProcessBlock): void;
+  /** Show a wait, or update the one with this id (also after the reply ended). */
+  wait?(w: WaitBlock): void;
+  /** Record a checkpoint in the reply, and list the ones the conversation has (newest last). */
+  checkpoint?(c: CheckpointBlock): void;
+  checkpoints?(): CheckpointBlock[];
+  checkpointRestored?(id: string): void;
+  /** Tokens, cost and context so far. */
+  usage?(): SelfUsage;
+  /** Start the next message in this conversation (queued while a reply runs), e.g. when something waited for happened after the reply ended. */
+  resume?(prompt: string, via: "event" | "answer"): void;
 };
 
 /** One agent process's connection. Created by open(), ended by close() when the process exits. */
@@ -56,7 +79,7 @@ export function spend(s: Session, key: string, max: number, what: string) {
  */
 export type Field = {
   name: string;
-  type: "string" | "text" | "number" | "integer" | "boolean" | "string[]" | "enum" | "id" | "object";
+  type: "string" | "text" | "number" | "integer" | "boolean" | "string[]" | "enum" | "id" | "object" | "object[]";
   desc: string;
   required?: boolean;
   /** Characters (strings, and each item of string[]). */

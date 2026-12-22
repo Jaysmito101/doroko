@@ -62,6 +62,11 @@ export function parseInput(fields: Field[] = [], raw: Record<string, unknown>): 
         if (typeof v !== "object" || Array.isArray(v)) throw bad(`"${f.name}" must be a JSON object`);
         out[f.name] = v; break;
       }
+      case "object[]": {
+        if (!Array.isArray(v) || v.some((x) => !x || typeof x !== "object" || Array.isArray(x))) throw bad(`"${f.name}" must be a list of JSON objects`);
+        if (f.maxItems && v.length > f.maxItems) throw bad(`"${f.name}" can have at most ${f.maxItems} items`);
+        out[f.name] = v; break;
+      }
     }
   }
   return out;
@@ -79,6 +84,7 @@ export function schema(fields: Field[] = []) {
       case "string[]": return { type: "array", items: { type: "string", ...(f.max ? { maxLength: f.max } : {}) }, ...(f.maxItems ? { maxItems: f.maxItems } : {}), ...base };
       case "enum": return { type: "string", enum: f.values, ...base };
       case "object": return { type: "object", ...base };
+      case "object[]": return { type: "array", items: { type: "object" }, ...(f.maxItems ? { maxItems: f.maxItems } : {}), ...base };
     }
   };
   return { type: "object", properties: Object.fromEntries(fields.map((f) => [f.name, prop(f)])), required: fields.filter((f) => f.required).map((f) => f.name) };

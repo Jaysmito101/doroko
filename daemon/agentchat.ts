@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -21,6 +21,10 @@ import * as agentlock from "./agentlock.ts";
 import { notesKey, promptContext } from "./workspacenotes.ts";
 import { listClaude, readClaude } from "./nativechats.ts";
 import * as undo from "./turnundo.ts";
+import { exec as gitExec } from "./git.ts";
+import * as procs from "./procs.ts";
+import * as worktree from "./worktree.ts";
+import { checkStructured, describeAnswer, upsertEnv, validSecretValue, SECRET_FILE } from "../shared/asks.ts";
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
@@ -56,6 +60,15 @@ function load() {
           turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
           turn.blocks.push({ k: "error", text: "The device restarted while this was running." });
           turn.rev = ++t.rev; // a client that saw it running must notice the change
+        }
+        for (const turn of t.turnList) { // background processes and waits ended with the previous daemon
+          let changed = false;
+          for (const b of turn.blocks) {
+            if (b.k === "process" && b.state === "running") { b.state = "stopped"; b.code = null; b.endedAt = Date.now(); changed = true; }
+            else if (b.k === "wait" && b.state === "waiting") { b.state = "cancelled"; b.detail = "Doroko restarted on this device."; changed = true; }
+            else if (b.k === "ask" && b.state === "waiting") { b.state = b.kind === "form" || b.kind === "plan" || b.kind === "review" ? "open" : "cancelled"; changed = true; }
+          }
+          if (changed) { turn.rev = ++t.rev; fixed = true; }
         }
         if (t.proc) { stopOrphan(t.proc); delete t.proc; fixed = true; } // the agent the previous daemon started may still be working
         if (t.running) fixed = true;
@@ -123,10 +136,89 @@ const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t
 export function exists(id: string) { load(); return threads.has(id); }
 
 /** The person answered a question the agent asked through the bridge. */
-export function answer(id: string, ask: string, text: string) {
+export function answer(logger: Logger, id: string, ask: string, text: string) {
   load();
-  if (!threads.has(id)) throw new Error("unknown thread");
-  return bridge.answer(id, ask, text);
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const found = findBlock(t, "ask", ask);
+  if (found?.b.state !== "open") return bridge.answer(id, ask, text);
+  // A form, plan or review whose reply has ended: the answer is checked here and starts the next message.
+  const { b, turn } = found;
+  const r = checkStructured(b, text);
+  b.state = "answered"; b.answer = r.json;
+  touchTurn(t, turn);
+  enqueue(logger, { ws: t.ws, agent: t.agent, thread: t.id, prompt: `[${describeAnswer(b.kind!, b.title ?? b.question, r.value)}]`, via: "answer" });
+  logger.info(`agent thread ${t.id}: ${b.kind} ${ask} answered after its reply ended`);
+  return { ok: true, sent: true };
+}
+
+/** A block anywhere in a conversation (newest reply first), with its reply. */
+function findBlock<K extends Block["k"]>(t: Thread, k: K, id: string): { b: Extract<Block, { k: K }>; turn: Turn } | undefined {
+  for (let i = t.turnList.length - 1; i >= 0; i--) {
+    const turn = t.turnList[i]!;
+    const b = turn.blocks.find((x) => x.k === k && (x as { id?: string }).id === id);
+    if (b) return { b: b as Extract<Block, { k: K }>, turn };
+  }
+}
+/** A reply changed (maybe one that has ended): pollers fetch it again. */
+function touchTurn(t: Thread, turn: Turn) { turn.rev = ++t.rev; t.updatedAt = Date.now(); saveSoon(t); notify(t.ws, "chat"); }
+
+/**
+ * The person entered a secret the agent asked for (bridge secret.request). It goes straight into the env file in the workspace and nowhere
+ * else: not into the conversation, the agent's context, the logs or the server. The agent learns only that it was saved.
+ */
+export async function secret(logger: Logger, id: string, ask: string, value: unknown) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  const v = validSecretValue(value);
+  if (!v) throw new Error("the secret must be one line of at most 8000 characters");
+  const req = bridge.secretEntered(id, ask);
+  if (!SECRET_FILE.test(req.file)) throw new Error("not an env file");
+  const root = ws.get(t.ws).path;
+  const parts = req.file.split("/");
+  const name = parts.pop()!;
+  const folder = parts.length ? resolveIn(root, parts.join("/")) : realpathSync(root); // inside the workspace, no symlink escapes
+  const target = join(folder, name);
+  let before = "";
+  try {
+    const st = lstatSync(target);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`${req.file} is not a regular file; refusing to write the secret through it`);
+    before = readFileSync(target, "utf8");
+  } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  const tmp = `${target}.doroko-${randomBytes(4).toString("hex")}`;
+  writeFileSync(tmp, upsertEnv(before, req.name, v), { mode: 0o600, flag: "wx" });
+  try { chmodSync(tmp, 0o600); } catch {}
+  renameSync(tmp, target);
+  let ignored: boolean | undefined;
+  try { ignored = (await gitExec(root, ["check-ignore", "-q", "--", req.file], { allowFail: true })).code === 0; } catch { /* not a repository */ }
+  req.done(ignored);
+  logger.info(`agent thread ${t.id}: a secret (${req.name}) was saved to ${req.file}`);
+  return { ok: true, file: req.file, ...(ignored !== undefined ? { gitignored: ignored } : {}) };
+}
+
+/** The person stopped one of the conversation's background processes from its card, or reads its output there. */
+export function processStop(id: string, proc: string) { load(); if (!threads.has(id)) throw new Error("unknown thread"); return procs.stop(`chat:${id}`, proc); }
+export function processLogs(id: string, proc: string, tail: number) {
+  load(); if (!threads.has(id)) throw new Error("unknown thread");
+  const p = procs.get(`chat:${id}`, proc);
+  return procs.logs(p, { tail });
+}
+export function cancelWait(id: string, w: string) { load(); if (!threads.has(id)) throw new Error("unknown thread"); return bridge.cancelWait(id, w); }
+
+/** Put the workspace back to one of the conversation's checkpoints (the person asked for it from its card, after confirming). */
+export async function restoreCheckpoint(logger: Logger, id: string, cp: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (t.running) throw new Error("wait for the agent to finish (or stop it) before restoring a checkpoint");
+  const found = findBlock(t, "checkpoint", cp);
+  if (!found) throw new Error("unknown checkpoint");
+  const r = await worktree.restoreTree(ws.get(t.ws).path, found.b.tree);
+  found.b.restoredAt = Date.now();
+  touchTurn(t, found.turn);
+  logger.info(`agent thread ${t.id}: checkpoint ${cp} restored (${r.restored.length} restored, ${r.removed.length} removed, ${r.skipped.length} skipped)`);
+  return { restored: r.restored.length, removed: r.removed.length, skipped: r.skipped.slice(0, 50) };
 }
 
 const widgetTurns = new Map<string, number>(); // widget id -> when it last started a message
@@ -266,6 +358,7 @@ export function del(logger: Logger, id: string) {
   const l = live.get(id);
   if (l) { l.stopped = true; try { l.proc?.kill(); } catch {} live.delete(id); }
   clearTimeout(timers.get(id)); timers.delete(id);
+  procs.stopAll(`chat:${id}`); // its background processes go with it
   threads.delete(id);
   rmSync(join(dir(), id + ".json"), { force: true });
   removeFiles(t);
@@ -441,7 +534,7 @@ export function media(id: string, offset?: number): { kind: "image" | "video"; m
 
 // ---------------- running a turn ----------------
 type SendArgs = {
-  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget" | "compact" | "agent";
+  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
   /** Steer: the message whose reply was interrupted (it may never have reached the agent's own session). */
@@ -519,7 +612,7 @@ export function enqueue(logger: Logger, a: SendArgs & { thread: string }): Threa
   if (q.length >= LIMITS.queued) throw new Error(`up to ${LIMITS.queued} messages can wait; send or remove one first`);
   for (const id of a.images ?? []) uploadPath(id); // the images must be here now, not only when the message is sent
   const id = randomBytes(8).toString("hex");
-  q.push({ id, prompt: a.prompt, at: Date.now(), ...(a.via === "agent" ? { via: "agent" as const } : {}), ...(a.images?.length ? { images: a.images } : {}), ...(a.mentions?.length ? { mentions: a.mentions } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) });
+  q.push({ id, prompt: a.prompt, at: Date.now(), ...(a.via === "agent" || a.via === "event" || a.via === "answer" ? { via: a.via } : {}), ...(a.images?.length ? { images: a.images } : {}), ...(a.mentions?.length ? { mentions: a.mentions } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) });
   queueChanged(t);
   logger.info(`agent thread ${t.id}: message queued (${q.length} waiting)`);
   return { ...summary(t), queuedId: id };
@@ -655,7 +748,7 @@ const turnBytes = (t: Turn) => t.blocks.reduce((n, b) => n + blockBytes(b), 0);
 function trim(t: Turn) {
   while (turnBytes(t) > LIMITS.turnBytes && t.blocks.length > 1) {
     const big = t.blocks.find((b) => b.k === "tool" && b.output.length > 200) as Extract<Block, { k: "tool" }> | undefined;
-    const drop = t.blocks.findIndex((b) => b.k !== "ask"); // an open question is never dropped: the person still has to see it
+    const drop = t.blocks.findIndex((b) => b.k !== "ask" && b.k !== "process" && b.k !== "checkpoint" && b.k !== "wait"); // open questions and live cards are never dropped
     if (big) big.output = big.output.slice(0, 200) + "…"; else if (drop >= 0) t.blocks.splice(drop, 1); else break;
   }
 }
@@ -664,6 +757,13 @@ function trim(t: Turn) {
 let jobEnded: (job: string, state: "done" | "error" | "stopped", thread: string) => void = () => {};
 export const onJobEnded = (fn: typeof jobEnded) => { jobEnded = fn; };
 const reportJob = (job: string, turn: Turn, thread: string) => jobEnded(job, turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread);
+
+/** Put a process or wait card in the reply that is running, or update it in whichever reply has it (it may have ended long ago). */
+function upsertAnywhere(t: Thread, current: Turn, b: Extract<Block, { k: "process" | "wait" }>, bump: () => void) {
+  const f = findBlock(t, b.k, b.id);
+  if (f) { Object.assign(f.b, b); if (f.turn === current) bump(); else touchTurn(t, f.turn); return; }
+  if (current.state === "running") { current.blocks.push(b); bump(); }
+}
 
 export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: string } {
   load();
@@ -764,7 +864,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort,
     hooks: {
       ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
-      settle: (id, state, answer) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; bump(); } },
+      settle: (id, state, answer, extra) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; if (extra) Object.assign(b, extra); bump(); } },
       notice: (n) => { turn.blocks.push({ k: "notice", ...n }); bump(); },
       progress: (p) => {
         const i = turn.blocks.findIndex((b) => b.k === "progress");
@@ -779,6 +879,25 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
         bump();
       },
       media: (m) => { turn.blocks.push({ k: "media", ...m }); bump(); },
+      // processes and waits outlive the reply that started them: their cards are updated wherever they are in the conversation
+      process: (p) => upsertAnywhere(thread0, turn, p, () => bump()),
+      wait: (w) => upsertAnywhere(thread0, turn, w, () => bump()),
+      checkpoint: (c) => { turn.blocks.push(c); bump(); },
+      checkpoints: () => thread0.turnList.flatMap((x) => x.blocks.filter((b): b is Extract<Block, { k: "checkpoint" }> => b.k === "checkpoint")),
+      checkpointRestored: (id) => { const f = findBlock(thread0, "checkpoint", id); if (f) { f.b.restoredAt = Date.now(); touchTurn(thread0, f.turn); } },
+      usage: () => {
+        const sum = (list: Turn[]) => list.reduce((a, x) => ({ input: a.input + (x.usage?.input ?? 0), output: a.output + (x.usage?.output ?? 0), cached: a.cached + (x.usage?.cached ?? 0), cost: a.cost + (x.usage?.cost ?? 0) }), { input: 0, output: 0, cached: 0, cost: 0 });
+        const tidy = (u: { input: number; output: number; cached: number; cost: number }) => ({ input: u.input, output: u.output, ...(u.cached ? { cached: u.cached } : {}), ...(u.cost ? { cost: Math.round(u.cost * 10000) / 10000 } : {}) });
+        return {
+          ...(thread0.context ? { context: thread0.context } : {}), replies: thread0.turnList.length, compacted: thread0.compactedAt !== undefined,
+          thisReply: { ...tidy(sum([turn])), seconds: Math.round((Date.now() - turn.startedAt) / 1000) },
+          conversation: tidy(sum(thread0.turnList)),
+        };
+      },
+      resume: (prompt, how) => {
+        if (!threads.has(thread0.id)) return; // deleted meanwhile
+        enqueue(logger, { ws: thread0.ws, agent: thread0.agent, thread: thread0.id, prompt, via: how });
+      },
     },
   });
   const system = br.preamble();

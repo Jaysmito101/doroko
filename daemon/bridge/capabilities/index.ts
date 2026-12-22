@@ -15,12 +15,20 @@ import { media } from "./media.ts";
 import { remote } from "./remote.ts";
 import { shell } from "./shell.ts";
 import { tunnel } from "./tunnel.ts";
+import { plan } from "./plan.ts";
+import { review } from "./review.ts";
+import { secret } from "./secret.ts";
+import { checkpoint } from "./checkpoint.ts";
+import { background } from "./process.ts";
+import { wait } from "./wait.ts";
+import { usage } from "./usage.ts";
 
 /**
  * Every capability of the bridge, in index order. To add one: write a module next to these that exports a Capability (see types.ts),
  * and list it here. Its HTTP routes, MCP access, skills, catalog entry and preamble line follow from the declaration.
  */
-export const CAPABILITIES: Capability[] = [ask, notify, progress, widget, media, calendar, tools, skills, notes, conversations, agents, remote, shell, tunnel, devices, context];
+export const CAPABILITIES: Capability[] = [ask, plan, review, secret, notify, progress, widget, media, wait, calendar, tools, skills, notes, conversations, agents, remote, shell, tunnel, devices, background, checkpoint, usage, context];
 
-export { answer, waiting } from "./ask.ts";
+export { answer, waiting, secretEntered } from "./ask.ts";
+export { cancelFromDashboard as cancelWait } from "./wait.ts";
 export { deliver as deliverWidgetEvent } from "./widget.ts";

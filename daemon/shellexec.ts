@@ -37,7 +37,7 @@ export type ShellResult = {
   shell: string; cwd: string; exitCode: number | null; timedOut: boolean; truncated: boolean; ms: number; stdout: string; stderr: string;
 };
 
-function pickShell(want: string | undefined) {
+export function pickShell(want: string | undefined) {
   const all = shellsAvailable();
   if (want) { const s = all.find((x) => x.id === want); if (!s) throw new Error(`no shell "${want}" on this device (available: ${all.map((x) => x.id).join(", ") || "none"})`); return s; }
   const order = platform() === "win32" ? ["pwsh", "powershell", "cmd"] : ["bash", "zsh", "sh"];
@@ -47,7 +47,7 @@ function pickShell(want: string | undefined) {
 }
 
 /** How a shell runs ONE command and exits (the interactive arguments the terminal uses would wait for input). */
-function oneShot(id: string, exe: string, command: string): string[] {
+export function oneShot(id: string, exe: string, command: string): string[] {
   if (id === "pwsh" || id === "powershell") return [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command];
   if (id === "cmd") return [exe, "/D", "/Q", "/C", command];
   return [exe, "-c", command]; // bash, zsh, fish, sh

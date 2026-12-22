@@ -38,12 +38,19 @@ function blockLine(b: Block): string | null {
     case "text": return b.text.trim() || null;
     case "tool": { const s = toolSummary(b.input); return `> Tool: ${b.name}${s ? " " + s : ""}${b.status === "error" ? " (failed)" : ""}`; }
     case "error": return `> Error: ${b.text}`;
-    case "ask": return `> Asked the person: ${b.question}\n> Answer: ${b.state === "answered" ? b.answer : `(${b.state})`}`;
+    case "ask": {
+      if (b.kind === "secret") return `> Asked the person for a secret (${b.secret?.name ?? b.title}): ${b.state === "answered" ? `saved to ${b.secret?.file}` : `(${b.state})`}`;
+      const what = b.kind === "plan" ? "Proposed a plan" : b.kind === "review" ? "Asked for a review of" : b.kind === "form" ? "Asked the person to fill in a form" : "Asked the person";
+      return `> ${what}: ${b.title ?? b.question}\n> Answer: ${b.state === "answered" ? b.answer : `(${b.state === "open" ? "not answered yet" : b.state})`}`;
+    }
     case "notice": return `> Notified: ${b.title}${b.body ? " " + b.body : ""}`;
     case "scheduled": return `> Scheduled: ${b.title} (${new Date(b.at).toISOString()})`;
     case "progress": return null;
     case "widget": return `> Showed a widget: ${b.title}`;
     case "media": return `> Sent ${b.kind}: ${b.name}${b.caption ? ` (${b.caption})` : ""}`;
+    case "process": return `> Background process: ${b.name} (${b.state}${b.code !== undefined && b.code !== null ? `, exit ${b.code}` : ""})`;
+    case "checkpoint": return `> Checkpoint: ${b.name}${b.restoredAt ? " (restored)" : ""}`;
+    case "wait": return `> Waited for ${b.what}: ${b.state}`;
   }
 }
 

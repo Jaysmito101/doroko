@@ -3,6 +3,7 @@
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
+import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
 import { isPqEnvelope, isPqOffer } from "./pqc.ts";
 import { validDataChannelSdp, validDesktopSdp, validDesktopSession } from "./protocol.ts";
@@ -65,7 +66,7 @@ function remoteUrl(v: unknown): string | null {
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
+  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -616,10 +617,24 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { ws: w, id: p.id, input };
     }
     case "chat.widget": return validWidgetEvent(p);
-    case "chat.answer": {
+    case "chat.answer": { // a plain answer (at most BRIDGE_LIMITS.answer, checked on the device) or a form, plan or review as JSON
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.ask !== "string" || !HEX16.test(p.ask) || typeof p.answer !== "string") return null;
       const answer = p.answer.trim();
-      return answer && answer.length <= BRIDGE_LIMITS.answer && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(answer) ? { thread: p.thread, ask: p.ask, answer } : null;
+      return answer && answer.length <= ASK_LIMITS.answer && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(answer) ? { thread: p.thread, ask: p.ask, answer } : null;
+    }
+    case "chat.secret": { // the value is checked again on the device; it is never logged (PRIVATE_CONTENT)
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.ask !== "string" || !HEX16.test(p.ask)) return null;
+      const value = validSecretValue(p.value);
+      return value ? { thread: p.thread, ask: p.ask, value } : null;
+    }
+    case "chat.process.stop":
+    case "chat.wait.cancel":
+    case "chat.checkpoint.restore":
+      return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && HEX16.test(p.id) ? { thread: p.thread, id: p.id } : null;
+    case "chat.process.logs": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.id !== "string" || !HEX16.test(p.id)) return null;
+      const tail = int(p.tail, 1, 1000, 200);
+      return tail === null ? null : { thread: p.thread, id: p.id, tail };
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
     case "notes.query": return validNotesQuery(p);

@@ -722,3 +722,119 @@ describe("conversations.rename", () => {
     run.s.close();
   });
 });
+
+describe("forms, plans, reviews, secrets, checkpoints, processes, waits, usage", () => {
+  const repo = join(tmp, "repo");
+  mkdirSync(repo, { recursive: true });
+  const git = (...a: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: repo });
+  git("init", "-q"); writeFileSync(join(repo, "a.ts"), "export const a = 1;\n"); git("add", "."); git("commit", "-qm", "init");
+  /** A chat session with every hook, recording what it was told. */
+  function rich(thread = "fedcba9876543210") {
+    const ev = { asks: [] as any[], settled: [] as any[], procs: [] as any[], waits: [] as any[], cps: [] as any[], resumed: [] as any[] };
+    const s = bridge.open({ logger: log, mode: "chat", ws: "w1", cwd: repo, agent: "claude-code", thread, hooks: {
+      ask: (a) => ev.asks.push(a), settle: (...a) => ev.settled.push(a), process: (p) => ev.procs.push({ ...p }), wait: (w) => ev.waits.push({ ...w }),
+      checkpoint: (c) => ev.cps.push(c), checkpoints: () => ev.cps, checkpointRestored: () => {}, resume: (prompt, via) => ev.resumed.push({ prompt, via }),
+      usage: () => ({ context: 160_000, replies: 3, compacted: false, thisReply: { input: 10, output: 5, seconds: 2 }, conversation: { input: 100, output: 50 } }),
+    } });
+    const call = (path: string, body?: unknown) => fetch(s.url + path, { method: body !== undefined ? "POST" : "GET", headers: { authorization: `Bearer ${s.token}`, "content-type": "application/json" }, body: body !== undefined ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) as any }));
+    return { s, ev, call, thread };
+  }
+
+  test("a form returns its answers as data; a bad answer is refused", async () => {
+    const { s, ev, call, thread } = rich();
+    const pending = call("/ask/form?wait=20", { title: "New service", fields: [{ name: "name", label: "Name", required: true }, { name: "db", type: "choice", options: ["postgres", "sqlite"] }] });
+    await Bun.sleep(150);
+    expect(ev.asks[0]).toMatchObject({ kind: "form", title: "New service", fields: [{ name: "name" }, { name: "db", options: ["postgres", "sqlite"] }] });
+    expect(() => bridge.answer(thread, ev.asks[0].id, JSON.stringify({ db: "sqlite" }))).toThrow(/required/);
+    bridge.answer(thread, ev.asks[0].id, JSON.stringify({ name: "api", db: "sqlite" }));
+    const r = (await pending).body;
+    expect(r).toMatchObject({ status: "answered", answer: { name: "api", db: "sqlite" } });
+    expect(r.summary).toContain('name: "api"');
+    expect((await call("/ask/form", { title: "x", fields: [{ name: "bad name" }] })).status).toBe(400);
+    s.close();
+  });
+
+  test("a plan left waiting stays open when the reply ends (its answer then starts the next message); a secret is cancelled", async () => {
+    const { s, ev, call } = rich();
+    const r = (await call("/plan?wait=0", { title: "Refactor", markdown: "1. One\n2. Two" })).body;
+    expect(r.status).toBe("waiting"); expect(r.hint).toContain("next message");
+    expect(ev.asks[0]).toMatchObject({ kind: "plan", markdown: "1. One\n2. Two" });
+    const sec = (await call("/secret?wait=0", { name: "API_KEY", why: "tests" })).body;
+    expect(sec.status).toBe("waiting");
+    expect((await call("/secret?wait=0", { name: "API_KEY", why: "x", file: "../.env" })).status).toBe(400);
+    expect((await call("/secret?wait=0", { name: "API_KEY", why: "x", file: "config.json" })).status).toBe(400);
+    s.close();
+    expect(ev.settled).toContainEqual([r.id, "open"]);
+    expect(ev.settled.find((x) => x[0] === sec.id)?.[1]).toBe("cancelled");
+  });
+
+  test("a secret reaches only the file: the agent learns it was saved and whether git ignores it", async () => {
+    const { s, ev, call, thread } = rich();
+    const pending = call("/secret?wait=20", { name: "API_KEY", why: "To call the API" });
+    await Bun.sleep(150);
+    expect(ev.asks[0]).toMatchObject({ kind: "secret", secret: { name: "API_KEY", file: ".env" } });
+    expect(() => bridge.answer(thread, ev.asks[0].id, "sk-test")).toThrow(/own card/); // never through a plain answer
+    const req = bridge.secretEntered(thread, ev.asks[0].id);
+    req.done(false);
+    const r = (await pending).body;
+    expect(r).toMatchObject({ status: "answered", answer: { saved: true, name: "API_KEY", file: ".env", gitignored: false } });
+    expect(JSON.stringify(ev.settled)).not.toContain("sk-test");
+    s.close();
+  });
+
+  test("checkpoint, then review only what changed since it; restoring asks the person first", async () => {
+    const { s, ev, call, thread } = rich();
+    writeFileSync(join(repo, "a.ts"), "export const a = 2;\n");
+    const cp = (await call("/checkpoint", { name: "before b" })).body;
+    expect(cp).toMatchObject({ name: "before b", files: 1 });
+    writeFileSync(join(repo, "b.ts"), "export const b = 1;\n");
+    const rv = call("/review?wait=20", { title: "Add b", since: cp.id });
+    await Bun.sleep(400);
+    const card = ev.asks.at(-1);
+    expect(card).toMatchObject({ kind: "review", files: ["b.ts"] });
+    expect(card.diff).toContain("+export const b = 1;");
+    expect(card.diff).not.toContain("a = 2"); // a.ts changed before the checkpoint
+    bridge.answer(thread, card.id, JSON.stringify({ decision: "changes", comments: [{ file: "b.ts", line: 1, side: "after", text: "rename" }] }));
+    const r = (await rv).body;
+    expect(r.answer).toEqual({ decision: "changes", comments: [{ file: "b.ts", line: 1, side: "after", text: "rename" }] });
+    expect(r.summary).toContain("b.ts line 1");
+    const restore = call(`/checkpoint/${cp.id}/restore`, {});
+    await Bun.sleep(150);
+    const ask = ev.asks.at(-1);
+    expect(ask.question).toContain('"before b"');
+    bridge.answer(thread, ask.id, "Allow");
+    expect((await restore).body).toMatchObject({ removed: ["b.ts"] });
+    expect(existsSync(join(repo, "b.ts"))).toBe(false);
+    expect(readFileSync(join(repo, "a.ts"), "utf8")).toBe("export const a = 2;\n");
+    expect((await call("/review?wait=0", { title: "none", since: cp.id })).status).toBe(400); // nothing changed since
+    s.close();
+  });
+
+  test("a background process and a wait on it; a resume wait continues the conversation after the reply ends", async () => {
+    const { s, ev, call } = rich();
+    const cmd = process.platform === "win32" ? "Start-Sleep -Milliseconds 300; Write-Output ready; Start-Sleep -Seconds 30" : "sleep 0.3; echo ready; sleep 30";
+    const p = (await call("/process", { command: cmd, name: "srv" })).body;
+    expect(p).toMatchObject({ name: "srv", state: "running" });
+    const w = (await call("/wait?wait=20", { process: p.id, output: "^ready$" })).body;
+    expect(w).toMatchObject({ status: "happened" });
+    expect((await call(`/process/${p.id}?tail=5`)).body.output).toContain("ready");
+    expect((await call(`/process/${p.id}/stop`, {})).body.state).toBe("stopped");
+    expect((await call("/wait", { port: 1, url: "https://x" })).status).toBe(400); // exactly one thing
+    const later = (await call("/wait?wait=0", { minutes: 0.1, resume: true })).body;
+    expect(later.status).toBe("waiting");
+    s.close(); // the reply ends; the wait goes on
+    await Bun.sleep(6500);
+    expect(ev.resumed).toHaveLength(1);
+    expect(ev.resumed[0]).toMatchObject({ via: "event" });
+    expect(ev.resumed[0].prompt).toContain("happened");
+    expect(ev.waits.at(-1)).toMatchObject({ id: later.id, state: "happened" });
+  }, 20000);
+
+  test("usage tells the agent its own numbers and advises when the context is large", async () => {
+    const { s, call } = rich();
+    const r = (await call("/usage")).body;
+    expect(r).toMatchObject({ agent: "claude-code", context: 160_000, replies: 3, contextWarnAt: 150_000 });
+    expect(r.advice).toContain("compact");
+    s.close();
+  });
+});
