@@ -359,7 +359,7 @@ export async function rtcSpeedTest(deviceId: string): Promise<Speed> {
   // a device runs a few requests at once and answers "device busy" before running anything: wait a moment and ask again (as web/api.ts does)
   const ask = async (params: Record<string, unknown>) => {
     for (let attempt = 0; ; attempt++) {
-      try { return await ask(params); }
+      try { return await rtcRequest(deviceId, "net.speed", params); }
       catch (e) { if (attempt >= 8 || (e as Error).message !== "device busy") throw e; await sleep(250 * 2 ** Math.min(attempt, 4)); }
     }
   };

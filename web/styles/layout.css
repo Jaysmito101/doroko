@@ -180,3 +180,4 @@ button.topbar-conn:hover { background: var(--surface-2); color: var(--text); }
 .conn-foot { margin: 4px 8px 4px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); }
 .conn-speed { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .conn-test { padding: 0; min-height: 0; font-size: var(--fs-xs); }
+.conn-speed { flex-wrap: wrap; } .conn-speed-err { overflow-wrap: anywhere; }

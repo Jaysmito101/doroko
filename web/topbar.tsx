@@ -131,7 +131,7 @@ export function SpeedLine({ id }: { id: string }) {
   return (
     <span class="conn-speed">
       {sp?.running ? <span class="faint">testing…</span>
-        : sp?.error ? <span class="err-text" title={sp.error}>test failed</span>
+        : sp?.error ? <span class="err-text conn-speed-err" title={sp.error}>test failed: {sp.error.replace(/ \(the device could not be reached; retrying shortly\)$/, "").slice(0, 80)}</span>
         : sp?.down !== undefined ? <span title={`Measured ${new Date(sp.at).toLocaleTimeString()}, end to end through the encrypted direct connection`}>↓ {sp.down} Mbps · ↑ {sp.up} Mbps</span>
         : null}
       {!sp?.running && <button type="button" class="btn-link conn-test" onClick={() => void rtcSpeedTest(id)}>{sp?.down !== undefined || sp?.error ? "Test again" : "Test speed"}</button>}
