@@ -46,7 +46,7 @@ export async function approve(s: Session, key: string, question: string, secret 
   let a = m.get(key);
   if (!a || a.state === "expired") {
     if ([...asks.values()].filter((x) => x.session === s && x.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
-    if (scope === "shell") spend(s, "shell-approvals", 500, "remote command approvals"); // every command is still approved by the person, one by one
+    if (scope) spend(s, `${scope}-approvals`, 500, scope === "shell" ? "remote command approvals" : "conversation approvals"); // each one is still approved by the person (or by their "allow all this reply")
     else spend(s, "approvals", 3, "approval requests");
     m.set(key, (a = post(s, question, [ALLOW, DENY], false, 10, secret, scope ? { scope } : {})));
   }

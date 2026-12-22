@@ -22,9 +22,8 @@ const TOOL = {
 
 /** The one tool, described with what this session can actually do, by section, so an agent sees the capabilities in its tool list. */
 function toolDescription(s: Session): string {
-  const sections = new Map<string, string[]>();
-  for (const c of capabilities()) if (available(c, s)) (sections.get(c.section) ?? sections.set(c.section, []).get(c.section)!).push(c.id);
-  return `Doroko bridge: reach the person (they may be on their phone) and use their setup. ${[...sections].map(([t, ids]) => `${t}: ${ids.join(", ")}.`).join(" ")} No arguments: the index. {path: "<capability>"}: its rules and actions (read before first use). {action: "<capability>.<action>", input}: run it.`;
+  const ids = capabilities().filter((c) => available(c, s)).map((c) => c.id);
+  return `Doroko bridge: reach the person (maybe on their phone) and their setup: ${ids.join(", ")}. No arguments: index. {path}: a capability's rules. {action, input}: run.`;
 }
 
 function guide(s: Session, a: Record<string, unknown>): string {

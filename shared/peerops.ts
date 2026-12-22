@@ -24,14 +24,17 @@ export type QueryOp = { op: "query"; dry?: boolean } & (
   | { q: "workspaces" }
   | { q: "conversations"; limit: number }
   | { q: "transcript"; thread: string; max: number }
+  | { q: "status"; thread: string }
   | { q: "notes"; query: Record<string, unknown> }
   | { q: "fs"; fs: Record<string, unknown> }
   | { q: "p2p"; sdp: string });
 /** A task for an agent on the receiving device's own calendar (daemon/schedule.ts). */
 export type ScheduleOp = { op: "schedule"; prompt: string; at: number; every?: number; title?: string; ws: string; agent: string; model?: string; effort?: string; dry?: boolean };
+/** Stop the reply running in a conversation on the receiving device (its queued messages stay). */
+export type StopOp = { op: "stop"; thread: string; dry?: boolean };
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
-export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | RtcOp;
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | RtcOp;
 /** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
 export const PEER_FS_CHUNK = 192 * 1024;
 
@@ -61,12 +64,14 @@ export function validPeerOp(v: unknown): PeerOp | null {
         const max = typeof v.max === "number" && Number.isInteger(v.max) && v.max >= 1000 && v.max <= CAL_LIMITS.context ? v.max : null;
         return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...dry } : null;
       }
+      case "status": return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "query", q: "status", thread: v.thread, ...dry } : null;
       case "notes": { const query = validNotesQuery(v.query); return query ? { op: "query", q: "notes", query: query as Record<string, unknown>, ...dry } : null; }
       case "fs": { const fs = validateRpc("remote.fs", v.fs); return fs ? { op: "query", q: "fs", fs, ...dry } : null; }
       case "p2p": { const p = validateRpc("remote.p2p", { sdp: v.sdp }); return p && typeof p.sdp === "string" ? { op: "query", q: "p2p", sdp: p.sdp, ...dry } : null; }
       default: return null;
     }
   }
+  if (v.op === "stop") return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "stop", thread: v.thread, ...dry } : null;
   if (v.op === "schedule") {
     const prompt = typeof v.prompt === "string" && v.prompt.trim().length >= 1 && v.prompt.length <= CAL_LIMITS.prompt && !CTRL_NOT_TEXT.test(v.prompt) ? v.prompt : null;
     const at = typeof v.at === "number" && Number.isSafeInteger(v.at) && v.at > 0 ? v.at : null;

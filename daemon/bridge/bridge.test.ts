@@ -124,7 +124,7 @@ describe("the skill tree", () => {
     const root = await (await call("/skill")).text();
     for (const c of CAPABILITIES) expect(root).toContain(`(/skill/${c.id})`);
     expect(root).not.toContain("## Use it for"); // details live one level down
-    expect(s.preamble()).toContain("GET /skill for the index"); expect(s.preamble().length).toBeLessThan(1200); // names what exists and when to use it
+    expect(s.preamble()).toContain("GET /skill for the index"); expect(s.preamble().length).toBeLessThan(700);
     const ask = await (await call("/skill/ask")).text();
     expect(ask).toContain("## Rules (enforced)"); expect(ask).toContain("At most 6 questions per reply");
     expect(ask).toContain("address `ask.create`"); expect(ask).toContain("MCP `doroko_ask`");
@@ -149,6 +149,7 @@ describe("the skill tree", () => {
     expect(await (await call("/skill/ask")).text()).toContain("Not available in run mode");
     expect((await (await call("/skill.json")).json()).capabilities.find((c: any) => c.id === "ask").available).toBe(false);
     expect(s.preamble()).not.toMatch(/\bask\b/);
+    expect(s.hints("ask me which one to use")).not.toMatch(/\bask:/);
     expect((await mcpTools()).map((t) => t.name)).not.toContain("doroko_ask");
     expect((await call("/ask", { body: { question: "?" } })).status).toBe(409);
     s.close();
@@ -211,6 +212,10 @@ describe("the person's tools and skills", () => {
     expect((await call("/tools/greet", { body: {} })).status).toBe(400);
     expect((await call("/tools/nope", { body: {} })).status).toBe(404);
     expect(await (await call("/skills/release")).text()).toContain("Bump the version");
+    // hints: only for a message that points at a capability or a skill, nothing otherwise
+    expect(s.hints("fix the failing test in parser.ts")).toBe("");
+    expect(s.hints("take a screenshot of the login page")).toContain("media:");
+    expect(s.hints("please release the new version")).toContain("skills/release");
     const toolDoc = await (await call("/skill/tools/greet")).text();
     expect(toolDoc).toContain("# Tool: greet"); expect(toolDoc).toContain("`who` (string, required)");
     expect((await call("/tools/greet", { body: { who: "x" } })).headers.get("link")).toBe('</skill/tools/greet>; rel="describedby"');
@@ -258,7 +263,7 @@ describe("MCP", () => {
     expect((await mcp("notifications/initialized", {}, null)).status).toBe(202);
     const list = await mcpTools();
     expect(list.map((t) => t.name)).toEqual(["doroko"]);
-    expect(JSON.stringify(list).length).toBeLessThan(900); // re-sent with every model call: names the capabilities by section, nothing more
+    expect(JSON.stringify(list).length).toBeLessThan(600); // re-sent with every model call
     expect((await mcpCall("doroko", {})).content[0]!.text).toContain("# Doroko bridge");
     expect((await mcpCall("doroko", { path: "notes" })).content[0]!.text).toContain("# Notes");
     expect((await mcpCall("doroko", { action: "notify.send", input: { title: "Via one tool" } })).isError).toBe(false); expect(ev.notices.at(-1).title).toBe("Via one tool");
@@ -504,6 +509,30 @@ describe("conversations.send", () => {
     expect(asked.length).toBe(0);
     s.close();
   });
+
+  test("control: status in the list, a model for the next reply, wait and stop on an idle conversation, approvals marked for allow-all", async () => {
+    const chat = await import("../agentchat.ts");
+    chat.importChunk("aabbccddeeff0066", 0, 1, Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [] }), "utf8").toString("base64"));
+    const me = chat.importThread(log, { ws: "w1", upload: "aabbccddeeff0066", agent: "claude-code", from: { agent: "claude-code", device: "d1", workspace: "proj", title: "Lead" } });
+    chat.importChunk("aabbccddeeff0077", 0, 1, Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [] }), "utf8").toString("base64"));
+    const other = chat.importThread(log, { ws: "w1", upload: "aabbccddeeff0077", agent: "codex", from: { agent: "codex", device: "d1", workspace: "proj", title: "Helper" } });
+    const { s, ev, call } = session("chat", me.id);
+    const answering = (n: number, a: string) => (async () => { for (let i = 0; i < 80 && ev.asks.length < n; i++) await Bun.sleep(25); bridge.answer(me.id, ev.asks[n - 1].id, a); })();
+    // stop on an idle conversation: nothing to stop, nothing asked
+    expect(await (await call("/conversations/stop", { body: { id: other.id } })).json()).toMatchObject({ id: other.id, status: "idle" });
+    expect(ev.asks.length).toBe(0);
+    // a model for the next reply goes with the queued message; the approval is a "control" one
+    const sending = call("/conversations/send", { body: { id: other.id, message: "Review the parser", model: "gpt-5" } });
+    await answering(1, "Allow");
+    expect((await sending).status).toBe(200);
+    expect(ev.asks[0].scope).toBe("control"); expect(ev.asks[0].question).toContain("model gpt-5");
+    expect(schedule.list().jobs.find((j) => j.target.thread === other.id && j.prompt.includes("Review the parser"))!.target).toMatchObject({ model: "gpt-5" });
+    // wait: asks to read, then reports how it stands
+    const waiting = call(`/conversations/wait/${other.id}?timeoutSec=1`);
+    await answering(2, "Allow");
+    expect(await (await waiting).text()).toMatch(/"Helper" is (idle|working)/);
+    s.close();
+  });
 });
 
 /** A stand-in for the encrypted channel: what the other device says, and every request it was sent (dry or not). */
@@ -516,6 +545,35 @@ function fakePeer(reply: (op: any) => unknown | Error, contact = { id: "devB", n
 }
 const { PeerError } = await import("../peer.ts");
 const peerruntime = await import("../peerruntime.ts");
+
+describe("conversations on another device: status, stop and wait", () => {
+  test("stop: described first, approved as a control action, then stopped there; wait polls status and returns the transcript", async () => {
+    const id = "e".repeat(16);
+    let running = true;
+    const p = fakePeer((op) => {
+      if (op.op === "stop") { if (!op.dry) running = false; return { device: "work001", thread: id, title: "Build", agent: "codex", running, ...(op.dry ? {} : { stopped: true }) }; }
+      if (op.op === "query" && op.q === "status") return { id, title: "Build", agent: "codex", running, queued: 0 };
+      if (op.op === "query" && op.q === "transcript") return { text: "## Reply 3\nBuild finished." };
+      if (op.op === "query" && op.q === "conversations") return [{ id, title: "Build", agent: "codex", ws: "backend", turns: 3, updatedAt: Date.now(), running, model: "gpt-5" }];
+      return new Error("unexpected");
+    });
+    const { s, ev, call } = session();
+    const answer = (n: number, a: string) => (async () => { for (let i = 0; i < 80 && ev.asks.length < n; i++) await Bun.sleep(25); bridge.answer("0123456789abcdef", ev.asks[n - 1].id, a); })();
+    const listing = call("/conversations?device=work001");
+    await answer(1, "Allow");
+    expect(await (await listing).text()).toContain(`${id} "Build" (codex gpt-5, backend, 3 turns, working`);
+    const stopping = call("/conversations/stop", { body: { id, device: "work001" } });
+    await answer(2, "Allow");
+    expect(await (await stopping).json()).toMatchObject({ id, status: "stopped", device: "work001" });
+    expect(ev.asks[1].scope).toBe("control"); expect(ev.asks[1].question).toMatch(/stop the reply running in your conversation "Build" \(codex\) on "work001"/);
+    expect(p.sent.filter((o) => o.op === "stop").map((o) => !!o.dry)).toEqual([true, false]);
+    // the read approval for work001 already holds for this reply: waiting asks nothing more
+    const text = await (await call(`/conversations/wait/${id}?device=work001&timeoutSec=1`)).text();
+    expect(text).toMatch(/"Build" on "work001" is stopped|is idle/); expect(text).toContain("Build finished.");
+    expect(ev.asks.length).toBe(2);
+    s.close();
+  });
+});
 
 describe("conversations.send to another device (end-to-end encrypted)", () => {
   test("the other device describes the target, the person approves exactly that with the key fingerprint, and only then is it sent", async () => {

@@ -101,6 +101,7 @@ export async function encoderOrder(): Promise<Encoder[]> {
 }
 
 const BAD_FOR_MS = 24 * 3600_000; // a pipeline that failed is skipped for a day (a locked screen or a busy GPU can fail one that works later)
+const FAILED_MEMORY_MS = 30 * 24 * 3600_000; // and remembered as "failed before" for longer, so the one that works keeps its place in front of it
 type Saved = { v: 1; ffmpeg: string; good: Record<string, string>; bad: Record<string, number>; extra: Record<string, unknown> };
 let saved: Saved | null = null;
 function ffmpegStamp() {
@@ -116,7 +117,7 @@ function memory(): Saved {
     const j = JSON.parse(readFileSync(memoryFile(), "utf8")) as Partial<Saved>;
     if (j?.v === 1 && j.ffmpeg === stamp) { // a different FFmpeg (updated, moved) starts over
       const now = Date.now();
-      for (const [k, at] of Object.entries(j.bad ?? {})) if (typeof at === "number" && now - at < BAD_FOR_MS && k.length < 80) saved.bad[k] = at;
+      for (const [k, at] of Object.entries(j.bad ?? {})) if (typeof at === "number" && now - at < FAILED_MEMORY_MS && k.length < 80) saved.bad[k] = at;
       for (const [k, v] of Object.entries(j.good ?? {})) if (typeof v === "string" && k.length < 40 && v.length < 80) saved.good[k] = v;
       if (j.extra && typeof j.extra === "object") saved.extra = j.extra;
     }
@@ -127,6 +128,8 @@ function persist() { try { mkdirSync(configDir(), { recursive: true, mode: 0o700
 /** Which capture/encoder pipelines worked or failed on this machine, so the next session (even after a restart) goes straight to one that works. */
 export const pipelineMemory = {
   isBad: (key: string) => { const at = memory().bad[key]; return at !== undefined && Date.now() - at < BAD_FOR_MS; },
+  /** Failed at some point (even if it may be tried again now): the remembered good pipeline may go ahead of it. */
+  failedBefore: (key: string) => memory().bad[key] !== undefined,
   bad: (key: string) => { memory().bad[key] = Date.now(); persist(); },
   good: (kind: string, key: string) => { const m = memory(); delete m.bad[key]; if (m.good[kind] !== key) { m.good[kind] = key; persist(); } else if (key in m.bad) persist(); },
   lastGood: (kind: string) => memory().good[kind],
@@ -199,7 +202,7 @@ export async function startVideoEncoder(source: VideoSource, tier: Tier, encoder
       const inputFlags = frames ? ["-use_wallclock_as_timestamps", "1", "-probesize", "32", "-analyzeduration", "0"] : ["-fflags", "+nobuffer", "-flags", "+low_delay"];
       const matrix = frames ? ":out_color_matrix=bt709" : "";
       const color = frames ? ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1"] : [];
-      const filter = source.prescaled ? [] : ["-vf", `scale=w='trunc(min(${tier.maxWidth},iw)/2)*2':h=-2:flags=fast_bilinear${matrix},format=yuv420p`];
+      const filter = source.prescaled ? [] : ["-vf", `scale=w='trunc(min(${tier.maxWidth},iw)/2)*2':h=-2:flags=fast_bilinear${matrix},format=${encoder === "x264" ? "yuv420p" : "nv12"}`]; // NV12: what every hardware encoder takes (QSV takes nothing else)
       try {
         child = spawn(ffmpegBin(), [
           "-hide_banner", "-loglevel", "error", "-nostdin", ...inputFlags, ...source.input,

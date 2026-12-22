@@ -125,36 +125,47 @@ export function catalog(s: Session) {
 }
 
 /**
- * When to reach for a capability, in a few words: agents use what they are told about at the moment it helps, not what they would have to
- * look up first. Only available capabilities are mentioned (outside chat nobody can answer a question, so that one is left out).
+ * Hints for one message, only where the bridge would clearly help: nothing is added to an agent's context unless its message is about
+ * something a capability does, so the always-sent instructions stay a short list of names. Each entry: what in a message points at it, and
+ * the few words the agent sees.
  */
-const CUES: Record<string, string> = {
-  skills: "their instructions; read any matching the task first",
-  tools: "their scripts and APIs",
-  ask: "a choice or form instead of guessing",
-  notify: "when long work ends or needs them",
-  widget: "charts, previews, small forms inline",
-  media: "screenshots, images, video",
-  plan: "sign-off before big changes",
-  calendar: "follow-ups, recurring work",
-  devices: "their other devices",
-  shell: "commands on another device",
-  remote: "files on another device",
-  conversations: "their other chats",
-  notes: "workspace notes",
-  process: "dev servers, watchers",
-  checkpoint: "a restore point before risky steps",
-};
+const CUES: [string, RegExp, string][] = [
+  ["media", /\b(screen ?shots?|screen|capture|photo|picture|image|video|record(ing)?|show me)\b/i, "media: capture the screen or a window, send images or video"],
+  ["widget", /\b(chart|graph|plot|table|visuali[sz]e|dashboard|preview|mock ?up|diagram|compare)\b/i, "widget: an interactive chart, table or preview in your reply"],
+  ["calendar", /\b(remind|later|tomorrow|tonight|every (day|week|hour|morning|night)|schedule|daily|weekly|recurring|in \d+ (min|minute|hour|day)s?|at \d{1,2}(:\d\d)? ?(am|pm)?)\b/i, "calendar: run work later or on a schedule"],
+  ["notify", /\b(notify|ping me|let me know|tell me when|alert me|when (it'?s|you'?re) done)\b/i, "notify: tell the person when it is done"],
+  ["ask", /\b(ask me|check with me|confirm with me|which (one|option)|let me (choose|pick|decide))\b/i, "ask: a question or form card instead of guessing"],
+  ["plan", /\b(plan (it|this|first)|before you (start|change)|sign[- ]?off|approve the plan)\b/i, "plan: get the plan signed off first"],
+  ["devices", /\b(other (device|machine|computer|laptop|pc)|my (laptop|desktop|pc|server|mac|phone)|on (the )?(server|laptop|desktop))\b/i, "devices, shell, remote: reach the person's other devices"],
+  ["conversations", /\b(other (chat|conversation|agent|session)s?|earlier chat|the (other|previous) agent|as we discussed|hand ?over|another agent|side thread)\b/i, "conversations: read, message or start other conversations"],
+  ["process", /\b(dev server|serve|watch(er)?|keep (it )?running|in the background|long[- ]running)\b/i, "process: start a background process that outlives a command"],
+  ["checkpoint", /\b(risky|careful|backup|restore point|undo|roll ?back|revert)\b/i, "checkpoint: save a point to return to first"],
+  ["tunnel", /\b(port forward|tunnel|expose (a )?port|localhost on)\b/i, "tunnel: forward a port between devices"],
+  ["notes", /\b(note (this|that|it)|remember (this|that)|my notes|write (it )?down)\b/i, "notes: notes kept for this workspace"],
+];
+const words = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9][a-z0-9-]{3,}/g) ?? []);
+const COMMON = new Set(["this", "that", "with", "from", "your", "have", "what", "when", "will", "about", "into", "they", "them", "then", "than", "more", "some", "only", "also", "just", "like", "make", "does", "each", "file", "files", "code", "using", "used", "after", "before", "should", "would", "could", "there", "their", "here", "where", "which", "while", "other", "these", "those", "please", "thing"]);
 
-/** Added to every agent's instructions: what exists and when to use it, where the skills are; never the whole tree. */
+/** A line for one message: capabilities it points at and the person's skills whose name or summary it shares words with. Empty when none. */
+export function hints(s: Session, message: string): string {
+  if (!message.trim()) return "";
+  const caps = CUES.filter(([id, re]) => { const c = capability(id); return !!c && available(c, s) && re.test(message); }).map(([, , cue]) => cue);
+  const skills = capability("skills");
+  const said = words(message);
+  const matched = skills && available(skills, s) ? (skills.children?.list(s) ?? []).filter((k) => {
+    const own = [...words(`${k.name.replace(/[-_]/g, " ")} ${k.summary}`)].filter((w) => !COMMON.has(w));
+    return own.some((w) => said.has(w));
+  }).slice(0, 3).map((k) => childAddress(skills, k)) : [];
+  if (!caps.length && !matched.length) return "";
+  return `[Doroko, for this message: ${[...(matched.length ? [`the person's skills that may apply (read before starting): ${matched.join(", ")}`] : []), ...caps].join("; ")}. Rules: doroko {path: "<capability>"}.]`;
+}
+
+/** Added to every agent's instructions: capability names and counts, where the skills are; never the whole tree. */
 export function preamble(s: Session): string {
-  const caps = capabilities().filter((c) => available(c, s)).map((c) => {
-    const n = childCount(c, s), name = n && !n.startsWith("no ") ? `${c.id} (${n})` : c.id;
-    return CUES[c.id] ? `${name}: ${CUES[c.id]}` : name;
-  });
+  const caps = capabilities().filter((c) => available(c, s)).map((c) => { const n = childCount(c, s); return n && !n.startsWith("no ") ? `${c.id} (${n})` : c.id; });
   const direct = capabilities().flatMap((c) => directChildren(c, s).map((ch) => childAddress(c, ch)));
-  // Short on purpose: it is in every model call. Everything else is discovered when needed.
-  return `Doroko bridge: reaches the person using Doroko (they may be on their phone) and their setup. Use it unasked whenever it helps. Capabilities: ${caps.join("; ")}.` +
+  // Short on purpose: it is in every model call. What fits a given message is pointed out with that message (hints), not here.
+  return `Doroko bridge: reaches the person using Doroko (they may be on their phone) and their setup. Capabilities: ${caps.join(", ")}.` +
     `${direct.length ? ` Their tools: ${direct.join(", ")}.` : ""} ` +
     `MCP tool "doroko": no arguments for the index, {path: "<capability>"} for its rules (read before first use), {action, input} to run. ` +
     `Without MCP: HTTP at env DOROKO_BRIDGE_URL, header "Authorization: Bearer <DOROKO_BRIDGE_TOKEN>" (curl.exe on Windows), GET /skill for the index. Never print the token.`;

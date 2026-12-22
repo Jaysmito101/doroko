@@ -59,6 +59,8 @@ export function open(o: { logger?: Logger; mode: BridgeMode; ws: string; cwd: st
     env: env as Record<string, string>,
     /** A few lines for the agent's instructions: what exists and where the skills are. */
     preamble: () => docs.preamble(s),
+    /** A line for one message, only when it points at a capability or one of the person's skills (empty otherwise). */
+    hints: (message: string) => docs.hints(s, message),
     /** A 0600 file for `claude --mcp-config`, removed when the session closes. */
     claudeMcpConfig: () => {
       if (s.mcpFile) return s.mcpFile;

@@ -123,7 +123,16 @@ const KIND = "desktop";
 const layoutOf = (displays: Discovered) => displays.map((d) => `${d.target.left},${d.target.top},${d.target.width}x${d.target.height}`).sort().join(";");
 const DDA_TRUST_MS = 24 * 3600_000;
 type DdaSaved = { layout: string; at: number; sizes: ({ width: number; height: number } | null)[]; index: Record<string, number | null> };
-const ddaSaved = (layout: string) => { const s = pipelineMemory.get<DdaSaved>("dda"); return s && s.layout === layout && Date.now() - s.at < DDA_TRUST_MS && Array.isArray(s.sizes) ? s : null; };
+/** "No Desktop Duplication output answered" is remembered too, but for less long (a screen that was off or locked can work later). */
+const DDA_NONE_TRUST_MS = 2 * 3600_000;
+/** How long a connect waits for Desktop Duplication probing it has no answer for yet; after that it uses GDI capture this time (the probe
+ *  carries on in the background and the next connect has the answer). Probing a display that never answers takes 8 s. */
+const DDA_WAIT_MS = 1_500;
+const ddaSaved = (layout: string) => {
+  const s = pipelineMemory.get<DdaSaved>("dda");
+  if (!s || s.layout !== layout || !Array.isArray(s.sizes)) return null;
+  return Date.now() - s.at < (s.sizes.length ? DDA_TRUST_MS : DDA_NONE_TRUST_MS) ? s : null;
+};
 
 let ddaSizes: { at: number; layout: string; sizes: ({ width: number; height: number } | null)[] } | null = null;
 let ddaProbing: Promise<({ width: number; height: number } | null)[]> | null = null;
@@ -141,7 +150,7 @@ async function ddagrabOutputs(layout: string) {
     const end = found.findIndex((x) => x === null); // outputs are numbered from 0 without gaps
     const sizes = end < 0 ? found : found.slice(0, end);
     ddaSizes = { at: Date.now(), layout, sizes };
-    if (sizes.length) pipelineMemory.set("dda", { layout, at: Date.now(), sizes, index: {} } satisfies DdaSaved);
+    pipelineMemory.set("dda", { layout, at: Date.now(), sizes, index: {} } satisfies DdaSaved); // none found is an answer too: do not probe again on every connect
     return sizes;
   })().finally(() => { ddaProbing = null; });
 }
@@ -203,20 +212,26 @@ async function pipelines(target: CaptureTarget, layout: string): Promise<Pipelin
   const encoders = await encoderOrder();
   const out: Pipeline[] = [];
   if (process.platform === "win32") {
-    const [idx, gpu] = await Promise.all([ddagrabIndexFor(target, layout), hasGpuScale()]);
+    const [idx, gpu] = await Promise.all([
+      Promise.race([ddagrabIndexFor(target, layout), new Promise<null>((resolve) => setTimeout(() => resolve(null), DDA_WAIT_MS))]),
+      hasGpuScale(),
+    ]);
     if (idx !== null) {
       // NVENC and AMF take the GPU frames directly (QSV would need a different device setup, so it keeps the copy)
       if (gpu) for (const encoder of encoders) if (encoder === "nvenc" || encoder === "amf") out.push({ capture: "ddagrab-gpu", encoder, outputIdx: idx });
       for (const encoder of encoders) out.push({ capture: "ddagrab", encoder, outputIdx: idx });
     }
-    out.push({ capture: "gdigrab", encoder: "x264" });
+    // GDI capture works everywhere; its frames are in system memory, which every encoder takes, so a GPU encoder still does the hard part
+    for (const encoder of encoders) out.push({ capture: "gdigrab", encoder });
   } else {
     const capture: Capture = process.platform === "darwin" ? "avfoundation" : "x11grab";
     for (const encoder of encoders) out.push({ capture, encoder });
   }
   const live = out.filter((p) => !pipelineMemory.isBad(pipeKey(p)));
+  // the one that worked last time goes first, but only ahead of ones that have failed before: a better pipeline nobody has tried yet
+  // (new in this version, or it had no answer in time) still gets its chance
   const first = live.findIndex((p) => pipeKey(p) === pipelineMemory.lastGood(KIND));
-  if (first > 0) live.unshift(...live.splice(first, 1));
+  if (first > 0 && live.slice(0, first).every((p) => pipelineMemory.failedBefore(pipeKey(p)))) live.unshift(...live.splice(first, 1));
   return live.length ? live : [out[out.length - 1]!];
 }
 

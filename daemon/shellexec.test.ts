@@ -20,6 +20,10 @@ test("requests are validated strictly (the receiving device does it, after decry
   for (const bad of [{}, { op: "shell" }, { op: "shell", command: "" }, { op: "shell", command: "   " }, { op: "shell", command: "x".repeat(1201) }, { op: "shell", command: "a\u0000b" }, { op: "shell", command: "ls", timeout: 0 }, { op: "shell", command: "ls", timeout: 121 },
     { op: "shell", command: "ls", shell: "Bash;rm" }, { op: "shell", command: "ls", ws: "../x" }, { op: "shell", command: "ls", dry: "yes" }, { op: "other", command: "ls" }]) expect(validPeerOp(bad)).toBeNull();
   expect(validPeerOp({ op: "shell", command: "line1\nline2\tx" })).not.toBeNull(); // newlines and tabs are fine in a script
+  // stopping a reply and asking a conversation's status: only a conversation id, nothing else
+  expect(validPeerOp({ op: "stop", thread: "a".repeat(16), dry: true })).toEqual({ op: "stop", thread: "a".repeat(16), dry: true });
+  expect(validPeerOp({ op: "query", q: "status", thread: "b".repeat(16) })).toEqual({ op: "query", q: "status", thread: "b".repeat(16) });
+  for (const bad of [{ op: "stop" }, { op: "stop", thread: "../x" }, { op: "query", q: "status", thread: "Z".repeat(16) }]) expect(validPeerOp(bad)).toBeNull();
   expect(validPeerOp({ op: "send", message: "hi", thread: "0123456789abcdef" })).toEqual({ op: "send", message: "hi", thread: "0123456789abcdef" });
   expect(validPeerOp({ op: "send", message: "hi", ws: "w1", agent: "codex", model: "gpt-5", effort: "high" })).toMatchObject({ ws: "w1", agent: "codex" });
   for (const bad of [{ op: "send", message: "hi" }, { op: "send", message: "hi", thread: "zz" }, { op: "send", message: "hi", thread: "0123456789abcdef", ws: "w1" }, { op: "send", message: "hi", ws: "w1", agent: "bash" }, { op: "send", message: "x".repeat(4001), ws: "w1", agent: "codex" }]) expect(validPeerOp(bad)).toBeNull();

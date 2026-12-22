@@ -903,7 +903,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const system = br.preamble();
   // claude gets the preamble as a system prompt (and the bridge's part as MCP server instructions); a resumed opencode session already has it
   const needsPreamble = a.agent !== "claude-code" && !resume;
-  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + body;
+  const hint = via === "compact" ? "" : br.hints(a.prompt);
+  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + body + (hint ? `\n\n${hint}` : "");
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
