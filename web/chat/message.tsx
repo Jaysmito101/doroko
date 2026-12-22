@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Block, BranchView, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
+import { Menu } from "../menu.tsx";
 import { go, href } from "../router.ts";
 import { IconButton, Notice } from "../ui.tsx";
 import { type Part, changedFiles, describe, duration, foldWork, latestPlan, lineCounts, partsOf, previewUrls } from "./activity.ts";
@@ -172,8 +173,8 @@ function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: s
   );
 }
 
-export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread }: { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
-  threads?: BranchView[]; onThread?: (open?: string) => void }) {
+export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread, onSendBack }: { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
+  threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void }) {
   const running = turn.state === "running";
   const watched = useRef(running);
   if (running) watched.current = true;
@@ -226,6 +227,10 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread 
       {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {text && <CopyButton text={text} label="Copy reply" />}
         {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
+        {onSendBack && text && <Menu icon="arrow-left" label="Send this reply to the main conversation" title="Send to the main conversation" items={[
+          { icon: "send", label: "Send now", hint: "queued if it is busy", onClick: () => onSendBack(true) },
+          { icon: "pencil", label: "Edit in its message box first", onClick: () => onSendBack(false) },
+        ]} />}
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
         {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}

@@ -69,6 +69,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   // side threads: open beside this conversation (over it on a phone); a new one starts from a reply
   const [side, setSide] = useState<string | null>(null);
   useEffect(() => setSide(null), [threadId]);
+  const [sideW, setSideW] = useState(() => { try { return Number(localStorage.getItem(SIDE_W_KEY)) || 0; } catch { return 0; } });
   const openThread = async (turn: Turn, open?: string) => {
     // one thread per reply: if it already has one (an empty one is hidden), open that
     open ??= meta?.threads?.find((k) => k.turn === turn.id)?.id;
@@ -88,10 +89,20 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, [side]);
-  // a side thread's answer, for the main conversation: only when the person passes it on
-  const lastAnswer = () => {
-    for (let i = turns.length - 1; i >= 0; i--) { const tx = turns[i]!.blocks.filter((b) => b.k === "text").map((b) => (b as { text: string }).text).join("\n\n").trim(); if (tx) return tx; }
-    return "";
+  // one reply of a side thread, for the main conversation (only when the person passes it on): what was asked in the thread, the answer,
+  // and where the rest of the thread is if the main agent needs more
+  const sendReply = (t: Turn, direct: boolean) => {
+    if (!onSendBack || !meta) return;
+    const answer = t.blocks.filter((b) => b.k === "text").map((b) => (b as { text: string }).text).join("\n\n").trim();
+    if (!answer) { toast("This reply has no text to send", true); return; }
+    const clip = (v: string, n: number) => v.length > n ? v.slice(0, n) + "…" : v;
+    const quote = (v: string) => v.split("\n").map((l) => "> " + l).join("\n");
+    const n = turns.indexOf(t) + 1;
+    onSendBack([
+      `From the side thread on reply ${meta.branch?.n ?? "?"} (its reply ${n}; the whole thread is conversation ${meta.id}, read it with conversations.read only if you need more):`,
+      `Asked there:\n${quote(clip(t.prompt.trim(), 600))}`,
+      `Answer:\n${quote(clip(answer, 3000))}`,
+    ].join("\n\n"), direct);
   };
   const peekClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || !matchMedia("(min-width: 1200px)").matches) return;
@@ -177,20 +188,13 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   ];
 
   return (
-    <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick}>
+    <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick} style={sideW ? { "--tp-w": `${sideW}px` } : undefined}>
       {onClose ? <header class="chat-head thread-head">
         <span class="thread-head-mark" aria-hidden="true"><Icon name="thread" size={16} /></span>
         <div class="chat-title">
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
           <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : meta?.branch ? <>Side thread · reply {meta.branch.n}</> : "Side thread"}</span>
         </div>
-        {onSendBack && meta && turns.length > 0 && !running && (() => {
-          const back = (direct: boolean) => { const a = lastAnswer(); if (!a) { toast("This thread has no answer yet", true); return; } onSendBack(`From the side thread on reply ${meta.branch?.n ?? "?"}:\n\n${a.slice(0, 3000).split("\n").map((l) => "> " + l).join("\n")}`, direct); };
-          return <span class="send-main">
-            <button type="button" class="ctx-btn" title="Send this thread's answer to the main conversation now (queued if it is busy)" onClick={() => back(true)}><Icon name="arrow-left" size={14} /><span>Send to main</span></button>
-            <IconButton icon="pencil" label="Put it in the main conversation's message box to edit first" onClick={() => back(false)} />
-          </span>;
-        })()}
         {meta && <Menu label="Thread options" title="Thread" items={[
           { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
@@ -232,6 +236,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+          onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={moved || meta?.branch || onClose ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
@@ -242,6 +247,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       </>}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {side && meta && <div class="thread-panel" role="complementary" aria-label="Side thread">
+        <PanelResizer width={sideW} onWidth={setSideW} />
         <ThreadPane key={side} devId={devId} wsId={meta.ws} root={root} base={base} threadId={side} installed={installed} sideToggle={null}
           onChanged={() => { void refresh(); onChanged(); }} onRename={onRename} onClose={() => setSide(null)}
           onDelete={(t) => {
@@ -431,4 +437,32 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
       {agent && usageOpen && <UsageSheet key={`${devId}:${agent.id}`} devId={devId} agent={agent.id} name={agent.name} onClose={() => setUsageOpen(false)} />}
     </div>
   );
+}
+
+const SIDE_W_KEY = "doroko.sideThreadWidth";
+
+/** The border between a conversation and its side thread: drag it (or use the arrow keys) to resize; double-click puts it back. */
+function PanelResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
+  const [drag, setDrag] = useState(false);
+  const save = (w: number) => { try { w ? localStorage.setItem(SIDE_W_KEY, String(Math.round(w))) : localStorage.removeItem(SIDE_W_KEY); } catch { /* private mode */ } };
+  const clampTo = (el: HTMLElement, w: number) => { const box = el.closest(".chat")!.getBoundingClientRect(); return Math.round(Math.max(320, Math.min(w, box.width - 360))); };
+  const current = (el: HTMLElement) => width || el.parentElement!.getBoundingClientRect().width;
+  const down = (e: PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement, right = el.closest(".chat")!.getBoundingClientRect().right;
+    el.setPointerCapture(e.pointerId); setDrag(true);
+    let w = current(el);
+    const move = (m: PointerEvent) => { w = clampTo(el, right - m.clientX); onWidth(w); };
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); setDrag(false); save(w); };
+    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  };
+  const key = (e: KeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement, w = clampTo(el, current(el) + (e.key === "ArrowLeft" ? 32 : -32));
+    onWidth(w); save(w);
+  };
+  return <div class={"thread-resize" + (drag ? " dragging" : "")} role="separator" aria-orientation="vertical" aria-label="Resize the side thread" tabIndex={0}
+    title="Drag to resize · double-click to reset" onPointerDown={down} onKeyDown={key} onDblClick={() => { onWidth(0); save(0); }} />;
 }

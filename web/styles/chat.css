@@ -559,15 +559,19 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .thread-chip.is-running .thread-chip-n::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out infinite; vertical-align: 1px; }
 .thread-panel { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; background: var(--bg); }
 .thread-panel > .chat { flex: 1; min-height: 0; }
+.thread-resize { display: none; }
 .thread-head { gap: 8px; padding-top: calc(4px + var(--sat)); background: var(--surface); }
 .thread-head-mark { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-2); background: var(--accent-soft); color: var(--accent); }
 .thread-head .chat-title b { font-size: var(--fs-sm); }
 .thread-head .thread-close { margin-left: 0; }
 @media (min-width: 1100px) {
-  .thread-panel { position: absolute; inset: 0 0 0 auto; z-index: 10; width: min(48%, 680px); border-left: 1px solid var(--border-strong); }
-  .chat:has(> .thread-panel) > .transcript-wrap, .chat:has(> .thread-panel) > .composer { margin-right: min(48%, 680px); }
+  .chat:has(> .thread-panel) { --tp: max(320px, min(var(--tp-w, min(48%, 680px)), calc(100% - 360px))); }
+  .thread-panel { position: absolute; inset: 0 0 0 auto; z-index: 10; width: var(--tp); border-left: 1px solid var(--border-strong); }
+  .chat:has(> .thread-panel) > .transcript-wrap, .chat:has(> .thread-panel) > .composer { margin-right: var(--tp); }
+  .thread-resize { display: block; position: absolute; top: 0; bottom: 0; left: -5px; z-index: 3; width: 9px; cursor: col-resize; touch-action: none; outline: none; }
+  .thread-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: transparent; transition: background .12s, width .12s, left .12s; }
+  .thread-resize:hover::after, .thread-resize:focus-visible::after, .thread-resize.dragging::after { left: 3px; width: 3px; background: var(--accent); }
+  .chat:has(.thread-resize.dragging) { cursor: col-resize; user-select: none; }
   .thread-head { padding-top: 4px; min-height: 48px; }
 }
-.send-main { display: inline-flex; align-items: center; gap: 0; flex: none; }
-.send-main .btn-icon { width: 30px; min-height: 30px; }
 .cp-pad { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; color: var(--ok); }

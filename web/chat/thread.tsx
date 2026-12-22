@@ -125,18 +125,19 @@ export function useThread(devId: string, wsId: string, threadId: string) {
 }
 
 /** One exchange. Redrawn only when it changed: while a reply streams, the rest of a long conversation costs nothing. */
-function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void;
-  threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
-  const fn = useRef({ onRetry, onEdit, onThread }); fn.current = { onRetry, onEdit, onThread };
+function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread, onSendBack }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void;
+  threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void; onSendBack?: (turn: Turn, direct: boolean) => void }) {
+  const fn = useRef({ onRetry, onEdit, onThread, onSendBack }); fn.current = { onRetry, onEdit, onThread, onSendBack };
   const edit = !!onEdit && latest && turn.state !== "running";
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => (
     <div class="turn">
       <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />
       <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry ? () => fn.current.onRetry(turn) : undefined}
-        threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined} />
+        threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
+        onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
     </div>
-  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, tKey, !!onThread]);
+  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, tKey, !!onThread, !!onSendBack]);
 }
 
 const NEAR = 60;
@@ -159,7 +160,9 @@ function useLastSeen(thread: string): number {
   return before;
 }
 
-export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads, onThread }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
+export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
+  /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
+  onSendBack?: (turn: Turn, direct: boolean) => void;
   /** This conversation's side threads, and opening one (or a new one, without `open`) from a reply. */
   threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
@@ -219,7 +222,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
                 <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
-                  threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={t.imported ? undefined : onThread} />
+                  threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={t.imported ? undefined : onThread} onSendBack={onSendBack} />
                 {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>
             );
