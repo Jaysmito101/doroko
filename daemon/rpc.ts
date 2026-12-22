@@ -6,7 +6,7 @@ import * as chat from "./agentchat.ts";
 import * as continuous from "./continuous.ts";
 import * as workspaceNotes from "./workspacenotes.ts";
 import * as agentlock from "./agentlock.ts";
-import { validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
+import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS, validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
 import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
 import { getAgentUsage } from "./agentusage.ts";
@@ -113,13 +113,20 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
   if (!READONLY.has(method)) {
     logger.info(PRIVATE_CONTENT.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
   }
+  let slotTimer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return { ok: true, result: await dispatch(logger, method, p) };
+    // A request that outlives the time its caller waits for it gives its slot back (its work may still finish): one stuck call must not
+    // leave the device answering "device busy" to everything.
+    const limit = (RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) + 10_000;
+    if (CHANGES_THINGS.has(method)) git.forgetStatus(); // a status asked from now on sees this change
+    const result = await Promise.race([dispatch(logger, method, p), new Promise<never>((_, reject) => { slotTimer = setTimeout(() => reject(new Error(`${method} took too long on this device`)), limit); })]);
+    if (CHANGES_THINGS.has(method)) git.forgetStatus(); // and so does one asked while it ran
+    return { ok: true, result };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (!READONLY.has(method)) logger.warn(PRIVATE_CONTENT.has(method) ? `rpc ${method} failed [content redacted]` : `rpc ${method} failed: ${msg.slice(0, 200)}`);
     return { ok: false, error: msg.slice(0, 400) };
-  } finally { active--; }
+  } finally { clearTimeout(slotTimer); active--; }
 }
 
 async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknown> {

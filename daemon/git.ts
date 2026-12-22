@@ -39,22 +39,35 @@ const BASE = [
 /** indexFile: an absolute path to a private index to use instead of the repository's own (GIT_INDEX_FILE), so the user's staging area is never touched. */
 export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean; indexFile?: string };
 export const runGit = (cwd: string, args: string[], opts: Opts = {}) => exec(cwd, args, opts).then((r) => r.text);
+/** End a process and everything it started (Windows does not end children with their parent). Never blocks the daemon. */
+function killTree(pid: number) {
+  try {
+    if (platform() === "win32") Bun.spawn(["taskkill", "/PID", String(pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+    else process.kill(pid, "SIGKILL");
+  } catch { /* already gone */ }
+}
 export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ text: string; buf: Buffer; truncated: boolean; code: number; err: string }> {
   const e = env(!!opts.network);
   if (opts.indexFile) e.GIT_INDEX_FILE = opts.indexFile;
   const proc = Bun.spawn(["git", ...BASE, ...args], {
     cwd, env: e, stdout: "pipe", stderr: "pipe", stdin: "ignore", windowsHide: true,
   });
-  const timer = setTimeout(() => proc.kill(), opts.timeout ?? 30_000);
+  // Past the limit: end git AND the git processes it started (status runs one per submodule; on Windows killing the parent leaves them,
+  // and they keep its output open), then stop waiting for that output: a request must never hang on a git that will not end.
+  let timedOut = false, giveUp = () => {};
+  const gaveUp = new Promise<"gave up">((r) => { giveUp = () => r("gave up"); });
+  const limit = opts.timeout ?? 30_000;
+  const timer = setTimeout(() => { timedOut = true; killTree(proc.pid); setTimeout(giveUp, 2_000); }, limit);
   const read = async (s: ReadableStream<Uint8Array>) => {
     const chunks: Uint8Array[] = []; let n = 0;
     for await (const c of s) { n += c.length; if (n <= MAX_OUT) chunks.push(c); }
     const buf = Buffer.concat(chunks);
     return { text: buf.toString("utf8"), buf, truncated: n > MAX_OUT };
   };
-  const [out, err] = await Promise.all([read(proc.stdout), read(proc.stderr)]);
-  const code = await proc.exited;
+  const done = await Promise.race([Promise.all([read(proc.stdout), read(proc.stderr), proc.exited]), gaveUp]);
   clearTimeout(timer);
+  if (done === "gave up" || timedOut) throw new Error(`git ${args[0] ?? ""} took longer than ${Math.round(limit / 1000)} s and was stopped (a very large working tree or many submodules?)`);
+  const [out, err, code] = done;
   if (code !== 0 && !opts.allowFail) throw new Error((err.text.trim() || out.text.trim() || `git exited with ${code}`).slice(0, 400));
   return { ...out, code, err: err.text };
 }
@@ -93,7 +106,23 @@ export function operation(root: string): Op | null {
   return null;
 }
 
-export async function status(root: string) {
+/**
+ * Several views ask for the same workspace's status at once (the workspace page, a conversation, its branch chip): they share one git run,
+ * and an answer a moment old is reused. On a big repository each run can take seconds; without this they pile up and use every request slot.
+ */
+const statusRuns = new Map<string, { at: number; p: Promise<Awaited<ReturnType<typeof statusNow>>> }>();
+const STATUS_REUSE_MS = 1_500;
+/** Something changed the workspace (a commit, a checkout, a file write): the next status runs fresh. */
+export function forgetStatus(root?: string) { if (root) statusRuns.delete(root); else statusRuns.clear(); }
+export function status(root: string) {
+  const hit = statusRuns.get(root);
+  if (hit && (hit.at === 0 || Date.now() - hit.at < STATUS_REUSE_MS)) return hit.p;
+  const run = { at: 0, p: statusNow(root) };
+  statusRuns.set(root, run);
+  run.p.then(() => { run.at = Date.now(); }, () => { if (statusRuns.get(root) === run) statusRuns.delete(root); });
+  return run.p;
+}
+async function statusNow(root: string) {
   await repo(root);
   const out = await runGit(root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"]);
   const parts = out.split("\0");

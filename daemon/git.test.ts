@@ -38,3 +38,21 @@ describe("pushPlan", () => {
     expect("error" in r && /no commits yet/.test(r.error)).toBe(true);
   });
 });
+
+describe("status runs", () => {
+  test("callers at the same moment share one git run; a change in the workspace makes the next one fresh; a timeout ends the wait", async () => {
+    const { mkdtempSync } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path");
+    const { status, forgetStatus, exec } = await import("./git.ts");
+    const dir = mkdtempSync(join(tmpdir(), "doroko-gitstatus-"));
+    Bun.spawnSync(["git", "init", "-q", dir]);
+    const a = status(dir), b = status(dir);
+    expect(a).toBe(b);
+    expect((await a).entries).toEqual([]);
+    forgetStatus(dir);
+    expect(status(dir)).not.toBe(a);
+    // a git that cannot finish in time: the call fails within the limit (plus the short grace), it does not hang
+    const t = Date.now();
+    await expect(exec(dir, ["-c", "alias.slow=!sleep 5", "slow"], { timeout: 300, noRepo: true })).rejects.toThrow(/took longer/);
+    expect(Date.now() - t).toBeLessThan(4_000);
+  });
+});

@@ -356,19 +356,26 @@ export async function rtcSpeedTest(deviceId: string): Promise<Speed> {
   if (speeds.get(deviceId)?.running) return speeds.get(deviceId)!;
   speeds.set(deviceId, { ...speeds.get(deviceId), at: Date.now(), running: true, error: undefined }); changed();
   const mbps = (bytes: number, ms: number) => Math.round((bytes * 8) / Math.max(1, ms) / 100) / 10; // bytes per ms → Mbit/s, one decimal
+  // a device runs a few requests at once and answers "device busy" before running anything: wait a moment and ask again (as web/api.ts does)
+  const ask = async (params: Record<string, unknown>) => {
+    for (let attempt = 0; ; attempt++) {
+      try { return await ask(params); }
+      catch (e) { if (attempt >= 8 || (e as Error).message !== "device busy") throw e; await sleep(250 * 2 ** Math.min(attempt, 4)); }
+    }
+  };
   try {
-    await rtcRequest(deviceId, "net.speed", { dir: "down", bytes: 64 * 1024 });
+    await ask({ dir: "down", bytes: 64 * 1024 });
     // size the real run from the warm-up so a slow link does not take minutes: aim for a few seconds each way
     let t = performance.now();
-    await rtcRequest(deviceId, "net.speed", { dir: "down", bytes: 512 * 1024 });
+    await ask({ dir: "down", bytes: 512 * 1024 });
     const probe = mbps(512 * 1024, performance.now() - t);
     const size = Math.min(8 * 1024 * 1024, Math.max(512 * 1024, Math.round((probe * 1e6 / 8) * 3))); // ~3 s at the probed speed
     t = performance.now();
-    await rtcRequest(deviceId, "net.speed", { dir: "down", bytes: size });
+    await ask({ dir: "down", bytes: size });
     const down = mbps(size, performance.now() - t);
     const upSize = Math.min(size, 4 * 1024 * 1024);
     t = performance.now();
-    await rtcRequest(deviceId, "net.speed", { dir: "up", bytes: upSize, data: "0".repeat(upSize) });
+    await ask({ dir: "up", bytes: upSize, data: "0".repeat(upSize) });
     const up = mbps(upSize, performance.now() - t);
     const r = { down, up, at: Date.now() };
     speeds.set(deviceId, r); changed();
