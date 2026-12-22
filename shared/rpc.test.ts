@@ -176,6 +176,15 @@ describe("validateRpc", () => {
   });
 });
 
+describe("net.speed", () => {
+  test("a bounded size each way; an upload carries exactly that many characters", () => {
+    expect(validateRpc("net.speed", { dir: "down", bytes: 65536 })).toEqual({ dir: "down", bytes: 65536 });
+    expect(validateRpc("net.speed", { dir: "up", bytes: 2048, data: "0".repeat(2048) })).toEqual({ dir: "up", bytes: 2048, data: "0".repeat(2048) });
+    for (const bad of [{ dir: "down", bytes: 10 }, { dir: "down", bytes: 9 * 1024 * 1024 }, { dir: "up", bytes: 2048, data: "0" }, { dir: "sideways", bytes: 2048 }, { dir: "down", bytes: 1500.5 }])
+      expect(validateRpc("net.speed", bad)).toBeNull();
+  });
+});
+
 describe("commit-addressed and image-addressed git calls stay distinct", () => {
   const ws = "abcDEF123_-", h = "abcdef1234567";
   test("revert, cherry-pick and show take a commit hash, and nothing else", () => {

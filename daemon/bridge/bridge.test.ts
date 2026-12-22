@@ -214,6 +214,9 @@ describe("the person's tools and skills", () => {
     expect(await (await call("/skills/release")).text()).toContain("Bump the version");
     // hints: only for a message that points at a capability or a skill, nothing otherwise
     expect(s.hints("fix the failing test in parser.ts")).toBe("");
+    // ordinary words that also mean something in code are not enough
+    for (const m of ["Run this command and show me the output", "add an image upload to the table view", "revert the schedule change", "the release notes are wrong in the readme"]) expect(s.hints(m)).not.toContain("media:");
+    expect(s.hints("Run this command and show me the output")).toBe("");
     expect(s.hints("take a screenshot of the login page")).toContain("media:");
     expect(s.hints("please release the new version")).toContain("skills/release");
     const toolDoc = await (await call("/skill/tools/greet")).text();
@@ -531,6 +534,15 @@ describe("conversations.send", () => {
     const waiting = call(`/conversations/wait/${other.id}?timeoutSec=1`);
     await answering(2, "Allow");
     expect(await (await waiting).text()).toMatch(/"Helper" is (idle|working)/);
+    // model: this conversation switches itself without asking; another one asks (a control approval); bad ids are refused
+    expect(await (await call("/conversations/model", { body: { model: "claude-opus-4-1", effort: "high" } })).json()).toMatchObject({ id: me.id, model: "claude-opus-4-1", effort: "high", current: true });
+    expect(chat.list().find((t) => t.id === me.id)!.model).toBe("claude-opus-4-1");
+    expect((await call("/conversations/model", { body: { model: "bad model; rm" } })).status).toBe(400);
+    const switching = call("/conversations/model", { body: { id: other.id, model: "gpt-5" } });
+    await answering(3, "Allow");
+    expect(await (await switching).json()).toMatchObject({ id: other.id, model: "gpt-5" });
+    expect(ev.asks[2].scope).toBe("control"); expect(ev.asks[2].question).toMatch(/switch your conversation "Helper" \(codex\) to gpt-5/);
+    expect(chat.transcript(other.id, 4000).text).toContain("Next replies use gpt-5");
     s.close();
   });
 });

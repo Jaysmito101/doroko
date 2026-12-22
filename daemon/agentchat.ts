@@ -130,7 +130,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id) });
 
 /** Whether a conversation still exists (a schedule continues it, or starts a new one when it was deleted). */
 export function exists(id: string) { load(); return threads.has(id); }
@@ -375,6 +375,17 @@ export function rename(id: string, title: string) {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   t.title = title; t.rev++; save(t); notify(t.ws, "chat");
+  return summary(t);
+}
+
+/** The model (and effort) a conversation's next replies use; none clears it back to the agent's default. */
+export function setModel(id: string, model?: string, effort?: string) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (model) t.model = model; else delete t.model;
+  if (effort) t.effort = effort; else delete t.effort;
+  t.rev++; save(t); notify(t.ws, "chat");
   return summary(t);
 }
 
@@ -814,7 +825,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
-    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}),
+    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
     attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
   };
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
@@ -903,7 +914,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const system = br.preamble();
   // claude gets the preamble as a system prompt (and the bridge's part as MCP server instructions); a resumed opencode session already has it
   const needsPreamble = a.agent !== "claude-code" && !resume;
-  const hint = via === "compact" ? "" : br.hints(a.prompt);
+  // hints only for the person's own words: not for messages from other agents, the calendar, queues or widgets
+  const hint = (via && via !== "steer") || a.job || a.origin || /^\[(Sent|Scheduled|Started) by /.test(a.prompt) ? "" : br.hints(a.prompt);
   const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + body + (hint ? `\n\n${hint}` : "");
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
@@ -1041,7 +1053,7 @@ export function transcript(id: string, max: number) {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  const text = transcriptMarkdown({ title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) }, t.turnList.filter((x) => x.state !== "running"), max);
+  const text = transcriptMarkdown({ title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}) }, t.turnList.filter((x) => x.state !== "running"), max);
   return { title: t.title, agent: t.agent, ws: t.ws, turns: t.turnList.length, text };
 }
 
@@ -1104,6 +1116,7 @@ function cleanTurn(x: any): Turn | null {
   return {
     id: randomBytes(6).toString("hex"), prompt: str(x.prompt, 20_000), attachments, startedAt: num(x.startedAt), endedAt: num(x.endedAt) || num(x.startedAt), state, blocks, rev: 0, imported: true,
     ...(x.via === "steer" || x.via === "queue" || x.via === "handover" || x.via === "schedule" ? { via: x.via } : {}),
+    ...(typeof x.model === "string" && x.model ? { model: str(x.model, 100) } : {}), ...(typeof x.effort === "string" && x.effort ? { effort: str(x.effort, 32) } : {}),
   };
 }
 

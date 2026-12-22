@@ -48,7 +48,7 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const READONLY = new Set(["net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
 const PRIVATE_CONTENT = new Set(["chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
@@ -59,7 +59,7 @@ export type Via = "server" | "e2e" | "rtc";
 /** Methods only a direct dashboard channel may call through another transport than itself. */
 const E2E_ONLY = new Set(["rtc.open"]);
 /** Only a dashboard's direct channel (an account's trusted browser, once a root is pinned) may change which account owns this device. */
-const RTC_ONLY = new Set(["inbox.list", "inbox.update", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
+const RTC_ONLY = new Set(["net.speed", "inbox.list", "inbox.update", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
 /**
  * What the server may ask on its own: setting up a dashboard's encrypted session, relaying the encrypted channels between the owner's
  * devices, and installing a signed release. It runs no agents, reads no files, notes or conversations: everything else needs one of the
@@ -126,6 +126,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   const root = () => ws.get(p.ws as string).path;
   switch (m) {
     case "agents.detect": return detectAgents();
+    case "net.speed": return p.dir === "down" ? { data: "0".repeat(p.bytes as number) } : { received: (p.data as string).length }; // measured by the tab, which times it
     case "agents.usage": return getAgentUsage(p.agent as string | undefined, p.refresh === true);
     case "terminal.shells": return terminal.listShells();
     case "logs.read": return logPage(configDir(), p);

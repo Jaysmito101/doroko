@@ -64,7 +64,11 @@ function remoteUrl(v: unknown): string | null {
   }
 }
 
+/** The most one speed test request moves either way. */
+export const SPEED_MAX_BYTES = 8 * 1024 * 1024;
+
 export const RPC_TIMEOUT_MS: Record<string, number> = {
+  "net.speed": 90_000,
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
   "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
@@ -140,6 +144,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.agent !== undefined && !(AGENT_IDS as readonly string[]).includes(p.agent as string)) return null;
       if (p.refresh !== undefined && typeof p.refresh !== "boolean") return null;
       return { ...(p.agent !== undefined && { agent: p.agent }), ...(p.refresh !== undefined && { refresh: p.refresh }) };
+    }
+    case "net.speed": { // a speed test over the dashboard's direct channel: the device sends, or takes, this many bytes of nothing
+      const bytes = typeof p.bytes === "number" && Number.isInteger(p.bytes) && p.bytes >= 1024 && p.bytes <= SPEED_MAX_BYTES ? p.bytes : null;
+      if (bytes === null) return null;
+      if (p.dir === "down") return { dir: "down", bytes };
+      return p.dir === "up" && typeof p.data === "string" && p.data.length === bytes ? { dir: "up", bytes, data: p.data } : null;
     }
     case "agent.models":
       return ["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string) ? { agent: p.agent } : null;

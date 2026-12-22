@@ -83,6 +83,9 @@ class Channel {
   private waiter: { t: "offer" | "ready"; resolve: (m: CoreOut) => void; reject: (e: Error) => void } | undefined;
   /** How packets travel: straight between the two devices, or through a TURN relay. Unknown until the connection settles. */
   route: "direct" | "relay" | undefined;
+  /** The latest round trip on the chosen path, in ms (from the browser's own WebRTC stats); undefined until measured. */
+  rtt: number | undefined;
+  private prober: ReturnType<typeof setInterval> | undefined;
   constructor(readonly deviceId: string, readonly pc: RTCPeerConnection, readonly dc: RTCDataChannel, private onLost: (c: Channel) => void) {
     cores.set(this.ch, (m) => this.fromCore(m));
     dc.binaryType = "arraybuffer";
@@ -142,6 +145,7 @@ class Channel {
     this.dc.onclose = () => this.lose();
     core.post({ t: "open", ch: this.ch, bytes: Math.max(0, SEND_HIGH - this.dc.bufferedAmount) });
     void this.probe();
+    this.prober = setInterval(() => { if (typeof document === "undefined" || !document.hidden) void this.probe(); }, 10_000); // keeps the shown speed current
   }
   /** Reads the selected ICE candidate pair: any relay candidate means the traffic goes through the TURN server. */
   async probe() {
@@ -152,6 +156,7 @@ class Channel {
       if (!pair) stats.forEach((r: any) => { if (r.type === "candidate-pair" && (r.selected || (r.nominated && r.state === "succeeded"))) pair = r; });
       const type = (id: string) => (stats.get(id) as any)?.candidateType;
       if (pair) this.route = type(pair.localCandidateId) === "relay" || type(pair.remoteCandidateId) === "relay" ? "relay" : "direct";
+      if (pair && typeof pair.currentRoundTripTime === "number") this.rtt = Math.round(pair.currentRoundTripTime * 1000);
     } catch {}
     changed();
   }
@@ -161,6 +166,7 @@ class Channel {
   dispose() {
     if (this.closed) return;
     this.closed = true; this.open = false;
+    clearInterval(this.prober);
     core.post({ t: "close", ch: this.ch });
     cores.delete(this.ch);
     try { this.dc.close(); } catch {}
@@ -200,26 +206,32 @@ async function iceServers(): Promise<RtcIceServer[]> {
   return iceCache.servers;
 }
 
+/** A step of opening a channel that must not hang: past `ms` it fails (and the caller drops the half-open channel), so a later request starts over. */
+function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<never>((_, reject) => { t = setTimeout(() => reject(new Error(`${what} took too long`)), ms); })]).finally(() => clearTimeout(t));
+}
+
 async function connect(deviceId: string, l: Link, pairingSignal?: Signal): Promise<Channel> {
   if (!deps) throw new Error("direct connections are not set up");
   if (typeof RTCPeerConnection === "undefined") throw new Error("This browser does not support WebRTC, which Doroko needs to reach devices.");
-  const ice = await iceServers();
+  const ice = await within(iceServers(), 8_000, "getting the relay settings").catch(() => [] as RtcIceServer[]);
   const pc = new RTCPeerConnection({ iceServers: [{ urls: VIDEO_STUN }, ...ice] });
   const dc = pc.createDataChannel(RPC_CHANNEL, { ordered: true });
   const ch = new Channel(deviceId, pc, dc, (c) => { if (l.ch === c) { l.ch = undefined; deps?.onTerminal(deviceId); } if (!pairingSignal && watching.get(deviceId)?.length) setTimeout(() => void syncWatch(deviceId), 1000); });
   try {
-    const sdp = await makeShellOffer(pc);
-    const kx = await ch.keyExchange();
+    const sdp = await within(makeShellOffer(pc), 15_000, "preparing the connection");
+    const kx = await within(ch.keyExchange(), 15_000, "the key exchange");
     let res: any;
-    try { res = await (pairingSignal ?? deps.signal)(deviceId, { sdp, offer: kx.offer, client: pairingSignal ? rid() : CLIENT, ice, ...(kx.wire > 1 ? { wire: kx.wire } : {}) }); }
+    try { res = await within((pairingSignal ?? deps.signal)(deviceId, { sdp, offer: kx.offer, client: pairingSignal ? rid() : CLIENT, ice, ...(kx.wire > 1 ? { wire: kx.wire } : {}) }), RPC_DEFAULT_TIMEOUT_MS + 30_000, "the device's answer"); }
     catch (e) {
       const m = e instanceof Error ? e.message : String(e);
       if (/invalid request|unknown method|invalid rpc/i.test(m)) { l.unsupported = true; throw new RtcUnsupported("This device's daemon is too old for direct connections: update Doroko on it."); }
       throw e;
     }
     if (!res || !validDataChannelSdp(res.sdp) || !isPqAnswer(res.answer)) throw new Error("the device sent an invalid direct connection answer");
-    await ch.startSession(res.answer as PqAnswer, typeof res.wire === "number" ? res.wire : 1);
-    await pc.setRemoteDescription({ type: "answer", sdp: res.sdp });
+    await within(ch.startSession(res.answer as PqAnswer, typeof res.wire === "number" ? res.wire : 1), 15_000, "starting the encrypted session");
+    await within(pc.setRemoteDescription({ type: "answer", sdp: res.sdp }), 10_000, "applying the device's answer");
     await new Promise<void>((resolve, reject) => {
       if (dc.readyState === "open") return resolve();
       const t = setTimeout(() => reject(new Error(ice.length
@@ -232,6 +244,7 @@ async function connect(deviceId: string, l: Link, pairingSignal?: Signal): Promi
     ch.start();
     return ch;
   } catch (e) {
+    ch.lose(); // also fails anything still waiting on the core for this channel
     ch.dispose();
     throw e;
   }
@@ -265,7 +278,7 @@ async function channel(deviceId: string): Promise<Channel> {
   if (l.ch?.open) return l.ch;
   if (l.connecting) return l.connecting;
   l.connecting = connect(deviceId, l).then((ch) => {
-    l.ch = ch; l.failures = 0; l.nextTry = 0; l.lastError = undefined;
+    l.ch = ch; l.failures = 0; l.nextTry = 0; l.lastError = undefined; changed();
     if (watching.has(deviceId)) queueMicrotask(() => void syncWatch(deviceId)); // a new channel: tell the device again what this tab watches
     return ch;
   }, (e) => {
@@ -275,7 +288,8 @@ async function channel(deviceId: string): Promise<Channel> {
       l.lastError = e instanceof Error ? e.message : String(e);
     }
     throw e;
-  }).finally(() => { l.connecting = undefined; });
+  }).finally(() => { l.connecting = undefined; changed(); });
+  changed();
   return l.connecting;
 }
 
@@ -304,7 +318,7 @@ export async function rtcRequest<T>(deviceId: string, method: string, params: un
   let last: unknown;
   for (let attempt = 0; attempt < ATTEMPTS && Date.now() < deadline; attempt++) {
     let ch: Channel;
-    try { ch = await channel(deviceId); }
+    try { ch = await within(channel(deviceId), Math.max(1_000, deadline - Date.now()), "connecting to the device"); }
     catch (e) {
       if (e instanceof RtcUnsupported) throw e;
       last = e;
@@ -330,6 +344,53 @@ export async function rtcRequest<T>(deviceId: string, method: string, params: un
 export const rtcUnsupported = (deviceId: string) => !!links.get(deviceId)?.unsupported;
 /** What the last failed attempt said, for status displays. */
 export const rtcStatus = (deviceId: string) => { const l = links.get(deviceId); return { open: !!l?.ch?.open, error: l?.lastError }; };
+// ---------------- speed test (only when asked: it moves a few megabytes) ----------------
+export type Speed = { down?: number; up?: number; at: number; running?: boolean; error?: string };
+const speeds = new Map<string, Speed>();
+export const rtcSpeed = (deviceId: string) => speeds.get(deviceId);
+/**
+ * Measure this tab's direct channel to a device: a small warm-up (it also opens the channel), then a download and an upload, each timed
+ * end to end (encryption included, so it is what files and chats really get). Megabits per second.
+ */
+export async function rtcSpeedTest(deviceId: string): Promise<Speed> {
+  if (speeds.get(deviceId)?.running) return speeds.get(deviceId)!;
+  speeds.set(deviceId, { ...speeds.get(deviceId), at: Date.now(), running: true, error: undefined }); changed();
+  const mbps = (bytes: number, ms: number) => Math.round((bytes * 8) / Math.max(1, ms) / 100) / 10; // bytes per ms → Mbit/s, one decimal
+  try {
+    await rtcRequest(deviceId, "net.speed", { dir: "down", bytes: 64 * 1024 });
+    // size the real run from the warm-up so a slow link does not take minutes: aim for a few seconds each way
+    let t = performance.now();
+    await rtcRequest(deviceId, "net.speed", { dir: "down", bytes: 512 * 1024 });
+    const probe = mbps(512 * 1024, performance.now() - t);
+    const size = Math.min(8 * 1024 * 1024, Math.max(512 * 1024, Math.round((probe * 1e6 / 8) * 3))); // ~3 s at the probed speed
+    t = performance.now();
+    await rtcRequest(deviceId, "net.speed", { dir: "down", bytes: size });
+    const down = mbps(size, performance.now() - t);
+    const upSize = Math.min(size, 4 * 1024 * 1024);
+    t = performance.now();
+    await rtcRequest(deviceId, "net.speed", { dir: "up", bytes: upSize, data: "0".repeat(upSize) });
+    const up = mbps(upSize, performance.now() - t);
+    const r = { down, up, at: Date.now() };
+    speeds.set(deviceId, r); changed();
+    return r;
+  } catch (e) {
+    const msg = (e as Error).message;
+    const r = { ...speeds.get(deviceId), at: Date.now(), running: false, error: /invalid request|unknown method/i.test(msg) ? "update Doroko on this device to test its speed" : msg };
+    speeds.set(deviceId, r); changed();
+    return r;
+  }
+}
+
+/** How this tab reaches a device right now, for status displays: open (with its path and round trip), opening, failing (and why), or not tried yet. */
+export type RtcInfo = { state: "open" | "connecting" | "failing" | "idle"; route?: "direct" | "relay"; rtt?: number; error?: string };
+export function rtcInfo(deviceId: string): RtcInfo {
+  const l = links.get(deviceId);
+  if (!l) return { state: "idle" };
+  if (l.ch?.open) return { state: "open", ...(l.ch.route ? { route: l.ch.route } : {}), ...(l.ch.rtt !== undefined ? { rtt: l.ch.rtt } : {}) };
+  if (l.unsupported) return { state: "failing", error: "its daemon is too old for direct connections" };
+  if (l.connecting) return { state: "connecting", ...(l.lastError ? { error: l.lastError } : {}) };
+  return l.lastError ? { state: "failing", error: l.lastError } : { state: "idle" };
+}
 /** "direct", "relay" (through the TURN server), or undefined while there is no open channel to the device. */
 export const browserRoutes = () => [...links.keys()].flatMap(dev => {
   const kind = rtcRoute(dev);

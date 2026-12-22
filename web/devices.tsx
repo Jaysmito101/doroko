@@ -5,7 +5,8 @@ import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
-import { onRtcChange, rtcRoute } from "./rtcrpc.ts";
+import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
+import { SpeedLine } from "./topbar.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { localState, myAccountCode } from "./accountkey.ts";
 import { PairDevice } from "./pairui.tsx";
@@ -293,12 +294,13 @@ type TunnelInfo = { opened: TunnelRow[]; exposed: number[]; inbound: { peer: str
 function ConnectionRoute({ id, online }: { id: string; online: boolean }) {
   const [, tick] = useState(0);
   useEffect(() => onRtcChange(() => tick((n) => n + 1)), []);
-  const route = online ? rtcRoute(id) : undefined;
-  if (!route) return <span class="faint">{online ? "Not open" : "–"}</span>;
-  if (route === "connecting") return <>Connecting…</>;
-  return route === "relay"
-    ? <span title="Traffic goes through the TURN relay (still end-to-end encrypted)">Via relay (TURN)</span>
-    : <span title="Traffic goes straight between this browser and the device">Direct</span>;
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 3000); return () => clearInterval(t); }, []);
+  if (!online) return <span class="faint">–</span>;
+  const i = rtcInfo(id);
+  if (i.state === "open") return <span title={i.route === "relay" ? "Through the TURN relay (still end-to-end encrypted)" : "Straight between this browser and the device"}>{i.route === "relay" ? "Relay" : "Direct"}{i.rtt !== undefined && <span class="faint"> · {i.rtt} ms</span>}</span>;
+  if (i.state === "connecting") return <>{i.error ? "Retrying…" : "Connecting…"}</>;
+  if (i.state === "failing") return <span class="err-text" title={i.error}>Can't reach</span>;
+  return <span class="faint">Not open</span>;
 }
 
 function TunnelsSection({ id, online }: { id: string; online: boolean }) {
@@ -434,7 +436,7 @@ export function DevicePage({ id }: { id: string }) {
           <Stat label="Status"><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Stat>
           <Stat label="Workspaces">{d.online ? (wss.data?.length ?? "…") : "–"}</Stat>
           <Stat label="Agents">{d.online ? (agents.data ? `${installed} of ${agents.data.length}` : "…") : "–"}</Stat>
-          <Stat label="Connection"><ConnectionRoute id={id} online={d.online} /></Stat>
+          <Stat label="Connection"><span class="stack tight"><ConnectionRoute id={id} online={d.online} />{d.online && <SpeedLine id={id} />}</span></Stat>
           <Stat label="Daemon">v{d.version || "?"}{d.freshness === "outdated" && <Badge tone="warn">Update</Badge>}</Stat>
         </Stats>
 

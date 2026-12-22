@@ -25,6 +25,8 @@ export type QueryOp = { op: "query"; dry?: boolean } & (
   | { q: "conversations"; limit: number }
   | { q: "transcript"; thread: string; max: number }
   | { q: "status"; thread: string }
+  | { q: "agents" }
+  | { q: "models"; agent: string }
   | { q: "notes"; query: Record<string, unknown> }
   | { q: "fs"; fs: Record<string, unknown> }
   | { q: "p2p"; sdp: string });
@@ -32,11 +34,16 @@ export type QueryOp = { op: "query"; dry?: boolean } & (
 export type ScheduleOp = { op: "schedule"; prompt: string; at: number; every?: number; title?: string; ws: string; agent: string; model?: string; effort?: string; dry?: boolean };
 /** Stop the reply running in a conversation on the receiving device (its queued messages stay). */
 export type StopOp = { op: "stop"; thread: string; dry?: boolean };
+/** Set the model (and effort) a conversation on the receiving device uses from its next reply; none: back to the agent's default. */
+export type ModelOp = { op: "model"; thread: string; model?: string; effort?: string; dry?: boolean };
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
-export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | RtcOp;
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | RtcOp;
 /** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
 export const PEER_FS_CHUNK = 192 * 1024;
+
+/** Model and effort ids as the agents' CLIs take them. */
+export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/, EFFORT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -65,6 +72,8 @@ export function validPeerOp(v: unknown): PeerOp | null {
         return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...dry } : null;
       }
       case "status": return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "query", q: "status", thread: v.thread, ...dry } : null;
+      case "agents": return { op: "query", q: "agents", ...dry };
+      case "models": return typeof v.agent === "string" && (AGENT_IDS as readonly string[]).includes(v.agent) ? { op: "query", q: "models", agent: v.agent, ...dry } : null;
       case "notes": { const query = validNotesQuery(v.query); return query ? { op: "query", q: "notes", query: query as Record<string, unknown>, ...dry } : null; }
       case "fs": { const fs = validateRpc("remote.fs", v.fs); return fs ? { op: "query", q: "fs", fs, ...dry } : null; }
       case "p2p": { const p = validateRpc("remote.p2p", { sdp: v.sdp }); return p && typeof p.sdp === "string" ? { op: "query", q: "p2p", sdp: p.sdp, ...dry } : null; }
@@ -72,6 +81,12 @@ export function validPeerOp(v: unknown): PeerOp | null {
     }
   }
   if (v.op === "stop") return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "stop", thread: v.thread, ...dry } : null;
+  if (v.op === "model") {
+    const model = v.model === undefined ? undefined : typeof v.model === "string" && MODEL_ID.test(v.model) ? v.model : null;
+    const effort = v.effort === undefined ? undefined : typeof v.effort === "string" && EFFORT_ID.test(v.effort) ? v.effort : null;
+    if (typeof v.thread !== "string" || !HEX16.test(v.thread) || model === null || effort === null) return null;
+    return { op: "model", thread: v.thread, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...dry };
+  }
   if (v.op === "schedule") {
     const prompt = typeof v.prompt === "string" && v.prompt.trim().length >= 1 && v.prompt.length <= CAL_LIMITS.prompt && !CTRL_NOT_TEXT.test(v.prompt) ? v.prompt : null;
     const at = typeof v.at === "number" && Number.isSafeInteger(v.at) && v.at > 0 ? v.at : null;

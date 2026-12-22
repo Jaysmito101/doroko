@@ -1,8 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { REFRESH_EVENT, api, rpc, useLoad } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Route, href } from "./router.ts";
 import { TOPBAR_SLOT, setTopbarLabels } from "./ui.tsx";
+import { onRtcChange, rtcInfo, rtcSpeed, rtcSpeedTest, type RtcInfo } from "./rtcrpc.ts";
 
 // The workspace page reports its branch here, for the breadcrumb.
 let branch = "";
@@ -33,7 +34,7 @@ export function TopBar({ route, connected, online, wide, onToggleNav }: {
 }) {
   const [a = "", dev = "", c = "", ws = ""] = route.parts;
   const onDevice = a === "d" && !!dev;
-  const devices = useLoad(async () => { const r = await api<{ id: string; name: string }[]>("/api/devices"); return r.ok ? r.data : []; }, [], 0, (e) => e.t === "online");
+  const devices = useLoad(async () => { const r = await api<{ id: string; name: string; online: boolean }[]>("/api/devices"); return r.ok ? r.data : []; }, [], 0, (e) => e.t === "online");
   const wsList = useLoad(async () => (onDevice && c === "w" ? await rpc<{ id: string; name: string }[]>(dev, "ws.list").catch(() => []) : []), [onDevice ? dev : "", c === "w"]);
   const br = useBranch();
   const crumbs: Crumb[] = [];
@@ -65,10 +66,76 @@ export function TopBar({ route, connected, online, wide, onToggleNav }: {
       </nav>
       <div id={TOPBAR_SLOT} class="topbar-page" />
       <div class="topbar-actions">
-        <span class={`topbar-conn ${state}`} role="status" title={state === "ok" ? "Live updates are on" : state === "off" ? "You are offline: what you see may be out of date and refreshes by itself when you are back" : "Reconnecting to Doroko: live updates are paused"}><span class="topbar-dot" aria-hidden="true" />{stateLabel.toLowerCase()}</span>
+        <ConnStatus state={state} label={stateLabel} devices={devices.data ?? []} />
         <button type="button" class="btn btn-ghost btn-icon" aria-label="Refresh" title="Refresh" onClick={() => dispatchEvent(new Event(REFRESH_EVENT))}><Icon name="refresh" size={16} /></button>
         <button type="button" class="btn btn-ghost btn-icon" aria-pressed={wide} aria-label={wide ? "Collapse the side panel" : "Expand the side panel"} title={wide ? "Collapse the side panel" : "Expand the side panel"} onClick={onToggleNav}><Icon name="sidebar" size={16} /></button>
       </div>
     </header>
   );
 }
+
+/** One device's link, in a few words: its path and round trip when open, otherwise what is happening. */
+function linkText(online: boolean, i: RtcInfo): [tone: "ok" | "warn" | "bad" | "off", text: string] {
+  if (!online) return ["off", "offline"];
+  if (i.state === "open") return [i.rtt !== undefined && i.rtt > 300 ? "warn" : "ok", `${i.route === "relay" ? "relay" : i.route === "direct" ? "direct" : "connected"}${i.rtt !== undefined ? ` · ${i.rtt} ms` : ""}`];
+  if (i.state === "connecting") return ["warn", i.error ? "retrying…" : "connecting…"];
+  if (i.state === "failing") return ["bad", "can't reach"];
+  return ["off", "not opened yet"];
+}
+
+/**
+ * The server connection, and how this tab reaches each online device (a dot each). Open: every device with its path (direct or through the
+ * TURN relay), round trip, or why it cannot be reached. "Connected" alone only ever meant the server.
+ */
+function ConnStatus({ state, label, devices }: { state: string; label: string; devices: { id: string; name: string; online: boolean }[] }) {
+  const [, tick] = useState(0), [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => onRtcChange(() => tick((n) => n + 1)), []);
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => tick((n) => n + 1), 2000);
+    const away = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away); document.addEventListener("keydown", esc);
+    return () => { clearInterval(t); document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const rows = devices.map((d) => ({ d, info: rtcInfo(d.id), link: linkText(d.online, rtcInfo(d.id)) }));
+  const shown = rows.filter((r) => r.d.online);
+  const bad = shown.filter((r) => r.link[0] === "bad").length;
+  return (
+    <div class="conn" ref={box}>
+      <button type="button" class={`topbar-conn ${state}${bad ? " some-bad" : ""}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}
+        title={`${state === "ok" ? "Server: live updates are on" : state === "off" ? "You are offline" : "Reconnecting to the server"}${bad ? ` · ${bad} device${bad === 1 ? "" : "s"} unreachable` : ""}. Click for each device.`}>
+        <span class="topbar-dot" aria-hidden="true" />{label.toLowerCase()}
+        {shown.length > 0 && <span class="conn-devs" aria-hidden="true">{shown.map((r) => <i key={r.d.id} class={`conn-dev ${r.link[0]}`} />)}</span>}
+      </button>
+      {open && <div class="conn-pop" role="dialog" aria-label="Connections">
+        <div class="conn-row"><span class={`conn-dev ${state === "ok" ? "ok" : state === "off" ? "off" : "warn"}`} /><b>Server</b><span class="conn-what">{state === "ok" ? "live updates on" : state === "off" ? "you are offline" : "reconnecting…"}</span></div>
+        {rows.map(({ d, info, link }) => (
+          <div class="conn-row" key={d.id} title={info.error ?? ""}>
+            <span class={`conn-dev ${link[0]}`} /><a href={href(["d", d.id])} class="truncate" onClick={() => setOpen(false)}>{d.name}</a>
+            <span class="conn-what">{link[1]}</span>
+            {d.online && <SpeedLine id={d.id} />}
+            {info.error && d.online && <span class="conn-err">{info.error.replace(/ \(the device could not be reached; retrying shortly\)$/, "")}</span>}
+          </div>
+        ))}
+        <p class="conn-foot">Devices are reached directly from this browser, end-to-end encrypted; "relay" goes through the TURN server. A device opens on first use.</p>
+      </div>}
+    </div>
+  );
+}
+
+/** A device's measured speed and the button that measures it (never on its own: a test moves several megabytes). */
+export function SpeedLine({ id }: { id: string }) {
+  const sp = rtcSpeed(id);
+  return (
+    <span class="conn-speed">
+      {sp?.running ? <span class="faint">testing…</span>
+        : sp?.error ? <span class="err-text" title={sp.error}>test failed</span>
+        : sp?.down !== undefined ? <span title={`Measured ${new Date(sp.at).toLocaleTimeString()}, end to end through the encrypted direct connection`}>↓ {sp.down} Mbps · ↑ {sp.up} Mbps</span>
+        : null}
+      {!sp?.running && <button type="button" class="btn-link conn-test" onClick={() => void rtcSpeedTest(id)}>{sp?.down !== undefined || sp?.error ? "Test again" : "Test speed"}</button>}
+    </span>
+  );
+}
+

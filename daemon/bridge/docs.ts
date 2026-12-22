@@ -129,19 +129,17 @@ export function catalog(s: Session) {
  * something a capability does, so the always-sent instructions stay a short list of names. Each entry: what in a message points at it, and
  * the few words the agent sees.
  */
+// Precise phrases only: a wrong hint costs more than none (the agent goes and reads a page it does not need), so ordinary words that
+// also mean something in code ("show", "image", "table", "schedule", "revert") never trigger one on their own.
 const CUES: [string, RegExp, string][] = [
-  ["media", /\b(screen ?shots?|screen|capture|photo|picture|image|video|record(ing)?|show me)\b/i, "media: capture the screen or a window, send images or video"],
-  ["widget", /\b(chart|graph|plot|table|visuali[sz]e|dashboard|preview|mock ?up|diagram|compare)\b/i, "widget: an interactive chart, table or preview in your reply"],
-  ["calendar", /\b(remind|later|tomorrow|tonight|every (day|week|hour|morning|night)|schedule|daily|weekly|recurring|in \d+ (min|minute|hour|day)s?|at \d{1,2}(:\d\d)? ?(am|pm)?)\b/i, "calendar: run work later or on a schedule"],
-  ["notify", /\b(notify|ping me|let me know|tell me when|alert me|when (it'?s|you'?re) done)\b/i, "notify: tell the person when it is done"],
-  ["ask", /\b(ask me|check with me|confirm with me|which (one|option)|let me (choose|pick|decide))\b/i, "ask: a question or form card instead of guessing"],
-  ["plan", /\b(plan (it|this|first)|before you (start|change)|sign[- ]?off|approve the plan)\b/i, "plan: get the plan signed off first"],
-  ["devices", /\b(other (device|machine|computer|laptop|pc)|my (laptop|desktop|pc|server|mac|phone)|on (the )?(server|laptop|desktop))\b/i, "devices, shell, remote: reach the person's other devices"],
-  ["conversations", /\b(other (chat|conversation|agent|session)s?|earlier chat|the (other|previous) agent|as we discussed|hand ?over|another agent|side thread)\b/i, "conversations: read, message or start other conversations"],
-  ["process", /\b(dev server|serve|watch(er)?|keep (it )?running|in the background|long[- ]running)\b/i, "process: start a background process that outlives a command"],
-  ["checkpoint", /\b(risky|careful|backup|restore point|undo|roll ?back|revert)\b/i, "checkpoint: save a point to return to first"],
-  ["tunnel", /\b(port forward|tunnel|expose (a )?port|localhost on)\b/i, "tunnel: forward a port between devices"],
-  ["notes", /\b(note (this|that|it)|remember (this|that)|my notes|write (it )?down)\b/i, "notes: notes kept for this workspace"],
+  ["media", /\b(take a screenshot|screenshot of|screen ?shots? (of|from)|record (the|my) screen|screen recording|capture (the|my) (screen|window|display))\b/i, "media: capture the screen or a window and show it"],
+  ["widget", /\b(make|draw|show|plot) (me )?(a |an )?(chart|graph|plot)\b|\bvisuali[sz]e (it|this|the (data|results|numbers))\b/i, "widget: an interactive chart or table in your reply"],
+  ["calendar", /\b(remind me|every (morning|evening|night|day|week|hour) at|tomorrow (morning|at)|schedule (it|this|that|a run)|in \d+ (minutes|hours|days)\b(?! ago))/i, "calendar: run work later or on a schedule"],
+  ["notify", /\b(notify me|ping me when|let me know when|tell me when (it'?s|you'?re|it is) done|alert me when)\b/i, "notify: tell the person when it is done"],
+  ["devices", /\b(on my (laptop|desktop|pc|server|mac|other (device|machine|computer))|on (the|my) other (device|machine|computer))\b/i, "devices, shell, remote: reach the person's other devices"],
+  ["conversations", /\b(the other (agent|chat|conversation)|another (agent|chat|conversation)|(previous|earlier|other) (chat|conversation)s?)\b/i, "conversations: read, message, start or stop other conversations"],
+  ["process", /\b(start|run|keep) (the |a )?dev server\b|\b(keep it running|run it in the background)\b/i, "process: a background process that outlives a command"],
+  ["tunnel", /\b(port forward(ing)?|tunnel (the|a) port)\b/i, "tunnel: forward a port between devices"],
 ];
 const words = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9][a-z0-9-]{3,}/g) ?? []);
 const COMMON = new Set(["this", "that", "with", "from", "your", "have", "what", "when", "will", "about", "into", "they", "them", "then", "than", "more", "some", "only", "also", "just", "like", "make", "does", "each", "file", "files", "code", "using", "used", "after", "before", "should", "would", "could", "there", "their", "here", "where", "which", "while", "other", "these", "those", "please", "thing"]);
@@ -152,12 +150,15 @@ export function hints(s: Session, message: string): string {
   const caps = CUES.filter(([id, re]) => { const c = capability(id); return !!c && available(c, s) && re.test(message); }).map(([, , cue]) => cue);
   const skills = capability("skills");
   const said = words(message);
+  // a skill matches by its name (as written, or with spaces for - and _), or by at least two distinctive words of its summary
+  const lower = ` ${message.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
   const matched = skills && available(skills, s) ? (skills.children?.list(s) ?? []).filter((k) => {
-    const own = [...words(`${k.name.replace(/[-_]/g, " ")} ${k.summary}`)].filter((w) => !COMMON.has(w));
-    return own.some((w) => said.has(w));
+    const name = k.name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (name.length >= 4 && lower.includes(` ${name} `)) return true;
+    return [...words(k.summary)].filter((w) => !COMMON.has(w) && w.length >= 5 && said.has(w)).length >= 2;
   }).slice(0, 3).map((k) => childAddress(skills, k)) : [];
   if (!caps.length && !matched.length) return "";
-  return `[Doroko, for this message: ${[...(matched.length ? [`the person's skills that may apply (read before starting): ${matched.join(", ")}`] : []), ...caps].join("; ")}. Rules: doroko {path: "<capability>"}.]`;
+  return `[Doroko, only if it fits: ${[...(matched.length ? [`the person's skills that may apply (read before starting): ${matched.join(", ")}`] : []), ...caps].join("; ")}.]`;
 }
 
 /** Added to every agent's instructions: capability names and counts, where the skills are; never the whole tree. */

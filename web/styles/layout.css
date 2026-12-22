@@ -164,3 +164,19 @@
   .nav-icons .nav .nav-foot { justify-content: center; padding: 10px 0; width: 100%; } .nav-icons .nav-foot .truncate { display: none; }
   .nav-link .nav-badge { right: -4px; }
 }
+
+/* the connection button and its per-device panel (topbar.tsx) */
+.conn { position: relative; }
+button.topbar-conn { background: none; border: 0; cursor: pointer; padding: 4px 6px; border-radius: var(--r-2); }
+button.topbar-conn:hover { background: var(--surface-2); color: var(--text); }
+.conn-devs { display: inline-flex; gap: 3px; margin-left: 4px; }
+.conn-dev { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
+.conn-dev.ok { background: var(--ok); } .conn-dev.warn { background: var(--warn); } .conn-dev.bad { background: var(--danger); } .conn-dev.off { background: var(--border-strong); }
+.conn-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; width: 320px; padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); box-shadow: var(--shadow); }
+.conn-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 8px; font-size: var(--fs-sm); }
+.conn-row a { color: var(--text); } .conn-row a:hover { text-decoration: underline; }
+.conn-what { color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.conn-err { grid-column: 2 / -1; color: var(--danger); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.conn-foot { margin: 4px 8px 4px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); }
+.conn-speed { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.conn-test { padding: 0; min-height: 0; font-size: var(--fs-xs); }

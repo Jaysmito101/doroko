@@ -59,6 +59,8 @@ export type Turn = {
   /** What the agent reported using for this reply (not every agent reports every number). */
   /** cached: tokens read from the prompt cache (cheap), counted apart from input. */
   usage?: { input: number; output: number; cost?: number; cached?: number };
+  /** The model and effort this reply was asked to use (none: the agent's own default). */
+  model?: string; effort?: string;
   /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
   via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
@@ -77,7 +79,7 @@ export type Turn = {
 
 export type ThreadSummary = {
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
-  model?: string;
+  model?: string; effort?: string;
   /** The running reply is waiting for the person to answer a question. */
   waiting?: boolean;
   /** How the latest reply stands. */
