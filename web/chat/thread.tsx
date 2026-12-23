@@ -26,6 +26,19 @@ export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: {
   }
 }
 
+/** Resolve a conversation (put it away) or reopen it. False if it failed (already reported). */
+export async function setResolved(devId: string, t: ThreadSummary, resolved: boolean): Promise<boolean> {
+  try {
+    await rpc(devId, "chat.resolve", { thread: t.id, resolved });
+    toast(resolved ? "Resolved. It stays under Resolved; a new message reopens it" : "Reopened");
+    return true;
+  } catch (e) {
+    const m = (e as Error).message;
+    toast(/invalid request|unknown method/i.test(m) ? "Update this device's daemon to resolve conversations" : m, true);
+    return false;
+  }
+}
+
 /**
  * Conversations already seen: in memory for this tab, and encrypted in IndexedDB (web/chats-cache.ts) across reloads. Opening one shows it
  * at once; the device then sends only the turns that changed since the cached revision.
@@ -178,6 +191,14 @@ function useLastSeen(thread: string): number {
   return before;
 }
 
+/** Going to one reply of a conversation, open now or about to be. */
+let wanted: { thread: string; reply: number } | null = null;
+const wantSubs = new Set<() => void>();
+export const jumpPending = (thread: string) => wanted?.thread === thread;
+/** Where you had scrolled to in each conversation (the reply at the top, and how far into it), unless you were at the end. For this tab. */
+const places = new Map<string, { reply: number; into: number }>();
+export function jumpTo(thread: string, reply: number) { wanted = { thread, reply }; for (const f of wantSubs) f(); }
+
 export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
   /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
   onSendBack?: (turn: Turn, direct: boolean) => void;
@@ -208,14 +229,28 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
     return () => { clearTimeout(t); document.removeEventListener("selectionchange", on); };
   }, [!!onQuote]);
   const follow = useRef(true), top = useRef(0);
+  const back = useRef(places.get(at.threadId)), held = useRef(false); // the place to go back to; whether you were taken to a place (new replies then leave you there)
   const [away, setAway] = useState(false), [fresh, setFresh] = useState(false);
   const lastTurn = turns[turns.length - 1], newest = lastTurn?.id;
   const toEnd = () => { const b = box.current; if (b) { b.scrollTop = b.scrollHeight; top.current = b.scrollTop; } };
   useEffect(() => { // a message you sent brings you back down; one from the calendar does not pull you away from what you are reading
-    if (!follow.current && lastTurn?.via && lastTurn.via !== "steer") { setFresh(true); return; }
+    if (!follow.current && (lastTurn?.via && lastTurn.via !== "steer" || held.current && lastTurn && lastTurn.startedAt <= openedAt)) { setFresh(true); return; }
     follow.current = true; setAway(false); setFresh(false); toEnd();
   }, [newest]);
   useEffect(() => { if (!follow.current) setFresh(true); }, [lastTurn?.rev]);
+  const seek = () => {
+    const el = wanted?.thread === at.threadId ? inner.current?.children[wanted.reply - 1] : undefined;
+    if (!el) return;
+    wanted = null; back.current = undefined; held.current = true; follow.current = false; setAway(true);
+    el.scrollIntoView({ block: "start" }); el.classList.remove("found"); void (el as HTMLElement).offsetWidth; el.classList.add("found");
+  };
+  const goBack = () => {
+    const p = back.current, el = p && inner.current?.children[p.reply] as HTMLElement | undefined, b = box.current;
+    if (!p || !el || !b) return;
+    back.current = undefined; held.current = true; follow.current = false; setAway(true);
+    b.scrollTop += el.getBoundingClientRect().top - b.getBoundingClientRect().top + p.into; top.current = b.scrollTop;
+  };
+  useEffect(() => { seek(); goBack(); wantSubs.add(seek); return () => { wantSubs.delete(seek); }; }, [at.threadId, turns.length]);
   useEffect(() => {
     const ro = new ResizeObserver(() => { if (follow.current) toEnd(); });
     ro.observe(box.current!); ro.observe(inner.current!);
@@ -227,6 +262,10 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
     else if (gap < NEAR) { follow.current = true; setFresh(false); }
     top.current = b.scrollTop;
     setAway(gap >= NEAR && !follow.current);
+    if (back.current) return; // not there yet
+    if (follow.current) { places.delete(at.threadId); return; }
+    const y = b.getBoundingClientRect().top, rows = [...inner.current!.children], i = rows.findIndex((r) => r.getBoundingClientRect().bottom > y);
+    if (i >= 0) places.set(at.threadId, { reply: i, into: y - rows[i]!.getBoundingClientRect().top });
   };
   const jump = () => { const b = box.current!; setFresh(false); b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }); };
   return (

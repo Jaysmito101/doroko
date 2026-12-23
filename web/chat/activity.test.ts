@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../../shared/agentchat.ts";
 import { type Step, bareCommand, changedFiles, describe as say, duration, editDiff, filesOf, foldWork, kindOf, partsOf, relative, summarize } from "./activity.ts";
-import { groupThreads } from "./threads.ts";
+import { groupThreads, withOpenSide } from "./threads.ts";
 
 let id = 0;
 const step = (name: string, input: unknown, status: Step["status"] = "ok"): Step => ({ k: "tool", id: String(++id), name, input: typeof input === "string" ? input : JSON.stringify(input), status, output: "" });
@@ -54,6 +54,15 @@ test("an edit's before and after, when they arrived whole", () => {
   expect([900, 61_000, 3_700_000].map(duration)).toEqual(["1s", "1m 1s", "1h 1m"]);
 });
 
+test("the side thread open beside each conversation is remembered, closing forgets it, and the list stays short", () => {
+  let m = withOpenSide(withOpenSide({}, "a", "x"), "b", "y");
+  expect(m).toEqual({ a: "x", b: "y" });
+  m = withOpenSide(m, "a", "z"); expect(Object.keys(m)).toEqual(["b", "a"]); // most recent last
+  expect(withOpenSide(m, "a", null)).toEqual({ b: "y" });
+  for (let i = 0; i < 150; i++) m = withOpenSide(m, "m" + i, "s");
+  expect(Object.keys(m).length).toBe(100); expect(m.b).toBeUndefined(); expect(m.m149).toBe("s");
+});
+
 test("conversations are grouped: what needs you or is running first, then by day", () => {
   const now = new Date(2026, 2, 12, 12).getTime(), day = 86400_000;
   const t = (title: string, ago: number, o = {}) => ({ id: title, agent: "codex", ws: "w", title, preview: "", createdAt: 0, updatedAt: now - ago, turns: 1, running: false, ...o });
@@ -61,4 +70,6 @@ test("conversations are grouped: what needs you or is running first, then by day
   expect(groupThreads(all, "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Active", ["ask", "run"]], ["Today", ["a"]], ["Yesterday", ["b"]], ["Last 7 days", ["c"]], ["Older", ["d"]]]);
   expect(groupThreads([t("Fix login", 1), t("Docs", 2)], "LOG fix", now)[0]![1].map((x) => x.title)).toEqual(["Fix login"]);
   expect(groupThreads(all, "zzz", now)).toEqual([]);
+  // resolved ones go last, whatever their age
+  expect(groupThreads([t("put away", 1, { resolved: { at: now } }), t("old", 40 * day)], "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Older", ["old"]], ["Resolved", ["put away"]]]);
 });

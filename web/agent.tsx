@@ -6,7 +6,7 @@ import { useFlag } from "./prefs.ts";
 import { type AgentInfo, useAgentChoice } from "./chat/picker.tsx";
 import { ImportSheet } from "./chat/nativeimport.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
-import { forgetConversation } from "./chat/thread.tsx";
+import { forgetConversation, setResolved } from "./chat/thread.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
 import { ContinuousPatchPage } from "./patchreview.tsx";
@@ -100,7 +100,8 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
               {installed.some((a) => a.id === "claude-code") && <Button block ghost sm icon="download" class="import-chat" onClick={() => setImporting(true)}>Import from Claude Code</Button>}
               {threads.loading && !threads.data ? <Spinner /> : (
                 <ThreadList threads={threads.data ?? []} agentName={name} current={current} busyId={deleting}
-                  hrefFor={(id) => href(agentPath, { t: id })} onDelete={remove} onRename={rename} />
+                  hrefFor={(id) => href(agentPath, { t: id })} onDelete={remove} onRename={rename}
+                  onResolve={(t, v) => void setResolved(devId, t, v).then(threads.reload)} />
               )}
             </div>
           </aside>

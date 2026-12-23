@@ -771,6 +771,35 @@ describe("tunnel (port tunnels between devices)", () => {
   });
 });
 
+describe("a tree of threads shares context", () => {
+  test("search, one reply, and shared notes work across the tree without asking the person; nothing leaks outside it", async () => {
+    const chat = await import("../agentchat.ts");
+    const make = (up: string, title: string, text: string) => {
+      const turn = { id: "abcabcabcab1", prompt: "question", attachments: [], startedAt: 1, endedAt: 2, state: "done", blocks: [{ k: "text", text }], rev: 1 };
+      chat.importChunk(up, 0, 1, Buffer.from(JSON.stringify({ v: 1, transcript: "", turns: [turn] }), "utf8").toString("base64"));
+      return chat.importThread(log, { ws: "w1", upload: up, agent: "claude-code", from: { agent: "claude-code", device: "d1", workspace: "proj", title } });
+    };
+    const main = make("aabbccddeeff0091", "Main work", "the zebra port is 4242"), stranger = make("aabbccddeeff0092", "Unrelated", "zebra elsewhere");
+    const [a, b] = [0, 1].map(() => chat.branch(log, main.id, chat.poll(main.id, 0).turns[0]!.id)); // one thread per reply
+    expect(a!.id).toBe(b!.id);
+    asked.length = 0;
+    const kid = session("chat", a!.id), top = session("chat", main.id), out = session("chat", stranger.id);
+    const found = await (await kid.call("/conversations/threads?search=zebra")).text();
+    expect(found).toContain(main.id); expect(found).toContain("reply 1:"); expect(found).not.toContain(stranger.id);
+    expect(await (await kid.call("/conversations/threads")).text()).toContain("this conversation, from reply 1");
+    expect(await (await kid.call(`/conversations/${main.id}?reply=1`)).text()).toContain("4242");
+    expect((await kid.call(`/conversations/${main.id}?reply=9`)).status).toBe(404);
+    expect((await kid.call(`/conversations/${main.id}?to=2`)).status).toBe(400);
+    expect((await kid.call("/conversations/share", { body: { title: "Zebra port", text: "use 4242" } })).status).toBe(200);
+    expect((await kid.call("/conversations/share", { body: { title: " ", text: "x" } })).status).toBe(400);
+    expect(await (await top.call("/conversations/shared")).text()).toContain("use 4242");
+    expect(await (await out.call("/conversations/shared")).text()).toBe("Nothing has been shared here yet.");
+    for (let i = 0; i < 9; i++) await kid.call("/conversations/share", { body: { title: "n" + i, text: "x" } });
+    expect((await kid.call("/conversations/share", { body: { title: "one more", text: "x" } })).status).toBe(429);
+    for (const x of [kid, top, out]) x.s.close();
+  });
+});
+
 describe("conversations.rename", () => {
   test("renames the active Doroko session cleanly via MCP and validates inputs", async () => {
     const chat = await import("../agentchat.ts");

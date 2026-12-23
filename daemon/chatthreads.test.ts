@@ -38,6 +38,10 @@ put(PARENT, thread(PARENT, { title: "Auth work", turnList: [
   { id: "aaaaaaaaaaa1", prompt: "first question", attachments: [], startedAt: 1, endedAt: 2, state: "done", blocks: [{ k: "text", text: "first answer" }], rev: 1 },
   { id: "aaaaaaaaaaa2", prompt: "second question", attachments: [], startedAt: 3, endedAt: 4, state: "done", blocks: [{ k: "text", text: "second answer" }], rev: 2 },
 ] }));
+// a conversation with a thread, and a thread of that thread; only the innermost was active lately
+const NEST = ["6a6a6a6a6a6a6a6a", "6b6b6b6b6b6b6b6b", "6c6c6c6c6c6c6c6c"] as const;
+NEST.forEach((id, i) => put(id, thread(id, { ws: "w2", title: "level " + i, updatedAt: i === 2 ? Date.now() : 2, turnList: [{ ...thread(id).turnList[0], id: "bbbbbbbbbbb" + i }],
+  ...(i ? { branch: { parent: NEST[i - 1], turn: "bbbbbbbbbbb" + (i - 1), n: 1, title: "level " + (i - 1), at: 1 }, branchCtx: { file: join(tmp, "ctx-" + i + ".md"), briefed: true } } : {}) })));
 writeFileSync(join(uploadsDir, ATT + ".png"), PNG);
 writeFileSync(join(uploadsDir, "1111111111111111.png"), PNG); // never attached
 
@@ -60,7 +64,7 @@ describe("saved conversations", () => {
   });
   test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
     const ids = chat.list().map((t) => t.id).sort();
-    expect(ids).toEqual([RUNNING, DONE, QUEUED, PARENT].sort());
+    expect(ids).toEqual([RUNNING, DONE, QUEUED, PARENT, ...NEST].sort());
   });
   test("listing is newest first and can be limited to one workspace", () => {
     expect(chat.list("w1").length).toBe(4);
@@ -138,12 +142,57 @@ describe("side threads", () => {
     expect(ctx.startsWith('# Index of "Auth work" up to reply 1\n\n1. You: first question → first answer')).toBe(true); // an index first, the full text below it
     const parent = chat.list().find((x) => x.id === PARENT)!;
     expect(parent.threads?.map((k) => [k.id, k.turn])).toEqual([[t.id, "aaaaaaaaaaa1"]]); // (checked before the sibling below is opened)
-    expect(() => chat.branch(log, t.id, "aaaaaaaaaaa1")).toThrow(/side threads of its own/);
     expect(chat.branch(log, PARENT, "aaaaaaaaaaa1").id).toBe(t.id); // one thread per reply: asking again opens the same one
     // a family: the conversation, its threads, and threads of the same conversation; nothing else
     const sib = chat.branch(log, PARENT, "aaaaaaaaaaa2");
     expect([chat.sameFamily(PARENT, t.id), chat.sameFamily(t.id, PARENT), chat.sameFamily(t.id, sib.id)]).toEqual([true, true, true]);
     expect([chat.sameFamily(PARENT, DONE), chat.sameFamily(t.id, DONE), chat.sameFamily(PARENT, PARENT)]).toEqual([false, false, false]);
+  });
+  test("side threads nest to any depth: one family, activity counts all the way up, and deleting takes everything below", () => {
+    const get = (id: string) => chat.list().find((x) => x.id === id)!;
+    const [top, mid, low] = NEST;
+    const deep = chat.branch(log, low, "bbbbbbbbbbb2");
+    expect(deep.branch).toMatchObject({ parent: low, n: 1, title: "level 2" });
+    const ctx = readFileSync(join(configDir(), "handovers", `thread-${deep.id}.md`), "utf8");
+    expect(ctx).toContain('itself a side thread, opened from reply 1 of "level 1", id ' + mid); // where to look further up
+    expect([chat.sameFamily(top, deep.id), chat.sameFamily(deep.id, mid), chat.sameFamily(deep.id, PARENT)]).toEqual([true, true, false]);
+    const sib = chat.branch(log, mid, "bbbbbbbbbbb1"); // the reply already has `low`
+    expect(sib.id).toBe(low);
+    // the same tree from any of its conversations, parents first; a search says which reply matched
+    const tree = chat.tree(deep.id);
+    expect(tree).toEqual(chat.tree(top));
+    expect(tree.nodes.map((n) => [n.id, n.depth, n.parent])).toEqual([[top, 0, undefined], [mid, 1, top], [low, 2, mid], [deep.id, 3, low]]);
+    expect(get(low).family).toBe(3);
+    expect(chat.tree(top, "HELLO").nodes.map((n) => n.hits?.map((h) => h.reply))).toEqual([[1], [1], [1], undefined]);
+    expect(chat.tree(top, "level 1").nodes.filter((n) => n.match).map((n) => n.id)).toEqual([mid]);
+    expect(chat.transcriptOf(mid, 1, 1, 5000)).toContain("hello");
+    expect(() => chat.transcriptOf(mid, 2, 2, 5000)).toThrow(/1 finished/);
+    // notes are kept with the main conversation, whoever shares them; the same title replaces
+    chat.share(log, deep.id, "Port", "it is 8080"); chat.share(log, deep.id, "port", "it is 9090"); chat.share(log, mid, "Schema", "v2");
+    expect(chat.tree(low).notes.map((n) => [n.from, n.text])).toEqual([[mid, "v2"], [deep.id, "it is 9090"]]);
+    chat.unshare(low, chat.tree(low).notes[0]!.id);
+    expect(chat.tree(top).notes.map((n) => n.title)).toEqual(["port"]);
+    expect(chat.tree(PARENT).notes).toEqual([]);
+    expect(get(top).threads!.map((k) => k.id)).toEqual([mid]); // each lists its own
+    expect([top, mid, low].map((id) => get(id).resolved)).toEqual([undefined, undefined, undefined]); // quiet themselves, but not below
+    chat.del(log, mid);
+    expect([mid, low, deep.id].some((id) => chat.exists(id))).toBe(false);
+    expect(get(top).resolved).toMatchObject({ auto: true });
+  });
+  test("resolving puts a conversation away and reopening brings it back; a quiet week resolves it, unless a side thread moved", () => {
+    const get = (id: string) => chat.list().find((x) => x.id === id)!;
+    expect(get(DONE).resolved).toMatchObject({ auto: true }); // last active in 1970
+    const before = get(DONE).updatedAt;
+    expect(chat.setResolved(DONE, false).resolved).toBeUndefined();
+    expect(get(DONE).updatedAt).toBe(before); // reopening does not pretend something happened in it
+    expect(chat.setResolved(DONE, true).resolved).toEqual({ at: expect.any(Number) });
+    expect(JSON.parse(readFileSync(join(threadsDir, DONE + ".json"), "utf8")).resolved.at).toBeGreaterThan(0);
+    const kid = get(PARENT).threads![0]!.id;
+    expect(get(PARENT).resolved).toBeUndefined(); // its side threads were just opened
+    chat.setResolved(kid, true);
+    expect(get(PARENT).threads!.find((k) => k.id === kid)!.resolved).toBeDefined();
+    expect(get(PARENT).resolved).toBeUndefined();
+    expect(() => chat.setResolved("9999999999999999", true)).toThrow(/unknown thread/);
   });
   test("deleting a conversation deletes its side threads and their context files", () => {
     const kids = chat.list().find((x) => x.id === PARENT)!.threads!.map((k) => k.id);

@@ -169,6 +169,7 @@ function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: s
           <Icon name="thread" size={13} />
           <span class="thread-chip-n">{k.turns} {k.turns === 1 ? "reply" : "replies"}</span>
           {(k.waiting || k.running) && <span class={k.waiting ? "warn-text" : "faint"}>{k.waiting ? "needs your answer" : "working…"}</span>}
+          {k.resolved && <span class="faint">resolved</span>}
         </button>
       ))}
       {threads.length > 3 && <span class="faint xs">+{threads.length - 3} more threads · {turns} replies{live ? " · working" : ""}</span>}
@@ -236,7 +237,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
       {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {text && <CopyButton text={text} label="Copy reply" />}
         {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
-        {onSendBack && text && <Menu icon="arrow-left" label="Send this reply to the main conversation" title="Send to the main conversation" items={[
+        {onSendBack && text && <Menu icon="arrow-left" label="Send this reply back to where the thread was opened" title="Send back to where it was opened" items={[
           { icon: "send", label: "Send now", hint: "queued if it is busy", onClick: () => onSendBack(true) },
           { icon: "pencil", label: "Edit in its message box first", onClick: () => onSendBack(false) },
         ]} />}

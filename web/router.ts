@@ -39,12 +39,13 @@ function withQuery(key: string, value: string | null): string {
 /**
  * Open something layered over the page (a side panel) as part of the address, so a reload or a shared link keeps it open.
  * The first open adds a history step, so Back closes it (on a phone it covers the page); switching to another replaces it.
+ * `inPlace`: put back what was open here before, without a step of its own (Back then leaves the page, as it would have).
  */
-export function openLayer(key: string, value: string) {
+export function openLayer(key: string, value: string, inPlace = false) {
   const to = withQuery(key, value);
   if (to === location.hash) return;
   const had = new URLSearchParams(location.hash.split("?")[1] ?? "").has(key);
-  if (had) history.replaceState(history.state, "", to);
+  if (had || inPlace) history.replaceState(history.state, "", to);
   else history.pushState({ layer: key, from: location.hash }, "", to);
   dispatchEvent(new HashChangeEvent("hashchange"));
 }

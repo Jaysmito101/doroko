@@ -3,7 +3,7 @@ import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { Icon } from "../icons.tsx";
 import { Menu } from "../menu.tsx";
 import { Empty } from "../ui.tsx";
-import { asking, busy, groupThreads, shortWhen } from "./threads.ts";
+import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./threads.ts";
 
 /** Two letters on a tint: which agent this is, at a glance, without borrowing anyone's logo. */
 const MARK: Record<string, string> = { "claude-code": "CC", codex: "CX", opencode: "OC", antigravity: "AG" };
@@ -11,11 +11,11 @@ export const AgentMark = ({ agent, name }: { agent: string; name: string }) =>
   <span class={`mark mark-${MARK[agent] ? agent : "other"}`} title={name} aria-hidden="true">{MARK[agent] ?? name.slice(0, 2).toUpperCase()}</span>;
 
 /** The conversations: what runs or needs you first, then by day. A search box appears once there are enough to lose one in. */
-export function ThreadList({ threads, agentName, current, hrefFor, onRename, onDelete, busyId }: {
+export function ThreadList({ threads, agentName, current, hrefFor, onRename, onResolve, onDelete, busyId }: {
   threads: ThreadSummary[]; agentName: (id: string) => string; current: string; hrefFor: (id: string) => string;
-  onRename: (t: ThreadSummary) => void; onDelete: (t: ThreadSummary) => void; busyId?: string;
+  onRename: (t: ThreadSummary) => void; onResolve: (t: ThreadSummary, resolved: boolean) => void; onDelete: (t: ThreadSummary) => void; busyId?: string;
 }) {
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(""), [showResolved, setShowResolved] = useState(false);
   if (!threads.length) return <Empty icon="message" title="No conversations yet">Start one and it stays here, so you can come back to it.</Empty>;
   const groups = groupThreads(threads.filter((t) => !t.branch), q); // side threads live inside their conversation
   return (
@@ -24,8 +24,10 @@ export function ThreadList({ threads, agentName, current, hrefFor, onRename, onD
       {!groups.length && <p class="pad faint small center">Nothing matches “{q}”.</p>}
       {groups.map(([title, list]) => (
         <section key={title}>
-          <h3 class="thread-day">{title}</h3>
-          <ul class="threads">
+          <h3 class="thread-day">{title === RESOLVED && !q
+            ? <button type="button" class="thread-fold" aria-expanded={showResolved} onClick={() => setShowResolved(!showResolved)}><Icon name={showResolved ? "chevron-down" : "chevron-right"} size={12} />{title} ({list.length})</button>
+            : title}</h3>
+          {(title !== RESOLVED || q || showResolved) && <ul class="threads">
             {list.map((t) => (
               <li key={t.id} class={"thread" + (t.id === current ? " sel" : "") + (busyId === t.id ? " going" : "")}>
                 <a class="thread-link" href={hrefFor(t.id)} aria-current={t.id === current ? "true" : undefined}>
@@ -37,11 +39,12 @@ export function ThreadList({ threads, agentName, current, hrefFor, onRename, onD
                 </a>
                 <Menu class="thread-menu" label={`Options for ${t.title}`} title={t.title} items={[
                   { icon: "pencil", label: "Rename", onClick: () => onRename(t) },
+                  !busy(t) && { icon: t.resolved ? "undo" : "check", label: t.resolved ? "Reopen" : "Resolve", onClick: () => onResolve(t, !t.resolved) },
                   { icon: "trash", label: "Delete", danger: true, onClick: () => onDelete(t) },
                 ]} />
               </li>
             ))}
-          </ul>
+          </ul>}
         </section>
       ))}
     </>

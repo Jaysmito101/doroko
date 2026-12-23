@@ -7,7 +7,7 @@ import { AgentMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
 import { forgetConversation, useFreshThreads } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
-import { asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
+import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
@@ -18,7 +18,7 @@ import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner 
 
 type Row = ThreadSummary & { dev: string; cached?: boolean };
 const PAGE = 25;
-const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"]] as const;
+const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"], ["resolved", RESOLVED]] as const;
 
 /**
  * Every conversation on every device, newest first. Encrypted browser-local summaries paint while devices are offline or loading; each
@@ -67,7 +67,7 @@ function useAllChats(dir: Directory) {
   const freshOf = useFreshThreads();
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]!, f = freshOf(r.dev, r.id);
-    if (f && (r.cached || f.updatedAt >= r.updatedAt)) rows[i] = { ...r, ...f, dev: r.dev, ...(r.threads && !f.threads ? { threads: r.threads } : {}), cached: false };
+    if (f && (r.cached || f.updatedAt >= r.updatedAt)) rows[i] = { ...r, ...f, dev: r.dev, resolved: f.resolved, ...(r.threads && !f.threads ? { threads: r.threads } : {}), cached: false };
   }
   const failed = dir.devices.filter((d) => live[d.id] === null && d.online).map((d) => d.name);
   return { rows, failed, stale, ready: saved !== null || answered.size > 0, settled: !pending && !dir.loading && saved !== null };
@@ -131,12 +131,14 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
       if (agent && t.agent !== agent) return false;
       if (status === "active" && !busy(t)) return false;
       if (status === "waiting" && !asking(t)) return false;
+      if (status === "resolved" ? !t.resolved : t.resolved && !q) return false; // put away: under its own filter, or found by searching
       const text = `${t.title} ${t.preview ?? ""} ${workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? ""}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [rows, q, device, agent, status, dir.devices.length]);
   const picked = !!(device || agent || status), filtering = !!q || picked;
-  const sorted = [...filtered].sort((a, b) => Number(asking(b)) - Number(asking(a)) || b.updatedAt - a.updatedAt).slice(0, shown);
+  const resolved = rows.filter((t) => t.resolved).length;
+  const sorted = [...filtered].sort((a, b) => Number(!!a.resolved) - Number(!!b.resolved) || Number(asking(b)) - Number(asking(a)) || b.updatedAt - a.updatedAt).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
   if (!all.ready) return <Spinner />;
   if (!rows.length && !all.failed.length) return !all.settled ? <Spinner /> : (
@@ -156,7 +158,7 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
         {picked && <Button sm ghost onClick={() => { setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); setShowFilters(false); }}>Clear</Button>}
       </div>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
-      {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No chats."}</p> : <>
+      {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No open chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
           <section key={title}>
             <h2 class="thread-day">{title}</h2>
@@ -168,6 +170,7 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
           {filtered.length > shown && <Button sm onClick={() => setShown(shown + PAGE)}>Show more</Button>}
         </div>
       </>}
+      {resolved > 0 && !filtering && <button type="button" class="thread-day thread-fold" onClick={() => reset(setStatus)("resolved")}><Icon name="chevron-right" size={12} />{RESOLVED} ({resolved})</button>}
     </div>
   );
 }

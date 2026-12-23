@@ -100,9 +100,21 @@ export type ThreadSummary = {
   branch?: BranchOf;
   /** This conversation's side threads, by the reply each was opened from. */
   threads?: BranchView[];
+  /** Put away: by the person, or (`auto`) after RESOLVE_AFTER_MS without activity. A new message, or reopening it, brings it back. */
+  resolved?: Resolved;
+  /** The tree it is part of (the main conversation and every side thread below it), when it has side threads: how many of those. */
+  family?: number;
 };
+export type Resolved = { at: number; auto?: true };
+/** One conversation in a thread tree. `n`: the reply of its parent it was opened from. With a search: whether it matched, and where. */
+export type TreeNode = { id: string; parent?: string; n?: number; depth: number; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved;
+  match?: true; hits?: { reply: number; text: string }[] };
+/** Something an agent shared with every conversation of its tree. */
+export type SharedNote = { id: string; from: string; title: string; text: string; at: number };
+/** A main conversation and everything below it, each parent before its threads. */
+export type ThreadTree = { root: string; nodes: TreeNode[]; notes: SharedNote[] };
 export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number };
-export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string };
+export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
 export type QueuedView = { id: string; prompt: string; images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
 export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" };
@@ -124,6 +136,12 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
   queue?: QueuedMessage[];
+  /** When the person last reopened it: it counts as activity, so an old conversation is not resolved again at once. */
+  reopenedAt?: number;
+  /** On a main conversation: what the agents of its tree shared with each other. */
+  shared?: SharedNote[];
+  /** When this conversation's agent session was last told about shared notes. */
+  sharedSeen?: number;
   /** The running reply's agent process (pid and executable name), so a daemon that restarted can stop one it left behind. */
   proc?: { pid: number; bin: string };
 };
@@ -142,8 +160,11 @@ export const LIMITS = {
   turnBytes: 256 * 1024, // per turn, newest kept
   toolInput: 2000,
   toolOutput: 4000,
-  threads: 40,
+  threads: 100, // conversations kept per device (resolved ones too); starting a new one deletes the least recently active beyond this
 } as const;
+
+/** A conversation (or side thread) without activity for this long counts as resolved. */
+export const RESOLVE_AFTER_MS = 7 * 24 * 3600_000;
 
 /** How an agent shows an image to the person: a markdown image whose address is `doroko-image:<path inside the workspace>`. */
 export const IMAGE_SCHEME = "doroko-image:";

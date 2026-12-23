@@ -48,7 +48,8 @@ export async function invoke(s: Session, t: Target, raw: Record<string, unknown>
 type Route = { method: string; re: RegExp; params: string[]; target: (s: Session, m: RegExpExecArray) => Target };
 const routes: Route[] = [];
 for (const cap of CAPABILITIES) {
-  for (const action of cap.actions) {
+  // exact paths before ones with parameters: "/conversations/threads" is not a conversation called "threads"
+  for (const action of [...cap.actions].sort((a, b) => Number(a.path.includes("{")) - Number(b.path.includes("{")))) {
     const params: string[] = [];
     const src = (cap.base + action.path).replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{(\w+)\}/g, (_m, p: string) => { params.push(p); return "([^/]+)"; });
     routes.push({ method: action.method, re: new RegExp(`^${src}$`), params, target: () => ({ cap, action }) });

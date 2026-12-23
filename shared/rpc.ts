@@ -443,6 +443,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const rev = int(p.rev, 0, 1e9, 0);
       return typeof p.thread === "string" && HEX16.test(p.thread) && rev !== null ? { thread: p.thread, rev } : null;
     }
+    case "chat.tree": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread)) return null;
+      if (p.q === undefined) return { thread: p.thread };
+      return typeof p.q === "string" && p.q.length <= 100 && !/[\x00-\x1f\x7f]/.test(p.q) ? { thread: p.thread, q: p.q } : null;
+    }
+    case "chat.unshare": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.note === "string" && HEX16.test(p.note) ? { thread: p.thread, note: p.note } : null;
+    case "chat.resolve": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.resolved === "boolean" ? { thread: p.thread, resolved: p.resolved } : null;
     case "chat.rename": {
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.title !== "string") return null;
       const title = p.title.trim();
