@@ -82,16 +82,20 @@ function windowsFresh(base: Record<string, string>): Record<string, string> {
   return out;
 }
 
-function unixFresh(base: Record<string, string>): Record<string, string> {
+function unixShell(base: Record<string, string>) {
   let shell = base.SHELL;
   try { shell ||= userInfo().shell ?? ""; } catch { /* no passwd entry */ }
   shell ||= process.platform === "darwin" ? "/bin/zsh" : "/bin/sh";
-  const marker = "__DOROKO_ENV_7f3a__";
   // a login + interactive shell reads the same startup files a terminal does (.zprofile and .zshrc, .bash_profile and .bashrc)
-  const r = spawnSync(shell, ["-ilc", `printf '\\n%s\\n' ${marker}; env -0`], {
-    encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"], env: { ...base, TERM: "dumb" },
+  return { shell, args: ["-ilc", `printf '\\n%s\\n' ${MARKER}; env -0`], env: { ...base, TERM: "dumb" } };
+}
+const MARKER = "__DOROKO_ENV_7f3a__";
+function unixFresh(base: Record<string, string>): Record<string, string> {
+  const s = unixShell(base);
+  const r = spawnSync(s.shell, s.args, {
+    encoding: "utf8", timeout: 8000, stdio: ["ignore", "pipe", "ignore"], env: s.env,
   });
-  return r.status === 0 ? parseEnvDump(r.stdout ?? "", marker) : {};
+  return r.status === 0 ? parseEnvDump(r.stdout ?? "", MARKER) : {};
 }
 
 function freshEnv(base: Record<string, string>): Record<string, string> {
@@ -100,28 +104,51 @@ function freshEnv(base: Record<string, string>): Record<string, string> {
 
 /** Full CLI environment; on Unix set PWD to the selected workspace because the daemon service inherited PWD can be stale. */
 export function agentEnv(extra: Record<string, string> = {}, workspaceCwd?: string): Record<string, string> {
-  if (!cached || Date.now() - cached.at > CACHE_MS) {
-    const base: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v;
-    const fresh = freshEnv(base);
-    const env = { ...base };
-    // Windows variable names are case-insensitive: replace an old spelling instead of adding a second one
-    const keyOf = new Map(Object.keys(env).map((k) => [win ? k.toLowerCase() : k, k]));
-    for (const [k, v] of Object.entries(fresh)) {
-      const old = keyOf.get(win ? k.toLowerCase() : k);
-      if (old && old !== k) delete env[old];
-      env[k] = v;
-    }
-    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
-    const oldPath = Object.entries(base).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
-    const freshPath = Object.entries(fresh).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
-    for (const k of Object.keys(env)) if (k.toLowerCase() === "path") delete env[k];
-    env[pathKey] = mergePath(freshPath, oldPath);
-    for (const k of Object.keys(env)) if (DROP.test(k)) delete env[k];
-    env.HOME ??= homedir();
-    cached = { at: Date.now(), env };
-  }
+  // A login shell can take seconds to start (nvm, conda...), and nothing else in the daemon runs while it waits for one: so elsewhere than on
+  // Windows (where this is a quick registry read) an old answer is used at once and renewed in the background.
+  if (!cached || (win && Date.now() - cached.at > CACHE_MS)) { const base = ownEnv(); cached = { at: Date.now(), env: build(base, freshEnv(base)) }; }
+  else refreshAgentEnv();
   return { ...cached.env, ...extra, ...(!win && workspaceCwd ? { PWD: workspaceCwd } : {}) };
+}
+function ownEnv() {
+  const base: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v;
+  return base;
+}
+let refreshing = false;
+/** macOS and Linux: renew the environment in the background when it is missing or older than a minute. */
+export function refreshAgentEnv() {
+  if (win || refreshing || (cached && Date.now() - cached.at <= CACHE_MS)) return;
+  refreshing = true;
+  void (async () => {
+    const base = ownEnv(), s = unixShell(base);
+    const proc = Bun.spawn([s.shell, ...s.args], { env: s.env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const t = setTimeout(() => proc.kill("SIGKILL"), 20_000);
+    try {
+      const out = await new Response(proc.stdout).text();
+      const fresh = (await proc.exited) === 0 ? parseEnvDump(out, MARKER) : {};
+      if (Object.keys(fresh).length || !cached) cached = { at: Date.now(), env: build(base, fresh) };
+      else cached.at = Date.now(); // the shell failed this time: keep what worked
+    } finally { clearTimeout(t); }
+  })().catch(() => {}).finally(() => { refreshing = false; });
+}
+function build(base: Record<string, string>, fresh: Record<string, string>) {
+  const env = { ...base };
+  // Windows variable names are case-insensitive: replace an old spelling instead of adding a second one
+  const keyOf = new Map(Object.keys(env).map((k) => [win ? k.toLowerCase() : k, k]));
+  for (const [k, v] of Object.entries(fresh)) {
+    const old = keyOf.get(win ? k.toLowerCase() : k);
+    if (old && old !== k) delete env[old];
+    env[k] = v;
+  }
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
+  const oldPath = Object.entries(base).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
+  const freshPath = Object.entries(fresh).find(([k]) => k.toLowerCase() === "path")?.[1] ?? "";
+  for (const k of Object.keys(env)) if (k.toLowerCase() === "path") delete env[k];
+  env[pathKey] = mergePath(freshPath, oldPath);
+  for (const k of Object.keys(env)) if (DROP.test(k)) delete env[k];
+  env.HOME ??= homedir();
+  return env;
 }
 
 /** Forget the cached environment (tests, or after the user changed their PATH and wants it picked up at once). */

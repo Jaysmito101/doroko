@@ -2,7 +2,7 @@ import { type BrowserSigner, socketText } from "../shared/identity.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { handshakeText, isDeviceAuth } from "../shared/dashauth.ts";
 import { parseDashEvent, type DashEvent } from "../shared/protocol.ts";
-import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
+import { initiateKeyExchange, type PqEnvelope, type PqOffer, type PqSession } from "../shared/pqc.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { RTCPeerConnection } from "werift";
 import { RPC_CHANNEL, Reassembler, toFrames, type RtcReply } from "../shared/rtcrpc.ts";
@@ -16,7 +16,9 @@ type Kx = ReturnType<typeof initiateKeyExchange>;
 const unhex = (value: string) => Uint8Array.from(value.match(/.{2}/g) ?? [], (pair) => parseInt(pair, 16));
 
 /** Small protocol client for integration/UI scripts; every dashboard frame and device RPC uses the production E2E path. */
-export function createEncryptedDashboardClient(base: string, signer: BrowserSigner, deviceKey: (deviceId: string) => string | undefined) {
+export function createEncryptedDashboardClient(base: string, signer: BrowserSigner, deviceKey: (deviceId: string) => string | undefined,
+  /** A trusted browser's proof for this session (web/accountkey.ts proofFor): a device pinned to an account asks for it. */
+  proof?: (deviceId: string, offer: PqOffer) => Promise<unknown>) {
   let socket: WebSocket | undefined;
   let ready: Promise<void> | undefined;
   let resolveReady: (() => void) | undefined;
@@ -153,7 +155,7 @@ export function createEncryptedDashboardClient(base: string, signer: BrowserSign
     if (inProgress) return inProgress;
     const task = (async () => {
       const kx = initiateKeyExchange();
-      const answer = await rawRpc(deviceId, "e2e.open", kx.offer as unknown as Record<string, unknown>, 20_000) as any;
+      const answer = await rawRpc(deviceId, "e2e.open", { ...kx.offer, ...(proof ? { client: await proof(deviceId, kx.offer) } : {}) } as unknown as Record<string, unknown>, 20_000) as any;
       const auth = answer?.auth;
       const expected = deviceKey(deviceId);
       let valid = false;

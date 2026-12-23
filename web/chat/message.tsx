@@ -14,7 +14,8 @@ import { useSmoothText } from "./smooth.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
-import { CheckpointCard, ProcessCard, WaitCard } from "./runcards.tsx";
+import { ProcessCard } from "./processcard.tsx";
+import { CheckpointCard, WaitCard } from "./runcards.tsx";
 
 /** Where a conversation lives: what its messages need to fetch images, answer questions and link to files. `root` is the workspace's folder. */
 export type Place = { devId: string; wsId: string; threadId: string; root?: string };

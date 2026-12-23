@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
+import { refreshAgentEnv } from "./agentenv.ts";
 import { agentPolicy } from "./policy.ts";
 
 /**
@@ -55,6 +56,17 @@ const which = (name: string) => Bun.which(name, { PATH: process.env.PATH ?? "" }
  */
 export function resolveShim(shim: string, bins: string[]): string | null {
   if (!win || !/\.(cmd|bat)$/i.test(shim)) return shim;
+  // looking through every installed package takes seconds on a slow disk and nothing else runs meanwhile: once per version of the shim
+  let key = shim;
+  try { key += "|" + statSync(shim).mtimeMs; } catch {}
+  const known = shims.get(key);
+  if (known && existsSync(known)) return known;
+  const exe = findShimTarget(shim, bins);
+  if (exe) shims.set(key, exe);
+  return exe;
+}
+const shims = new Map<string, string>();
+function findShimTarget(shim: string, bins: string[]): string | null {
   const dir = dirname(shim);
   let text = "";
   try { text = readFileSync(shim, "utf8").slice(0, 8192); } catch {}
@@ -78,7 +90,17 @@ export function resolveShim(shim: string, bins: string[]): string | null {
   return found(join(dir, "node_modules"), 5) ?? shim;
 }
 
+const found = new Map<string, { at: number; bin: string }>();
+const FOUND_MS = 60_000;
+/** Where a connector's CLI is. A hit is remembered for a minute (while the file is still there): the search reads many folders. */
 export function findBinary(c: Connector): string | null {
+  const key = `${c.id}|${process.env.PATH ?? ""}`, hit = found.get(key);
+  if (hit && Date.now() - hit.at < FOUND_MS && existsSync(hit.bin)) return hit.bin;
+  const bin = searchBinary(c);
+  if (bin) found.set(key, { at: Date.now(), bin }); else found.delete(key);
+  return bin;
+}
+function searchBinary(c: Connector): string | null {
   for (const b of c.bins) {
     // Prefer the native Windows executable over a PATH .cmd/.bat shim. Bun can execute
     // the .exe directly without routing CLI arguments through a command shell.
@@ -108,7 +130,18 @@ export function findBinary(c: Connector): string | null {
   return null;
 }
 
+const versions = new Map<string, string>();
+/** `<cli> --version`, asked once per installed file: starting these CLIs is heavy, and every page that lists agents wants it. */
 async function version(bin: string): Promise<string> {
+  let key = bin;
+  try { const s = statSync(bin); key = `${bin}|${s.mtimeMs}|${s.size}`; } catch {}
+  const known = versions.get(key);
+  if (known) return known;
+  const v = await askVersion(bin);
+  if (v) versions.set(key, v);
+  return v;
+}
+async function askVersion(bin: string): Promise<string> {
   try {
     const proc = Bun.spawn([bin, "--version"], { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true, env: { PATH: process.env.PATH ?? "", HOME: h, USERPROFILE: h, SystemRoot: process.env.SystemRoot ?? "" } });
     const t = setTimeout(() => proc.kill(), 5000);
@@ -120,6 +153,7 @@ async function version(bin: string): Promise<string> {
 }
 
 export async function detectAgents() {
+  refreshAgentEnv(); // someone is about to use an agent: have a fresh environment ready
   return Promise.all(CONNECTORS.map(async (c) => {
     const bin = findBinary(c);
     const cfg = c.configDirs.filter((d) => existsSync(d)).length > 0;

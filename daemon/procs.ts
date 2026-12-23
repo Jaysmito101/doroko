@@ -19,6 +19,10 @@ type Proc = {
   id: string; owner: string; name: string; command: string; cwd: string; shell: string; startedAt: number; endedAt?: number;
   state: "running" | "exited" | "stopped"; code?: number | null; urls: string[];
   lines: Line[]; bytes: number; seq: number; dropped: number;
+  /** The unfinished last line of each stream (a prompt, a progress bar as it stands now). */
+  partial: { out: string; err: string };
+  /** Goes up with every change someone following it should see; `changed` wakes them. */
+  rev: number; changed: Set<() => void>;
   proc: Bun.Subprocess; timer: ReturnType<typeof setTimeout>;
   show?: (b: ProcessBlock) => void;
   listeners: Set<(p: Proc, line?: Line) => void>;
@@ -48,6 +52,7 @@ const block = (p: Proc): ProcessBlock => ({
   ...(p.state !== "running" ? { code: p.code ?? null, endedAt: p.endedAt } : {}), ...(p.urls.length ? { urls: p.urls.slice(0, 4) } : {}),
 });
 const emit = (p: Proc, line?: Line) => { for (const f of [...p.listeners]) { try { f(p, line); } catch {} } };
+const touch = (p: Proc) => { p.rev++; for (const f of [...p.changed]) f(); };
 const show = (p: Proc) => { try { p.show?.(block(p)); } catch {} };
 
 function push(p: Proc, text: string, err: boolean) {
@@ -62,6 +67,14 @@ function push(p: Proc, text: string, err: boolean) {
   }
   if (found) show(p);
   emit(p, line);
+  touch(p);
+}
+
+/** What a terminal would show of a line that redraws itself with carriage returns (a progress bar): its last state. */
+export function lastDrawn(s: string) {
+  let end = s.length;
+  while (end && s[end - 1] === "\r") end--;
+  return s.slice(s.lastIndexOf("\r", end - 1) + 1, end);
 }
 
 async function pump(p: Proc, stream: ReadableStream<Uint8Array>, err: boolean) {
@@ -69,13 +82,16 @@ async function pump(p: Proc, stream: ReadableStream<Uint8Array>, err: boolean) {
   let buf = "";
   try {
     for await (const chunk of stream) {
-      buf += dec.decode(chunk, { stream: true });
-      let i: number;
-      while ((i = buf.search(/\r?\n|\r/)) >= 0) { push(p, buf.slice(0, i), err); buf = buf.slice(i + (buf[i] === "\r" && buf[i + 1] === "\n" ? 2 : 1)); }
-      if (buf.length > PROC_LIMITS.line * 4) { push(p, buf, err); buf = ""; }
+      const parts = (buf + dec.decode(chunk, { stream: true })).split("\n");
+      buf = parts.pop()!;
+      for (const l of parts) push(p, lastDrawn(l), err);
+      if (buf.length > PROC_LIMITS.line * 4) { push(p, lastDrawn(buf), err); buf = ""; }
+      const now = clean(lastDrawn(buf)).slice(0, PROC_LIMITS.line), side = err ? "err" : "out";
+      if (now !== p.partial[side]) { p.partial[side] = now; touch(p); }
     }
   } catch { /* the process went away */ }
-  if (buf) push(p, buf, err);
+  p.partial[err ? "err" : "out"] = "";
+  if (buf) push(p, lastDrawn(buf), err);
 }
 
 /** Start a command in the background. `owner` is the conversation (or the session, outside chat) it belongs to. */
@@ -90,7 +106,7 @@ export function start(o: { owner: string; command: string; cwd: string; name?: s
   const hours = Math.min(o.hours ?? PROC_LIMITS.defaultHours, PROC_LIMITS.maxHours);
   const p: Proc = {
     id: randomBytes(8).toString("hex"), owner: o.owner, name: (o.name || o.command.split("\n")[0]!).slice(0, 80), command: o.command, cwd: o.cwd, shell: shell.id,
-    startedAt: Date.now(), state: "running", urls: [], lines: [], bytes: 0, seq: 0, dropped: 0, proc: child, listeners: new Set(), show: o.show,
+    startedAt: Date.now(), state: "running", urls: [], lines: [], bytes: 0, seq: 0, dropped: 0, partial: { out: "", err: "" }, rev: 0, changed: new Set(), proc: child, listeners: new Set(), show: o.show,
     timer: setTimeout(() => { push(p, `[Doroko stopped this process: it reached its ${hours} h limit]`, true); stopProc(p); }, hours * 3600_000),
   };
   procs.set(p.id, p);
@@ -98,7 +114,7 @@ export function start(o: { owner: string; command: string; cwd: string; name?: s
     clearTimeout(p.timer);
     if (p.state === "running") { p.state = "exited"; p.code = child.exitCode; }
     p.endedAt = Date.now();
-    show(p); emit(p);
+    show(p); emit(p); touch(p);
     pruneEnded();
   });
   show(p);
@@ -144,6 +160,31 @@ export function logs(p: Proc, o: { after?: number; tail?: number; grep?: RegExp 
   const cut = lines.length > tail;
   lines = lines.slice(-tail);
   return { ...describe(p), last: p.seq, ...(p.dropped && (o.after ?? 0) < p.lines[0]!.seq ? { dropped: p.dropped } : {}), ...(cut ? { more: "older lines matched too: raise tail, or use after" } : {}), output: lines.map((l) => (l.err ? "! " : "") + l.text).join("\n") };
+}
+
+/** How long new output gathers before it is sent: a chatty build then sends a few batches a second, not one message per line. */
+const GATHER_MS = 80;
+/**
+ * Live output for the dashboard: the lines after `after`, as soon as anything changed since `rev` (or when `wait` ms pass). The caller asks
+ * again with what it got, so nothing is sent twice and nothing is missed when a connection drops in between. `done`: no more will come.
+ */
+export async function follow(p: Proc, o: { after: number; rev: number; wait: number; tail: number }) {
+  if (p.rev === o.rev && !p.endedAt && o.wait > 0) {
+    await new Promise<void>((resolve) => {
+      const end = () => { clearTimeout(t); p.changed.delete(end); resolve(); };
+      const t = setTimeout(end, o.wait);
+      p.changed.add(end);
+    });
+    if (p.rev !== o.rev && !p.endedAt) await Bun.sleep(GATHER_MS);
+  }
+  let i = p.lines.length;
+  while (i > 0 && p.lines[i - 1]!.seq > o.after && p.lines.length - i < o.tail) i--;
+  const rows = p.lines.slice(i);
+  return {
+    rows: rows.map((l): [number, 0 | 1, string] => [l.seq, l.err ? 1 : 0, l.text]), last: p.seq, rev: p.rev, state: p.state, done: !!p.endedAt,
+    ...(p.partial.out || p.partial.err ? { partial: [p.partial.out, p.partial.err].filter(Boolean).join("\n") } : {}),
+    ...(rows.length && rows[0]!["seq"] > o.after + 1 ? { gap: true } : {}), // older lines are gone, or were more than `tail`
+  };
 }
 
 /** Call `fn` on every new line and when the process ends, until the returned function is called. */

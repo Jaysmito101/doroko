@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { refreshAgentEnv } from "./agentenv.ts";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
 import { watchServer, retryDelay } from "./serverconnection.ts";
@@ -94,6 +95,7 @@ function run() {
 
   const setStatus = patchStatus;
   initStatus({ pid: process.pid, version: VERSION, state: "starting", startedAt: Date.now(), since: Date.now(), updatedAt: 0, lastError: "", attempt: 0, nextRetryAt: 0, serverVersion: "", serverProtocol: 0, latest: "" });
+  refreshAgentEnv(); // in the background, so the first agent does not wait for a login shell
   cleanupOldBinary(); // leftover from a Windows self-update
   setInterval(() => setStatus({}), 30_000); // freshness heartbeat for `status`
 

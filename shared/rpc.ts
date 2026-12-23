@@ -71,7 +71,7 @@ export const SPEED_MAX_BYTES = 8 * 1024 * 1024;
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "net.speed": 90_000,
   "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
-  "git.commit": 60_000, "agents.usage": 25_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
+  "git.commit": 60_000, "agents.usage": 90_000, "agents.detect": 30_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -652,7 +652,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "chat.process.logs": {
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.id !== "string" || !HEX16.test(p.id)) return null;
       const tail = int(p.tail, 1, 1000, 200);
-      return tail === null ? null : { thread: p.thread, id: p.id, tail };
+      if (p.wait === undefined) return tail === null ? null : { thread: p.thread, id: p.id, tail };
+      // following it live: answered as soon as there is something after (`after`, `rev`), or after `wait` ms (well within the request's timeout)
+      const after = int(p.after, 0, 1e9, 0), rev = int(p.rev, -1, 1e12, -1), wait = int(p.wait, 0, 15_000, 0);
+      return tail === null || after === null || rev === null || wait === null ? null : { thread: p.thread, id: p.id, tail, after, rev, wait };
     }
     case "workspace.notes.list": { const w = ws(); return w ? { ws: w } : null; }
     case "notes.query": return validNotesQuery(p);

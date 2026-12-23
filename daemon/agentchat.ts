@@ -252,6 +252,11 @@ export function processLogs(id: string, proc: string, tail: number) {
   const p = procs.get(`chat:${id}`, proc);
   return procs.logs(p, { tail });
 }
+/** The same, live: waits for the next output (daemon/procs.ts). */
+export function followProcess(id: string, proc: string, o: { after: number; rev: number; wait: number; tail: number }) {
+  load(); if (!threads.has(id)) throw new Error("unknown thread");
+  return procs.follow(procs.get(`chat:${id}`, proc), o);
+}
 export function cancelWait(id: string, w: string) { load(); if (!threads.has(id)) throw new Error("unknown thread"); return bridge.cancelWait(id, w); }
 
 /** Put the workspace back to one of the conversation's checkpoints (the person asked for it from its card, after confirming). */

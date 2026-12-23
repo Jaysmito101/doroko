@@ -158,7 +158,16 @@ async function readOne(agent: string, bin: string): Promise<AgentModelCatalog> {
   return catalog(agent, [], "Effort", "No model reader is configured for this CLI.");
 }
 
-export async function getAgentModels(agent: string): Promise<AgentModelCatalog> {
+const reading = new Map<string, Promise<AgentModelCatalog>>();
+/** An agent's models, as its CLI lists them. Asked again while it is still answering (another tab, another picker): the same answer. */
+export function getAgentModels(agent: string): Promise<AgentModelCatalog> {
+  const now = reading.get(agent);
+  if (now) return now;
+  const p = readModels(agent).finally(() => reading.delete(agent));
+  reading.set(agent, p);
+  return p;
+}
+async function readModels(agent: string): Promise<AgentModelCatalog> {
   const connector = CONNECTORS.find((item) => item.id === agent);
   if (!connector) throw new Error("unknown agent");
   const bin = findBinary(connector);

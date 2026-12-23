@@ -1,9 +1,9 @@
-import { homedir } from "node:os";
+import { constants, homedir, setPriority } from "node:os";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
 import type { AgentUsage, AgentUsageModel, AgentUsageWindow } from "../shared/agentusage.ts";
 
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = 30_000; // from when the CLI starts
 const OUTPUT_CAP = 48 * 1024;
 export const MODEL_OUTPUT_CAP = 4 * 1024 * 1024;
 const WINDOWS = process.platform === "win32";
@@ -67,6 +67,24 @@ function kill(proc: Bun.Subprocess, wrapped: boolean) {
   } else proc.kill();
 }
 
+/**
+ * These CLIs are heavy to start. A few at once can keep a small machine so busy that the daemon's connections stall, so at most two run
+ * at a time, and below normal priority.
+ */
+const CLI_AT_ONCE = 2;
+let cliRunning = 0;
+const cliQueue: (() => void)[] = [];
+async function cliTurn<T>(operation: () => Promise<T>): Promise<T> {
+  if (cliRunning >= CLI_AT_ONCE) await new Promise<void>((go) => cliQueue.push(go)); // the one that ends hands its place on
+  else cliRunning++;
+  try { return await operation(); }
+  finally { const next = cliQueue.shift(); if (next) next(); else cliRunning--; }
+}
+function background<P extends Bun.Subprocess<any, any, any>>(proc: P): P {
+  try { setPriority(proc.pid, constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* it ended already, or this system does not allow it */ }
+  return proc;
+}
+
 const cliLocks = new Map<string, Promise<void>>();
 
 export async function withAgentCliLock<T>(bin: string, operation: () => Promise<T>): Promise<T> {
@@ -76,13 +94,13 @@ export async function withAgentCliLock<T>(bin: string, operation: () => Promise<
   const tail = previous.then(() => current);
   cliLocks.set(bin, tail);
   await previous;
-  try { return await operation(); }
+  try { return await cliTurn(operation); }
   finally { unlock(); if (cliLocks.get(bin) === tail) cliLocks.delete(bin); }
 }
 
 async function runCliUnlocked(bin: string, args: string[], outputCap = OUTPUT_CAP) {
   const spec = command(bin, args);
-  const proc = Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const proc = background(Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true }));
   const stdoutTask = readCapped(proc.stdout as ReadableStream<Uint8Array>, outputCap);
   const stderrTask = readCapped(proc.stderr as ReadableStream<Uint8Array>, 4 * 1024);
   let timedOut = false;
@@ -343,7 +361,7 @@ function codexChannel(stream: ReadableStream<Uint8Array>, maxBytes = OUTPUT_CAP)
 
 async function codexUsage(bin: string) {
   const spec = command(bin, ["app-server", "--listen", "stdio://"]);
-  const proc = Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+  const proc = background(Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }));
   const channel = codexChannel(proc.stdout as ReadableStream<Uint8Array>);
   const stderrTask = readCapped(proc.stderr as ReadableStream<Uint8Array>, 4 * 1024);
   let timedOut = false;
@@ -371,7 +389,7 @@ async function codexUsage(bin: string) {
 export function getCodexModels(bin: string): Promise<unknown[]> {
   return withAgentCliLock(bin, async () => {
     const spec = command(bin, ["app-server", "--listen", "stdio://"]);
-    const proc = Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true });
+    const proc = background(Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }));
     const channel = codexChannel(proc.stdout as ReadableStream<Uint8Array>, 512 * 1024);
     const stderrTask = readCapped(proc.stderr as ReadableStream<Uint8Array>, 4 * 1024);
     let timedOut = false;

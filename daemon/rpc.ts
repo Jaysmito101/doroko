@@ -34,6 +34,14 @@ import * as tools from "./bridge/toolstore.ts";
 
 let active = 0;
 const MAX_ACTIVE = 4;
+/**
+ * Requests that mostly wait have their own limits, so they never use up the slots everything else needs: asking the agents' CLIs (seconds
+ * each, much longer on a slow machine; daemon/agentusage.ts runs only two at once) and following a background process's output.
+ */
+const waiting = { cli: 0, follow: 0 };
+const WAIT_MAX = { cli: 16, follow: 32 };
+const waitLane = (method: string, p: Record<string, unknown>): keyof typeof waiting | null =>
+  method === "agents.usage" || method === "agent.models" || method === "agents.detect" ? "cli" : method === "chat.process.logs" && p.wait !== undefined ? "follow" : null;
 /** Everything that changes state on the device. In read-only mode (doroko readonly on) none of these run. */
 const CHANGES_THINGS = new Set([
   "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
@@ -107,8 +115,9 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
     return { ok: false, error: "file editing is off on this device (enable it there with: doroko files write on)" };
   if (!own.gitNetwork && NETWORK.has(method))
     return { ok: false, error: "network git operations are switched off on this device (the owner can change that there: doroko network on)" };
-  if (active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
-  active++;
+  const lane = waitLane(method, p);
+  if (lane ? waiting[lane] >= WAIT_MAX[lane] : active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
+  if (lane) waiting[lane]++; else active++;
   // Audit trail (shipped to the server's log store too). Mutations are logged at info; reads are quiet.
   if (!READONLY.has(method)) {
     logger.info(PRIVATE_CONTENT.has(method) ? `rpc ${method} [content redacted]` : `rpc ${method} ${JSON.stringify(p).slice(0, 200)}`);
@@ -126,7 +135,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
     const msg = e instanceof Error ? e.message : String(e);
     if (!READONLY.has(method)) logger.warn(PRIVATE_CONTENT.has(method) ? `rpc ${method} failed [content redacted]` : `rpc ${method} failed: ${msg.slice(0, 200)}`);
     return { ok: false, error: msg.slice(0, 400) };
-  } finally { clearTimeout(slotTimer); active--; }
+  } finally { clearTimeout(slotTimer); if (lane) waiting[lane]--; else active--; }
 }
 
 async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknown> {
@@ -262,7 +271,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.answer": return chat.answer(logger, p.thread as string, p.ask as string, p.answer as string);
     case "chat.secret": return chat.secret(logger, p.thread as string, p.ask as string, p.value);
     case "chat.process.stop": return chat.processStop(p.thread as string, p.id as string);
-    case "chat.process.logs": return chat.processLogs(p.thread as string, p.id as string, p.tail as number);
+    case "chat.process.logs": return p.wait === undefined ? chat.processLogs(p.thread as string, p.id as string, p.tail as number)
+      : chat.followProcess(p.thread as string, p.id as string, { after: p.after as number, rev: p.rev as number, wait: p.wait as number, tail: p.tail as number });
     case "chat.wait.cancel": return chat.cancelWait(p.thread as string, p.id as string);
     case "chat.checkpoint.restore": return chat.restoreCheckpoint(logger, p.thread as string, p.id as string);
     case "tools.list": return tools.listViews();
