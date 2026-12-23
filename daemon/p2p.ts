@@ -6,6 +6,7 @@ import { validDataChannelSdp } from "../shared/protocol.ts";
 import { relPath } from "../shared/rpc.ts";
 import { renameRetrying } from "./atomicfile.ts";
 import * as fsx from "./fs.ts";
+import { find } from "./search.ts";
 import type { Logger } from "./log.ts";
 import { resolveIn } from "./policy.ts";
 import * as workspaces from "./workspaces.ts";
@@ -100,7 +101,7 @@ export type RemoteFsParams =
   | { op: "chunk"; ws: string; path: string; offset?: number };
 
 /** `chunkMax`: the largest piece a "chunk" read returns (smaller over the device-to-device channel, whose messages are capped). */
-export function executeRemoteFs(p: RemoteFsParams, chunkMax = RELAY_CHUNK): unknown {
+export function executeRemoteFs(p: RemoteFsParams, chunkMax = RELAY_CHUNK): unknown | Promise<unknown> {
   const w = workspaces.resolveWorkspace(p.ws);
   switch (p.op) {
     case "tree": {
@@ -110,7 +111,7 @@ export function executeRemoteFs(p: RemoteFsParams, chunkMax = RELAY_CHUNK): unkn
     }
     case "find": {
       if (typeof p.q !== "string" || !p.q.trim()) throw new Error("query is required");
-      return { workspace: { id: w.id, name: w.name }, ...fsx.find(w.path, p.q.trim(), p.dirs === true) };
+      return find(w.path, p.q.trim(), { dirs: p.dirs === true }).then((r) => ({ workspace: { id: w.id, name: w.name }, ...r }));
     }
     case "read": {
       const rel = relPath(p.path);
@@ -245,7 +246,7 @@ async function handleHostMessage(dc: RTCDataChannel, raw: unknown, logger?: Logg
 
     if (req.op === "tree" || req.op === "find" || req.op === "read") {
       if (typeof req.ws !== "string" || !req.ws.trim()) throw new Error("workspace is required");
-      const result = executeRemoteFs(req as RemoteFsParams);
+      const result = await executeRemoteFs(req as RemoteFsParams);
       sendJson({ t: "done", ok: true, result });
       return;
     }

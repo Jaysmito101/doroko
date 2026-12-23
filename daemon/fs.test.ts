@@ -30,7 +30,8 @@ afterAll(() => {
 });
 
 describe("daemon fs", async () => {
-  const { deletePath, grep, mkdir, read, renamePath, takeWriteUpload, writeFile, writeUpload } = await import("./fs.ts");
+  const { grep } = await import("./search.ts");
+  const { deletePath, mkdir, read, renamePath, takeWriteUpload, writeFile, writeUpload } = await import("./fs.ts");
 
   test("grep searches text files with case/regex/wholeWord/include and skips secrets and binaries", async () => {
     const all = await grep(dir, { q: "hello" });

@@ -318,7 +318,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "fs.find": {
       const w = ws();
       if (!w || typeof p.q !== "string" || p.q.length < 1 || p.q.length > 100 || CTRL.test(p.q) || (p.dirs !== undefined && typeof p.dirs !== "boolean")) return null;
-      return { ws: w, q: p.q, ...(p.dirs ? { dirs: true } : {}) };
+      // Pages: `offset` is the `next` of the answer before.
+      const offset = int(p.offset, 0, 1_000_000, 0), limit = int(p.limit, 1, 200, 100);
+      if (offset === null || limit === null) return null;
+      return { ws: w, q: p.q, ...(p.dirs ? { dirs: true } : {}), ...(p.offset !== undefined ? { offset } : {}), ...(p.limit !== undefined ? { limit } : {}) };
     }
     case "fs.grep": {
       const w = ws();
@@ -333,12 +336,24 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
           include = inc;
         }
       }
+      // Pages: `after` is the `next` of the answer before (a file, and the last line of it that was handled).
+      const limit = int(p.limit, 1, 200, 100);
+      if (limit === null) return null;
+      let after: { path: string; line: number } | undefined;
+      if (p.after !== undefined) {
+        const a = p.after as { path?: unknown; line?: unknown } | null;
+        const path = a && typeof a === "object" ? relPath(a.path) : null;
+        if (!path || !Number.isInteger(a!.line) || (a!.line as number) < 0 || (a!.line as number) > 1_000_000_000) return null;
+        after = { path, line: a!.line as number };
+      }
       return {
         ws: w, q: p.q,
         ...(p.caseSensitive ? { caseSensitive: true } : {}),
         ...(p.regex ? { regex: true } : {}),
         ...(p.wholeWord ? { wholeWord: true } : {}),
         ...(include ? { include } : {}),
+        ...(p.limit !== undefined ? { limit } : {}),
+        ...(after ? { after } : {}),
       };
     }
     case "fs.write.upload": {

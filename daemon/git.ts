@@ -37,7 +37,7 @@ const BASE = [
 ];
 
 /** indexFile: an absolute path to a private index to use instead of the repository's own (GIT_INDEX_FILE), so the user's staging area is never touched. */
-export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean; indexFile?: string };
+export type Opts = { timeout?: number; network?: boolean; noRepo?: boolean; allowFail?: boolean; indexFile?: string; /** Keep up to this many bytes of output (2 MB if not given). */ maxOut?: number };
 export const runGit = (cwd: string, args: string[], opts: Opts = {}) => exec(cwd, args, opts).then((r) => r.text);
 /** End a process and everything it started (Windows does not end children with their parent). Never blocks the daemon. */
 function killTree(pid: number) {
@@ -58,11 +58,12 @@ export async function exec(cwd: string, args: string[], opts: Opts): Promise<{ t
   const gaveUp = new Promise<"gave up">((r) => { giveUp = () => r("gave up"); });
   const limit = opts.timeout ?? 30_000;
   const timer = setTimeout(() => { timedOut = true; killTree(proc.pid); setTimeout(giveUp, 2_000); }, limit);
+  const maxOut = opts.maxOut ?? MAX_OUT;
   const read = async (s: ReadableStream<Uint8Array>) => {
     const chunks: Uint8Array[] = []; let n = 0;
-    for await (const c of s) { n += c.length; if (n <= MAX_OUT) chunks.push(c); }
+    for await (const c of s) { n += c.length; if (n <= maxOut) chunks.push(c); }
     const buf = Buffer.concat(chunks);
-    return { text: buf.toString("utf8"), buf, truncated: n > MAX_OUT };
+    return { text: buf.toString("utf8"), buf, truncated: n > maxOut };
   };
   const done = await Promise.race([Promise.all([read(proc.stdout), read(proc.stderr), proc.exited]), gaveUp]);
   clearTimeout(timer);

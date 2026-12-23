@@ -649,6 +649,7 @@ try {
   ok(!(await rpc("fs.find", { ws, q: "config" })).data.result.results.some((p: string) => p.startsWith(".git/")), "file search skips .git");
   {
     mkdirSync(join(repo, "manydir", "inner"), { recursive: true });
+    writeFileSync(join(repo, "manydir", "inner", "x.txt"), "x");
     const dd = (await rpc("fs.find", { ws, q: "manydir", dirs: true })).data.result.results as string[];
     ok(dd.includes("manydir/"), "folder search finds folders and marks them with a trailing slash");
     rmSync(join(repo, "manydir"), { recursive: true, force: true });

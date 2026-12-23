@@ -385,6 +385,8 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
   background: var(--surface-3); color: var(--text-2); font-size: 11px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
+.ide-grep-file { content-visibility: auto; contain-intrinsic-size: auto 90px; } /* long result lists: only what is on screen is laid out */
+.ide-more { display: flex; align-items: center; justify-content: center; min-height: var(--ctl-h-sm); padding: var(--sp-1); }
 .ide-grep-hits { display: flex; flex-direction: column; }
 .ide-grep-hit {
   display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; font-family: var(--font-mono); font-size: 12px;

@@ -63,7 +63,7 @@ export function Palette({ route, onClose }: { route: Route; onClose: () => void 
     let alive = true;
     const t = setTimeout(async () => {
       try {
-        const r = await rpc<{ results: string[] }>(dev!, "fs.find", { ws, q: q.trim(), dirs: true });
+        const r = await rpc<{ results: string[] }>(dev!, "fs.find", { ws, q: q.trim(), dirs: true, limit: 30 });
         if (!alive) return;
         setFiles(r.results.slice(0, 30).map((raw): Target => {
           const dir = raw.endsWith("/"), p = dir ? raw.slice(0, -1) : raw, parent = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";

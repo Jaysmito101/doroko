@@ -24,7 +24,26 @@ type TreeEntry = { name: string; type: "dir" | "file"; size: number };
 type Tree = { path: string; entries: TreeEntry[]; total?: number };
 type FsCaps = { write: boolean; policyWrite: boolean; readOnly: boolean; isGit: boolean };
 type GrepHit = { path: string; line: number; col: number; len: number; text: string };
-type GrepRes = { hits: GrepHit[]; files: number; totalHits: number; truncated: boolean };
+type GrepCursor = { path: string; line: number };
+/** One page. `next` asks for the following one (absent on the last, and from a daemon that has no pages). */
+type GrepRes = { hits: GrepHit[]; files: number; totalHits: number; truncated: boolean; next?: GrepCursor; searched?: number; of?: number };
+type Found = { names: string[]; total?: number; next?: number; capped: boolean };
+/** Results per page: a screenful or two. More are fetched as the list is scrolled. */
+const PAGE = 100;
+
+/** The end of a paged list: fetches the next page when it comes into view (`auto`), or when tapped. */
+function MoreRow({ busy, auto, note, onMore }: { busy: boolean; auto: boolean; note?: string; onMore: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const act = useRef(onMore);
+  act.current = onMore;
+  useEffect(() => {
+    if (busy || !auto || !ref.current) return;
+    const o = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { o.disconnect(); act.current(); } }, { rootMargin: "200px" });
+    o.observe(ref.current);
+    return () => o.disconnect();
+  }, [busy, auto]);
+  return <div class="ide-more" ref={ref}>{busy ? <span class="faint xs">{note ?? "Loading more…"}</span> : <Button sm ghost onClick={onMore}>Load more</Button>}</div>;
+}
 
 // ---------------- persisted tabs & expanded folders ----------------
 function readJson<T>(key: string, fallback: T): T {
@@ -187,8 +206,10 @@ export function FileExplorerPanel({
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [treeError, setTreeError] = useState("");
   const [filterQ, setFilterQ] = useState("");
-  const [foundNames, setFoundNames] = useState<string[] | null>(null);
-  const [foundCapped, setFoundCapped] = useState(false);
+  const [found, setFound] = useState<Found | null>(null);
+  const [foundBusy, setFoundBusy] = useState(false);
+  const [foundStuck, setFoundStuck] = useState(false);
+  const findRun = useRef(0); // the newest search; answers to an older one are dropped
 
   // ---- Create / Rename sheets ----
   const [createKind, setCreateKind] = useState<"file" | "dir" | null>(null);
@@ -207,6 +228,8 @@ export function FileExplorerPanel({
   const [grepErr, setGrepErr] = useState("");
   const [grepNote, setGrepNote] = useState("");
   const [grepBusy, setGrepBusy] = useState(false);
+  const grepRun = useRef(0);
+  useEffect(() => () => { grepRun.current++; findRun.current++; }, []);
   const [collapsedFiles, setCollapsedFiles] = useState<Set<string>>(new Set());
   const [showReplace, setShowReplace] = useState(false);
   const [replaceText, setReplaceText] = useState("");
@@ -298,33 +321,63 @@ export function FileExplorerPanel({
 
   // Filename filter (Explorer)
   useEffect(() => {
-    const term = filterQ.trim();
-    if (!term) { setFoundNames(null); return; }
-    const t = setTimeout(async () => {
-      try {
-        const r = await rpc<{ results: string[]; capped?: boolean }>(devId, "fs.find", { ws: wsId, q: term });
-        setFoundNames(r.results); setFoundCapped(!!r.capped);
-      } catch (e) { toast((e as Error).message, true); }
-    }, 220);
+    findRun.current++;
+    setFoundBusy(false); setFoundStuck(false);
+    if (!filterQ.trim()) { setFound(null); return; }
+    const t = setTimeout(() => void findPage(null), 220);
     return () => clearTimeout(t);
   }, [filterQ, devId, wsId]);
+  const findPage = async (before: Found | null) => {
+    const run = findRun.current;
+    setFoundBusy(true); setFoundStuck(false);
+    try {
+      const r = await rpc<{ results: string[]; capped?: boolean; total?: number; next?: number }>(devId, "fs.find", { ws: wsId, q: filterQ.trim(), limit: PAGE, ...(before?.next ? { offset: before.next } : {}) });
+      if (run !== findRun.current) return;
+      setFound({ names: before ? [...new Set([...before.names, ...r.results])] : r.results, total: r.total, next: r.next, capped: !!r.capped });
+    } catch (e) {
+      if (run === findRun.current) { setFoundStuck(true); toast((e as Error).message, true); }
+    } finally { if (run === findRun.current) setFoundBusy(false); }
+  };
 
   // Global grep across workspace (with automatic git.grep fallback if daemon is older)
+  const grepParams = (term: string) => ({
+    ws: wsId, q: term,
+    ...(grepCase ? { caseSensitive: true } : {}),
+    ...(grepWord ? { wholeWord: true } : {}),
+    ...(grepRegex ? { regex: true } : {}),
+    ...(grepInclude.trim() ? { include: grepInclude.trim() } : {}),
+  });
+  /** Fetch until a page is full or all is searched. The device answers after a moment even without hits, so this shows progress and can be dropped. */
+  const fillPage = async (term: string, before: GrepRes | null, run: number) => {
+    let acc = before, got = 0;
+    do {
+      const r = await rpc<GrepRes>(devId, "fs.grep", { ...grepParams(term), limit: PAGE - got, ...(acc?.next ? { after: acc.next } : {}) });
+      if (run !== grepRun.current) return;
+      const hits: GrepHit[] = acc ? [...acc.hits, ...r.hits] : r.hits;
+      acc = { ...r, hits, files: new Set(hits.map((h) => h.path)).size, totalHits: hits.length };
+      got += r.hits.length;
+      setGrepRes(acc);
+    } while (acc.next && got < PAGE);
+  };
+  const moreGrep = async () => {
+    if (!grepRes?.next || grepBusy || replacing) return;
+    const run = grepRun.current;
+    setGrepBusy(true); setGrepErr("");
+    try { await fillPage(grepQ.trim(), grepRes, run); }
+    catch (e) { if (run === grepRun.current) setGrepErr((e as Error).message); }
+    finally { if (run === grepRun.current) setGrepBusy(false); }
+  };
+
   const runGrep = useCallback(async (qStr: string) => {
-    const term = qStr.trim();
-    if (!term) { setGrepRes(null); setGrepErr(""); setGrepNote(""); return; }
+    const term = qStr.trim(), run = ++grepRun.current;
+    if (!term) {
+      setGrepBusy(false); setGrepRes(null); setGrepErr(""); setGrepNote(""); return; }
     setGrepBusy(true); setGrepErr(""); setGrepNote("");
     try {
-      const r = await rpc<GrepRes>(devId, "fs.grep", {
-        ws: wsId, q: term,
-        ...(grepCase ? { caseSensitive: true } : {}),
-        ...(grepWord ? { wholeWord: true } : {}),
-        ...(grepRegex ? { regex: true } : {}),
-        ...(grepInclude.trim() ? { include: grepInclude.trim() } : {}),
-      });
-      setGrepRes(r);
       setCollapsedFiles(new Set());
+      await fillPage(term, null, run);
     } catch (e) {
+      if (run !== grepRun.current) return;
       const msg = (e as Error).message;
       if (/invalid request/i.test(msg)) {
         if (term.length < 2) {
@@ -334,6 +387,7 @@ export function FileExplorerPanel({
         } else {
           try {
             const g = await rpc<{ hits: { path: string; line: number; text: string }[]; truncated: boolean }>(devId, "git.grep", { ws: wsId, q: term });
+            if (run !== grepRun.current) return;
             const lower = term.toLowerCase();
             const files = new Set<string>();
             const hits: GrepHit[] = g.hits.map((h) => {
@@ -354,11 +408,13 @@ export function FileExplorerPanel({
         setGrepErr(msg);
       }
     } finally {
-      setGrepBusy(false);
+      if (run === grepRun.current) setGrepBusy(false);
     }
   }, [devId, wsId, grepCase, grepWord, grepRegex, grepInclude]);
 
   useEffect(() => {
+    grepRun.current++; // what is still running is for other words or options
+    setGrepBusy(false);
     if (mode !== "search") return;
     if (!grepQ.trim()) { setGrepRes(null); setGrepErr(""); setGrepNote(""); return; }
     const t = setTimeout(() => { void runGrep(grepQ); }, 280);
@@ -464,7 +520,18 @@ export function FileExplorerPanel({
   // Replace across all matched files
   const replaceAll = async () => {
     if (!writable || !grepRes || !grepRes.hits.length || replacing) return;
-    const files = [...new Set(grepRes.hits.map((h) => h.path))];
+    const all = new Set(grepRes.hits.map((h) => h.path)), run = grepRun.current;
+    setReplacing(true);
+    try { // every matching file, not only those of the pages shown so far
+      for (let after = grepRes.next; after;) {
+        const r: GrepRes = await rpc<GrepRes>(devId, "fs.grep", { ...grepParams(grepQ.trim()), limit: 200, after });
+        if (run !== grepRun.current) { setReplacing(false); return; }
+        for (const h of r.hits) all.add(h.path);
+        after = r.next;
+      }
+    } catch (err) { setReplacing(false); toast((err as Error).message, true); return; }
+    const files = [...all];
+    setReplacing(false);
     if (!confirm(`Replace matches of "${grepQ.trim()}" with "${replaceText}" across ${files.length} file${files.length === 1 ? "" : "s"}?`)) return;
     setReplacing(true);
     let updated = 0;
@@ -608,10 +675,10 @@ export function FileExplorerPanel({
             )}
           </nav>
 
-          {foundNames ? (
+          {found ? (
             <div class="ide-tree-card">
               <div class="list">
-                {foundNames.map((p) => (
+                {found.names.map((p) => (
                   <a class={"ide-find-row" + (activePath === p ? " sel" : "")} key={p}
                     href={href([...base, "files"], { view: "file", path: p, dir: dirOf(p) })}
                     onClick={(ev) => { ev.preventDefault(); openFile(p); }}>
@@ -620,8 +687,10 @@ export function FileExplorerPanel({
                     {changed.get(p) && <StatusBadge letter={changed.get(p)!} />}
                   </a>
                 ))}
-                {foundNames.length === 0 && <p class="faint small pad">No matching files.</p>}
-                {foundCapped && foundNames.length > 0 && <p class="faint xs pad">Showing first {foundNames.length} matches. Type more to narrow.</p>}
+                {found.names.length === 0 && <p class="faint small pad">No matching files.</p>}
+                {found.next !== undefined && <MoreRow busy={foundBusy} auto={!foundStuck} onMore={() => void findPage(found)} />}
+                {found.next !== undefined && found.total !== undefined && <p class="faint xs pad">{found.names.length.toLocaleString()} of {found.total.toLocaleString()} matches</p>}
+                {found.next === undefined && found.capped && found.names.length > 0 && <p class="faint xs pad">Showing first {found.names.length} matches. Type more to narrow.</p>}
               </div>
             </div>
           ) : (
@@ -664,7 +733,7 @@ export function FileExplorerPanel({
               <input aria-label="Replace with" placeholder="Replace with…" value={replaceText}
                 autocapitalize="none" autocorrect="off" spellcheck={false}
                 onInput={(e) => setReplaceText((e.currentTarget as HTMLInputElement).value)} />
-              <Button sm primary disabled={replacing || !grepRes?.hits.length} onClick={() => void replaceAll()}>
+              <Button sm primary disabled={replacing || grepBusy || !grepRes?.hits.length} onClick={() => void replaceAll()}>
                 {replacing ? "Replacing…" : "Replace all"}
               </Button>
             </div>
@@ -675,10 +744,10 @@ export function FileExplorerPanel({
           {grepBusy && !grepRes && <Spinner />}
           {grepRes && (
             <div class="ide-grep-summary small faint">
-              <span>{grepRes.totalHits} result{grepRes.totalHits === 1 ? "" : "s"} in {grepRes.files} file{grepRes.files === 1 ? "" : "s"}{grepRes.truncated ? " (capped)" : ""}</span>
+              <span>{grepRes.totalHits.toLocaleString()}{grepRes.next ? "+" : ""} result{grepRes.totalHits === 1 && !grepRes.next ? "" : "s"} in {grepRes.files.toLocaleString()} file{grepRes.files === 1 ? "" : "s"}{grepRes.truncated && !grepRes.next ? " (capped)" : ""}{grepBusy && grepRes.next && grepRes.of ? ` · searching, ${Math.floor((100 * (grepRes.searched ?? 0)) / grepRes.of)}%` : ""}</span>
             </div>
           )}
-          {grepRes && grepGroups.length === 0 && (
+          {grepRes && !grepRes.next && grepGroups.length === 0 && (
             <Card><Empty icon="search" title="No matches found">Try adjusting case, whole word, or file filter.</Empty></Card>
           )}
           {grepGroups.length > 0 && (
@@ -720,6 +789,7 @@ export function FileExplorerPanel({
               })}
             </div>
           )}
+          {grepRes?.next && <MoreRow busy={grepBusy} auto={!grepErr && !replacing} note="Searching…" onMore={() => void moreGrep()} />}
         </div>
       )}
 

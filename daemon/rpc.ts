@@ -12,6 +12,8 @@ import { detectAgents } from "./agents.ts";
 import { getAgentUsage } from "./agentusage.ts";
 import { getAgentModels } from "./agentmodels.ts";
 import * as fsx from "./fs.ts";
+import * as search from "./search.ts";
+import { forgetFileList } from "./filelist.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
 import { loadConfig } from "./config.ts";
@@ -127,9 +129,9 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
     // A request that outlives the time its caller waits for it gives its slot back (its work may still finish): one stuck call must not
     // leave the device answering "device busy" to everything.
     const limit = (RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) + 10_000;
-    if (CHANGES_THINGS.has(method)) git.forgetStatus(); // a status asked from now on sees this change
+    if (CHANGES_THINGS.has(method)) { git.forgetStatus(); forgetFileList(); } // a status or search asked from now on sees this change
     const result = await Promise.race([dispatch(logger, method, p), new Promise<never>((_, reject) => { slotTimer = setTimeout(() => reject(new Error(`${method} took too long on this device`)), limit); })]);
-    if (CHANGES_THINGS.has(method)) git.forgetStatus(); // and so does one asked while it ran
+    if (CHANGES_THINGS.has(method)) { git.forgetStatus(); forgetFileList(); } // and so does one asked while it ran
     return { ok: true, result };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -326,8 +328,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       const fw = filesPolicy();
       return { write: fw.write && !own.readOnly, policyWrite: fw.write, readOnly: own.readOnly, isGit: existsSync(join(entry.path, ".git")) };
     }
-    case "fs.find": return fsx.find(root(), p.q as string, p.dirs === true);
-    case "fs.grep": return fsx.grep(root(), p as any);
+    case "fs.find": return search.find(root(), p.q as string, p as search.FindOpts);
+    case "fs.grep": return search.grep(root(), p as search.GrepOpts);
     case "fs.read": return fsx.read(root(), p.path as string);
     case "fs.raw": return fsx.raw(root(), p.path as string, p.offset as number | undefined);
     case "fs.write.upload": return fsx.writeUpload(p.ws as string, p.upload as string, p.seq as number, p.total as number, p.data as string);

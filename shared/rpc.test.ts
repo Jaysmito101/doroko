@@ -161,6 +161,11 @@ describe("validateRpc", () => {
       ws, q: "foo", caseSensitive: true, regex: true, wholeWord: true, include: "web/*.tsx",
     });
     expect(validateRpc("fs.grep", { ws, q: "" })).toBeNull();
+    expect(validateRpc("fs.grep", { ws, q: "a", limit: 100, after: { path: "src/a.ts", line: 4, x: 1 } })).toEqual({ ws, q: "a", limit: 100, after: { path: "src/a.ts", line: 4 } });
+    for (const bad of [{ limit: 0 }, { limit: 201 }, { limit: "5" }, { after: null }, { after: "a" }, { after: { path: "../a", line: 1 } }, { after: { path: "a", line: -1 } }, { after: { path: "a" } }])
+      expect(validateRpc("fs.grep", { ws, q: "a", ...bad })).toBeNull();
+    expect(validateRpc("fs.find", { ws, q: "a", offset: 100, limit: 50 })).toEqual({ ws, q: "a", offset: 100, limit: 50 });
+    for (const bad of [{ offset: -1 }, { offset: 1.5 }, { limit: 0 }, { limit: 500 }]) expect(validateRpc("fs.find", { ws, q: "a", ...bad })).toBeNull();
     expect(validateRpc("fs.grep", { ws, q: "foo", include: "../secret" })).toBeNull();
     expect(validateRpc("fs.write", { ws, path: "src/a.ts", content: "hello" })).toEqual({ ws, path: "src/a.ts", content: "hello" });
     expect(validateRpc("fs.write", { ws, path: "src/a.ts", upload: "0123456789abcdef", expectedMtime: 123 })).toEqual({ ws, path: "src/a.ts", upload: "0123456789abcdef", expectedMtime: 123 });
