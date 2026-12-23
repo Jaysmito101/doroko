@@ -5,6 +5,8 @@ import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, p
 import { newPairCode, deviceContext, respondPair } from "../shared/pairing.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
+import type { SignedRelease } from "../shared/release.ts";
+import { approvalProblem } from "../shared/updateapproval.ts";
 import { loadConfig } from "./config.ts";
 import { configDir } from "./paths.ts";
 import { identity } from "./peerruntime.ts";
@@ -154,4 +156,11 @@ export function requireClientSdp(proof: unknown, scope: string, sdp: string) {
   if (!s) throw new Error(NOT_AUTHORIZED);
   const h = createHash("sha256").update(sdp).digest("hex");
   if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientSdpText(loadConfig().deviceId, scope, h))) throw new Error(REFUSED);
+}
+/** Gate for an update asked for from outside this device: one of the account's trusted browsers must have approved exactly this release. */
+export function requireUpdateApproval(approval: unknown, signed: SignedRelease) {
+  const s = state();
+  if (!s) throw new Error("this device is not authorized for an account key, so nobody can approve an update for it from outside: run `doroko update` on it");
+  const why = approvalProblem(approval, { dev: loadConfig().deviceId, signed, acct: s.acct, revoked: s.revoked ?? null });
+  if (why) throw new Error(why);
 }

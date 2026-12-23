@@ -1,6 +1,7 @@
 import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
+import { validateSignedReleaseShape } from "../shared/release.ts";
 import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
@@ -8,7 +9,7 @@ import { go, href } from "./router.ts";
 import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
 import { SpeedLine } from "./topbar.tsx";
 import { usePageTitle } from "./prefs.ts";
-import { localState, myAccountCode } from "./accountkey.ts";
+import { approveUpdate, localState, myAccountCode } from "./accountkey.ts";
 import { PairDevice } from "./pairui.tsx";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
@@ -18,6 +19,10 @@ import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, I
 export type Device = {
   id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
   protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
+  /** Turned away as too old: it looks offline, but updates as soon as it is approved. */
+  refused?: boolean;
+  /** An approved update waits for it to connect. */
+  approved?: boolean;
 };
 /** Daemons older than protocol 2 predate remote updates: they must be updated by re-running the install command. */
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
@@ -177,7 +182,7 @@ export function DevicesPage() {
                 <div class="grow stack tight">
                   <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{prefs.get(d.id)?.favorite && "★ "}{d.name}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
-                    {d.freshness === "outdated" && <Badge tone="warn">Update available</Badge>}
+                    {d.freshness === "outdated" && <Badge tone="warn">{d.approved ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
                 <Icon name="chevron-right" class="faint" />
@@ -374,7 +379,19 @@ export function DevicePage({ id }: { id: string }) {
 
   const updateDaemon = async (force = false) => {
     try {
-      const r = await rpc<{ updating: boolean; to?: string; reason?: string }>(id, "daemon.update", { force });
+      // the approval names exactly the signed release the server offers now; the device checks both before it installs anything
+      const res = await fetch("/release.sig.json", { cache: "no-store" });
+      const signed: unknown = res.ok ? await res.json() : null;
+      if (!validateSignedReleaseShape(signed)) throw new Error("This server has no signed release, so nothing can be installed from here. Run `doroko update` on the device.");
+      const approval = await approveUpdate(id, signed);
+      if (!dev.data?.online) {
+        const saved = await api<{ error?: string }>(`/api/devices/${id}/update`, "POST", { approval });
+        if (!saved.ok) throw new Error(saved.data?.error ?? "Could not save the approval");
+        toast(dev.data?.refused ? "Approved. The device updates within a minute or so." : "Approved. The device updates when it is back.");
+        dev.reload();
+        return;
+      }
+      const r = await rpc<{ updating: boolean; to?: string; reason?: string }>(id, "daemon.update", { force, approval });
       if (r.updating) { setUpdating(Date.now()); toast(`Updating to v${r.to}. The device restarts and reconnects shortly.`); }
       else toast(r.reason ? r.reason.charAt(0).toUpperCase() + r.reason.slice(1) : "Nothing to update");
     } catch (e) { toast((e as Error).message, true); }
@@ -418,13 +435,15 @@ export function DevicePage({ id }: { id: string }) {
         <IconButton icon="pencil" label="Rename device" onClick={() => setRenaming(true)} />
       </Header>
       <div class="page wide">
-        {!d.online && <Notice tone="warn">Offline since {ago(d.last_seen)}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
+        {!d.online && !d.refused && <Notice tone="warn">Offline since {ago(d.last_seen)}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
 
         {d.freshness === "outdated" && (
-          <Notice tone="warn" action={d.online && canUpdateRemotely(d) && <Button sm primary disabled={!!updating} onClick={() => updateDaemon()}>{updating ? "Updating…" : `Update to v${d.latest}`}</Button>}>
+          <Notice tone="warn" action={canUpdateRemotely(d) && !d.approved && <Button sm primary disabled={!!updating} onClick={() => updateDaemon()}>{updating ? "Updating…" : `Approve v${d.latest}`}</Button>}>
             {updating ? <>Updating to v{d.latest}… the device will restart and reconnect.</> : <>This device runs daemon <b>v{d.version || "?"}</b>; <b>v{d.latest}</b> is available.</>}
             {!updating && !canUpdateRemotely(d) && <> This daemon is too old to update from here. Re-run the install command on the device (without a token):<pre class="codeblock">{updateCommand(d.os)}</pre></>}
-            {!updating && canUpdateRemotely(d) && !d.online && <> It is offline: update it with <code>doroko update</code> on the device, or here once it is back.</>}
+            {!updating && canUpdateRemotely(d) && (d.approved ? <> You approved it: the device installs it {d.refused ? "within a minute or so" : "when it is back"}.</>
+              : d.refused ? <> It must update before it can connect, and waits for your approval.</>
+              : <> It installs only once you approve it here.</>)}
           </Notice>
         )}
         {(d.freshness === "ahead" || d.protocolAhead) && (

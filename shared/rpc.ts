@@ -9,6 +9,7 @@ import { isPqEnvelope, isPqOffer } from "./pqc.ts";
 import { validDataChannelSdp, validDesktopSdp, validDesktopSession } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
 import { RTC_ID, validIceServers } from "./rtcrpc.ts";
+import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
 import { isAccountCred, isClientProof, isInboxRecordShape, isRevocations } from "./account.ts";
 
 export type RpcParams = Record<string, unknown>;
@@ -746,7 +747,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "daemon.uninstall": return {};
     case "daemon.update": {
       if (p.force !== undefined && typeof p.force !== "boolean") return null;
-      return { force: p.force === true };
+      if (p.approval !== undefined && !isUpdateApproval(p.approval)) return null;
+      return { force: p.force === true, ...(p.approval !== undefined ? { approval: cleanApproval(p.approval as UpdateApproval) } : {}) };
     }
     default:
       return null;

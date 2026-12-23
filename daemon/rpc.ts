@@ -17,7 +17,7 @@ import * as ops from "./gitops.ts";
 import { loadConfig } from "./config.ts";
 import { filesPolicy, ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
-import { checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
+import { authorizeRelease, checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 import * as terminal from "./terminal.ts";
@@ -62,7 +62,7 @@ const E2E_ONLY = new Set(["rtc.open"]);
 const RTC_ONLY = new Set(["net.speed", "inbox.list", "inbox.update", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
 /**
  * What the server may ask on its own: setting up a dashboard's encrypted session, relaying the encrypted channels between the owner's
- * devices, and installing a signed release. It runs no agents, reads no files, notes or conversations: everything else needs one of the
+ * devices, and passing on an update its owner approved in a trusted browser (daemon/update.ts). It runs no agents, reads no files, notes or conversations: everything else needs one of the
  * account's trusted browsers (or, between devices, the encrypted device-to-device channel).
  */
 const SERVER_ALLOWED = new Set(["daemon.update", "e2e.open", "e2e.rpc", "peer.open", "peer.rpc"]);
@@ -210,7 +210,9 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       const chk = await checkUpdate(cfg);
       if (chk.state !== "outdated" && p.force !== true) return { updating: false, current: chk.current, latest: chk.latest, reason: chk.state === "ahead" ? "this daemon is newer than the server" : "already up to date" };
       if (!chk.available && p.force !== true) throw new Error("the server has no build for this platform");
-      setTimeout(() => void updateAndRestart(logger, cfg, "requested from the dashboard", p.force === true), 500);
+      const by = { approval: p.approval };
+      authorizeRelease(chk.release, by); // refuse here, with the reason; applyUpdate checks again what it really installs
+      setTimeout(() => void updateAndRestart(logger, cfg, "approved in the dashboard", by, p.force === true), 500);
       return { updating: true, from: chk.current, to: chk.latest };
     }
     case "daemon.uninstall": {

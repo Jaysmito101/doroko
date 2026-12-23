@@ -153,15 +153,18 @@ function run() {
         if (m.protocol >= 19) void migrateLocalSchedules(logger);
         if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
           logger.info(`update available: ${VERSION} -> ${m.latest}`);
-          if (updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update");
+          if (updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update", "auto");
         }
       }
       else if (m.t === "incompatible") { // the server refuses us until we update (too old or unsigned)
         const base = m.reason || `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})`;
-        const msg = `${base}${m.latest ? `; latest is ${m.latest}` : ""}. Run \`doroko update\`.`;
+        const newer = !!m.latest && cmpVersion(m.latest, VERSION) > 0, remote = updatePolicy().allowRemote;
+        const msg = `${base}${m.latest ? `; latest is ${m.latest}` : ""}. ${newer && remote ? "Approve the update in the dashboard, or run" : "Run"} \`doroko update\`.`;
         logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, latest: m.latest });
         // only update when the server really offers something newer; otherwise (server misconfigured) we would loop on downloads
-        if (updatePolicy().allowRemote && m.latest && cmpVersion(m.latest, VERSION) > 0) void updateAndRestart(logger, cfg, m.reason || "the server requires a newer daemon");
+        // and only with the owner's yes: given in advance on this device, or by a trusted browser for exactly this release
+        if (newer && updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update", "auto");
+        else if (newer && remote && m.approval) void updateAndRestart(logger, cfg, "approved in the dashboard", { approval: m.approval });
       }
       else if (m.t === "res") uplink.onResponse(m);
       else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
@@ -306,7 +309,7 @@ async function updateCmd(args: string[]): Promise<number> {
   if (chk.state === "current" && !args.includes("--force")) { console.log("\nAlready up to date."); return 0; }
   const wasRunning = !!runningDaemon();
   console.log("");
-  const r = await applyUpdate(cfg, { force: args.includes("--force"), log: (m) => console.log("  " + m) });
+  const r = await applyUpdate(cfg, { by: "device", force: args.includes("--force"), log: (m) => console.log("  " + m) });
   if (!r) { console.log("Already up to date."); return 0; }
   if (wasRunning) {
     console.log("  restarting the daemon"); await stopDaemon(); console.log("  " + startDaemon());

@@ -4,6 +4,7 @@ import { arch, platform } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
 import { builtLibc, platformKey } from "../shared/platform.ts";
+import { requireUpdateApproval } from "./account.ts";
 import type { Config } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
@@ -16,6 +17,7 @@ import { request, sendNotice } from "./uplink.ts";
  * Signed self-update and runtime integrity verification.
  *
  * Order of checks during an update (never runs an unverified download, even for a moment):
+ *   0. An update asked for from outside (dashboard or server) needs a trusted browser's signed approval of exactly this release.
  *   1. Verify the Ed25519 signature, expiry, and monotonic `releaseSeq` (anti-rollback / anti-replay) when signature verification is required or present.
  *   2. Download binary to `.new[.exe]`.
  *   3. Verify downloaded file's SHA-256 hash against signed manifest.
@@ -217,8 +219,22 @@ export function verifyReleaseManifest(release: Release, requireSig = updatePolic
   return { seq: m.releaseSeq, keyId: release.signed.keyId, keys: m.keys, platforms: m.platforms };
 }
 
+/**
+ * Who said yes to an update:
+ *   "device"     the person at this device (`doroko update`)
+ *   "auto"       this device's owner, in advance (`doroko updates --auto on`, off by default)
+ *   { approval } a trusted browser of this device's account (shared/updateapproval.ts): the only way from outside
+ * A signature may be waived only by the person at the device (`doroko updates --signed off`), never for the other two.
+ */
+export type UpdateAuthority = "device" | "auto" | { approval: unknown };
+export function authorizeRelease(release: Release, by: UpdateAuthority): ReturnType<typeof verifyReleaseManifest> {
+  const verified = verifyReleaseManifest(release, by === "device" ? updatePolicy().requireSignature : true);
+  if (typeof by === "object") requireUpdateApproval(by.approval, release.signed!);
+  return verified;
+}
+
 /** Download, verify (signature -> hash -> size -> self-check), back up current binary, and swap. Does NOT restart. */
-export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m: string) => void; logger?: Logger } = {}): Promise<{ from: string; to: string } | null> {
+export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; force?: boolean; log?: (m: string) => void; logger?: Logger }): Promise<{ from: string; to: string } | null> {
   const log = opts.log ?? (() => {});
   if (isDev) throw new Error("running from source; update with git instead");
   if (!isInstalledBinary()) throw new Error("this is not the installed copy of doroko, so it cannot replace itself");
@@ -226,13 +242,13 @@ export async function applyUpdate(cfg: Config, opts: { force?: boolean; log?: (m
   if (!chk.platform || !chk.release.platforms[chk.platform]) throw new Error(`the server has no build for ${platform()}/${arch()}`);
   if (!opts.force && cmpVersion(chk.latest, DAEMON_VERSION) <= 0) return null;
 
-  // Step 1: verify Ed25519 signature, expiry & anti-rollback releaseSeq before downloading bytes
+  // Step 1: verify the approval, Ed25519 signature, expiry & anti-rollback releaseSeq before downloading bytes
   let verified: ReturnType<typeof verifyReleaseManifest>;
   try {
-    verified = verifyReleaseManifest(chk.release);
+    verified = authorizeRelease(chk.release, opts.by);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    reportUpdateEvent(opts.logger, "update_signature_failed", "Daemon update signature failed", msg, "error");
+    reportUpdateEvent(opts.logger, "update_signature_failed", "Daemon update refused", msg, "error");
     throw e;
   }
   const asset = verified.platforms[chk.platform]!;
@@ -357,13 +373,13 @@ export function cleanupOldBinary() {
 let busy = false;
 export const updateInProgress = () => busy;
 /** Daemon-side: update, then restart the process (exit 75 under a supervisor, or re-launch if unsupervised). */
-export async function updateAndRestart(logger: Logger, cfg: Config, reason: string, force = false) {
+export async function updateAndRestart(logger: Logger, cfg: Config, reason: string, by: UpdateAuthority, force = false) {
   if (busy) { logger.warn(`update: ignoring request (${reason}); an update is already in progress`); return; }
   busy = true;
   try {
     logger.info(`update: starting (${reason})`);
     patchStatus({ state: "updating", lastError: "" });
-    const r = await applyUpdate(cfg, { force, logger, log: (m) => logger.info("update: " + m) });
+    const r = await applyUpdate(cfg, { by, force, logger, log: (m) => logger.info("update: " + m) });
     if (!r) { logger.info("update: already up to date"); patchStatus({ state: "connected" }); busy = false; return; }
     logger.info(`update: restarting into ${r.to}`);
     restartProcess();

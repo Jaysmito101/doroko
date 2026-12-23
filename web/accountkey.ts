@@ -20,6 +20,9 @@ type Wrapped = { salt: string; iv: string; ct: string };
 export type InboxBundle = { record: InboxRecord; wrapped: Wrapped };
 export type ServerKey = { rootPk: string | null; wrapped: { salt: string; iv: string; ct: string } | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null };
 
+import type { SignedRelease } from "../shared/release.ts";
+import { releaseHash, updateApprovalText, type UpdateApproval } from "../shared/updateapproval.ts";
+
 const DB = "doroko-account", STORE = "keys";
 const enc = new TextEncoder();
 const hex = (b: ArrayBuffer | Uint8Array) => Array.from(b instanceof Uint8Array ? b : new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
@@ -358,6 +361,14 @@ export async function proofForSdp(deviceId: string, scope: string, sdp: string):
   if (!s?.cred || !s.client) return undefined;
   const h = hex(await crypto.subtle.digest("SHA-256", enc.encode(sdp)));
   return { cred: s.cred, sig: await sign(s.client, clientSdpText(deviceId, scope, h)) };
+}
+
+/** This browser's signed yes to installing exactly this release on this device (shared/updateapproval.ts). */
+export async function approveUpdate(deviceId: string, signed: SignedRelease): Promise<UpdateApproval> {
+  const s = await me().catch(() => undefined);
+  if (!s?.cred || !s.client) throw new Error("Trust this browser in Account first: updates need approval from a trusted browser.");
+  const a = { v: 1 as const, dev: deviceId, version: signed.manifest.version, release: releaseHash(signed), iat: Date.now() };
+  return { ...a, client: { cred: s.cred, sig: await sign(s.client, updateApprovalText(a)) } };
 }
 
 /** After the device proved its identity key: is it one of this account's devices? Throws when not. The account key is required. */

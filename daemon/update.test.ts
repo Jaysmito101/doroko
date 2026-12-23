@@ -24,7 +24,7 @@ process.env.DOROKO_RELEASE_PUBKEYS = JSON.stringify([{ id: "test-key", pubHex: p
 
 const { configDir } = await import("./paths.ts");
 const { getKey, setKey, setUpdates } = await import("./policycli.ts");
-const { assertSafeExecution, isServiceAccountSid, verifyReleaseManifest } = await import("./update.ts");
+const { assertSafeExecution, authorizeRelease, isServiceAccountSid, verifyReleaseManifest } = await import("./update.ts");
 
 mkdirSync(configDir(), { recursive: true });
 
@@ -60,6 +60,13 @@ describe("signed update policy & safety verification", () => {
     // Local override allows unsigned builds for self-hosted dev when toggled explicitly
     setUpdates({ requireSignature: false });
     expect(getKey("updates.requireSignature")).toBe(false);
+    const bare = { version: "1.0.0", protocol: 20, minDaemonProtocol: 20, platforms: signed.manifest.platforms };
+    // ...but only for the person at the device; and from outside a signature alone is not enough either
+    expect(() => authorizeRelease(bare, "device")).not.toThrow();
+    expect(() => authorizeRelease(bare, "auto")).toThrow(/lacks an Ed25519 signature/);
+    expect(() => authorizeRelease(bare, { approval: undefined })).toThrow(/lacks an Ed25519 signature/);
+    expect(() => authorizeRelease({ ...bare, signed }, "auto")).not.toThrow();
+    expect(() => authorizeRelease({ ...bare, signed }, { approval: undefined })).toThrow(/not authorized for an account key|need approval/);
     setKey("updates.requireSignature", "on");
     expect(getKey("updates.requireSignature")).toBe(true);
   });

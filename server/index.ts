@@ -29,6 +29,8 @@ import { makeFrameRelay } from "./frames.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
+import { approvalProblem, cleanApproval, type UpdateApproval } from "../shared/updateapproval.ts";
+import type { Revocations } from "../shared/account.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
@@ -311,6 +313,31 @@ if (hashes.size > 0 && existsSync(sigFile)) {
     slog("release_signature_invalid", { error: e instanceof Error ? e.message : String(e) });
   }
 }
+/** Why `a` does not approve the release served now for this device, or null. The device decides for itself; this only drops what it would refuse. */
+function approvalRefusal(dev: string, a: unknown): string | null {
+  if (!signedRelease) return "this server has no signed release to install";
+  const k = db.query<{ root_pk: string; revoked: string | null }, [string]>("SELECT k.root_pk, k.revoked FROM account_keys k JOIN devices d ON d.owner_id = k.user_id WHERE d.id = ?").get(dev);
+  if (!k) return "unknown device";
+  return approvalProblem(a, { dev, signed: signedRelease, acct: k.root_pk, revoked: k.revoked ? JSON.parse(k.revoked) as Revocations : null });
+}
+/** The approval stored for a device, while it still covers the release served now. */
+function approvalFor(dev: string): UpdateApproval | undefined {
+  const raw = db.query<{ update_approval: string }, [string]>("SELECT update_approval FROM devices WHERE id = ?").get(dev)?.update_approval;
+  if (!raw) return undefined;
+  const a = JSON.parse(raw) as UpdateApproval;
+  if (!approvalRefusal(dev, a)) return a;
+  forgetApproval(dev);
+  return undefined;
+}
+const forgetApproval = (dev: string) => { db.query("UPDATE devices SET update_approval = '' WHERE id = ?").run(dev); };
+/** Devices turned away as too old: they look offline, but ask again every minute and update once their owner approves. */
+const refused = new Map<string, number>();
+const refuse = (dev: string) => {
+  refused.set(dev, Date.now());
+  const approval = approvalFor(dev);
+  return approval ? { approval } : {};
+};
+
 const releaseAllowed = () => Boolean(signedRelease) || (allowUnsigned && hashes.size > 0);
 if (hashes.size === 0) console.warn("warning: no daemon builds in dist/daemon - run `bun run build:daemon`");
 else if (!signedRelease && !allowUnsigned) console.error("warning: daemon binaries lack a valid manifest.sig.json — /dl downloads are disabled until signed");
@@ -457,8 +484,21 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json(rows.map(({ idpk, ...d }) => ({
       ...d, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
+      ...(!conns.has(d.id) && Date.now() - (refused.get(d.id) ?? 0) < 150_000 ? { refused: true } : {}), ...(approvalFor(d.id) ? { approved: true } : {}),
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));
+  }
+  const upd = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/update$/.exec(path);
+  if (upd && method === "POST") { // kept until the device connects next: it is offline, or too old to be let in
+    if (!hit(`approve:${s.userId}`, 60, 3600_000)) return err(429, "too many requests");
+    const dev = db.query<{ name: string }, [string, string]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(upd[1]!, s.userId);
+    if (!dev) return err(404, "not found");
+    const a = (await readJson(req))?.approval;
+    const why = approvalRefusal(upd[1]!, a);
+    if (why) return err(400, why);
+    db.query("UPDATE devices SET update_approval = ? WHERE id = ?").run(JSON.stringify(cleanApproval(a as UpdateApproval)), upd[1]!);
+    audit(s.userId, "device_update_approved", `${dev.name}: update to v${DAEMON_VERSION} approved`, ip);
+    return json({ ok: true });
   }
   if (path === "/api/enroll" && method === "POST") {
     if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
@@ -736,7 +776,7 @@ const server = Bun.serve<WsData>({
         }
         if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
         if (!protocolOk(m.protocol, config.minDaemonProtocol)) { // too old to talk to: tell it why and what to update to
-          ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION }));
+          ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, ...refuse(ws.data.deviceId) }));
           return ws.close(4002, "daemon too old");
         }
         if (requireSignedDaemons) {
@@ -748,12 +788,21 @@ const server = Bun.serve<WsData>({
             slog("daemon_unsigned_rejected", { device: ws.data.deviceId, version: m.version, protocol: m.protocol, os: m.os, arch: m.arch, ip: ws.data.ip, reason: rejectReason });
             const dev = db.query<{ owner_id: string; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
             if (dev) audit(dev.owner_id, "daemon_unsigned_rejected", `${dev.name}: ${rejectReason}`.slice(0, 200), ws.data.ip);
-            ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: rejectReason }));
+            ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: rejectReason, ...refuse(ws.data.deviceId) }));
             return ws.close(4002, "unsigned daemon rejected");
           }
         }
         activateDevice(ws as ServerWebSocket<DeviceData>);
         pushWatch(ws.data.deviceId); // now that we know its protocol
+        refused.delete(ws.data.deviceId);
+        const approval = approvalFor(ws.data.deviceId);
+        if (approval) { // approved while it was offline: passed on once (a failed update is approved again)
+          forgetApproval(ws.data.deviceId);
+          if (freshness(m.version, DAEMON_VERSION, m.protocol, PROTOCOL_VERSION) === "outdated") {
+            const p = validateRpc("daemon.update", { approval });
+            if (p) void callDevice(ws.data.deviceId, "daemon.update", p, RPC_DEFAULT_TIMEOUT_MS).catch(() => {});
+          }
+        }
         deviceOnline(ws.data.deviceId); // its agent queue may have work waiting
       }
       else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);

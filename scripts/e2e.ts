@@ -700,15 +700,8 @@ try {
     const st0 = JSON.parse(run("status", "--json").stdout.toString());
     ok(st0.serverVersion === pkgVersion && st0.serverProtocol === PROTOCOL_VERSION && st0.latest === pkgVersion, "cli status knows the server's version, protocol and latest daemon");
 
-    // (a) triggered from the dashboard
-    const upd = await rpcTo(updId, "daemon.update", {});
-    ok(upd.status === 200 && upd.data.result.updating === true && upd.data.result.to === pkgVersion, "dashboard can trigger a daemon update");
-    const d1 = await waitDev((d) => d.online && d.version === pkgVersion, 90_000);
-    const nl0 = String.fromCharCode(10);
-    ok(!!d1 && d1.freshness === "current", "daemon came back online on the new version after a dashboard-triggered update",
-      (() => { try { return readFileSync(join(instDir, "daemon.log"), "utf8").trim().split(nl0).slice(-12).join(nl0); } catch (e) { return String(e); } })());
-    ok(run("version").stdout.toString().trim() === pkgVersion, "the installed binary on disk is now the new version");
-    ok((await rpcTo(updId, "daemon.update", {})).data.result?.updating === false, "a current daemon reports 'already up to date'");
+    // (a) from the dashboard: only with a trusted browser's signed approval (the whole flow is checked by scripts/update-check.ts)
+    ok((await rpcTo(updId, "daemon.update", {})).status !== 200 && run("version").stdout.toString().trim() === "0.0.1", "an update without a trusted browser's approval is refused");
 
     // (b) triggered from the CLI: put the old binary back first
     const stNow = JSON.parse(run("status", "--json").stdout.toString());
@@ -733,7 +726,7 @@ try {
     const blocked = await rpcTo(updId, "daemon.update", { force: true });
     ok(blocked.status === 422 && /disabled/.test(blocked.data.error), "policy updates.allowRemote=false blocks server-triggered updates");
 
-    // (d) a server that raises the minimum protocol refuses an old daemon; the daemon reports why and updates itself ONCE (no loop)
+    // (d) a server that raises the minimum protocol refuses an old daemon; the daemon reports why and does not update by itself
     {
       const PORT2 = PORT + 1, B2 = `http://localhost:${PORT2}`, data2 = join(tmp, "data2");
       mkdirSync(data2, { recursive: true });
@@ -757,12 +750,10 @@ try {
       const istatus = () => { try { return JSON.parse(readFileSync(join(iDir, "status.json"), "utf8")); } catch { return null; } };
       const iver = () => Bun.spawnSync([iexe, "version"], { env: iEnv as any }).stdout.toString().trim();
       let stt: any = null;
-      for (let i = 0; i < 120 && iver() !== pkgVersion; i++) await Bun.sleep(500); // wait for the automatic update
-      ok(iver() === pkgVersion, "a daemon refused as too old updates itself to the server's latest build");
-      for (let i = 0; i < 60; i++) { stt = istatus(); if (stt?.version === pkgVersion && /requires a newer daemon/.test(stt?.lastError ?? "")) break; await Bun.sleep(500); }
-      ok(stt?.version === pkgVersion && /requires a newer daemon/.test(stt?.lastError ?? ""), "the new daemon reports that the server still requires a newer protocol (status lastError)");
-      const v1 = iver(); await Bun.sleep(4000);
-      ok(iver() === v1 && istatus()?.state !== "updating", "the daemon does not keep re-downloading when no newer build exists (no update loop)");
+      for (let i = 0; i < 60; i++) { stt = istatus(); if (/requires a newer daemon/.test(stt?.lastError ?? "")) break; await Bun.sleep(500); }
+      ok(/Approve the update in the dashboard/.test(stt?.lastError ?? ""), "a daemon refused as too old says it waits for approval (status lastError)");
+      await Bun.sleep(4000);
+      ok(iver() === "0.0.1", "and does not update by itself");
       try { if (stt?.pid) process.kill(stt.pid); } catch {}
       srv2.kill();
     }

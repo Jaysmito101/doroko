@@ -4,6 +4,7 @@ import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, ty
 import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
 import { isClientProof, type ClientProof } from "./account.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
+import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
@@ -57,8 +58,8 @@ export type ServerMsg =
   // welcome also tells the daemon what the server is: its protocol, its software version and the newest daemon it serves.
   // (Servers older than protocol 2 send only lastSeq: treat missing fields as protocol 1 / unknown version.)
   | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string }
-  // the server refuses this daemon because it is too old or unsigned; `latest` is what to update to
-  | { t: "incompatible"; minProtocol: number; latest: string; reason?: string }
+  // the server refuses this daemon because it is too old or unsigned; `latest` is what to update to, `approval` the owner's signed yes to it
+  | { t: "incompatible"; minProtocol: number; latest: string; reason?: string; approval?: UpdateApproval }
   | { t: "ack"; seq: number }
   // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
   | { t: "watch"; ws: string[] }
@@ -163,6 +164,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
         minProtocol: m.minProtocol,
         latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "",
         ...(typeof m.reason === "string" ? { reason: m.reason.slice(0, 200) } : {}),
+        ...(isUpdateApproval(m.approval) ? { approval: cleanApproval(m.approval) } : {}),
       };
     if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
     if (m?.t === "res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")

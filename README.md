@@ -33,7 +33,7 @@ For each previously paired machine, stop the daemon with `doroko stop`, run `dor
 | `DOROKO_TRUST_PROXY` | off | Trust visitor IP headers from the reverse proxy (`CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, or rightmost `X-Forwarded-For`). Enable only when the app can only be reached through your trusted proxy; otherwise clients can spoof these headers. |
 | `DOROKO_IP_GEOLOCATION` | on | Look up approximate locations for public IPs in shared asset history using ipwho.is; set to `0` to disable. Visitor IPs are sent to that provider, and lookups are capped at 900 per UTC day. GitHub image proxy requests may show GitHub's IP; exported reports also include an explicit direct tracking link. |
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
-| `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already forces older daemons to update; this can only raise it further). Raise it to force every older daemon to update before it can connect (they update themselves when allowed) |
+| `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already requires older daemons to update; this can only raise it further). Raise it to keep every older daemon out until its update is approved |
 | `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |
 | `DOROKO_LOG_DAYS` | `30` | Drop synced log entries older than this many days (`0` = no age limit); pruned hourly |
 
@@ -84,19 +84,24 @@ with its own, plus the newest daemon it serves. Either side can be the outdated 
 - **Daemon behind the server**: the dashboard shows *Update available*, `doroko status` shows `UPDATE AVAILABLE`.
 - **Daemon ahead of the server** (e.g. you updated a device but not the server): the dashboard says to update the server, and
   the daemon logs that the server is older than it.
-- **The protocol is part of the version.** A device on an older protocol than the server counts as outdated even when the version numbers match, and a protocol bump is always a forced update (developers: add the new protocol to `PROTOCOL_FIRST_VERSION` in `shared/version.ts` and bump `package.json`; a test checks).
+- **The protocol is part of the version.** A device on an older protocol than the server counts as outdated even when the version numbers match, and a protocol bump keeps it out until it is updated (developers: add the new protocol to `PROTOCOL_FIRST_VERSION` in `shared/version.ts` and bump `package.json`; a test checks).
 - **Too old to talk** (`DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a future protocol break): the server refuses the connection
-  with a clear reason, and the daemon updates itself and reconnects (unless remote updates are disabled).
+  with a clear reason. The dashboard shows *Approve update* for it; once you approve, the daemon updates itself and reconnects.
 
-Update from either side: `doroko update` on the device (`--check` only reports, exit code 10 = update available), or **Update daemon**
-on the device's page. The daemon downloads the build for its platform from your server, verifies the published SHA-256, runs the new
+Update from either side: `doroko update` on the device (`--check` only reports, exit code 10 = update available), or approve it
+on the device's page (also for an offline device: it updates when it is back). The daemon checks the approval and the release
+signature, downloads the build for its platform from your server, verifies its SHA-256 and size, runs the new
 binary once as a self-check, swaps it in, restarts and reconnects. Daemons from before protocol 2 can't self-update: re-run the install
 command once (the dashboard shows it). The release version always comes from `package.json`, so bump it when you ship a new daemon.
 
-Device-owner controls: `doroko updates --remote off` makes the device ignore server-triggered updates (the CLI still works);
-`doroko updates --auto on` makes it update itself whenever the server has a newer build.
-Trust model: updates are pulled from *your* server over TLS, so a compromised server could ship a bad binary; keep the server secure
-(code signing of daemon builds is a planned hardening step).
+Device-owner controls: `doroko updates --remote off` refuses updates from outside even when approved (the CLI still works);
+`doroko updates --auto on` installs newer signed builds without asking (off by default).
+
+Trust model: an update from outside needs **both** a valid Ed25519 release signature **and** an approval of exactly that release for that
+device, signed by one of the account's trusted browsers (`shared/updateapproval.ts`). The server only carries the approval, so a
+compromised server cannot push a build, even with the signing key. It also serves the dashboard's code, though, so tampered dashboard code
+in a trusted browser could sign an approval: keep the release signing key off the server to close that (see SECURITY.md). Check with
+`bun scripts/update-check.ts`.
 
 ## Security model
 
@@ -117,7 +122,7 @@ Trust model: updates are pulled from *your* server over TLS, so a compromised se
 - **Shared image links are the only public content.** Doroko itself is private: exports never link into the dashboard. When you export a patch report with *Link images* (the default), each image gets a link at `/s/<token>/<name>` that anyone holding it can open. To make one, the server copies the image from your device, so the link keeps working while the device is offline. The token is 192-bit and stored hashed for lookup and encrypted for display, never in plain form. Links expire after 1 day to 1 year (you choose), can be revoked one at a time or all at once, and revoking also deletes the server's copy. Only PNG, JPEG, GIF, WebP and SVG images up to 2 MiB can be shared, and an SVG with active content is refused. Responses are sent with a sandboxing CSP, `nosniff`, `no-store` and `noindex`. Every public view is logged with its time, IP address, user agent and referrer, and only you can see the log under *Shared assets*. The dashboard preview does not count as a public view. IP location estimates use ipwho.is, may be inaccurate, and are not GPS; disable them with `DOROKO_IP_GEOLOCATION=0`. Viewing is rate-limited per IP.
 - **Account audit trail:** the server records, per user, signed sign-ins, key changes, and device enrolment, rename, removal and uninstall. Device RPCs are E2E encrypted, so their individual methods are not added to the server audit trail. Visible only to that user under *Account → Security activity*; it is capped at 1000 events per user.
 
-Not yet done: code-signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
+Not yet done: operating-system code signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 
 ## Workspaces: Files, Git and Agent
 
