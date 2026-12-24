@@ -34,6 +34,26 @@ if (!resume && prompt.includes("LIMIT_RESET")) {
 }
 // "BRIDGE": use the Doroko bridge like a real agent would (notify, progress, a question it waits on, a tool the person defined).
 let bridgeNote = "";
+// The bridge advertises its capabilities in MCP initialization. The system prompt
+// only carries the general chat instructions.
+async function doroko(method: string, params: object) {
+  const config = await Bun.file(flag("--mcp-config")!).json();
+  const server = config.mcpServers.doroko;
+  const response = await fetch(server.url, {
+    method: "POST", headers: { ...server.headers, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return (await response.json()).result;
+}
+if (images && prompt.includes("code.struct")) {
+  const call = (args: object) => doroko("tools/call", { name: "doroko", arguments: args });
+  const docs = await call({ path: "code" });
+  if (docs.content[0].text.includes("code.struct")) {
+    await call({ action: "code.struct", input: {
+      title: "ImageView", fields: [{ name: "stride", type: "usize", why: "Bytes between row starts." }],
+    } });
+  }
+}
 if (prompt.includes("BRIDGE")) {
   const U = process.env.DOROKO_BRIDGE_URL, T = process.env.DOROKO_BRIDGE_TOKEN, mcp = flag("--mcp-config");
   const h = { authorization: `Bearer ${T}`, "content-type": "application/json" };
@@ -45,7 +65,8 @@ if (prompt.includes("BRIDGE")) {
   const tool = await post("/tools/e2e_echo", { msg: "hi" });
   const plan = await post("/calendar", { prompt: "look again", title: "Look again", inMinutes: 30, every: 60 });
   const { existsSync } = await import("node:fs");
-  bridgeNote = ` bridge:answer=${r.answer ?? r.status} tool=${String(tool.output ?? tool.error).trim()} calendar=${plan.id ? "ok" : plan.error} mcp=${mcp && existsSync(mcp) ? "yes" : "no"} guide=${systemPrompt.includes("DOROKO_BRIDGE_URL") ? "yes" : "no"}`;
+  const { instructions } = await doroko("initialize", { protocolVersion: "2025-06-18" });
+  bridgeNote = ` bridge:answer=${r.answer ?? r.status} tool=${String(tool.output ?? tool.error).trim()} calendar=${plan.id ? "ok" : plan.error} mcp=${mcp && existsSync(mcp) ? "yes" : "no"} guide=${instructions.includes("DOROKO_BRIDGE_URL") ? "yes" : "no"}`;
 }
 // "PEERSHELL <device> <command>": run a command on another device through the bridge (the person approves it, and the reply says what came back).
 const peer = /PEERSHELL (\S+) (.+)/.exec(prompt);

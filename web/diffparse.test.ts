@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { markIntraline, parseDiff, type Line } from "./diffparse.ts";
+import { markIntraline, parseDiff, type Line } from "../shared/diffparse.ts";
 
 const del = (text: string): Line => ({ kind: "del", text });
 const add = (text: string): Line => ({ kind: "add", text });

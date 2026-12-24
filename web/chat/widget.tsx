@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
-import { WIDGET_LIMITS, clampHeight } from "../../shared/widget.ts";
+import { VISUAL_MARKER, WIDGET_LIMITS, clampHeight } from "../../shared/widget.ts";
 import { rpc, toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, Sheet } from "../ui.tsx";
@@ -26,7 +26,7 @@ function Frame({ b, threadId, devId, full }: { b: W; threadId: string; devId: st
   const [h, setH] = useState(clampHeight(b.height));
   const [status, setStatus] = useState(""), [error, setError] = useState("");
   const data = useRef(b.data); data.current = b.data;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const on = async (e: MessageEvent) => {
       const win = ref.current?.contentWindow, m = e.data;
       if (!win || e.source !== win || !m || typeof m !== "object") return;
@@ -47,7 +47,7 @@ function Frame({ b, threadId, devId, full }: { b: W; threadId: string; devId: st
   }, [b.html, b.id, threadId, devId]);
   useEffect(() => { if (ready.current) ref.current?.contentWindow?.postMessage({ t: "data", data: b.data ?? "null" }, "*"); }, [b.data]);
   return <>
-    <iframe ref={ref} class={"widget-frame" + (full ? " full" : "")} src="/widget-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title={b.title} height={full ? undefined : h} />
+    <iframe ref={ref} class={"widget-frame" + (full ? " full" : "")} src={b.html.startsWith(VISUAL_MARKER) ? "/widget-frame?visual=1" : "/widget-frame"} sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title={b.title} height={full ? undefined : h} />
     {(status || error) && <p class={"widget-status xs" + (error ? " err-text" : " faint")}>{error ? `Widget error: ${error}` : status}</p>}
   </>;
 }
@@ -58,7 +58,7 @@ export function WidgetCard({ b, threadId, devId }: { b: W; threadId: string; dev
   return (
     <div class="widget">
       <div class="widget-head">
-        <Icon name="sidebar" size={14} /><b class="truncate">{b.title}</b>
+        <Icon name={b.html.startsWith(VISUAL_MARKER) ? "play" : "sidebar"} size={14} /><b class="truncate">{b.title}</b>
         <IconButton icon="file" label={code ? "Hide the code" : "Show the code"} aria-pressed={code} onClick={() => setCode(!code)} />
         <IconButton icon="maximize" label="Open large" onClick={() => setFull(true)} />
       </div>

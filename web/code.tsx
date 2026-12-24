@@ -5,7 +5,7 @@ import { Decoration, type DecorationSet, EditorView, keymap } from "@codemirror/
 import { basicSetup } from "codemirror";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { fmtSize } from "./api.ts";
-import { parseDiff } from "./diffparse.ts";
+import { parseDiff } from "../shared/diffparse.ts";
 import { Icon } from "./icons.tsx";
 import { dorokoHighlight, extractSymbols, languageForFile, type IdeSymbol } from "./lang.ts";
 import { useFlag, useWrap } from "./prefs.ts";

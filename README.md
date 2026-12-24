@@ -234,16 +234,20 @@ what it needs:
 ```
 
 Every action has an address: `<capability>.<action>` (`calendar.create`, `progress.set`) or `<capability>/<name>` for the person's tools and skills
-(`tools/deploy`). Over MCP an agent gets only a few tools up front: the pinned actions (`doroko_ask`, `doroko_ask_wait`, `doroko_notify`,
-`doroko_schedule`, `doroko_context`), the person's tools while there are 5 or fewer (otherwise only the pinned ones), plus `doroko_guide` (read any page
-above) and `doroko_call` (run any address). The instructions added to the prompt name capabilities with counts and the pinned tools, never the whole tree.
-Every answer carries `Link: </skill/<capability>>; rel="describedby"`, errors include `"skill"`, and each MCP tool's description ends with its rules.
+(`tools/deploy`). Over MCP an agent uses the `doroko` tool with no arguments for the index, `{"path":"code"}` for a capability's rules
+or `{"action":"code.flow","input":{...}}` to run an action. The bridge lists the available capabilities during MCP initialization.
+
+In chat, try “Walk me through this patch”, “What does each field in ImageView do?” or “Show how gamma changes the pixels”.
+Doroko looks for explanation requests locally, tolerates common typos and suggests a matching guide to the agent, including on messages
+with images. Add “text only” to skip the suggestion. A function trace shows the source and example values supplied by the agent.
 
 | Capability | HTTP | What it does |
 |---|---|---|
 | `ask` (chat only) | `POST /ask`, `GET /ask/<id>` | A question card with buttons and/or a text box in the conversation (and the inbox). Long-polls ~100 s per call until answered, expired or cancelled. |
 | `notify` | `POST /notify` | A notice in the reply, the inbox, and a browser notification |
 | `progress` | `POST /progress` | One live progress bar per reply |
+| `visual` (chat only) | `POST /visual` | Interactive explanations with D3, including array traces, graphs, pixel comparisons, sliders and playback. |
+| `code` (chat only) | `POST /code/patch`, `/code/struct`, `/code/function`, `/code/flow` | Explore an annotated git diff, inspect typed fields, step through a source excerpt with example values, or follow a branching flowchart. Read `GET /skill/code` for examples. The agent supplies the source and annotations. Navigation stays inside the widget. |
 | `widget` (chat only) | `POST /widget`, `POST /widget/<id>`, `GET /widget/<id>/events` | An interactive page the agent writes (HTML, CSS, JS: charts, tables, forms, previews) shown in its reply. It runs in a sandboxed frame (`/widget-frame`: opaque origin, no network, no access to Doroko); `doroko.send()` sends events back, which the agent reads while it runs or which start the next message after, and the agent can push new data (`doroko.onData`). |
 | `calendar` | `POST/GET /calendar`, `GET /calendar/queue`, `DELETE /calendar/<id>` | Plans a follow-up for itself, or work for another agent or workspace on the same device (see *The calendar and agent queues*) |
 | `tools` | `GET /tools[?group=]`, `POST /tools/<name>` | The person's scripts and web requests |
@@ -348,3 +352,4 @@ cleared entries again. The device's own file is cleared with `doroko logs --clea
 `bun run dev` (build web + watch server), `bun run typecheck`, `bun scripts/e2e.ts` (hermetic end-to-end test: real server + daemon + throwaway repo).
 `bun scripts/make-icons.ts` regenerates the PNG app icons (`web/icon-*.png`, `apple-touch-icon.png`) from `web/icon.svg`; it needs the same optional `puppeteer-core` and a Chrome/Edge. The icons are committed, so you only run it if you change the SVG.
 `bun run ui-check` drives the dashboard in a real browser at phone and desktop sizes (chat, git buttons, code viewer, keyboard, accessibility) against a throwaway server, device and fake agent. It is optional: it needs `bun add -d puppeteer-core` and Chrome, Edge or Chromium (or `CHROME_PATH`), and otherwise prints that it was skipped.
+`bun scripts/visual-check.ts` uses `puppeteer-core` and `CHROME_PATH` to exercise the visual player and all four code guides at phone and desktop widths. Set `SHOTS` to an existing folder to save screenshots.

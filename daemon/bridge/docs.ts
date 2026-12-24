@@ -1,6 +1,7 @@
 import { describe } from "./input.ts";
 import { LIST_MAX, address, available, capabilities, capability, childAddress, directChildren, groups } from "./registry.ts";
 import type { Action, Capability, Child, Session } from "./types.ts";
+import { visualHint } from "./visualcue.ts";
 
 /**
  * What an agent reads, built from the capability declarations, as a tree it walks only as far as it needs:
@@ -133,7 +134,6 @@ export function catalog(s: Session) {
 // also mean something in code ("show", "image", "table", "schedule", "revert") never trigger one on their own.
 const CUES: [string, RegExp, string][] = [
   ["media", /\b(take a screenshot|screenshot of|screen ?shots? (of|from)|record (the|my) screen|screen recording|capture (the|my) (screen|window|display))\b/i, "media: capture the screen or a window and show it"],
-  ["widget", /\b(make|draw|show|plot) (me )?(a |an )?(chart|graph|plot)\b|\bvisuali[sz]e (it|this|the (data|results|numbers))\b/i, "widget: an interactive chart or table in your reply"],
   ["calendar", /\b(remind me|every (morning|evening|night|day|week|hour) at|tomorrow (morning|at)|schedule (it|this|that|a run)|in \d+ (minutes|hours|days)\b(?! ago))/i, "calendar: run work later or on a schedule"],
   ["notify", /\b(notify me|ping me when|let me know when|tell me when (it'?s|you'?re|it is) done|alert me when)\b/i, "notify: tell the person when it is done"],
   ["devices", /\b(on my (laptop|desktop|pc|server|mac|other (device|machine|computer))|on (the|my) other (device|machine|computer))\b/i, "devices, shell, remote: reach the person's other devices"],
@@ -148,6 +148,11 @@ const COMMON = new Set(["this", "that", "with", "from", "your", "have", "what", 
 export function hints(s: Session, message: string): string {
   if (!message.trim()) return "";
   const caps = CUES.filter(([id, re]) => { const c = capability(id); return !!c && available(c, s) && re.test(message); }).map(([, , cue]) => cue);
+  const visual = capability("visual");
+  if (visual && available(visual, s)) {
+    const hint = visualHint(message);
+    if (hint) caps.push(hint);
+  }
   const skills = capability("skills");
   const said = words(message);
   // a skill matches by its name (as written, or with spaces for - and _), or by at least two distinctive words of its summary

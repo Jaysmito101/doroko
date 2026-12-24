@@ -198,7 +198,18 @@ export function createEncryptedDashboardClient(base: string, signer: BrowserSign
       const text = typeof raw === "string" ? raw : Buffer.from(raw as Uint8Array).toString("utf8");
       const whole = asm.add(text);
       if (whole === null || whole === "bad") return;
-      rxc = rxc.then(async () => { const r = await sess.decrypt<RtcReply>("s", JSON.parse(whole)); waiting.get(r.id)?.(r); waiting.delete(r.id); }).catch(() => {});
+      rxc = rxc.then(async () => {
+        const r = await sess.decrypt<RtcReply>("s", JSON.parse(whole));
+        if (r.id === "" && r.ok) {
+          const ev = (r.result as { ev?: { ws: string; kind: string } })?.ev;
+          if (!ev) return;
+          const event = parseDashEvent(JSON.stringify({ t: "changed", dev: deviceId, ws: ev.ws, ev: ev.kind }));
+          if (event) listeners.forEach(listener => listener(event));
+          return;
+        }
+        waiting.get(r.id)?.(r);
+        waiting.delete(r.id);
+      }).catch(() => {});
     });
     return {
       call: (method, params, timeout) => new Promise<RtcReply>((resolve, reject) => {
@@ -270,7 +281,6 @@ export function createEncryptedDashboardClient(base: string, signer: BrowserSign
     return { status: result.status, data: result.data };
   };
 
-  const subscribe = (items: { dev: string; ws: string }[]) => sendMessage({ t: "sub", items });
   const onEvent = (listener: (event: DashEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
   return {
@@ -278,7 +288,6 @@ export function createEncryptedDashboardClient(base: string, signer: BrowserSign
     rpc,
     relayRpc,
     api,
-    subscribe,
     onEvent,
     close: () => { for (const c of channels.values()) void c.then((x) => x.close(), () => {}); channels.clear(); socket?.close(1000); failAll(new Error("dashboard client closed")); },
   };

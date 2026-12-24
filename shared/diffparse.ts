@@ -1,4 +1,4 @@
-// Pure diff logic (no UI imports) so it can be unit-tested.
+// Shared by the dashboard diff viewer and the agent's patch walkthroughs.
 
 export type Line = {
   kind: "ctx" | "add" | "del" | "meta"; text: string; o?: number; n?: number;

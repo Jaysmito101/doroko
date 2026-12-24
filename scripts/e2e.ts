@@ -298,7 +298,11 @@ try {
   let st = (await rpc("git.status", { ws })).data.result;
   ok(st.branch === "main" && st.entries.length === 0, "status clean");
   writeFileSync(join(repo, "a.txt"), "one\nTWO\nthree\n"); writeFileSync(join(repo, "new.txt"), "hello\n"); writeFileSync(join(repo, "secret.pem"), "KEY");
-  st = (await rpc("git.status", { ws })).data.result;
+  // External writes do not invalidate the daemon's short-lived status cache.
+  for (let i = 0; i < 15 && !st.entries.length; i++) {
+    await Bun.sleep(200);
+    st = (await rpc("git.status", { ws })).data.result;
+  }
   ok(st.entries.some((e: any) => e.path === "a.txt" && e.worktree === "M") && st.entries.some((e: any) => e.path === "new.txt" && e.untracked), "status shows modified + untracked");
   ok(!st.entries.some((e: any) => e.path === "secret.pem"), "secret files hidden from status");
   const d1 = (await rpc("git.diff", { ws, mode: "working" })).data.result.diff;
@@ -370,9 +374,11 @@ try {
   ok((await upC("1111111111111111", 0, 1, Buffer.from("this is not an image at all").toString("base64"))).status === 422, "bytes that are not an image are refused, whatever the name");
   ok((await rpc("chat.upload", { upload: "2222222222222222", seq: 5, total: 2, data: "AAAA" })).status === 400, "an out-of-range chunk is rejected");
   ok((await rpc("chat.upload", { upload: "3333333333333333", seq: 0, total: 1, data: "x".repeat(13 * 1024) })).status === 400, "oversized chunks are rejected");
-  const ciC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "look at this", images: ["0123456789abcdef"] });
+  const ciC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "what does each filed in this struct do?", images: ["0123456789abcdef"] });
   const diC = await waitC(ciC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   ok(lastTurnC(diC).attachments.length === 1 && /images:1/.test(JSON.stringify(lastTurnC(diC).blocks)), "an attached image reaches the agent and is recorded on the turn");
+  ok(lastTurnC(diC).blocks.some((b: any) => b.k === "widget" && b.title === "ImageView" && b.html.includes("dorokoCode") && b.html.includes("stride")),
+    "an image prompt receives the struct hint and the agent publishes the guide in chat through MCP");
   // uploads that never get attached are cleaned up after an hour; attached ones stay
   const orphanPath = join(polDirC, "agent-uploads", "feedfacefeedface.png");
   ok((await upC("feedfacefeedface", 0, 1, PNGC)).data.result.done === true && existsSync(orphanPath), "(an image is uploaded and never attached)");
@@ -413,13 +419,13 @@ try {
   // live: a dashboard watching this workspace is told when a chat reply changes (so it need not poll)
   const evMsgsC: any[] = [];
   const stopChatEvents = dashboardClient().onEvent((event) => evMsgsC.push(event));
-  await dashboardClient().subscribe([{ dev: devId, ws }]);
-  await Bun.sleep(900);
+  ok((await rpc("watch.set", { ws: [ws] })).data.result?.watching === 1, "the dashboard watches the workspace on the direct channel");
   const ceC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "events please" });
   await waitC(ceC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   await Bun.sleep(600);
   ok(evMsgsC.some((m) => m.t === "changed" && m.ws === ws && m.ev === "chat") && evMsgsC.filter((m) => m.ev === "chat").length < 40, "a chat reply sends the watching dashboard a few 'chat changed' hints (coalesced, not one per word)");
   stopChatEvents();
+  await rpc("watch.set", { ws: [] });
 
   // ---- the agent bridge: tools the person defines, a question the agent waits on, notifications into the inbox, schedules ----
   const echoCmd = [process.execPath, "-e", "console.log('echo:'+JSON.parse(require('fs').readFileSync(0,'utf8')).msg)"];

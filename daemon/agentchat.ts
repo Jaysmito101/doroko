@@ -1153,7 +1153,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   t.proc = { pid: proc.pid, bin: basename(bin) }; save(t); // written now: if the daemon dies, the next one can stop this agent
   logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
-    const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text: body }];
+    const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text }];
     proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
   } else if (a.agent === "antigravity") proc.stdin.write(JSON.stringify({ event: "user", message: { content: text } }) + "\n");
   else proc.stdin.write(text);

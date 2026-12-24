@@ -21,10 +21,11 @@ export function parseInput(fields: Field[] = [], raw: Record<string, unknown>): 
     switch (f.type) {
       case "string": case "text": {
         if (typeof v !== "string") throw bad(`"${f.name}" must be a string`);
-        let s = v.replace(f.type === "string" ? CTRL_LINE : CTRL_TEXT, f.type === "string" ? " " : "").trim();
-        if (f.type === "string") s = s.replace(/\s+/g, " ");
+        let s = v.replace(f.type === "string" ? CTRL_LINE : CTRL_TEXT, f.type === "string" ? " " : "");
+        if (f.type === "string") s = s.trim().replace(/\s+/g, " ");
+        else s = f.preserveWhitespace ? s.replace(/\r\n?/g, "\n") : s.trim();
         if (f.max && s.length > f.max) throw bad(`"${f.name}" is longer than ${f.max} characters`);
-        if (!s) { if (f.required) throw bad(`"${f.name}" is required`); continue; }
+        if (!s.trim()) { if (f.required) throw bad(`"${f.name}" is required`); continue; }
         out[f.name] = s; break;
       }
       case "number": case "integer": {

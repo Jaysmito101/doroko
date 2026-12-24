@@ -1,0 +1,58 @@
+.guide button, .guide select { min-height: 38px; border-radius: 6px; }
+.guide button { padding: 6px 10px; }
+.guide button:focus-visible { outline-offset: -3px; }
+.guide-nav, .patch-file, .patch-tools, .guide-choices { display: flex; align-items: center; gap: 8px; }
+.guide-nav select { flex: 1; min-width: 0; font-weight: 600; }
+.guide-nav button[aria-label$="step"] { font: 22px/1 var(--font); width: 38px; }
+.guide button[aria-current], .guide button[aria-pressed=true] {
+  color: var(--accent); border-color: var(--accent); background: color-mix(in srgb,var(--accent) 9%,var(--surface));
+}
+.guide-detail { display: grid; gap: 5px; padding: 2px 12px; border-left: 3px solid var(--accent); }
+.guide-value { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.guide-value span { font-size: 12px; color: var(--text-2); }
+.guide-value code { font-weight: 600; }
+.guide-choices { flex-wrap: wrap; }
+.guide-choices:empty { display: none; }
+.guide-choices button { flex: 1 1 auto; }
+.field-list, .source, .map { max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.field-list button, .guide .line {
+  display: flex; width: 100%; justify-content: flex-start; text-align: left; border: 0; border-radius: 0;
+}
+.field-list button { justify-content: space-between; gap: 14px; border-bottom: 1px solid var(--border); padding: 10px 12px; }
+.field-list button:last-child { border-bottom: none; }
+.field-list code:first-child { font-weight: 600; }
+.field-list code + code { color: var(--text-2); text-align: right; }
+.guide .line { padding: 5px 8px; gap: 6px; font: 12px/1.6 var(--mono); align-items: baseline; min-height: 30px; }
+.guide .line small { flex: none; min-width: 4ch; white-space: nowrap; text-align: right; color: var(--text-3); font: inherit; user-select: none; }
+.guide .line code { white-space: pre-wrap; tab-size: 2; min-width: 0; color: var(--text); font: inherit; }
+.guide .line b { width: 1ch; flex: none; }
+.guide .line[aria-current], .field-list button[aria-current] { box-shadow: inset 3px 0 var(--accent); }
+.guide button.line small { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.patch-tools { flex-wrap: wrap; justify-content: space-between; margin-bottom: 8px; }
+.patch-file { font-size: 12px; min-width: 0; }
+.patch-modes { display: flex; gap: 4px; }
+.patch-modes button { min-height: 34px; }
+.hunk { font: 12px/1.5 var(--mono); padding: 6px 10px; background: var(--surface-2); color: var(--text-2); white-space: pre-wrap; }
+.guide .add, .patch-file .plus { color: var(--ok); }
+.guide .del, .patch-file .minus { color: var(--danger); }
+.guide .add, .guide .del { background: color-mix(in srgb,currentColor 9%,transparent); }
+.guide mark { color: inherit; border-radius: 2px; background: color-mix(in srgb,var(--ok) 25%,transparent); }
+.guide .del mark { background: color-mix(in srgb,var(--danger) 25%,transparent); }
+
+.map { background: var(--surface-2); --wire: var(--text-3); }
+.map > .limb { width: max-content; min-width: 100%; padding: 12px 4px; }
+.limb { position: relative; display: flex; flex-direction: column; align-items: center; padding: 0 4px; }
+.limb button { width: 118px; line-height: 1.35; padding: 8px 6px; }
+.limb button b { font: 600 11px var(--mono); color: var(--text-3); flex: none; }
+.limb button[aria-current] { box-shadow: inset 0 0 0 1px var(--accent); }
+.limb .jump { border-style: dashed; }
+.branches { position: relative; display: flex; padding-top: 14px; }
+.branches::before, .edge::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px solid var(--wire); }
+.branches::before { height: 14px; }
+.branches > .limb::before { content: ""; position: absolute; inset: 0 0 auto; border-top: 1px solid var(--wire); }
+.branches > .limb:first-child::before { left: 50%; }
+.branches > .limb:last-child::before { right: 50%; }
+.edge { position: relative; padding: 10px 4px 12px; font-size: 12px; color: var(--text-2); text-align: center; max-width: 116px; }
+.edge:not(:empty)::before { height: 8px; }
+.edge::after { content: ""; position: absolute; left: calc(50% - 3px); bottom: 0; border: 4px solid transparent; border-top: 6px solid var(--wire); border-bottom: none; }
+.edge:not(:empty) { background: linear-gradient(var(--wire),var(--wire)) center bottom / 1px 10px no-repeat; }

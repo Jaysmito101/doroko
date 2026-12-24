@@ -36,10 +36,11 @@ const connect = (protocol = 19) => uplink.connect({ protocol, send: (m: any) => 
 } });
 connect();
 
-type Ev = { asks: any[]; settled: any[]; notices: any[]; progress: any[]; scheduled: any[]; media: any[] };
+type Ev = { asks: any[]; settled: any[]; notices: any[]; progress: any[]; scheduled: any[]; media: any[]; widgets: any[] };
 function session(mode: "chat" | "run" = "chat", threadId = "0123456789abcdef") {
-  const ev: Ev = { asks: [], settled: [], notices: [], progress: [], scheduled: [], media: [] };
+  const ev: Ev = { asks: [], settled: [], notices: [], progress: [], scheduled: [], media: [], widgets: [] };
   const s = bridge.open({ logger: log, mode, ws: "w1", cwd: proj, agent: "claude-code", ...(mode === "chat" ? { thread: threadId } : {}), hooks: mode === "chat" ? {
+    widget: w => ev.widgets.push(w),
     ask: (a: any) => ev.asks.push(a), settle: (...a: any[]) => ev.settled.push(a), notice: (n: any) => ev.notices.push(n), progress: (p: any) => ev.progress.push(p), scheduled: (x: any) => ev.scheduled.push(x), media: (m: any) => ev.media.push(m),
   } : {} });
   const call = (path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) => fetch(s.url + path, {
@@ -153,6 +154,124 @@ describe("the skill tree", () => {
     expect((await mcpTools()).map((t) => t.name)).not.toContain("doroko_ask");
     expect((await call("/ask", { body: { question: "?" } })).status).toBe(409);
     s.close();
+  });
+});
+
+describe("code walkthroughs", () => {
+  test("explanation prompts select a guide, including typing errors, without taking over routine edits or math", () => {
+    const { s } = session();
+    for (const [kind, prompts] of Object.entries({
+      patch: ["explain the patch", "exlpain these code patches", "walk me through this diff", "what did you change?"],
+      struct: ["whtat each filed ina struct does", "what does each filed do?", "explain the members of this class"],
+      function: ["what a unciton does", "what does `scale(x)` do?", "what does sample(uv) do?", "walk me through `scale(x)`", "explain this code", "what do these lines do?"],
+      flow: ["highlevle overview of sutff", "flowcharts", "draw a call graph", "how does the pipeline work?"],
+    })) for (const prompt of prompts) {
+      const hint = s.hints(prompt);
+      expect(hint).toContain("code." + kind);
+      expect(hint).not.toContain("visual.show");
+    }
+    for (const prompt of ["rename the struct field", "apply the patch", "update the data flow", "fix the function", "explain this diff in text only", "no flowchart, explain the architecture", "no code walkthrough, explain the function", "I don't want a diagram, explain the code", "just code for this function"]) {
+      expect(s.hints(prompt)).not.toMatch(/code\.|visual\.show/);
+    }
+    for (const prompt of ["how does gamma change the image?", "explain the field of view", "plot a quadratic function", "explain the diff between two matrices", "explain f(x) = x^2", "how does sqrt(x) work?"]) {
+      expect(s.hints(prompt)).toContain("visual.show");
+    }
+    s.close();
+  });
+  const title = "Example", why = "Reason", note = {title, why};
+  const diff = "diff --git a/a.ts b/a.ts\r\n@@ -10 +10 @@\r\n-  a(1)\r\n+  a(2)\r\n";
+  test("HTTP and MCP publish annotated source as inert text in the existing widget sandbox", async () => {
+    const { s, ev, call, mcpCall } = session();
+    const guide = CAPABILITIES.find(c => c.id === "code")!;
+    const docs = await (await call("/skill/code")).text();
+    for (const a of guide.actions) expect(docs).toContain("code." + a.name);
+    expect((await mcpCall("doroko", guide.example)).isError).toBeFalsy();
+    expect((await call("/code/patch", {body:{title, diff, notes:[note]}})).status).toBe(200);
+    expect((await call("/code/struct", {body:{title, fields:[{name:"x", type:"Vec<T>", why}]}})).status).toBe(200);
+    const source = "  </script><script>bad()</script>\r\n  return x;";
+    expect((await mcpCall("doroko", {action:"code.function", input:{title, source, startLine:41, steps:[{...note,line:1,end:2}]}})).isError).toBeFalsy();
+    expect(ev.widgets).toHaveLength(4);
+    const specs = ev.widgets.map(({html}) => {
+      expect(html.match(/<\/script>/g)).toHaveLength(1);
+      return JSON.parse(JSON.parse(html.match(/dorokoCode\(JSON.parse\((.*)\)\)/)[1]));
+    });
+    expect(specs[0].edges[0]).toMatchObject({from:1,to:3});
+    expect(specs[1].items[0]).toMatchObject({file:"a.ts", adds:1, dels:1, why});
+    expect(specs[1].items[0].lines[1]).toMatchObject({n:10,text:"  a(2)"});
+    expect(specs[2].items[0].type).toBe("Vec<T>");
+    expect(specs[3]).toMatchObject({startLine:41,lines:source.split("\r\n")});
+    s.close();
+  });
+  test("invalid ranges, disconnected maps and incomplete patches do not consume a widget", async () => {
+    const { s, ev, call } = session();
+    const nodes = [note,note];
+    for (const [name, input] of [
+      ["struct",{fields:[]}], ["struct",{fields:[{name:"x",why}]}],
+      ["patch",{diff,notes:[note,note]}], ["patch",{diff:diff.split("+  a")[0],notes:[note]}],
+      ["function",{source:"a",steps:[{...note,line:2}]}], ["function",{source:"a\nb",steps:[{...note,line:2,end:1}]}],
+      ["flow",{nodes,edges:[{from:1,to:3}]}], ["flow",{nodes,edges:[{from:2,to:1}]}],
+    ] as const) expect((await call("/code/" + name, {body:{title,...input}})).status).toBe(400);
+    expect(ev.widgets).toHaveLength(0);
+    expect((await call("/code/flow", {body:{title,nodes,edges:[{from:1,to:2},{from:2,to:1}]}})).status).toBe(200);
+    s.close();
+    const run = session("run");
+    expect(run.s.hints("explain this patch")).not.toContain("code.patch");
+    expect((await run.call("/code/flow", {body:{title,nodes}})).status).toBe(409);
+    run.s.close();
+  });
+});
+
+describe("interactive explanations", () => {
+  test("guidance follows learning intent and the topic, including misspellings", () => {
+    const { s } = session();
+    for (const prompt of ["visualziatiosn", "explaintations", "expaliantion", "ciausaliaitosn", "grpahs", "exlpain", "I am tryign to udnerstand this", "walk me through it", "draw a diagram"]) {
+      expect(s.hints(prompt)).toContain("visual.show");
+    }
+    for (const prompt of ["why does this shdaer band?", "image processing", "what is convolutoin?", "explain WGSL sampling"]) {
+      expect(s.hints(prompt)).toContain("pixels()");
+    }
+    for (const prompt of ["algorithm research", "what is binary search?", "trying to understand recusrion"]) expect(s.hints(prompt)).toContain("cells");
+    for (const prompt of ["derive x^2", "what is a matrix?", "intuition for a derivative", "show me the math"]) expect(s.hints(prompt)).toContain("plot()");
+    for (const prompt of ["chat", "fix the shader compile error", "compile Visual Studio", "remote update", "fix virtualization", "change graph.ts", "see `plot(x)`", "fix ```js\nexplain()\n```", "explain in plain text only", "no visuals, why does this work?", "explain shaders without a diagram", "just code for binary search"]) {
+      expect(s.hints(prompt)).not.toContain("visual.show");
+    }
+    s.close();
+  });
+  test("HTTP and MCP show ordinary widgets, preserve JSON and share updates and limits", async () => {
+    const { s, ev, call, mcpCall } = session();
+    const { WIDGET_LIMITS, VISUAL_MARKER } = await import("../../shared/widget.ts");
+    expect(await (await call("/skill/visual")).text()).toContain("pixels(fn");
+    const example = CAPABILITIES.find(c => c.id === "visual")!.example!;
+    expect((await mcpCall("doroko", example)).isError).toBeFalsy();
+    expect(ev.widgets[0].html.startsWith(VISUAL_MARKER)).toBe(true);
+    const title = "</script><script>test</script>";
+    const r = await call("/visual", { body: { title, steps: [{ title, cells: [4, 1], active: [1] }], data: { x: 1 } } });
+    expect(r.status).toBe(200);
+    const { id } = await r.json();
+    expect(ev.widgets[1]).toMatchObject({ id, title, data: '{"x":1}' });
+    expect(ev.widgets[1].html.match(/<\/script>/g)).toHaveLength(1);
+    expect((await call("/widget/" + id, { body: { data: { x: 3 } } })).status).toBe(200);
+    expect(ev.widgets[2]).toEqual({ id, data: '{"x":3}' });
+    for (let j = 2; j < WIDGET_LIMITS.perTurn; j++) expect((await call("/widget", { body: { title, html: "ok" } })).status).toBe(200);
+    expect((await call("/visual", { body: example.input })).status).toBe(429);
+    s.close();
+  });
+  test("bad scenes do not use a slot, and run mode has no visual hints or actions", async () => {
+    const { s, ev, call } = session();
+    const a = { title: "a", bars: { time: 1 } }, b = { title: "b", cells: [1, 2] };
+    const slider = { key: "A", min: 0, max: 1, value: 0.5 };
+    for (const input of [{}, { steps: [a,b] }, { steps: [a,{ title: "b", bars: { cost: 2 } }] },
+      { steps: [{ ...b, active: [2] }] }, { steps: [b,b], timeline: false }, { steps: [b], controls: [slider] },
+      { draw: "x", controls: [slider,slider] }, { draw: "x", controls: [{ ...slider, value: 2 }] },
+      { draw: "x", data: { x: "a".repeat(30001) } }, { draw: "<".repeat(15000) }]) {
+      expect((await call("/visual", { body: { title: "Example", ...input } })).status).toBe(400);
+    }
+    expect(ev.widgets).toHaveLength(0);
+    s.close();
+    const run = session("run");
+    expect(run.s.hints("explain this algorithm")).not.toContain("visual.show");
+    expect((await run.call("/visual", { body: { title: "A", steps: [a] } })).status).toBe(409);
+    run.s.close();
   });
 });
 

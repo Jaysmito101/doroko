@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 /**
  * The page every widget runs in (GET /widget-frame). The dashboard frames it with sandbox="allow-scripts" and posts it the widget's code.
  *
@@ -140,4 +142,15 @@ svg.chart { display: block; width: 100%; height: auto; overflow: visible; } svg.
 .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; font-size: 12px; color: var(--text-2); } .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; vertical-align: -1px; }
 `;
 
-export const WIDGET_FRAME_HTML = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><style>${CSS}</style></head><body><script id="host">${HOST}</script></body></html>`;
+function frame(js = "", css = "") {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><style>${CSS}${css}</style></head><body><script id="host">${js}\n${HOST}</script></body></html>`;
+}
+
+// Ship the pinned browser distribution and its notice only to visual frames. No
+// CDN, script fetch, CSP exception or library code in persisted conversations.
+const d3File = (path: string) => readFileSync(new URL("../" + path, import.meta.resolve("d3")), "utf8");
+const visualAsset = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
+const player = visualAsset("./visual-player.js") + "\n" + visualAsset("./code-guide.js");
+const styles = visualAsset("./visual-player.css") + "\n" + visualAsset("./code-guide.css");
+export const WIDGET_FRAME_HTML = frame();
+export const VISUAL_FRAME_HTML = frame(`/* ${d3File("LICENSE")} */\n${d3File("dist/d3.min.js")}\n;${player}`, styles);

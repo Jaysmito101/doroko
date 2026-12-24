@@ -1,6 +1,9 @@
 // Widgets: small interactive pages an agent writes (HTML, CSS, JavaScript) and shows in its reply. The dashboard runs each one in a sandboxed
 // frame with no access to Doroko and no network (server/widgetframe.ts); what the person does in it comes back to the agent as events.
 
+// Visuals travel as ordinary widgets. Only these frames need the D3 player.
+export const VISUAL_MARKER = '<div id="doroko-visual">';
+
 export const WIDGET_LIMITS = {
   /** The page itself. It travels with every refresh of the reply, so it stays small. */
   html: 60_000,

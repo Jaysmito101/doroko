@@ -39,6 +39,17 @@ const mine = (s: Session, id: string) => {
 
 const DATA = { name: "data", type: "object", desc: "JSON object the widget reads as doroko.data (and gets in doroko.onData when it changes)." } as const;
 
+export function showWidget(s: Session, i: Record<string, any>) {
+  if (!s.hooks.widget) throw new ApiError(409, "Widgets are only shown in a chat.");
+  const id = randomBytes(8).toString("hex"), data = json(i.data, "data");
+  if (i.html.length > W.html) throw bad(`widget exceeds ${W.html} characters, shorten the scene or move values into data`);
+  spend(s, "widgets", W.perTurn, "widgets");
+  widgets.set(id, { session: s, title: i.title, events: [], seq: 0, waiters: new Set() });
+  s.hooks.widget({ id, title: i.title, html: i.html, ...(data ? { data } : {}), ...(i.height ? { height: clampHeight(i.height) } : {}) });
+  s.logger?.info(`bridge: widget ${id} shown in conversation ${s.thread}`);
+  return { id };
+}
+
 export const widget: Capability = {
   id: "widget", base: "/widget", section: "Reach the person", title: "Show an interactive widget",
   summary: "Write a small page (HTML, CSS, JS) that shows in your reply: charts, tables, forms, calculators, previews. What the person does in it comes back to you.",
@@ -57,7 +68,7 @@ export const widget: Capability = {
     "Events reach you while this reply runs (widget.events); after it ends, an event starts the next message in the conversation, so a widget can keep the conversation going.",
     `The dashboard passes on at most ${W.burst} events per 10 seconds per widget: send on clicks and submits, not on every keystroke.`,
   ],
-  related: ["ask", "notify"],
+  related: ["visual", "ask", "notify"],
   example: {
     action: "widget.show",
     input: {
@@ -77,15 +88,7 @@ export const widget: Capability = {
         { name: "height", type: "integer", min: W.minHeight, maxValue: W.maxHeight, desc: "Height to start with, in pixels; it then grows or shrinks to fit its content." },
       ],
       answer: `{"id"}: keep it to update the widget or read its events.`,
-      run(s, i) {
-        if (!s.hooks.widget) throw new ApiError(409, "Widgets are only shown in a chat.");
-        spend(s, "widgets", W.perTurn, "widgets");
-        const id = randomBytes(8).toString("hex"), data = json(i.data, "data");
-        widgets.set(id, { session: s, title: i.title, events: [], seq: 0, waiters: new Set() });
-        s.hooks.widget({ id, title: i.title, html: i.html, ...(data ? { data } : {}), ...(i.height ? { height: clampHeight(i.height) } : {}) });
-        s.logger?.info(`bridge: widget ${id} shown in conversation ${s.thread}`);
-        return { id };
-      },
+      run: showWidget,
     },
     {
       name: "update", method: "POST", path: "/{id}",

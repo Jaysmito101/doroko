@@ -10,7 +10,7 @@ import { hit, peek } from "./ratelimit.ts";
 import { respond, json, err, readJson, dashboardPermissions } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
-import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
+import { VISUAL_FRAME_HTML, WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
 import { audit } from "./audit.ts";
 import { handleTurn, iceFor } from "./turn.ts";
@@ -594,7 +594,7 @@ const server = Bun.serve<WsData>({
       if (req.method !== "GET" && req.method !== "HEAD") return respond("method not allowed", 405);
 
       // the sandbox agent widgets run in (server/widgetframe.ts): its own CSP, an opaque origin, no network, framable only by the dashboard
-      if (path === "/widget-frame") return respond(WIDGET_FRAME_HTML, 200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": WIDGET_FRAME_CSP, "X-Frame-Options": "SAMEORIGIN", "Cache-Control": "no-cache" });
+      if (path === "/widget-frame") return respond(url.searchParams.get("visual") === "1" ? VISUAL_FRAME_HTML : WIDGET_FRAME_HTML, 200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": WIDGET_FRAME_CSP, "X-Frame-Options": "SAMEORIGIN", "Cache-Control": "no-cache" });
       if (path.startsWith("/s/")) return serveShare(req, path, ip) ?? respond("not found", 404); // public links to images you shared
       if (path.startsWith("/r/")) return serveTrackedOpen(req, path, ip) ?? respond("not found", 404); // direct report opens bypass image proxies
 

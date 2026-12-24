@@ -84,6 +84,8 @@ export type Field = {
   required?: boolean;
   /** Characters (strings, and each item of string[]). */
   max?: number;
+  /** Preserve indentation and blank lines in source excerpts and patches. */
+  preserveWhitespace?: boolean;
   /** Numbers. */
   min?: number; maxValue?: number;
   maxItems?: number;
