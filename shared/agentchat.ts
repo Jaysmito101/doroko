@@ -189,6 +189,8 @@ export type Thread = ThreadSummary & {
   threadsKey?: string;
   /** What this conversation's agent session was already told about the learner (Mentor Mode). */
   mentorSent?: string[];
+  /** Which wording of the Mentor Mode rules this conversation's agent session has. */
+  mentorRules?: string;
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */
   notesKey?: string;
   /** Claude Code's running total cost for this thread's session, as last reported (its turns show the difference). */

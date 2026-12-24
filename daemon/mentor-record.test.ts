@@ -3,7 +3,7 @@ import type { Turn } from "../shared/agentchat.ts";
 import { buildArgs } from "./agentchat.ts";
 import { capability, capabilities, invoke } from "./bridge/registry.ts";
 import type { Session } from "./bridge/types.ts";
-import { MENTOR_ROLE, mentorTurn } from "./mentor.ts";
+import { MENTOR_ROLE, mentorTurn, wantsDone } from "./mentor.ts";
 import { approves, briefFor, closeThreads, findTopic, importMentor, isOpen, mergeProfiles, startMentor, sweep } from "./mentor-record.ts";
 
 const DAY = 86_400_000;
@@ -156,7 +156,7 @@ test("mentoring stays cheap: rules once, a short digest, then next to nothing", 
   const turn = { id: "t", prompt: "help me with the chat rename", attachments: [], startedAt: 2, endedAt: 0, state: "running", blocks: [], rev: 0 } as Turn;
   const sent = new Set<string>();
   const size = (fresh: boolean, prompt = turn.prompt) => mentorTurn(state, "a", { ...turn, prompt }, true, () => [], () => [], false, [state], sent, fresh).prompt.length;
-  expect(MENTOR_ROLE.length).toBeLessThan(4400);
+  expect(MENTOR_ROLE.length).toBeLessThan(4600);
   expect(size(true)).toBeLessThan(3000);
   expect(size(false)).toBeLessThan(700);
   expect(size(false, "thanks")).toBeLessThan(100);
@@ -182,4 +182,9 @@ test("a resumed Codex session is read-only again unless this reply is approved",
   for (const args of [locked, buildArgs("codex", o)]) for (const flag of ["--sandbox", "--color", "--ephemeral"]) expect(args).not.toContain(flag);
   expect(buildArgs("codex", { ...o, mentor: true, build: true })).not.toContain('sandbox_mode="read-only"');
   expect(buildArgs("codex", { ...o, session: undefined })).not.toContain("resume");
+});
+
+test("asking the mentor to do the work is recognised, and a question is not", () => {
+  for (const t of ["can you do it for me", "you do it", "ok then lets do it, and remove the field texture", "implement the clear method", "please do this yourself", "could you just write the tests"]) expect(wantsDone(t)).toBe(true);
+  for (const t of ["why do we need a separate texture?", "how do masks work now?", "I think it returns the format", "thanks"]) expect(wantsDone(t)).toBe(false);
 });

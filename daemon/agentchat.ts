@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
-import { mentorOpenCode, mentorTurn, MENTOR_ROLE } from "./mentor.ts";
+import { mentorOpenCode, mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
@@ -1226,7 +1226,10 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   // hints only for the person's own words: not for messages from other agents, the calendar, queues or widgets
   const hint = (via && via !== "steer") || a.job || a.origin || /^\[(Sent|Scheduled|Started) by /.test(a.prompt) ? "" : br.hints(a.prompt);
   // The same goes for a mentor's rules: repeated with each message they would pile up in the session.
-  const instructions = [needsPreamble ? (mentor ? MENTOR_ROLE : AGENT_PREAMBLE) + "\n\n" + system : "", mentor?.prompt ?? ""].filter(Boolean).join("\n\n");
+  // Claude's system prompt is always current, but the messages of an older session still carry the rules of their time.
+  const outdated = !!mentor && !!resume && t.mentorRules !== MENTOR_RULES;
+  if (mentor) t.mentorRules = MENTOR_RULES;
+  const instructions = [outdated ? RULES_CHANGED + (a.agent === "claude-code" ? " see your system prompt." : "\n" + MENTOR_ROLE) : "", needsPreamble ? (mentor ? MENTOR_ROLE : AGENT_PREAMBLE) + "\n\n" + system : "", mentor?.prompt ?? ""].filter(Boolean).join("\n\n");
   const text = (instructions ? `[Context for you, not the user: ${instructions}]\n\n` : "") + body + (hint ? `\n\n${hint}` : "");
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
