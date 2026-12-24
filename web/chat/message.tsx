@@ -88,7 +88,7 @@ function Elapsed({ from }: { from: number }) {
 }
 
 function Text({ text, live, at }: { text: string; live: boolean; at: Place }) {
-  return <Markdown text={useSmoothText(text, live)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} />;
+  return <div class={live ? "streaming" : undefined}><Markdown text={useSmoothText(text, live)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} /></div>;
 }
 
 /**
@@ -216,7 +216,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
   const now = last?.k === "tool" && last.status === "running" ? describe(last, at.root) : null;
   const usage = usageLine(turn), failed = steps.filter((s) => s.status === "error").length;
   return (
-    <div class="reply">
+    <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>
@@ -226,7 +226,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
         {open && <div class="work-body">{work.map(draw)}</div>}
       </>}
       {shown.map(draw)}
-      {running && <div class="working" role="status"><span class="spark" aria-hidden="true" /><span class="shimmer truncate">{asking ? "Waiting for your answer" : now ? now.verb : last?.k === "text" ? "Writing" : "Thinking"}</span><Elapsed from={turn.startedAt} /></div>}
+      {running && <div class={"working" + (asking ? " asking" : "")} role="status"><span class="spark" aria-hidden="true" /><span class="shimmer truncate">{asking ? "Waiting for your answer" : now ? now.verb : last?.k === "text" ? "Writing" : "Thinking"}</span><Elapsed from={turn.startedAt} /></div>}
       {!running && !turn.imported && <ChangeCard turn={turn} files={changedFiles(turn.blocks, at.root)} at={at} />}
       {!turn.imported && previewUrls(turn.blocks).map((u) => (
         <Preview key={u} dev={at.devId} url={u} />

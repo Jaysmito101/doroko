@@ -215,6 +215,8 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
   // (only replies from while you were away: ones that start while it is open here, your own included, you watch arrive)
   const seenAt = useLastSeen(at.threadId);
   const [openedAt] = useState(() => Date.now());
+  // Messages that appear while this is open make an entrance (styles/effects.css). So does the first one of a chat you just started.
+  const [known] = useState(() => new Set(turns.length === 1 && turns[0]!.state === "running" && Date.now() - turns[0]!.startedAt < 5000 ? [] : turns.map((t) => t.id)));
   const firstNew = seenAt ? turns.findIndex((t, i) => i > 0 && t.startedAt > seenAt && t.startedAt <= openedAt && !t.imported) : -1;
   const lastNew = firstNew > 0 ? turns.findLastIndex((t) => t.startedAt <= openedAt) : -1;
   const newCount = firstNew > 0 ? lastNew - firstNew + 1 : 0;
@@ -281,7 +283,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
           {turns.map((t, i) => {
             const prev = turns[i - 1];
             return (
-              <div class="turn-wrap" key={t.id}>
+              <div class={"turn-wrap" + (t === lastTurn && !known.has(t.id) ? " entering" : "")} key={t.id}>
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
                 <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}

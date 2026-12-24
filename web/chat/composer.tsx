@@ -158,11 +158,12 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
 
   const queueing = !!running && !!onQueue;
   const canSend = !disabled && !sending && (!running || queueing || !!commandIn(text)) && (text.trim().length > 0) && text.length <= maxLength;
+  const [launched, setLaunched] = useState(0); // plays the send animation, once per message
   const send = async () => {
     const c = commandIn(text);
     if (c && !disabled) { runCommand(c.cmd, c.arg); return; }
     if (!canSend) return;
-    setSending(true);
+    setSending(true); setLaunched((n) => n + 1);
     try {
       const ok = await (queueing ? onQueue! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
       if (ok !== false) {
@@ -182,7 +183,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
 
   const queueNow = running && queueing && text.trim().length > 0;
   return (
-    <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "")}
+    <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "") + (running ? " running" : "")}
       onDragOver={(e) => { if ((allowImages || local) && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => { setDragging(false);
@@ -240,6 +241,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
           </div>
           {text.length > maxLength * 0.9 && <span class="faint xs">{maxLength - text.length} left</span>}
           <div class="composer-actions">
+            {launched > 0 && <span class="send-burst" key={launched} aria-hidden="true"><Icon name="arrow-up" size={18} /></span>}
             {running && (queueNow
               ? <button type="button" class="btn btn-ghost btn-icon composer-stop" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>
               : <button type="button" class="btn btn-icon composer-send stopping" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>)}

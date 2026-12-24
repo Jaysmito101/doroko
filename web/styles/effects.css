@@ -1,0 +1,67 @@
+/* Chat animations: only with html.fx (Account > Appearance, see theme.ts) and never when the device asks for less motion.
+   They follow --accent, so Mentor Mode's are green. Shadows and transforms only: nothing here may change the layout or add scrolling. */
+@property --fx-angle { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.send-burst { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* sending: the arrow flies off the button in a burst of sparks… */
+  .fx .composer-actions { position: relative; }
+  .fx .send-burst { position: absolute; z-index: 2; right: 0; bottom: 0; display: grid; place-items: center; width: 34px; height: 34px; color: var(--accent); pointer-events: none; }
+  .fx .send-burst svg { animation: fx-launch .7s cubic-bezier(.3, 0, .2, 1) both; }
+  .fx .send-burst::before, .fx .send-burst::after { content: ""; position: absolute; inset: 0; margin: auto; border-radius: 50%; }
+  .fx .send-burst::before { width: 5px; height: 5px; animation: fx-sparks .75s cubic-bezier(.1, .7, .3, 1) both; }
+  .fx .send-burst::after { animation: fx-ring .6s ease-out both; }
+
+  /* …and your message springs in, flashes, and throws a few of its own */
+  .fx .turn-wrap.entering .turn { animation: none; }
+  .fx .entering .bubble { position: relative; transform-origin: 100% 100%; animation: fx-pop .6s cubic-bezier(.2, 1.5, .4, 1) both, fx-glow 1.3s ease-out both; }
+  .fx .entering .bubble::before { content: ""; position: absolute; left: 0; top: 50%; width: 5px; height: 5px; border-radius: 50%; pointer-events: none; animation: fx-sparks .9s .12s cubic-bezier(.1, .7, .3, 1) both; }
+  .fx .entering .bubble::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+    background: linear-gradient(105deg, transparent 35%, color-mix(in srgb, var(--accent) 45%, transparent) 50%, transparent 65%) 130% 0 / 300% 100% no-repeat; animation: fx-sheen .9s .15s ease-out; }
+  .fx .entering .reply { animation: fx-rise .5s .15s cubic-bezier(.2, .9, .3, 1) backwards; }
+
+  /* thinking: an orb with a comet circling it, and text that runs through the colours */
+  .fx .working { gap: 12px; }
+  .fx .working .spark { position: relative; width: 10px; height: 10px; margin: 0 5px; border-radius: 50%; animation: fx-orb 1.6s ease-in-out infinite; }
+  .fx .working .spark::before { content: ""; position: absolute; inset: -6px; border-radius: 50%; background: conic-gradient(transparent 25%, var(--mark-3), var(--mark-2), var(--accent));
+    -webkit-mask: radial-gradient(closest-side, transparent 76%, #000 80%); mask: radial-gradient(closest-side, transparent 76%, #000 80%); animation: fx-spin 1s linear infinite; }
+  .fx .working .shimmer { background-image: linear-gradient(100deg, var(--text-3) 20%, var(--accent) 38%, var(--mark-3) 50%, var(--mark-2) 62%, var(--text-3) 80%); animation-duration: 1.8s; }
+  .fx .working.asking .spark, .fx .working.asking .spark::before { animation-play-state: paused; }
+
+  /* the message box glows while the agent works */
+  .fx .composer.running .composer-box { border-color: transparent; background: linear-gradient(var(--surface), var(--surface)) padding-box,
+    conic-gradient(from var(--fx-angle), var(--border-strong) 45%, var(--mark-2), var(--accent), var(--mark-3), var(--border-strong)) border-box; animation: fx-orbit 3.5s linear infinite; }
+
+  /* writing: each new paragraph comes into focus, with a glowing caret at the end */
+  .fx .streaming .md > *, .fx .streaming .md li { animation: fx-focus .45s ease-out backwards; }
+  .fx .streaming .md > :is(p, h3, h4, h5, h6):last-child::after, .fx .streaming .md > :is(ul, ol):last-child > li:last-child > p:last-child::after {
+    content: ""; display: inline-block; width: 8px; height: 1em; margin-left: 3px; border-radius: 2px; vertical-align: -.15em;
+    background: linear-gradient(var(--accent), var(--mark-3)); box-shadow: 0 0 12px var(--accent); animation: fx-caret .9s ease-in-out infinite; }
+  .fx .is-live .step { animation: fx-step .35s cubic-bezier(.2, .9, .3, 1) backwards; }
+
+  /* done: its buttons pop in one after another */
+  .fx .landed .reply-actions > * { animation: fx-button .4s cubic-bezier(.2, 1.6, .4, 1) backwards; }
+  .fx .landed .reply-actions > :nth-child(2) { animation-delay: .06s; }
+  .fx .landed .reply-actions > :nth-child(3) { animation-delay: .12s; }
+  .fx .landed .reply-actions > :nth-child(n+4) { animation-delay: .18s; }
+}
+
+@keyframes fx-launch { 0% { transform: none; } 20% { transform: translateY(5px) scale(.85); } 100% { transform: translateY(-110px) scale(1.5); opacity: 0; } }
+@keyframes fx-ring { from { box-shadow: 0 0 0 0 var(--accent); opacity: .8; } to { box-shadow: 0 0 0 22px var(--accent-soft); opacity: 0; } }
+@keyframes fx-sparks {
+  from { opacity: 1; box-shadow: 0 0 var(--accent), 0 0 var(--mark-2), 0 0 var(--mark-3), 0 0 var(--mark-1), 0 0 var(--accent), 0 0 var(--mark-2), 0 0 var(--mark-3), 0 0 var(--mark-1); }
+  60% { opacity: 1; }
+  to { opacity: 0; box-shadow: 0 -48px 0 -1px var(--accent), 32px -34px 0 -1px var(--mark-2), 44px 4px 0 -1px var(--mark-3), 28px 34px 0 -2px var(--mark-1),
+    -2px 44px 0 -2px var(--accent), -34px 30px 0 -1px var(--mark-2), -48px -4px 0 -1px var(--mark-3), -32px -36px 0 -1px var(--mark-1); }
+}
+@keyframes fx-pop { from { opacity: 0; transform: translateY(36px) scale(.5) rotate(3deg); } }
+@keyframes fx-glow { 25% { box-shadow: 0 0 0 3px var(--accent-soft), 0 0 34px var(--accent); } }
+@keyframes fx-sheen { 0% { opacity: 1; background-position: 130% 0; } 100% { opacity: 1; background-position: -30% 0; } }
+@keyframes fx-rise { from { opacity: 0; transform: translateY(16px); } }
+@keyframes fx-orb { 0%, 100% { transform: scale(.75); box-shadow: 0 0 6px var(--accent); } 50% { transform: scale(1.05); box-shadow: 0 0 18px var(--accent); } }
+@keyframes fx-spin { to { transform: rotate(360deg); } }
+@keyframes fx-orbit { to { --fx-angle: 360deg; } }
+@keyframes fx-focus { from { opacity: 0; filter: blur(6px); transform: translateY(6px); } }
+@keyframes fx-caret { 50% { opacity: .35; transform: scaleY(.8); } }
+@keyframes fx-step { from { opacity: 0; transform: translateX(-14px); } }
+@keyframes fx-button { from { opacity: 0; transform: scale(.3); } }

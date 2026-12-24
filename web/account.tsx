@@ -2,7 +2,7 @@ import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
 import { disableNotifications, enableNotifications, notificationHelp, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
-import { getTheme, setTheme, type Theme } from "./theme.ts";
+import { getEffects, setEffects, getTheme, setTheme, type Theme } from "./theme.ts";
 import { Badge, Button, Card, Disclosure, ErrorBox, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
 import { href } from "./router.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
@@ -76,6 +76,7 @@ function SharedLinks() {
 
 function Appearance() {
   const [theme, setT] = useState<Theme>(getTheme());
+  const [effects, setE] = useState(getEffects());
   return (
     <Section title="Appearance">
       <Card>
@@ -83,6 +84,10 @@ function Appearance() {
           <div><div class="card-title">Theme</div><div class="faint small">Follows your device unless set here.</div></div>
           <Segmented label="Theme" value={theme} onChange={(t) => { setTheme(t); setT(t); }}
             options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
+        </div>
+        <div class="row">
+          <div><div class="card-title">Chat animations</div><div class="faint small">Effects when you send, and while the agent thinks and writes. In this browser only; always off when your device asks for less motion.</div></div>
+          <Segmented label="Chat animations" value={effects ? "on" : "off"} onChange={(v) => { setEffects(v === "on"); setE(v === "on"); }} options={[["on", "On"], ["off", "Off"]]} />
         </div>
       </Card>
     </Section>

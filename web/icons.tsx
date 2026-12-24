@@ -42,6 +42,7 @@ const P: Record<string, string> = {
   maximize: "M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5",
   minimize: "M8 3v5H3M21 8h-5V3M16 21v-5h5M3 16h5v5",
   "arrow-down": "M12 5v14M6 13l6 6 6-6",
+  "arrow-up": "M12 19V5M6 11l6-6 6 6",
   image: "M4 5h16v14H4zM4 16l4.5-4.5 4 4 3-3L20 17M9 9.5h.01",
   video: "M3 7a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 10l5-3v10l-5-3z",
   merge: "M6 3v12M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 12c0 4-6 3-12 3",

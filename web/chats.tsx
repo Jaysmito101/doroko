@@ -87,6 +87,8 @@ export function ChatsPage({ route }: { route: Route }) {
   const open = a === "c" && !!dev && !!ws && !!thread;
   const fresh = route.q.get("new") === "1" || a === "new";
   const notes = route.q.get("view") === "notifications" || a === "inbox";
+  // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
+  const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), view: v === "chats" ? undefined : v });
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
   const sideToggle = <IconButton icon="sidebar" class="side-toggle" label={side ? "Hide chats" : "Show chats"} aria-pressed={side} onClick={() => setSide(!side)} />;
   const agents = dir.agents(dev);
@@ -103,7 +105,7 @@ export function ChatsPage({ route }: { route: Route }) {
     <div class={"chatsplit"}>
       <div class={"agentview" + (open || fresh ? " has-main" : "") + (side ? "" : " no-side")}>
         <aside class="agent-side" aria-label="Chats">
-          <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Chats or notifications" onChange={(v) => go([], v === "chats" ? undefined : { view: v })}
+          <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Chats or notifications" onChange={showList}
             options={[["chats", "Chats"], ["notifications", unread ? `Notifications (${unread > 99 ? "99+" : unread})` : "Notifications"]]} /></div>
           <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} current={open ? thread : ""} fresh={fresh} />}</div>
         </aside>
