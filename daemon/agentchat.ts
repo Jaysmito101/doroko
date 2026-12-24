@@ -652,7 +652,7 @@ export function enableMentor(id: string): ThreadSummary {
   if (t.mentor) return summary(t);
   if (working(t) || t.handedOver || t.resolved) throw new Error("Open an idle conversation with no queued messages before enabling Mentor Mode.");
   const locked: Thread = { ...t, mentor: true, updatedAt: Date.now(), rev: t.rev + 1,
-    session: undefined, sessionCost: undefined, context: undefined };
+    session: undefined, sessionCost: undefined, sessionTokens: undefined, context: undefined };
   // Report success only after the one-way switch is durable.
   secureDir(dir());
   writeAtomic(join(dir(), id + ".json"), JSON.stringify(locked));
@@ -832,6 +832,8 @@ type SendArgs = {
   ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; mentor?: boolean; queue?: boolean; autoContinue?: boolean; via?: "resume" | "steer" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
+  /** The same reply started again, because the agent no longer had the session it was to continue. */
+  turnId?: string;
   /** Steer or automatic continuation: the message that may never have reached the agent's own session. */
   interrupted?: string;
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
@@ -1013,10 +1015,11 @@ export function buildArgs(agent: string, o: { model?: string; effort?: string; s
       "--append-system-prompt", (o.mentor ? MENTOR_ROLE : AGENT_PREAMBLE) + (o.system ? "\n\n" + o.system : ""),
     ];
     case "codex": return [
-      "exec", ...(locked ? ["--sandbox", "read-only", "--ignore-user-config", "-c", 'approval_policy="never"'] : ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"]), "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
+      // "exec resume" has no --sandbox: the config key does the same for both, and replaces whatever access the session had before.
+      "exec", ...(o.session ? ["resume"] : []), ...(locked ? ["--ignore-user-config", "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'] : ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"]), "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
       ...(o.mentor && o.bridgeUrl ? ["-c", `mcp_servers.doroko.url="${o.bridgeUrl}/mcp"`, "-c", 'mcp_servers.doroko.bearer_token_env_var="DOROKO_BRIDGE_TOKEN"'] : []),
       ...o.imageFiles.flatMap((f) => ["--image", f]),
-      "--skip-git-repo-check", "--color", "never", "--ephemeral", "-",
+      "--skip-git-repo-check", ...(o.session ? [o.session] : ["--color", "never"]), "-",
     ];
     case "opencode": return [
       "run", ...(o.session ? ["-s", o.session] : []), ...o.imageFiles.flatMap((f) => ["-f", f]),
@@ -1032,7 +1035,7 @@ export function buildArgs(agent: string, o: { model?: string; effort?: string; s
 }
 
 const IMAGE_AGENTS = new Set(["claude-code", "codex", "opencode"]);
-const RESUMES = new Set(["claude-code", "opencode"]); // the others get the earlier turns replayed as context
+const RESUMES = new Set(["claude-code", "opencode", "codex"]); // the others get the earlier turns replayed as context
 
 function replay(t: Thread): string {
   const parts: string[] = [];
@@ -1118,11 +1121,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
-    id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
+    id: a.turnId ?? randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
     ...(a.mentions?.length ? { mentions: a.mentions } : {}),
     attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
   };
-  const resume = RESUMES.has(a.agent) ? t.session : undefined;
+  // Codex chats from before 0.4.19 have the id of a session that was never saved: those start a new one.
+  const resume = RESUMES.has(a.agent) && (a.agent !== "codex" || t.sessionTokens) ? t.session : undefined;
+  if (a.agent === "codex" && !resume) { delete t.session; t.sessionTokens = { input: 0, output: 0, cached: 0 }; }
+  const tokenBase = a.agent === "codex" ? t.sessionTokens : undefined;
   const history = resume ? "" : replay(t); // no session to resume (yet): the earlier turns are replayed instead
   const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
   // Shared context and handovers: the agent is pointed at a private transcript file rather than given it inline (it can be long).
@@ -1215,7 +1221,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     },
   });
   const system = br.preamble();
-  // claude gets the preamble as a system prompt (and the bridge's part as MCP server instructions); a resumed opencode session already has it
+  // claude gets the preamble as a system prompt (and the bridge's part as MCP server instructions); a resumed opencode or codex session already has it
   const needsPreamble = a.agent !== "claude-code" && !resume;
   // hints only for the person's own words: not for messages from other agents, the calendar, queues or widgets
   const hint = (via && via !== "steer") || a.job || a.origin || /^\[(Sent|Scheduled|Started) by /.test(a.prompt) ? "" : br.hints(a.prompt);
@@ -1263,7 +1269,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const thread = t;
   const touch = () => { turn.rev = ++thread.rev; thread.updatedAt = Date.now(); saveSoon(thread); notify(thread.ws, "chat"); };
   bump = () => { trim(turn); touch(); };
-  let codexCompleted = false;
+  let codexCompleted = false, sessionSeen = false;
   const apply = (e: AgentEvent) => {
     if (a.agent === "codex" && e.t === "done") codexCompleted = true;
     const last = turn.blocks[turn.blocks.length - 1];
@@ -1286,9 +1292,16 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
     else if (e.t === "error") { turn.limitResetAt = e.limitResetAt; turn.blocks.push({ k: "error", text: e.text }); }
-    else if (e.t === "session") thread.session = e.id;
+    else if (e.t === "session") { thread.session = e.id; sessionSeen = true; }
     else if (e.t === "context") thread.context = e.tokens;
-    else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cached) u.cached = (u.cached ?? 0) + e.cached;
+    else if (e.t === "usage") {
+      let { input, output, cached = 0 } = e;
+      if (tokenBase) { // this reply's own tokens: the total less what the session had before (lower: it started over)
+        const total = { input, output, cached }, from = output >= tokenBase.output ? tokenBase : { input: 0, output: 0, cached: 0 };
+        thread.sessionTokens = total;
+        input = Math.max(0, input - from.input); output -= from.output; cached = Math.max(0, cached - from.cached);
+      }
+      const u = (turn.usage ??= { input: 0, output: 0 }); u.input += input; u.output += output; if (cached) u.cached = (u.cached ?? 0) + cached;
       if (e.cost !== undefined) {
         let c = e.cost;
         if (costBase !== undefined) { thread.sessionCost = e.cost; c = e.cost >= costBase ? e.cost - costBase : e.cost; } // lower: a fresh session
@@ -1313,6 +1326,15 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   };
   lv.done = Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
     br.close(); // the token stops working; open questions become "cancelled"
+    // Codex no longer has this session (cleaned up, or its folder moved): the same reply starts again in a new one, with the history.
+    if (a.agent === "codex" && resume && !lv.stopped && !sessionSeen && proc.exitCode !== 0 && /no rollout found|thread\/resume failed/i.test(errTail) && threads.has(thread.id)) {
+      logger.info(`agent turn ${turn.id}: its Codex session is gone, starting a new one`);
+      delete thread.session; delete thread.sessionTokens;
+      live.delete(thread.id); thread.running = false; delete thread.proc; agentlock.release(owner);
+      thread.turnList = thread.turnList.filter((x) => x !== turn);
+      try { send(logger, { ...a, thread: thread.id, turnId: turn.id }); return; }
+      catch (e) { thread.turnList.push(turn); errTail = e instanceof Error ? e.message : String(e); }
+    }
     turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
     const hadError = turn.blocks.some((b) => b.k === "error");
     turn.endedAt = Date.now();
@@ -1326,7 +1348,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
       if (text) { // the next message starts a fresh session from this summary
         thread.summary = text.slice(0, RECAP_MAX); thread.compactedAt = thread.turnList.length;
-        delete thread.session; delete thread.notesKey; delete thread.sessionCost; delete thread.context;
+        delete thread.session; delete thread.notesKey; delete thread.sessionCost; delete thread.sessionTokens; delete thread.context;
       }
     }
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });

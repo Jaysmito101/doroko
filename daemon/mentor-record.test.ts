@@ -172,3 +172,14 @@ test("records on the last line are hidden, and one bad note does not cost the re
   expect(block.text.trim()).toBe("Good move.");
   expect(next.notes).toMatchObject([{ kind: "work", topic: "Cache" }]);
 });
+
+test("a resumed Codex session is read-only again unless this reply is approved", () => {
+  const id = "01a2a9cf-3808-7272-8411-b0586dad56a3", o = { imageFiles: ["x.png"], claudeStreamInput: false, session: id };
+  const locked = buildArgs("codex", { ...o, mentor: true });
+  expect(locked.slice(0, 2)).toEqual(["exec", "resume"]);
+  expect(locked.slice(-2)).toEqual([id, "-"]);
+  expect(locked).toContain('sandbox_mode="read-only"');
+  for (const args of [locked, buildArgs("codex", o)]) for (const flag of ["--sandbox", "--color", "--ephemeral"]) expect(args).not.toContain(flag);
+  expect(buildArgs("codex", { ...o, mentor: true, build: true })).not.toContain('sandbox_mode="read-only"');
+  expect(buildArgs("codex", { ...o, session: undefined })).not.toContain("resume");
+});

@@ -193,6 +193,8 @@ export type Thread = ThreadSummary & {
   notesKey?: string;
   /** Claude Code's running total cost for this thread's session, as last reported (its turns show the difference). */
   sessionCost?: number;
+  /** Codex reports its session's running token totals: what it had used after the last reply. Only set for a session that was saved, so it can be resumed. */
+  sessionTokens?: { input: number; output: number; cached: number };
   /** After "compact": the agent's summary of everything before turn `compactedAt`, which starts the next session instead of the history. */
   summary?: string; compactedAt?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */

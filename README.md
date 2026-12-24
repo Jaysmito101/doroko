@@ -163,7 +163,7 @@ device. Agent sessions are off by default and can only be enabled on the device 
 Only one agent activity can run on a device at a time. Chat and continuous development share the provider's on-demand model and effort picker.
 
 - Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
-  conversation and its attached images from the device). Claude Code and opencode continue their own sessions; Codex and Antigravity get the earlier turns
+  conversation and its attached images from the device). Claude Code, Codex and opencode continue their own sessions; Antigravity gets the earlier turns
   replayed as context.
 - **Auto-continue when usage limits reset** is off by default. Turn it on above the message box or in the **+** menu on phones. You can opt in before sending, while the agent works, or after a limit stops a reply.
   The device waits for the reported reset or checks the agent's usage, then continues in the same conversation with the usual permissions. You can close the browser.
