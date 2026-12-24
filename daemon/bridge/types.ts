@@ -28,7 +28,7 @@ export type SelfUsage = {
 
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {
-  mentor?: { status(): unknown; record(input: Record<string, string>): unknown };
+  mentor?: { status(): unknown; record(input: Record<string, unknown>): unknown };
   ask?(a: AskBlock): void;
   /** "open": the reply ended but the card stays answerable (its answer then starts the next message). */
   settle?(id: string, state: "answered" | "expired" | "cancelled" | "open", answer?: string, extra?: Partial<AskBlock>): void;

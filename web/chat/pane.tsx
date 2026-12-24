@@ -20,7 +20,7 @@ import { Transcript, jumpPending, jumpTo, sendMessage, setResolved, useThread } 
 import { AgentMark } from "./threadlist.tsx";
 import { ThreadMap } from "./threadmap.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
-import { MentorProgress, useMentorDefault } from "./mentor.tsx";
+import { MentorProgress, openCheck, useMentorDefault } from "./mentor.tsx";
 import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
 
@@ -222,15 +222,16 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
   const mentorItem: MenuItem | false = !!meta && !meta.mentor && !moved && !running && !meta.limitWait && !queued.length && !meta.resolved && {
     icon: "mentor", label: "Enable Mentor Mode", hint: "Permanent", onClick: async () => {
-      if (!confirm("Enable Mentor Mode permanently for this thread? The agent will coach while you do the work. You’ll need to explain and apply each topic before resolving the thread.")) return;
+      if (!confirm("Enable Mentor Mode permanently for this thread? The agent will coach while you do the work. It shares one learner profile with the other Mentor Mode threads of this conversation. Open questions must be answered before you can resolve it.")) return;
       try {
         await rpc(devId, "chat.mentor", { thread: threadId, enabled: true });
         await refresh(); onChanged();
       } catch (e) { toast((e as Error).message, true); }
     },
   };
+  const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
-  const canResolve = !!meta && (!meta.mentor || meta.learning?.phase === "complete" || !!moved || !!meta.resolved) && !running && !meta.limitWait && !queued.length && !meta.threads?.some((k) => k.running);
+  const canResolve = !!meta && (!meta.mentorPending || !!moved || !!meta.resolved) && !running && !meta.limitWait && !queued.length && !meta.threads?.some((k) => k.running);
   const resolve = async () => {
     if (!meta) return;
     const to = !meta.resolved;
@@ -342,10 +343,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={<>{meta?.mentor && <MentorProgress state={meta.learning} />}{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
+          notice={<>{meta?.mentor && <MentorProgress devId={devId} threadId={threadId} state={meta.learning} onSaved={refresh} onVisit={(id) => visit(id)} onAsk={moved ? undefined : (text) => setPrefill({ text, n: Date.now(), append: true })} />}{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.learning?.phase === "explain" ? "Explain your reasoning…" : meta?.learning?.phase === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
@@ -527,7 +528,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
         <div class="newchat-intro">
           <span class={"newchat-kicker" + (mentor ? " mentoring" : "")}><Icon name={mentor ? "mentor" : "message"} size={14} /> {mentor ? "Mentor Mode" : "Start a conversation"}</span>
           <h2>{mentor ? "What do you want to learn" : "What should we work on"}{wsName ? <> in <span class="newchat-ws">{wsName}</span></> : ""}?</h2>
-          <p>{mentor ? "Your mentor will challenge your reasoning and review your own work, one concept at a time." : "Choose a starting point or describe what you need in your own words."}</p>
+          <p>{mentor ? "Your mentor will challenge your reasoning, work through problems with you and keep a profile of what you know." : "Choose a starting point or describe what you need in your own words."}</p>
         </div>
         {off ? <DisabledNotice /> : <>
           {installed.length > 1 && <section class="newchat-section">

@@ -1,8 +1,10 @@
 import { useState } from "preact/hooks";
-import type { MentorState } from "../../shared/agentchat.ts";
+import type { ComponentChildren } from "preact";
+import type { MentorProfile, MentorState, MentorTopic } from "../../shared/agentchat.ts";
 import { Icon } from "../icons.tsx";
 import { useFlag } from "../prefs.ts";
-import { Button, Card, Section, Sheet } from "../ui.tsx";
+import { rpc, toast } from "../api.ts";
+import { Badge, Button, Card, Empty, Field, Section, Segmented, Sheet, Stat, Stats } from "../ui.tsx";
 
 export const useMentorDefault = () => useFlag("mentor", false);
 
@@ -19,32 +21,125 @@ export function MentorSettings() {
   </Section>;
 }
 
-const stages = { start: "Choose a topic", explain: "Explain it", practice: "Try it", complete: "Demonstrated" };
+const stages = { explore: "Exploring", explain: "Explain it", practice: "Try it", review: "Refresher", complete: "Demonstrated" };
+const ratings = ["Not rated", "Misconception", "Partial", "Explains it", "Applies it", "Transfers it"];
+const isOpen = (t: MentorTopic) => t.phase !== "explore" && t.phase !== "complete";
+// A cached conversation may still hold the record from before profiles.
+const topicsOf = (s?: MentorState) => Array.isArray(s?.topics) ? s.topics : [];
+const day = (at: number) => at ? new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "Earlier";
 
-export function MentorProgress({ state }: { state?: MentorState }) {
+/** The question waiting for an answer in this thread, most recent first. */
+export const openCheck = (state: MentorState | undefined, thread: string) => topicsOf(state).find(t => t.thread === thread && isOpen(t));
+
+function Rating({ value = 0 }: { value?: number }) {
+  return <span class="mentor-rating" role="img" aria-label={value ? `Rated ${value} of 5: ${ratings[value]}` : ratings[0]}>
+    {[1, 2, 3, 4, 5].map(n => <i key={n} class={n <= value ? "on" : ""} />)}<span>{ratings[value]}</span>
+  </span>;
+}
+
+type Props = {
+  devId: string; threadId: string; state?: MentorState; onSaved: () => void;
+  onVisit: (thread: string) => void; onAsk?: (text: string) => void;
+};
+
+export function MentorProgress(p: Props) {
   const [open, setOpen] = useState(false);
-  const phase = state?.phase ?? "start";
+  const topics = topicsOf(p.state);
+  const now = openCheck(p.state, p.threadId) ?? topics.find(t => t.thread === p.threadId) ?? topics[0];
+  const waiting = topics.filter(isOpen).length;
   return <>
-    <button type="button" class="mentor-progress" onClick={() => setOpen(true)} aria-label="Mentor Mode progress">
+    <button type="button" class="mentor-progress" onClick={() => setOpen(true)} aria-label="Mentor Mode: your learning profile">
       <Icon name="mentor" size={17} />
       <strong>Mentor Mode</strong>
-      <span class="truncate">{stages[phase]}{state?.topic && " · " + state.topic}</span>
+      <span class="truncate">{now ? `${stages[now.phase]} · ${now.topic}` : "Your profile"}</span>
+      {waiting > 0 && <b class="mentor-count" title="Open questions" aria-label={`${waiting} open`}>{waiting}</b>}
       <Icon name="chevron-right" size={14} />
     </button>
-    {open && <Sheet title="Mentor Mode" scrollable onClose={() => setOpen(false)}>
-      <div class="mentor-record">
-        <div class="mentor-steps">{(["explain", "practice", "complete"] as const).map(step =>
-          <span key={step} aria-current={step === phase ? "step" : undefined}>{stages[step]}</span>)}</div>
-        <h3>{state?.topic || "What do you want to learn?"}</h3>
-        {state?.feedback && <p>{state.feedback}</p>}
-        {state?.question && <Card><strong>Your turn</strong><p>{state.question}</p></Card>}
-        {!!state?.attempts && <p class="small faint">Attempts on this topic · {state.attempts}</p>}
-        {!!state?.learned.length && <>
-          <h3>Recently demonstrated</h3>
-          {[...state.learned].reverse().map((item, i) => <div key={i}><b>{item.topic}</b><p class="small faint">{item.feedback}</p></div>)}
-        </>}
-        <p class="faint small">Mentor Mode is locked for this thread. Reply in your own words after your mentor finishes. Explain the idea, then show your independent attempt to complete a topic.</p>
-      </div>
+    {open && <Sheet title="Your learning" large scrollable onClose={() => setOpen(false)}>
+      <Profile {...p} onVisit={id => { setOpen(false); p.onVisit(id); }} onAsk={p.onAsk && (text => { setOpen(false); p.onAsk!(text); })} />
     </Sheet>}
   </>;
+}
+
+type Tab = "now" | "skills" | "checks" | "me";
+const TABS: [Tab, string][] = [["now", "Now"], ["skills", "Skills"], ["checks", "Checks"], ["me", "Profile"]];
+
+function Profile({ devId, threadId, state, onSaved, onVisit, onAsk }: Props) {
+  const [tab, setTab] = useState<Tab>("now");
+  const saved: MentorProfile = state?.profile ?? { goal: "", preferences: "", reflection: "" };
+  const [edits, setEdits] = useState<Partial<MentorProfile>>({}), [saving, setSaving] = useState(false);
+  const topics = topicsOf(state), checks = Array.isArray(state?.checks) ? state.checks : [];
+  const active = topics.filter(t => t.phase !== "complete");
+  const skills = topics.filter(t => t.demonstrated || t.last).sort((a, b) => (b.last?.rating ?? 0) - (a.last?.rating ?? 0));
+  const rated = topics.filter(t => t.last);
+  const level = rated.length ? rated.reduce((n, t) => n + t.last!.rating, 0) / rated.length : 0;
+  const works = [...new Set(active.map(t => t.work))];
+  const insights = [...new Map(checks.filter(c => c.insight).map(c => [c.insight, c])).values()];
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      await rpc(devId, "chat.mentorProfile", { thread: threadId, ...saved, ...edits });
+      setEdits({}); onSaved(); toast("Profile saved");
+    } catch (e) { toast((e as Error).message, true); }
+    setSaving(false);
+  };
+  const field = (k: keyof MentorProfile, label: string, placeholder: string): ComponentChildren =>
+    <Field label={label} id={"mentor-" + k}>
+      <textarea id={"mentor-" + k} rows={3} maxLength={500} placeholder={placeholder} value={edits[k] ?? saved[k]}
+        onInput={e => { const value = e.currentTarget.value; setEdits(d => ({ ...d, [k]: value })); }} />
+    </Field>;
+
+  return <div class="mentor-record">
+    <Stats>
+      <Stat label="Average rating">{level ? `${level.toFixed(1)} / 5` : "Not rated"}</Stat>
+      <Stat label="Demonstrated">{topics.filter(t => t.demonstrated).length}</Stat>
+      <Stat label="Learning">{active.length}</Stat>
+      <Stat label="Open questions">{topics.filter(isOpen).length}</Stat>
+    </Stats>
+    <Segmented label="Learning profile" value={tab} options={TABS} onChange={setTab} />
+
+    {tab === "now" && (active.length ? works.map(work => <section key={work} class="mentor-group">
+      <h3>{work || "General"}</h3>
+      {active.filter(t => t.work === work).map(t => <Card key={t.topic} class="mentor-topic">
+        <div class="mentor-line"><b>{t.topic}</b><Badge tone={isOpen(t) ? "warn" : "neutral"}>{stages[t.phase]}</Badge></div>
+        {t.feedback && <p>{t.feedback}</p>}
+        {t.question && <div class="mentor-question"><strong>Your turn</strong><p>{t.question}</p></div>}
+        <div class="mentor-line faint small">
+          <span>{day(t.at)}{t.attempts > 0 && ` · ${t.attempts} checked ${t.attempts === 1 ? "answer" : "answers"}`}</span>
+          {t.thread !== threadId && <Button sm ghost icon="thread" onClick={() => onVisit(t.thread)}>Open thread</Button>}
+        </div>
+      </Card>)}
+    </section>) : <Empty icon="mentor" title="Nothing in progress">Topics you work on with your mentor appear here, from every Mentor Mode thread of this conversation.</Empty>)}
+
+    {tab === "skills" && (skills.length ? skills.map(t => <Card key={t.topic} class="mentor-topic">
+      <div class="mentor-line"><b>{t.topic}</b><Rating value={t.last?.rating} /></div>
+      <p>{t.demonstrated?.feedback ?? t.last?.feedback}</p>
+      {t.demonstrated && t.phase !== "complete" && <p class="mentor-gap">A later check is open: {t.feedback}</p>}
+      <div class="mentor-line faint small">
+        <span>{t.demonstrated ? `Demonstrated · ${day(t.demonstrated.at)}` : `Still learning · ${day(t.at)}`}{t.work && ` · ${t.work}`}</span>
+        {onAsk && t.phase === "complete" && <Button sm ghost icon="refresh" onClick={() => onAsk(`Test me on “${t.topic}” with a situation I haven’t seen yet.`)}>Retest me</Button>}
+      </div>
+    </Card>) : <Empty icon="check" title="No skills checked yet">Explain an idea in your own words, then apply it yourself. Your rating shows up here.</Empty>)}
+
+    {tab === "checks" && (checks.length ? checks.map(c => <Card key={c.topic + c.at} class="mentor-topic">
+      <div class="mentor-line"><b>{c.topic}</b><Rating value={c.rating} /></div>
+      <blockquote>{c.evidence}</blockquote>
+      <p>{c.feedback}</p>
+      <span class="faint small">{day(c.at)}{c.result === "recall" && " · Refresher"}</span>
+    </Card>) : <Empty icon="history" title="No checks yet">Each rating is listed with the words of yours it was based on.</Empty>)}
+
+    {tab === "me" && <>
+      {field("goal", "What I want to learn", "For example: understand how the sync protocol handles conflicts")}
+      {field("preferences", "How I learn best", "For example: start from a real bug, keep hints small")}
+      {field("reflection", "My reflection", "What feels solid? What still feels shaky?")}
+      <div><Button primary disabled={saving || !Object.keys(edits).length} onClick={() => void save()}>{saving ? "Saving…" : "Save profile"}</Button></div>
+      <section class="mentor-group">
+        <h3>What your mentor noticed</h3>
+        {insights.length ? insights.map(c => <div key={c.insight} class="mentor-insight"><p>{c.insight}</p><span class="faint small">{c.topic} · {day(c.at)}</span></div>)
+          : <p class="faint small">Patterns backed by your answers appear here.</p>}
+      </section>
+      <p class="faint small">One profile covers every Mentor Mode thread in this conversation. Ratings are your mentor’s judgement of your own replies. Mentor Mode cannot be turned off here.</p>
+    </>}
+  </div>;
 }

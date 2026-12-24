@@ -479,6 +479,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "chat.unshare": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.note === "string" && HEX16.test(p.note) ? { thread: p.thread, note: p.note } : null;
     case "chat.mentor": return typeof p.thread === "string" && HEX16.test(p.thread) && p.enabled === true ? { thread: p.thread, enabled: true } : null;
+    case "chat.mentorProfile": {
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread)) return null;
+      const valid = (s: unknown): s is string => typeof s === "string" && s.length <= 500 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(s);
+      if (!valid(p.goal) || !valid(p.preferences) || !valid(p.reflection)) return null;
+      return { thread: p.thread, goal: p.goal.trim(), preferences: p.preferences.trim(), reflection: p.reflection.trim() };
+    }
     case "chat.autoContinue": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.enabled === "boolean" ? { thread: p.thread, enabled: p.enabled } : null;
     case "chat.resolve": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.resolved === "boolean" ? { thread: p.thread, resolved: p.resolved } : null;
     case "chat.rename": {

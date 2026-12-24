@@ -81,19 +81,31 @@ export type Turn = {
   rev: number;
 };
 
+export type MentorProfile = { goal: string; preferences: string; reflection: string };
+export type MentorCheck = {
+  topic: string; at: number; rating: number; evidence: string; feedback: string;
+  result: "retry" | "practice" | "pass" | "recall";
+  insight?: string;
+};
+export type MentorTopic = {
+  topic: string; work: string; question: string; feedback: string; attempts: number;
+  phase: "explore" | "explain" | "practice" | "complete" | "review";
+  thread: string; at: number;
+  last?: MentorCheck;
+  demonstrated?: { at: number; feedback: string };
+};
+/** One record for the conversation tree. Most recently touched topics and checks first. */
 export type MentorState = {
-  phase: "start" | "explain" | "practice" | "complete";
-  topic: string;
-  question: string;
-  feedback: string;
-  attempts: number;
-  learned: { topic: string; feedback: string }[];
+  profile: MentorProfile;
+  topics: MentorTopic[];
+  checks: MentorCheck[];
 };
 
 export type ThreadSummary = {
   /** One way switch. Detailed progress only travels with the open conversation. */
   mentor?: true;
   learning?: MentorState;
+  mentorPending?: boolean;
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string; effort?: string;
   /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */

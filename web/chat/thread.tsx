@@ -83,6 +83,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
   const [error, setError] = useState("");
   const rev = useRef(0), boot = useRef<string | undefined>(undefined);
   const cur = useRef<Turn[]>([]); // the turns shown, for merging and caching outside a render
+  const learning = useRef<ThreadSummary["learning"]>(undefined);
   const busy = useRef(false), again = useRef(false);
   const alive = useRef(true);
   const last = useRef(0); // when we last asked
@@ -109,6 +110,10 @@ export function useThread(devId: string, wsId: string, threadId: string) {
         // or the daemon restarted since (its revisions started over from what it had saved)
         if (from && (r.rev < from || m.size !== r.total || (r.boot && boot.current && r.boot !== boot.current))) { rev.current = 0; again.current = true; continue; }
         const metaChanged = r.rev !== from;
+        // the learner profile is only sent when it changed
+        if (!r.thread.mentor) learning.current = undefined;
+        else if (r.thread.learning) learning.current = r.thread.learning;
+        else r.thread.learning = learning.current;
         rev.current = r.rev; boot.current = r.boot; setMeta(r.thread); setError("");
         fresh.set(seenKey(devId, r.thread.id), { meta: r.thread, at: Date.now() }); for (const f of freshSubs) f();
         if (r.turns.length || !from) show([...m.values()].sort(byStart));
@@ -126,9 +131,9 @@ export function useThread(devId: string, wsId: string, threadId: string) {
   };
 
   useEffect(() => {
-    alive.current = true; rev.current = 0; boot.current = undefined; cur.current = []; setError("");
+    alive.current = true; rev.current = 0; boot.current = undefined; cur.current = []; learning.current = undefined; setError("");
     const hit = seen.get(seenKey(devId, threadId));
-    const load = (c: CachedThread) => { rev.current = c.rev; boot.current = c.boot; show(c.turns); setMeta(c.meta); };
+    const load = (c: CachedThread) => { rev.current = c.rev; boot.current = c.boot; learning.current = c.meta.learning; show(c.turns); setMeta(c.meta); };
     if (hit) { load(hit); void poll(); }
     else {
       setTurns([]); setMeta(null);

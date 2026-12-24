@@ -2,9 +2,10 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readF
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
-import { importMentor, mentorOpenCode, mentorTurn, startMentor, MENTOR_ROLE } from "./mentor.ts";
+import { mentorOpenCode, mentorTurn, MENTOR_ROLE } from "./mentor.ts";
+import { importMentor, mergeLegacy, startMentor } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
@@ -82,10 +83,29 @@ function load() {
         threads.set(t.id, t);
       } catch { /* a corrupt file is skipped, never fatal */ }
     }
+    migrateLearning();
   } catch { /* no directory yet */ }
   for (const t of pendingSave.splice(0)) save(t);
 }
 const pendingSave: Thread[] = [];
+/** Up to protocol 30 every thread had its own mentor record. Now the main conversation holds one for all of its threads. */
+function migrateLearning() {
+  const roots = new Set<Thread>(), sides: Thread[] = [];
+  for (const t of threads.values()) {
+    if (!t.learning) continue;
+    const root = threads.get(rootOf(t.id))!;
+    if (root === t && Array.isArray(t.learning.topics)) continue;
+    if (!Array.isArray(t.learning.topics)) t.learning = importMentor(t.learning, t.id);
+    roots.add(root);
+    if (root !== t) sides.push(t);
+  }
+  for (const t of sides) {
+    const root = threads.get(rootOf(t.id))!;
+    if (root.learning) mergeLegacy(root.learning, t.learning!); else root.learning = t.learning;
+    delete t.learning;
+  }
+  pendingSave.push(...roots, ...sides); // the merged record is written before the old copies are dropped
+}
 /** Changes on every daemon start: polls carry it so clients drop revisions they cached from the previous run. */
 const BOOT = randomBytes(6).toString("hex");
 
@@ -141,7 +161,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.mentor ? { mentor: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -156,7 +176,27 @@ function threadsAbove(id: string): Thread[] {
   for (let p = threads.get(threads.get(id)?.branch?.parent ?? ""); p && p.id !== id && !out.includes(p); p = threads.get(p.branch?.parent ?? "")) out.push(p);
   return out;
 }
-const unfinished = (t: Thread) => t.mentor && !t.handedOver && t.turnList.length > 0 && t.learning?.phase !== "complete";
+/** The learner's record for a whole conversation tree, kept on its main conversation (which need not be in Mentor Mode itself). */
+const learningOf = (t: Thread): MentorState => threads.get(rootOf(t.id))?.learning ?? startMentor();
+const learnedAt = new Map<string, number>(); // thread id -> its revision when the record last changed, so polls send it only then
+function setLearning(t: Thread, learning: MentorState) {
+  const root = threads.get(rootOf(t.id)) ?? t;
+  root.learning = learning;
+  for (const x of [root, ...threadsBelow(root.id)]) if (x.mentor) { learnedAt.set(x.id, ++x.rev); saveSoon(x); notify(x.ws, "chat"); }
+  save(root);
+}
+/** Deleting a side thread does not settle its open questions: they move to the conversation it was opened from. */
+function releaseTopics(t: Thread) {
+  const up = threads.get(t.branch?.parent ?? "");
+  if (!up) return;
+  const gone = new Set([t.id, ...threadsBelow(t.id).map((x) => x.id)]), learning = learningOf(up);
+  const orphaned = learning.topics.filter((x) => gone.has(x.thread));
+  if (!orphaned.length) return;
+  for (const x of orphaned) x.thread = up.id;
+  setLearning(up, learning);
+}
+/** A question or exercise asked in this thread is still open. */
+const unfinished = (t: Thread) => !!t.mentor && !t.handedOver && learningOf(t).topics.some((x) => x.thread === t.id && x.phase !== "explore" && x.phase !== "complete");
 const working = (t: Thread) => t.running || !!t.limitWait || !!t.queue?.length;
 /** When something last happened in it; reopening it counts. */
 const activeAt = (t: Thread) => Math.max(t.updatedAt, t.reopenedAt ?? 0);
@@ -179,7 +219,7 @@ export function setResolved(id: string, resolved: boolean): ThreadSummary {
   if (!t) throw new Error("unknown thread");
   if (resolved) {
     if ([t, ...threadsBelow(id)].some(working)) throw new Error("wait for the agent to finish (or stop it) before resolving this");
-    if ([t, ...threadsBelow(id)].some(unfinished)) throw new Error("Finish the Mentor Mode checks in this conversation and its side threads first.");
+    if ([t, ...threadsBelow(id)].some(unfinished)) throw new Error("Answer the open Mentor Mode questions in this conversation and its side threads first.");
     t.resolved = { at: Date.now() }; delete t.reopenedAt;
   } else { delete t.resolved; t.reopenedAt = Date.now(); }
   t.rev++; save(t); notify(t.ws, "chat");
@@ -353,7 +393,7 @@ export function branch(logger: Logger, parentId: string, turnId: string): Thread
   const t: Thread = {
     id, agent: p.agent, ws: p.ws, title: ("↳ " + (target.prompt.replace(/\s+/g, " ").trim() || p.title)).slice(0, 60), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
     ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}),
-    ...(p.mentor ? { mentor: true, learning: startMentor() } : {}),
+    ...(p.mentor ? { mentor: true } : {}),
     branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now }, branchCtx: { file, briefed: false, excerpt },
   };
   threads.set(id, t);
@@ -459,7 +499,7 @@ export function poll(id: string, rev: number): ThreadPoll {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  return { thread: { ...summary(t), ...(t.mentor ? { learning: t.learning } : {}) }, rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
+  return { thread: { ...summary(t), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: learningOf(t) } : {}) }, rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
 }
 
 function removeFiles(t: Thread) {
@@ -480,6 +520,7 @@ export function del(logger: Logger, id: string) {
   cancelContinuation(t);
   clearTimeout(timers.get(id)); timers.delete(id);
   procs.stopAll(`chat:${id}`); // its background processes go with it
+  releaseTopics(t);
   threads.delete(id);
   rmSync(join(dir(), id + ".json"), { force: true });
   removeFiles(t);
@@ -600,13 +641,23 @@ export function enableMentor(id: string): ThreadSummary {
   if (!t) throw new Error("unknown thread");
   if (t.mentor) return summary(t);
   if (working(t) || t.handedOver || t.resolved) throw new Error("Open an idle conversation with no queued messages before enabling Mentor Mode.");
-  const locked: Thread = { ...t, mentor: true, learning: startMentor(), updatedAt: Date.now(), rev: t.rev + 1,
+  const locked: Thread = { ...t, mentor: true, updatedAt: Date.now(), rev: t.rev + 1,
     session: undefined, sessionCost: undefined, context: undefined };
   // Report success only after the one-way switch is durable.
   secureDir(dir());
   writeAtomic(join(dir(), id + ".json"), JSON.stringify(locked));
   Object.assign(t, locked);
-  notify(t.ws, "chat");
+  setLearning(t, learningOf(t));
+  return summary(t);
+}
+
+/** What the learner says about themselves. Assessments only ever come from a mentor's reply. */
+export function setMentorProfile(id: string, profile: MentorProfile): ThreadSummary {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (!t.mentor) throw new Error("This conversation is not in Mentor Mode.");
+  setLearning(t, { ...learningOf(t), profile });
   return summary(t);
 }
 
@@ -1052,7 +1103,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     // a conversation is as recent as its newest side thread, and goes after the threads below it: none is ever left without its parent
     const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
       .sort((p, q) => treeActiveAt(q) - treeActiveAt(p) || threadsAbove(p.id).length - threadsAbove(q.id).length).slice(LIMITS.threads);
-    for (const o of old) { threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
+    for (const o of old) { releaseTopics(o); clearTimeout(timers.get(o.id)); timers.delete(o.id); threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
@@ -1103,7 +1154,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const lead = history ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "";
   const body = via === "compact" ? lead + COMPACT_PROMPT : recap + lead + (via === "steer" ? steerNote(a.interrupted) : "") + brief + a.prompt + tagged + notes + threadIndex + sharedNote(t.id, resume ? t.sharedSeen ?? 0 : 0);
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
-  const mentor = t.mentor ? mentorTurn(t.learning ?? startMentor(), turn, !via && !a.job && !a.queue, t.turnList) : undefined;
+  const id0 = t.id;
+  const mentor = t.mentor ? mentorTurn(learningOf(t), t.id, turn, !via && !a.job && !a.queue, () => { const root = threads.get(rootOf(id0)); return root ? [root, ...threadsBelow(root.id)].flatMap((x) => x.turnList) : []; }) : undefined;
   const thread0 = t;
   let bump = () => {};
   const blockOf = <K extends Block["k"]>(k: K, pred: (b: Extract<Block, { k: K }>) => boolean = () => true) => turn.blocks.find((b) => b.k === k && pred(b as Extract<Block, { k: K }>)) as Extract<Block, { k: K }> | undefined;
@@ -1251,8 +1303,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     turn.endedAt = Date.now();
     // Codex can emit a transient error before turn.completed. A successful completion must not run again.
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
-    const assessment = mentor?.finish();
-    if (assessment) thread.learning = assessment;
+    const assessment = mentor?.finish(learningOf(thread));
+    if (assessment && threads.has(thread.id)) setLearning(thread, assessment);
     if (lv.steered) turn.interrupted = "steer";
     if (via === "compact" && turn.state === "done") {
       const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
@@ -1333,7 +1385,7 @@ export function exportThread(id: string, fork = false) {
   const slim = (x: Turn): Turn => ({ ...x, attachments: kept(x), blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
   let turns = t.turnList.filter((x) => x.state !== "running").map(slim); // a fork of a running conversation: as far as its finished replies
   const meta = { title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) };
-  const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.mentor ? { mentor: true, learning: t.learning } : {}), ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
+  const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.mentor ? { mentor: true, learning: learningOf(t) } : {}), ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
   let bundle = pack();
   while (Buffer.byteLength(bundle) > CAL_LIMITS.handover * 0.7 && turns.length > 1) { turns = turns.slice(Math.ceil(turns.length / 10)); bundle = pack(); }
   // The pasted images travel separately (the dashboard copies each one with chat.image → chat.upload): newest first, a bounded number.
@@ -1404,7 +1456,7 @@ export function importThread(logger: Logger, a: { ws: string; upload: string; ag
   const t: Thread = {
     id, agent: a.agent, ws: a.ws, title: (a.from.fork ? `Fork: ${a.from.title}` : a.from.title).slice(0, 60) || (a.from.fork ? "Forked conversation" : "Handed-over conversation"), createdAt: now, updatedAt: now, turns: turns.length, running: false, rev: turns.length,
     turnList: turns.map((x, i) => ({ ...x, rev: i + 1 })), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
-    ...(bundle.mentor === true ? { mentor: true, learning: importMentor(bundle.learning) } : {}),
+    ...(bundle.mentor === true ? { mentor: true, learning: importMentor(bundle.learning, id) } : {}),
     handover: { from: a.from, file, briefed: false },
   };
   threads.set(id, t);

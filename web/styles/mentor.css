@@ -4,13 +4,26 @@
   color: var(--ok); font: inherit; font-size: var(--fs-sm); cursor: pointer;
 }
 .mentor-progress strong, .mentor-progress svg { flex: none; }
+.mentor-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: var(--r-2); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-xs); text-align: center; }
 .mentor-progress span { margin-left: auto; color: var(--text-2); }
-.mentor-record { display: grid; gap: 12px; overflow-wrap: anywhere; }
-.mentor-record h3, .mentor-record p { margin: 0; }
-.mentor-record p { line-height: 1.55; }
-.mentor-steps { display: flex; gap: 4px; font-weight: 600; font-size: var(--fs-xs); color: var(--text-2); }
-.mentor-steps span { flex: 1; text-align: center; padding: 8px 2px; background: var(--surface-2); border-radius: var(--r-2); }
-.mentor-steps [aria-current] { background: var(--ok-soft); color: var(--ok); }
+.mentor-record { display: grid; gap: var(--sp-3); min-width: 0; overflow-wrap: anywhere; }
+.mentor-record h3, .mentor-record p, .mentor-record blockquote { margin: 0; }
+.mentor-record h3 { font-size: var(--fs-sm); color: var(--text-2); }
+.mentor-record p { line-height: 1.5; }
+.mentor-record .seg { display: flex; }
+.mentor-record .seg button { flex: 1; padding: 0 4px; }
+.mentor-group { display: grid; gap: var(--sp-2); min-width: 0; }
+.mentor-topic { display: grid; gap: var(--sp-2); min-width: 0; }
+.mentor-topic blockquote { padding-left: 10px; border-left: 2px solid var(--border-strong); color: var(--text-2); font-size: var(--fs-sm); }
+.mentor-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px var(--sp-2); }
+.mentor-question { padding: 8px 10px; border-left: 2px solid var(--ok); background: var(--ok-soft); }
+.mentor-question strong { color: var(--ok); font-size: var(--fs-xs); }
+.mentor-gap { color: var(--warn); font-size: var(--fs-sm); }
+.mentor-insight { padding-left: 10px; border-left: 2px solid var(--ok); }
+.mentor-rating { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); color: var(--text-2); }
+.mentor-rating i { width: 12px; height: 5px; border-radius: var(--r-1); background: var(--surface-3); }
+.mentor-rating i.on { background: var(--ok); }
+.mentor-rating span { margin-left: 5px; }
 .mentor-choice { display: flex; gap: 8px; align-items: center; font-size: var(--fs-sm); min-height: 36px; padding: 0 4px; cursor: pointer; }
 .mentor-choice input:checked { accent-color: var(--ok); }
 .mentor-choice input:checked + strong, .thread-top .mentor-mark, .newchat-kicker.mentoring { color: var(--ok); }
