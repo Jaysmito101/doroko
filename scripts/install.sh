@@ -1,7 +1,6 @@
 #!/bin/sh
-# Doroko installer / updater (Linux + macOS). Re-run any time to update.
+# Doroko installer (Linux + macOS). Approve updates in the dashboard.
 #   enroll: curl -fsSL <server>/install.sh | DOROKO_TOKEN='...' sh
-#   update: curl -fsSL <server>/install.sh | sh
 set -eu
 umask 077
 SERVER='{{SERVER}}'
@@ -51,10 +50,17 @@ fi
 BIN="$DIR/doroko"
 LINKDIR="$HOME/.local/bin"
 LINK="$LINKDIR/doroko"
-[ -f "$DIR/config.json" ] || [ -n "$TOKEN" ] || die "not enrolled yet: generate an install command from the dashboard (it includes a one-time token)."
-if [ -f "$DIR/config.json" ] && [ -z "$TOKEN" ]; then ok "existing installation found: updating"
-elif [ -f "$DIR/config.json" ]; then ok "existing installation found: updating (this device is kept, not added again)"
-else ok "new installation"; fi
+enroll_device() {
+  DOROKO_TOKEN="$TOKEN" DOROKO_ACCOUNT="$ACCOUNT" "$BIN" enroll --server "$SERVER" || die "enrollment failed. Check the error above before generating a new command in the dashboard."
+}
+if [ -f "$DIR/config.json" ]; then
+  [ -n "$TOKEN" ] || die "already enrolled. Approve updates on the device page in a trusted browser."
+  ok "already enrolled. Using the installed daemon without replacing it."
+  enroll_device
+  exit 0
+fi
+[ -n "$TOKEN" ] || die "generate an install command from the dashboard (it includes a one-time token)."
+ok "new installation"
 
 step "Preparing a private install folder"
 mkdir -p "$DIR"; chmod 700 "$DIR"
@@ -163,8 +169,7 @@ case ":$PATH:" in
 esac
 
 step "Enrolling this device"
-if [ -n "$TOKEN" ]; then DOROKO_TOKEN="$TOKEN" DOROKO_ACCOUNT="$ACCOUNT" "$BIN" enroll --server "$SERVER" || die "enrollment failed. Check the error above before generating a new command in the dashboard."
-else ok "already enrolled; keeping the existing identity"; fi
+enroll_device
 
 step "Setting up the background service (starts at login, restarts on failure)"
 SERVICE_OK=0

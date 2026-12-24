@@ -364,11 +364,11 @@ export async function proofForSdp(deviceId: string, scope: string, sdp: string):
 }
 
 /** This browser's signed yes to installing exactly this release on this device (shared/updateapproval.ts). */
-export async function approveUpdate(deviceId: string, signed: SignedRelease): Promise<UpdateApproval> {
+export async function approveUpdate(deviceId: string, signed: SignedRelease, cliRequest?: string): Promise<UpdateApproval> {
   const s = await me().catch(() => undefined);
   if (!s?.cred || !s.client) throw new Error("Trust this browser in Account first: updates need approval from a trusted browser.");
   const a = { v: 1 as const, dev: deviceId, version: signed.manifest.version, release: releaseHash(signed), iat: Date.now() };
-  return { ...a, client: { cred: s.cred, sig: await sign(s.client, updateApprovalText(a)) } };
+  return { ...a, client: { cred: s.cred, sig: await sign(s.client, updateApprovalText(a, cliRequest)) } };
 }
 
 /** After the device proved its identity key: is it one of this account's devices? Throws when not. The account key is required. */

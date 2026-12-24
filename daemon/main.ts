@@ -17,10 +17,10 @@ import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir, configPath } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
-import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, setUpdates, undenyPath } from "./policycli.ts";
+import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
-import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, rollbackUpdate, updateAndRestart } from "./update.ts";
+import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, requestCliApproval, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import { recoverContinuations } from "./agentchat.ts";
 import * as continuous from "./continuous.ts";
@@ -157,18 +157,15 @@ function run() {
         if (m.protocol >= 19) void migrateLocalSchedules(logger);
         if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
           logger.info(`update available: ${VERSION} -> ${m.latest}`);
-          if (updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update", "auto");
         }
       }
       else if (m.t === "incompatible") { // the server refuses us until we update (too old or unsigned)
         const base = m.reason || `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})`;
         const newer = !!m.latest && cmpVersion(m.latest, VERSION) > 0, remote = updatePolicy().allowRemote;
-        const msg = `${base}${m.latest ? `; latest is ${m.latest}` : ""}. ${newer && remote ? "Approve the update in the dashboard, or run" : "Run"} \`doroko update\`.`;
+        const action = newer && remote ? "Approve the update in the dashboard." : "Run doroko update and approve the request in a trusted browser.";
+        const msg = `${base}${m.latest ? `; latest is ${m.latest}` : ""}. ${action}`;
         logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, latest: m.latest });
-        // only update when the server really offers something newer; otherwise (server misconfigured) we would loop on downloads
-        // and only with the owner's yes: given in advance on this device, or by a trusted browser for exactly this release
-        if (newer && updatePolicy().auto) void updateAndRestart(logger, cfg, "automatic update", "auto");
-        else if (newer && remote && m.approval) void updateAndRestart(logger, cfg, "approved in the dashboard", { approval: m.approval });
+        if (newer && remote && m.approval) void updateAndRestart(logger, cfg, "approved in the dashboard", { approval: m.approval });
       }
       else if (m.t === "res") uplink.onResponse(m);
       else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
@@ -291,16 +288,7 @@ async function logs(args: string[]) {
 }
 
 async function updateCmd(args: string[]): Promise<number> {
-  if (args.includes("--rollback")) {
-    const wasRunning = !!runningDaemon();
-    const r = rollbackUpdate();
-    console.log(`Rolled back using ${r.restoredFrom}`);
-    if (wasRunning) {
-      await stopDaemon();
-      console.log(startDaemon());
-    }
-    return 0;
-  }
+  if (args.includes("--rollback")) throw new Error("local backups cannot be approved for installation. Use doroko update --force to request a signed reinstall.");
   const cfg = loadConfig();
   const chk = await checkUpdate(cfg);
   console.log(`  Installed  v${chk.current}  (protocol ${chk.protocol})`);
@@ -311,9 +299,9 @@ async function updateCmd(args: string[]): Promise<number> {
     return chk.state === "outdated" ? 10 : 0;
   }
   if (chk.state === "current" && !args.includes("--force")) { console.log("\nAlready up to date."); return 0; }
+  const by = await requestCliApproval(cfg, chk, console.log);
   const wasRunning = !!runningDaemon();
-  console.log("");
-  const r = await applyUpdate(cfg, { by: "device", force: args.includes("--force"), log: (m) => console.log("  " + m) });
+  const r = await applyUpdate(cfg, { by, force: args.includes("--force"), log: (m) => console.log("  " + m) });
   if (!r) { console.log("Already up to date."); return 0; }
   if (wasRunning) {
     console.log("  restarting the daemon"); await stopDaemon(); console.log("  " + startDaemon());
@@ -327,7 +315,6 @@ async function updateCmd(args: string[]): Promise<number> {
 }
 
 const onoff = (v?: string) => (v === "on" || v === "true" || v === "yes" ? true : v === "off" || v === "false" || v === "no" ? false : undefined);
-const after = (args: string[], name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 
 /** `doroko allow|disallow|agents|desktop|updates|policy`: the device owner's local controls (nothing here is reachable from the dashboard). */
 function policyCmd(cmd: string, args: string[]) {
@@ -378,10 +365,14 @@ function policyCmd(cmd: string, args: string[]) {
     if (!toggle) setKey("desktop.control", "off");
     show();
   } else if (cmd === "updates") {
-    const remote = onoff(after(args, "--remote")), auto = onoff(after(args, "--auto")), signed = onoff(after(args, "--signed"));
-    if (remote !== undefined || auto !== undefined || signed !== undefined) setUpdates({ allowRemote: remote, auto, requireSignature: signed });
-    console.log(describePolicy().split("\n").filter((l) => /^(Remote|Automatic|Signed) updates/.test(l)).join("\n"));
-    if (remote === undefined && auto === undefined && signed === undefined) console.log("\nChange:  doroko updates --remote on|off --auto on|off --signed on|off");
+    if (args.length) {
+      if (args.length !== 2 || args[0] !== "--remote" || onoff(args[1]) === undefined) {
+        throw new Error("usage: doroko updates [--remote on|off]. All updates require a signed release and trusted browser approval.");
+      }
+      setKey("updates.allowRemote", onoff(args[1]) ? "on" : "off");
+    }
+    console.log(describePolicy().split("\n").filter((l) => /^(Remote updates|Update approval)/.test(l)).join("\n"));
+    if (!args.length) console.log("\nChange:  doroko updates --remote on|off");
   } else if (cmd === "deny") {
     if (!pathArg) throw new Error("usage: doroko deny <folder>   (hides it from the dashboard even if it is inside an allowed folder)");
     console.log(`protected: ${denyPath(pathArg)}\nThe dashboard can no longer see or open it (effective immediately).`);
@@ -425,7 +416,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko start | stop | restart
   doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
   doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
-  doroko update [--check]   install the server's newer signed daemon (--check reports; --force reinstalls; --rollback reverts)
+  doroko update [--check]   request trusted browser approval to update (--check only reports, --force requests reinstall)
   doroko allow [folder]     let the dashboard browse/add workspaces in a folder or drive (no argument: list)
   doroko disallow <folder>  take a folder back out
   doroko agents [on|off]       agent sessions with full CLI permissions on this device
@@ -434,7 +425,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko files write [on|off]  allow editing, creating, renaming, and deleting workspace files from the dashboard
   doroko desktop [on|off]  enable/disable view-only screen sharing on this device (default off)
   doroko desktop control [on|off]  also allow mouse/keyboard control while sharing (default off)
-  doroko updates            show/change update policy (--remote on|off, --auto on|off, --signed on|off)
+  doroko updates            show update requirements or change dashboard initiation (--remote on|off)
   doroko deny <folder>      hide a folder from the dashboard even inside an allowed folder (undeny to undo)
   doroko readonly [on|off]  make the dashboard unable to change anything on this device
   doroko network [on|off]   allow/block git fetch, pull, push, clone and network-backed submodules from the dashboard

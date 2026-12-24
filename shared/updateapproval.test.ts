@@ -32,6 +32,17 @@ test("an approval covers one release on one device, for a while, from a trusted 
   expect(approvalProblem(approve(), { ...want, revoked: { ...r, sig: root.sign(revocationsText(r)) } })).toMatch(/trusted browser/);
 });
 
+test("CLI approvals are bound to a single invocation, separate from remote approvals", () => {
+  const cliRequest = crypto.randomUUID();
+  const a = approve();
+  const cli = { ...a, client: { ...a.client, sig: browser.sign(updateApprovalText(a, cliRequest)) } };
+  expect(approvalProblem(cli, { ...want, cliRequest })).toBeNull();
+  expect(approvalProblem(cli, { ...want, cliRequest: crypto.randomUUID() })).toMatch(/trusted browser/);
+  expect(approvalProblem(cli, want)).toMatch(/trusted browser/);
+  expect(approvalProblem(a, { ...want, cliRequest })).toMatch(/trusted browser/);
+  expect(approvalProblem(cli, { ...want, cliRequest, signed: release(6) })).toMatch(/different release/);
+});
+
 test("it travels through the RPC and the refusal message; junk does not", () => {
   const a = approve();
   expect(validateRpc("daemon.update", { approval: { ...a, extra: 1 } })).toEqual({ force: false, approval: a });

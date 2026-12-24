@@ -1,6 +1,5 @@
-# Doroko installer / updater (Windows). Re-run any time to update.
+# Doroko installer (Windows). Approve updates in the dashboard.
 #   enroll:  $env:DOROKO_TOKEN='...'; irm <server>/install.ps1 | iex
-#   update:  irm <server>/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
@@ -153,6 +152,13 @@ function ConvertTo-CanonicalManifest($m) {
     '},"protocol":' + [long]$m.protocol + ',"releaseSeq":' + [long]$m.releaseSeq + ',"version":"' + $m.version + '"}')
 }
 
+function Register-DorokoDevice {
+  $env:DOROKO_TOKEN = $Token
+  $env:DOROKO_ACCOUNT = $AccountCode
+  try { & $Exe enroll --server $Server; if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed. Check the error above before generating a new command in the dashboard.' } }
+  finally { $env:DOROKO_TOKEN = $null; $env:DOROKO_ACCOUNT = $null }
+}
+
 function Install-Doroko {
   Write-Host ''
   Write-Host 'Doroko installer' -ForegroundColor White
@@ -164,11 +170,14 @@ function Install-Doroko {
   if (-not [Environment]::Is64BitOperatingSystem) { throw 'Only 64-bit Windows is supported.' }
   $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
   if ($me.IsSystem) { throw 'Do not run Doroko as SYSTEM; run as your normal user account.' }
-  $enrolled = Test-Path (Join-Path $Dir 'config.json')
-  if (-not $enrolled -and -not $Token) {
-    throw 'Not enrolled yet: generate an install command from the dashboard (it includes a one-time token).'
+  if (Test-Path -LiteralPath (Join-Path $Dir 'config.json')) {
+    if (-not $Token) { throw 'Already enrolled. Approve updates on the device page in a trusted browser.' }
+    Ok 'Already enrolled. Using the installed daemon without replacing it.'
+    Register-DorokoDevice
+    return
   }
-  Ok ($(if ($enrolled -and -not $Token) { 'existing installation found: updating' } elseif ($enrolled) { 'existing installation found: updating (this device is kept, not added again)' } else { 'new installation' }))
+  if (-not $Token) { throw 'Generate an install command from the dashboard (it includes a one-time token).' }
+  Ok 'new installation'
 
   Step 'Preparing a private install folder'
   New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -235,12 +244,7 @@ function Install-Doroko {
   if (($env:Path -split ';') -notcontains $Dir) { $env:Path += ";$Dir" }
 
   Step 'Enrolling this device'
-  if ($Token) {
-    $env:DOROKO_TOKEN = $Token
-    $env:DOROKO_ACCOUNT = $AccountCode
-    try { & $Exe enroll --server $Server; if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed. Check the error above before generating a new command in the dashboard.' } }
-    finally { $env:DOROKO_TOKEN = $null; $env:DOROKO_ACCOUNT = $null }
-  } else { Ok 'already enrolled; keeping the existing identity' }
+  Register-DorokoDevice
 
   Step 'Setting up the background service (starts at logon, restarts after a crash)'
   # wscript runs the console binary completely hidden (no window, no flash). The launcher is also the supervisor:

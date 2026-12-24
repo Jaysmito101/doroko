@@ -103,16 +103,6 @@ export function setAgents(o: { enabled?: boolean }) {
   p.agents = agents;
   writePolicy(p);
 }
-export function setUpdates(o: { allowRemote?: boolean; auto?: boolean; requireSignature?: boolean }) {
-  const p = readPolicy();
-  p.updates = {
-    ...(p.updates && typeof p.updates === "object" ? p.updates : {}),
-    ...(o.allowRemote !== undefined ? { allowRemote: o.allowRemote } : {}),
-    ...(o.auto !== undefined ? { auto: o.auto } : {}),
-    ...(o.requireSignature !== undefined ? { requireSignature: o.requireSignature } : {}),
-  };
-  writePolicy(p);
-}
 export function setFiles(o: { write?: boolean }) {
   const p = readPolicy();
   const files = { ...(p.files && typeof p.files === "object" ? p.files : {}) };
@@ -167,9 +157,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
   "desktop.control": { type: "bool", help: "also let that dashboard control this device's mouse and keyboard during screen sharing (default off)" },
-  "updates.allowRemote": { type: "bool", help: "a trusted browser may approve a daemon update (default on)" },
-  "updates.auto": { type: "bool", help: "install newer signed builds without asking for approval (default off)" },
-  "updates.requireSignature": { type: "bool", help: "only install releases signed with a trusted Ed25519 key (default on; local CLI only)" },
+  "updates.allowRemote": { type: "bool", help: "allow updates initiated from the dashboard (default on)" },
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
   gitNetwork: { type: "bool", help: "the dashboard may trigger git fetch/pull/push/clone and network-backed submodule actions (default on)" },
 };
@@ -193,7 +181,7 @@ export function getKey(key: string): unknown {
     case "terminal.enabled": return terminalPolicy().enabled;
     case "desktop.enabled": return d.enabled;
     case "desktop.control": return d.control;
-    case "updates.allowRemote": return u.allowRemote; case "updates.auto": return u.auto; case "updates.requireSignature": return u.requireSignature;
+    case "updates.allowRemote": return u.allowRemote;
     case "readOnly": return o.readOnly; default: return o.gitNetwork;
   }
 }
@@ -236,9 +224,8 @@ export function describePolicy(): string {
     `Agents at once     up to ${a.max}, one per workspace (change with: doroko policy set agents.max <1-8>)`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,
-    `Remote updates     ${u.allowRemote ? "allowed (signed, and approved in one of your trusted browsers)" : "blocked"}`,
-    `Automatic updates  ${u.auto ? "on (signed builds install without your approval)" : "off"}`,
-    `Signed updates     ${u.requireSignature ? "REQUIRED (Ed25519 signature check enforced)" : "optional for `doroko update` on this device (always required otherwise)"}`,
+    `Remote updates     ${u.allowRemote ? "allowed" : "blocked"}`,
+    "Update approval    signed release and trusted browser approval required, including CLI updates",
     "",
     `Policy file: ${file()}`,
     "Commands: allow/disallow <folder>, deny/undeny <folder>, readonly on|off, network on|off, files write on|off, terminal on|off, agents on|off, desktop on|off, desktop control on|off, updates, policy set <key> <on|off>, policy keys, policy reset",

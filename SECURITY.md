@@ -15,15 +15,17 @@ Built-in default development/rotation public keys in `shared/release.ts` (genera
 1. Generate a production Ed25519 keypair: `bun scripts/release.ts keygen --id doroko-prod-1` (back up the secret key offline).
 2. Add `DOROKO_RELEASE_PRIVATE_KEY` as a secret environment variable on the Frontrunner app (and optionally `DOROKO_RELEASE_KEY_ID` / `DOROKO_RELEASE_PUBKEYS` when rotating keys).
 3. On deploy, `onbuild` (`bun run build`) automatically compiles daemons embedding the public key only, scans binaries, and signs `dist/daemon/manifest.sig.json` with an advancing monotonic sequence number (`DOROKO_DATA/release-seq` / epoch seconds).
-4. Reinstall existing machines once with the updated `/install.ps1` or `/install.sh` (or run `doroko update --force` with the matching key in `DOROKO_RELEASE_PUBKEYS`), and future updates verify automatically.
+4. Approve the signed update in a trusted browser. Devices must already trust the release key or receive it through a signed key rotation.
 
 A signing key on the server is convenient, but whoever takes over the server can then sign builds. Trusted browsers must still approve each one; signing on another machine or in CI (`bun scripts/release.ts`) removes the risk entirely from the server.
 
 ## Signature Verification Order
 
-Both the daemon self-updater (`daemon/update.ts`) and the platform installers (`scripts/install.sh`, `scripts/install.ps1`) enforce the following strict order:
+The self-updater (`daemon/update.ts`) requires approval from a trusted browser of the device's pinned account.
+The approval covers the device and exact signed manifest. Dashboard approvals can wait up to seven days for an offline device.
+CLI requests wait up to ten minutes and include a fresh request ID in the browser signature, including for `--force`.
+The platform installers leave enrolled devices' binaries in place, including when renewing enrollment.
 
-0. (Self-updater, for any update not started by `doroko update` on the device or allowed in advance with `doroko updates --auto on`) Require an **approval signed by a trusted browser** of the device's account, for exactly this release and device, at most 7 days old. A device without an account key updates only locally.
 1. Fetch and verify the **Ed25519 signature** on `manifest.sig.json`, along with `expiresAt` (blocking replayed stale builds) and monotonic `releaseSeq` (blocking version rollback).
 2. Download the binary to a staging file (`.new`).
 3. Verify the downloaded **SHA-256 hash**.
@@ -47,9 +49,7 @@ Configure GitHub repository rulesets on `main` and `v*` tags:
 
 ## Local Owner Controls
 
-The following safety switches can only be toggled locally via the `doroko` CLI (never from the web dashboard):
-
-- `doroko updates --signed on|off` (default: `on`) — require Ed25519-signed release manifests for `doroko update` on the device. Approved and automatic updates always require one.
-- `doroko updates --auto on|off` (default: `off`) — install newer signed builds without a trusted browser's approval.
-- `doroko update --rollback` — restore `doroko.prev` cleanly if an update causes issues.
+- `doroko updates --remote off` disables dashboard-initiated updates. The CLI still requires a trusted browser to approve each request.
+- The updater ignores legacy settings for unattended and unsigned updates. It refuses `--rollback` because a local backup lacks approval for the current request. For a repair, request a signed reinstall with `doroko update --force`.
+- These controls govern Doroko's updater. A process with write access to the installation directory can still replace files directly.
 - The daemon refuses to run as `root` (uid 0), Windows `SYSTEM`, or from group/world-writable folders.

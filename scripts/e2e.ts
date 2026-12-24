@@ -712,13 +712,19 @@ try {
     const run = (...a: string[]) => Bun.spawnSync([inst, ...a], { env: { ...uEnv, DOROKO_TOKEN: "" } as any, cwd: tmp });
     const tokU = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
     ok(Bun.spawnSync([inst, "enroll", "--server", B], { env: { ...uEnv, DOROKO_TOKEN: tokU } as any, cwd: tmp }).exitCode === 0, "old daemon enrolls");
-    const updDev = async () => ((await call("/api/devices")).data as any[]).find((d) => d.name !== undefined && d.version !== undefined && d.id !== devId && d.id !== undefined);
+    const updId = JSON.parse(readFileSync(join(instDir, "config.json"), "utf8")).deviceId as string;
+    const updDev = async () => ((await call("/api/devices")).data as any[]).find((d) => d.id === updId);
     const waitDev = async (pred: (d: any) => boolean, ms: number) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const d = await updDev(); if (d && pred(d)) return d; await Bun.sleep(400); } return null; };
+    // This device has no pinned account. The approved CLI path runs in scripts/update-check.ts.
+    const cu = run("update");
+    ok(cu.exitCode !== 0 && /not authorized for its owner's account key/.test(cu.stderr.toString()), "CLI updates require a pinned account");
+    ok(run("version").stdout.toString().trim() === "0.0.1", "CLI did not replace the unpaired daemon");
+
+    await owner.pinDevice(instDir);
     const oldProc = Bun.spawn([inst, "run"], { env: uEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
     procs.push(oldProc);
 
     const d0 = await waitDev((d) => d.online && d.version === "0.0.1", 30_000);
-    const updId = d0?.id as string;
     ok(!!d0, "old daemon connects and reports its version");
     ok(d0?.freshness === "outdated" && d0?.latest === pkgVersion && d0?.protocol === PROTOCOL_VERSION, "dashboard flags the old daemon as outdated, with the latest version and its protocol");
     const rel = await fetch(`${B}/api/device/release`, { headers: { authorization: "Bearer nope" } });
@@ -731,30 +737,13 @@ try {
     // (a) from the dashboard: only with a trusted browser's signed approval (the whole flow is checked by scripts/update-check.ts)
     ok((await rpcTo(updId, "daemon.update", {})).status !== 200 && run("version").stdout.toString().trim() === "0.0.1", "an update without a trusted browser's approval is refused");
 
-    // (b) triggered from the CLI: put the old binary back first
-    const stNow = JSON.parse(run("status", "--json").stdout.toString());
-    try { if (stNow.running) { const sf = JSON.parse(readFileSync(join(instDir, "status.json"), "utf8")); process.kill(sf.pid); } } catch {}
-    await Bun.sleep(1500);
-    rmSync(inst + ".old", { force: true });
-    await copyRetry(join(tmp, "doroko-old" + (process.platform === "win32" ? ".exe" : "")), inst);
-    const oldProc2 = Bun.spawn([inst, "run"], { env: uEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
-    procs.push(oldProc2);
-    ok(!!(await waitDev((d) => d.online && d.version === "0.0.1", 30_000)), "old daemon is back for the CLI update test");
-    const cu = run("update");
-    const nl = String.fromCharCode(10);
-    const logTail = (() => { try { return readFileSync(join(instDir, "daemon.log"), "utf8").trim().split(nl).slice(-8).join(nl); } catch (e) { return String(e); } })();
-    ok(cu.exitCode === 0 && /connected/.test(cu.stdout.toString()), "cli update downloads, verifies, installs, restarts and reconnects", cu.stdout.toString() + cu.stderr.toString() + nl + "--- daemon.log tail:" + nl + logTail);
-    ok(run("version").stdout.toString().trim() === pkgVersion, "cli update replaced the binary");
-    ok(!!(await waitDev((d) => d.online && d.version === pkgVersion, 30_000)), "device reports the new version after cli update");
-    ok(run("update", "--check").exitCode === 0, "cli update --check says up to date (exit 0)");
-
-    // (c) the device owner can disable remote (server-triggered) updates
+    // (b) the device owner can disable remote updates
     mkdirSync(instDir, { recursive: true });
     writeFileSync(join(instDir, "policy.json"), JSON.stringify({ updates: { allowRemote: false } }));
     const blocked = await rpcTo(updId, "daemon.update", { force: true });
     ok(blocked.status === 422 && /disabled/.test(blocked.data.error), "policy updates.allowRemote=false blocks server-triggered updates");
 
-    // (d) a server that raises the minimum protocol refuses an old daemon; the daemon reports why and does not update by itself
+    // (c) a server that raises the minimum protocol refuses an old daemon; the daemon reports why and does not update by itself
     {
       const PORT2 = PORT + 1, B2 = `http://localhost:${PORT2}`, data2 = join(tmp, "data2");
       mkdirSync(data2, { recursive: true });

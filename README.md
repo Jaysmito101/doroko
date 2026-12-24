@@ -49,7 +49,7 @@ Variables the device side reads (you rarely need these):
 | `DOROKO_BUILD_VERSION` | Build-time version pin for a daemon binary (`bun build --define`), used by tests to make an "old" daemon |
 
 
-Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). Re-running the same command without a token updates the daemon.
+Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). On an enrolled device the installer leaves the binary in place. Use the device page to approve updates.
 
 See [SECURITY.md](SECURITY.md) for Ed25519 release signing keys, out-of-band fingerprints, key rotation/revocation, and hardening details.
 
@@ -90,16 +90,17 @@ with its own, plus the newest daemon it serves. Either side can be the outdated 
 - **Too old to talk** (`DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a future protocol break): the server refuses the connection
   with a clear reason. The dashboard shows *Approve update* for it; once you approve, the daemon updates itself and reconnects.
 
-Update from either side: `doroko update` on the device (`--check` only reports, exit code 10 = update available), or approve it
-on the device's page (also for an offline device: it updates when it is back). The daemon checks the approval and the release
-signature, downloads the build for its platform from your server, verifies its SHA-256 and size, runs the new
-binary once as a self-check, swaps it in, restarts and reconnects. Daemons from before protocol 2 can't self-update: re-run the install
-command once (the dashboard shows it). The release version always comes from `package.json`, so bump it when you ship a new daemon.
+Approve updates on the device page in a trusted browser. An offline device installs the approved release when it reconnects.
+The daemon verifies both signatures before downloading, checks the binary's SHA-256 and size, runs a self-check, then swaps it in and restarts.
 
-Device-owner controls: `doroko updates --remote off` refuses updates from outside even when approved (the CLI still works);
-`doroko updates --auto on` installs newer signed builds without asking (off by default).
+- `doroko update` prints a link and request ID. Open the link in a trusted browser, match the ID, and approve within 10 minutes.
+  Ctrl+C cancels the wait. Each run needs a fresh approval, including `doroko update --force` for a reinstall.
+- `doroko update --check` only reports availability (exit code 10 when an update is available).
+- `doroko updates --remote off` blocks dashboard-initiated installs. You can still start a request from the CLI and approve it in the browser.
+- Pair the device with your account key before updating. Legacy settings for unattended or unsigned updates have no effect.
+- For clients before protocol 28, approve the upgrade on the device page first. The server withholds release details from those clients until approval, including for their old `--check` command.
 
-Trust model: an update from outside needs **both** a valid Ed25519 release signature **and** an approval of exactly that release for that
+Every daemon update needs **both** a valid Ed25519 release signature **and** an approval of exactly that release for that
 device, signed by one of the account's trusted browsers (`shared/updateapproval.ts`). The server only carries the approval, so a
 compromised server cannot push a build, even with the signing key. It also serves the dashboard's code, though, so tampered dashboard code
 in a trusted browser could sign an approval: keep the release signing key off the server to close that (see SECURITY.md). Check with
@@ -314,7 +315,7 @@ doroko network on|off        # block/allow git fetch, pull, push, clone and netw
 doroko agents on|off         # agent sessions with full CLI permissions
 doroko terminal on|off       # the dashboard's remote shell on this device (default on)
 doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
-doroko updates --remote on|off --auto on|off
+doroko updates --remote on|off
 doroko policy                # everything above in one view
 doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset
 ```

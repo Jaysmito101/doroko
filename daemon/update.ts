@@ -4,7 +4,8 @@ import { arch, platform } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
 import { builtLibc, platformKey } from "../shared/platform.ts";
-import { requireUpdateApproval } from "./account.ts";
+import { releaseHash } from "../shared/updateapproval.ts";
+import { NOT_AUTHORIZED, pinned, requireUpdateApproval } from "./account.ts";
 import type { Config } from "./config.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
@@ -17,12 +18,12 @@ import { request, sendNotice } from "./uplink.ts";
  * Signed self-update and runtime integrity verification.
  *
  * Order of checks during an update (never runs an unverified download, even for a moment):
- *   0. An update asked for from outside (dashboard or server) needs a trusted browser's signed approval of exactly this release.
- *   1. Verify the Ed25519 signature, expiry, and monotonic `releaseSeq` (anti-rollback / anti-replay) when signature verification is required or present.
+ *   0. Every update needs a trusted browser's signed approval of exactly this release.
+ *   1. Verify the Ed25519 signature, expiry, and monotonic `releaseSeq` (anti-rollback / anti-replay).
  *   2. Download binary to `.new[.exe]`.
  *   3. Verify downloaded file's SHA-256 hash against signed manifest.
  *   4. Verify downloaded file's exact byte size against signed manifest.
- *   5. Run self-check (`<new> version`), back up the previous binary (`.prev[.exe]`) for rollback, and swap atomically.
+ *   5. Run self-check (`<new> version`), back up the previous binary (`.prev[.exe]`) for recovery, and swap atomically.
  */
 export type Release = {
   version: string;
@@ -144,7 +145,8 @@ export function assertSafeExecution(logger?: Logger): void {
 
 export async function fetchRelease(cfg: Config): Promise<Release> {
   const r = await fetch(`${cfg.server}/api/device/release`, {
-    headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` }, redirect: "error", signal: AbortSignal.timeout(15_000),
+    headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}`, "x-doroko-protocol": String(PROTOCOL_VERSION) },
+    redirect: "error", signal: AbortSignal.timeout(15_000),
   });
   if (r.status === 401) throw new Error("the server does not recognise this device");
   if (!r.ok) {
@@ -203,12 +205,9 @@ export async function downloadTo(url: string, dest: string, opts: { size?: numbe
 }
 
 /** Verify release signature before downloading any executable. */
-export function verifyReleaseManifest(release: Release, requireSig = updatePolicy().requireSignature): { seq: number; keyId?: string; keys?: ReleasePublicKey[]; platforms: Release["platforms"] } {
+export function verifyReleaseManifest(release: Release) {
+  if (!release.signed) throw new Error("server release lacks an Ed25519 signature");
   const state = readReleaseState();
-  if (!release.signed) {
-    if (requireSig) throw new Error("server release lacks an Ed25519 signature (refused by updates.requireSignature policy)");
-    return { seq: state?.releaseSeq ?? 0, platforms: release.platforms };
-  }
   const m = verifySignedRelease(release.signed, {
     keys: trustedReleaseKeys(state?.keys),
     minSeq: state?.releaseSeq,
@@ -219,18 +218,46 @@ export function verifyReleaseManifest(release: Release, requireSig = updatePolic
   return { seq: m.releaseSeq, keyId: release.signed.keyId, keys: m.keys, platforms: m.platforms };
 }
 
-/**
- * Who said yes to an update:
- *   "device"     the person at this device (`doroko update`)
- *   "auto"       this device's owner, in advance (`doroko updates --auto on`, off by default)
- *   { approval } a trusted browser of this device's account (shared/updateapproval.ts): the only way from outside
- * A signature may be waived only by the person at the device (`doroko updates --signed off`), never for the other two.
- */
-export type UpdateAuthority = "device" | "auto" | { approval: unknown };
-export function authorizeRelease(release: Release, by: UpdateAuthority): ReturnType<typeof verifyReleaseManifest> {
-  const verified = verifyReleaseManifest(release, by === "device" ? updatePolicy().requireSignature : true);
-  if (typeof by === "object") requireUpdateApproval(by.approval, release.signed!);
+type UpdateAuthority = { approval: unknown; cliRequest?: string };
+export function authorizeRelease(release: Release, by: UpdateAuthority) {
+  const verified = verifyReleaseManifest(release);
+  requireUpdateApproval(by.approval, release.signed!, by.cliRequest);
   return verified;
+}
+
+/** Keep the request alive only while this command is waiting. The daemon may be stopped or refused by the server. */
+export async function requestCliApproval(cfg: Config, chk: UpdateCheck & { release: Release }, log: (msg: string) => void): Promise<UpdateAuthority> {
+  if (isDev || !isInstalledBinary()) throw new Error("only the installed copy of doroko can update itself");
+  if (!pinned()) throw new Error(NOT_AUTHORIZED);
+  const verified = verifyReleaseManifest(chk.release);
+  if (!chk.platform || !verified.platforms[chk.platform]) throw new Error(`the server has no build for ${platform()}/${arch()}`);
+  const cliRequest = crypto.randomUUID();
+  const body = JSON.stringify({ cliRequest, release: releaseHash(chk.release.signed!) });
+  const until = Date.now() + 10 * 60_000;
+  let announced = false;
+  while (Date.now() < until) {
+    const res = await fetch(`${cfg.server}/api/device/update-request`, {
+      method: "POST", body, redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}`, "content-type": "application/json" },
+    });
+    const data = await res.json().catch(() => null) as { error?: string; pending?: boolean; approval?: unknown } | null;
+    if (!res.ok) throw new Error(data?.error || `could not request update approval (HTTP ${res.status})`);
+    if (Date.now() >= until) break;
+    if (data?.approval) {
+      // Verify against the original offer here. applyUpdate checks the actual release again before download.
+      const by = { approval: data.approval, cliRequest };
+      authorizeRelease(chk.release, by);
+      return by;
+    }
+    if (data?.pending !== true) throw new Error("unexpected update approval response");
+    if (!announced) {
+      log(`Approve v${chk.latest} (request ${cliRequest.slice(0, 8)}) in a trusted browser:\n  ${cfg.server}/#/d/${cfg.deviceId}`);
+      log("Waiting up to 10 minutes. Press Ctrl+C to cancel.");
+      announced = true;
+    }
+    await Bun.sleep(3000);
+  }
+  throw new Error("update approval timed out. Run doroko update to request it again.");
 }
 
 /** Download, verify (signature -> hash -> size -> self-check), back up current binary, and swap. Does NOT restart. */
@@ -251,7 +278,8 @@ export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; forc
     reportUpdateEvent(opts.logger, "update_signature_failed", "Daemon update refused", msg, "error");
     throw e;
   }
-  const asset = verified.platforms[chk.platform]!;
+  const asset = verified.platforms[chk.platform];
+  if (!asset) throw new Error("signed release has no build for this platform");
   if (verified.keyId) log(`signature verified (${verified.keyId}, seq ${verified.seq})`);
 
   const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new";
@@ -297,7 +325,7 @@ export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; forc
     throw new Error(`the downloaded binary failed its self-check (reported "${reported.slice(0, 40)}", expected ${chk.latest}); not installing`);
   }
 
-  // Keep last good binary for recovery / manual rollback
+  // Keep the previous binary for recovery if the swap fails
   try {
     if (existsSync(exe)) {
       const prevTmp = prev + ".tmp";
@@ -327,41 +355,18 @@ export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; forc
     ...(verified.keyId ? { keyId: verified.keyId } : {}),
     ...(verified.keys ? { keys: verified.keys } : {}),
   });
-  if (chk.release.signed) {
-    try {
-      const f = releaseSigFile(), tmp = f + ".tmp";
-      writeFileSync(tmp, JSON.stringify(chk.release.signed, null, 2) + "\n", { mode: 0o600 });
-      renameSync(tmp, f);
-      try { chmodSync(f, 0o600); } catch {}
-    } catch {}
-  }
+  try {
+    const f = releaseSigFile(), tmp = f + ".tmp";
+    writeFileSync(tmp, JSON.stringify(chk.release.signed, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, f);
+    try { chmodSync(f, 0o600); } catch {}
+  } catch {}
   reportUpdateEvent(opts.logger, "update_success", "Daemon updated", `Updated to v${chk.latest} (was ${DAEMON_VERSION})`, "info");
   log(`installed ${chk.latest} (was ${DAEMON_VERSION})`);
   return { from: DAEMON_VERSION, to: chk.latest };
 }
 
-/** Roll back to the last good binary (`.prev[.exe]`) kept by the previous update. */
-export function rollbackUpdate(logger?: Logger): { restoredFrom: string } {
-  if (isDev) throw new Error("running from source");
-  const exe = exePath(), prev = backupExePath();
-  if (!existsSync(prev)) throw new Error("no previous backup binary (.prev) is available to roll back to");
-  if (platform() === "win32") {
-    const old = `${exe}.old-${Date.now()}`;
-    if (existsSync(exe)) renameSync(exe, old);
-    try { copyFileSync(prev, exe); } catch (e) { if (existsSync(old)) try { renameSync(old, exe); } catch {} throw e; }
-  } else {
-    const tmp = prev + ".swap";
-    copyFileSync(prev, tmp);
-    chmodSync(tmp, 0o700);
-    renameSync(tmp, exe);
-  }
-  rmSync(stateFile(), { force: true });
-  rmSync(releaseSigFile(), { force: true });
-  reportUpdateEvent(logger, "update_rollback", "Daemon rolled back", `Restored previous binary from ${basename(prev)}`, "warn");
-  return { restoredFrom: prev };
-}
-
-/** Removes leftover `.old-*` binaries cleaned after a Windows swap. Keeps `.prev` rollback binary intact. */
+/** Removes leftover `.old-*` binaries cleaned after a Windows swap. Keeps the `.prev` backup intact. */
 export function cleanupOldBinary() {
   try {
     if (!isInstalledBinary()) return;

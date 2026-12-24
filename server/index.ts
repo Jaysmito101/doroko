@@ -29,7 +29,7 @@ import { makeFrameRelay } from "./frames.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
-import { approvalProblem, cleanApproval, type UpdateApproval } from "../shared/updateapproval.ts";
+import { approvalProblem, cleanApproval, releaseHash, type UpdateApproval } from "../shared/updateapproval.ts";
 import type { Revocations } from "../shared/account.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
@@ -215,6 +215,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/enroll/status") return method === "GET";
   if (pathname === "/api/devices" || pathname === "/api/network/browsers") return method === "GET";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
+  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
   if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox"].includes(pathname)) return method === "POST";
@@ -314,12 +315,24 @@ if (hashes.size > 0 && existsSync(sigFile)) {
   }
 }
 /** Why `a` does not approve the release served now for this device, or null. The device decides for itself; this only drops what it would refuse. */
-function approvalRefusal(dev: string, a: unknown): string | null {
+function approvalRefusal(dev: string, a: unknown, cliRequest?: string): string | null {
   if (!signedRelease) return "this server has no signed release to install";
   const k = db.query<{ root_pk: string; revoked: string | null }, [string]>("SELECT k.root_pk, k.revoked FROM account_keys k JOIN devices d ON d.owner_id = k.user_id WHERE d.id = ?").get(dev);
   if (!k) return "unknown device";
-  return approvalProblem(a, { dev, signed: signedRelease, acct: k.root_pk, revoked: k.revoked ? JSON.parse(k.revoked) as Revocations : null });
+  return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: k.root_pk, revoked: k.revoked ? JSON.parse(k.revoked) as Revocations : null });
 }
+// A waiting CLI polls every three seconds. Expire abandoned requests and keep their approvals
+// separate from offline approvals so a reconnecting daemon never races the CLI to install.
+type CliUpdate = { id: string; expires: number; approval?: UpdateApproval };
+const cliUpdates = new Map<string, CliUpdate>();
+function pendingCliUpdate(dev: string) {
+  const item = cliUpdates.get(dev);
+  if (item && item.expires > Date.now()) return item;
+  cliUpdates.delete(dev);
+  return undefined;
+}
+setInterval(() => { for (const dev of cliUpdates.keys()) pendingCliUpdate(dev); }, 60_000).unref();
+
 /** The approval stored for a device, while it still covers the release served now. */
 function approvalFor(dev: string): UpdateApproval | undefined {
   const raw = db.query<{ update_approval: string }, [string]>("SELECT update_approval FROM devices WHERE id = ?").get(dev)?.update_approval;
@@ -429,16 +442,40 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ ok: true });
   }
 
-  // What the server currently offers, for `doroko update` and server-triggered updates. Stable across protocol versions:
-  // an old daemon must always be able to read this to find its way forward.
+  // Keep the response readable by older daemons so they can upgrade after approval.
   if (path === "/api/device/release" && method === "GET") {
     if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
     const devId = authDevice(req);
     if (!devId) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unauthorized"); }
     if (!releaseAllowed()) return err(503, "no signed release is currently available on this server");
+    // Pre-28 updaters can install from a plain release lookup, including via their old automatic setting.
+    // This compatibility check is only for rollout. New clients enforce approval locally even on an untrusted server.
+    const protocol = Number(req.headers.get("x-doroko-protocol"));
+    if ((!Number.isSafeInteger(protocol) || protocol < 28) && !approvalFor(devId)) {
+      return err(403, "Approve the update on the device page in a trusted browser before updating this older daemon.");
+    }
     const platforms: Record<string, { sha256: string; size: number }> = {};
     for (const [p, h] of hashes) platforms[p] = { sha256: h, size: sizes.get(p) ?? 0 };
     return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms, ...(signedRelease ? { signed: signedRelease } : {}) });
+  }
+
+  if (path === "/api/device/update-request" && method === "POST") {
+    if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
+    const dev = authDevice(req);
+    if (!dev) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unauthorized"); }
+    const body = await readJson(req);
+    const id = body?.cliRequest;
+    if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return err(400, "invalid request ID");
+    if (!signedRelease || body.release !== releaseHash(signedRelease)) return err(409, "release changed, run doroko update again");
+    const current = pendingCliUpdate(dev);
+    if (current && current.id !== id) return err(409, "another CLI update is waiting for approval. If cancelled, retry in 20 seconds.");
+    if (current?.approval) {
+      cliUpdates.delete(dev);
+      const why = approvalRefusal(dev, current.approval, id);
+      return why ? err(400, why) : json({ approval: current.approval });
+    }
+    cliUpdates.set(dev, { id, expires: Date.now() + 20_000 });
+    return json({ pending: true });
   }
 
   // A device removing itself (`doroko uninstall`). Authenticated by its own bearer secret, never by a browser cookie.
@@ -482,22 +519,27 @@ async function handleApi(c: Ctx): Promise<Response> {
     const rows = db.query<any, [string]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
     return json(rows.map(({ idpk, ...d }) => ({
-      ...d, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION,
+      ...d, cliRequest: pendingCliUpdate(d.id)?.id, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
       ...(!conns.has(d.id) && Date.now() - (refused.get(d.id) ?? 0) < 150_000 ? { refused: true } : {}), ...(approvalFor(d.id) ? { approved: true } : {}),
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));
   }
   const upd = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/update$/.exec(path);
-  if (upd && method === "POST") { // kept until the device connects next: it is offline, or too old to be let in
+  if (upd && method === "POST") {
     if (!hit(`approve:${s.userId}`, 60, 3600_000)) return err(429, "too many requests");
     const dev = db.query<{ name: string }, [string, string]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(upd[1]!, s.userId);
     if (!dev) return err(404, "not found");
-    const a = (await readJson(req))?.approval;
-    const why = approvalRefusal(upd[1]!, a);
+    const body = await readJson(req);
+    const a = body?.approval, cliRequest = body?.cliRequest;
+    const pending = pendingCliUpdate(upd[1]!);
+    if (cliRequest !== pending?.id || pending?.approval) return err(409, "Update request changed. Refresh the device page.");
+    const why = approvalRefusal(upd[1]!, a, cliRequest);
     if (why) return err(400, why);
-    db.query("UPDATE devices SET update_approval = ? WHERE id = ?").run(JSON.stringify(cleanApproval(a as UpdateApproval)), upd[1]!);
-    audit(s.userId, "device_update_approved", `${dev.name}: update to v${DAEMON_VERSION} approved`, ip);
+    const approval = cleanApproval(a as UpdateApproval);
+    if (pending) pending.approval = approval;
+    else db.query("UPDATE devices SET update_approval = ? WHERE id = ?").run(JSON.stringify(approval), upd[1]!);
+    audit(s.userId, "device_update_approved", `${dev.name}: ${pending ? "CLI " : ""}update to v${DAEMON_VERSION} approved`, ip);
     return json({ ok: true });
   }
   if (path === "/api/enroll" && method === "POST") {
@@ -583,7 +625,7 @@ const server = Bun.serve<WsData>({
 
       if (path.startsWith("/api/")) {
         // Browser-originated state changes must come from our own origin.
-        if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && req.headers.get("origin") !== config.origin)
+        if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && path !== "/api/device/update-request" && req.headers.get("origin") !== config.origin)
           return err(403, "bad origin");
         const res = await handleApi(c);
         if ((res.status === 429 || res.status === 403 || res.status >= 500 || res.status === 401) )

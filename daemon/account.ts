@@ -157,10 +157,10 @@ export function requireClientSdp(proof: unknown, scope: string, sdp: string) {
   const h = createHash("sha256").update(sdp).digest("hex");
   if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientSdpText(loadConfig().deviceId, scope, h))) throw new Error(REFUSED);
 }
-/** Gate for an update asked for from outside this device: one of the account's trusted browsers must have approved exactly this release. */
-export function requireUpdateApproval(approval: unknown, signed: SignedRelease) {
+/** Every install needs a trusted browser of the account pinned on this device. */
+export function requireUpdateApproval(approval: unknown, signed: SignedRelease, cliRequest?: string) {
   const s = state();
-  if (!s) throw new Error("this device is not authorized for an account key, so nobody can approve an update for it from outside: run `doroko update` on it");
-  const why = approvalProblem(approval, { dev: loadConfig().deviceId, signed, acct: s.acct, revoked: s.revoked ?? null });
+  if (!s) throw new Error(NOT_AUTHORIZED);
+  const why = approvalProblem(approval, { dev: loadConfig().deviceId, signed, acct: s.acct, revoked: s.revoked ?? null, cliRequest });
   if (why) throw new Error(why);
 }

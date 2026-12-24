@@ -23,7 +23,6 @@ const pkHex = Buffer.from(ed25519.getPublicKey(sk)).toString("hex");
 process.env.DOROKO_RELEASE_PUBKEYS = JSON.stringify([{ id: "test-key", pubHex: pkHex }]);
 
 const { configDir } = await import("./paths.ts");
-const { getKey, setKey, setUpdates } = await import("./policycli.ts");
 const { assertSafeExecution, authorizeRelease, isServiceAccountSid, verifyReleaseManifest } = await import("./update.ts");
 
 mkdirSync(configDir(), { recursive: true });
@@ -37,8 +36,7 @@ afterAll(() => {
 });
 
 describe("signed update policy & safety verification", () => {
-  test("updates.requireSignature defaults on, is controllable locally, and rejects unsigned manifests", () => {
-    expect(getKey("updates.requireSignature")).toBe(true);
+  test("both a signed release and trusted browser approval are mandatory", () => {
     expect(() => verifyReleaseManifest({
       version: "1.0.0", protocol: 20, minDaemonProtocol: 20, platforms: { "linux-x64": { sha256: "a".repeat(64), size: 100 } },
     })).toThrow(/lacks an Ed25519 signature/);
@@ -57,18 +55,9 @@ describe("signed update policy & safety verification", () => {
     expect(ok.seq).toBe(5);
     expect(ok.keyId).toBe("test-key");
 
-    // Local override allows unsigned builds for self-hosted dev when toggled explicitly
-    setUpdates({ requireSignature: false });
-    expect(getKey("updates.requireSignature")).toBe(false);
     const bare = { version: "1.0.0", protocol: 20, minDaemonProtocol: 20, platforms: signed.manifest.platforms };
-    // ...but only for the person at the device; and from outside a signature alone is not enough either
-    expect(() => authorizeRelease(bare, "device")).not.toThrow();
-    expect(() => authorizeRelease(bare, "auto")).toThrow(/lacks an Ed25519 signature/);
     expect(() => authorizeRelease(bare, { approval: undefined })).toThrow(/lacks an Ed25519 signature/);
-    expect(() => authorizeRelease({ ...bare, signed }, "auto")).not.toThrow();
-    expect(() => authorizeRelease({ ...bare, signed }, { approval: undefined })).toThrow(/not authorized for an account key|need approval/);
-    setKey("updates.requireSignature", "on");
-    expect(getKey("updates.requireSignature")).toBe(true);
+    expect(() => authorizeRelease({ ...bare, signed }, { approval: undefined })).toThrow(/not authorized|need approval/);
   });
 
   test("assertSafeExecution succeeds for normal user context, whatever USERNAME claims", () => {

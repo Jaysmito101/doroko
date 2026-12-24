@@ -3,10 +3,8 @@ import { clientAllowed, isClientProof, type ClientProof, type Revocations } from
 import { canonicalManifest, type SignedRelease } from "./release.ts";
 
 /**
- * The owner's approval of ONE signed release for ONE device, signed by a trusted browser's key. A device installs nothing it was asked to
- * install from outside without it, so neither the server nor the release key alone (nor both together) can push a build. The server only
- * carries it, which also works for a daemon too old to open a session. Replaying it can only offer the same release again: an older one is
- * refused by its `releaseSeq` (shared/release.ts).
+ * A trusted browser approves a signed release for a specific device. A CLI approval also covers
+ * a fresh request ID so it cannot authorize another invocation or a dashboard-initiated install.
  */
 export type UpdateApproval = { v: 1; dev: string; version: string; release: string; iat: number; client: ClientProof };
 
@@ -18,7 +16,10 @@ const SKEW_MS = 10 * 60_000;
 export const releaseHash = (r: Pick<SignedRelease, "manifest">) =>
   Array.from(sha256(new TextEncoder().encode(canonicalManifest(r.manifest))), (b) => b.toString(16).padStart(2, "0")).join("");
 
-export const updateApprovalText = (a: Omit<UpdateApproval, "client">) => `doroko-update-v1|${a.dev}|${a.version}|${a.release}|${a.iat}`;
+export const updateApprovalText = (a: Omit<UpdateApproval, "client">, cliRequest?: string) => {
+  const text = `doroko-update-v1|${a.dev}|${a.version}|${a.release}|${a.iat}`;
+  return cliRequest === undefined ? text : `${text}|cli|${cliRequest}`;
+};
 
 export function isUpdateApproval(v: unknown): v is UpdateApproval {
   if (!v || typeof v !== "object") return false;
@@ -36,13 +37,13 @@ export const cleanApproval = (a: UpdateApproval): UpdateApproval => {
 };
 
 /** Why this approval does not cover installing `signed` on device `dev` of account `acct`, or null when it does. */
-export function approvalProblem(a: unknown, want: { dev: string; signed: SignedRelease; acct: string; revoked: Revocations | null; now?: number }): string | null {
+export function approvalProblem(a: unknown, want: { dev: string; signed: SignedRelease; acct: string; revoked: Revocations | null; now?: number; cliRequest?: string }): string | null {
   if (!isUpdateApproval(a)) return "updates need approval from one of your trusted browsers";
   const now = want.now ?? Date.now();
   if (a.dev !== want.dev) return "that update approval is for another device";
   if (a.version !== want.signed.manifest.version || a.release !== releaseHash(want.signed)) return "that update approval is for a different release; approve this one in the dashboard";
   if (a.iat > now + SKEW_MS) return "that update approval is dated in the future (check this device's clock)";
   if (now - a.iat > APPROVAL_TTL_MS) return "that update approval expired; approve the update again in the dashboard";
-  if (!clientAllowed(a.client, want.acct, want.revoked, updateApprovalText(a))) return "that update approval was not signed by a trusted browser of this device's account";
+  if (!clientAllowed(a.client, want.acct, want.revoked, updateApprovalText(a, want.cliRequest))) return "that update approval was not signed by a trusted browser of this device's account";
   return null;
 }

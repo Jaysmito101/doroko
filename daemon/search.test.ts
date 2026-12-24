@@ -81,8 +81,14 @@ describe("what a search looks at", () => {
   test("a file created a moment ago is found", async () => {
     await find(plain, "app");
     put(plain, { "sub/brandnew.ts": "x" });
-    await Bun.sleep(120);
-    expect((await find(plain, "brandnew")).results).toEqual(["sub/brandnew.ts"]);
+    // The retry window scales with the first listing's cost, including Git startup on Windows.
+    const until = Date.now() + 1500;
+    let results: string[] = [];
+    while (!results.length && Date.now() < until) {
+      await Bun.sleep(50);
+      results = (await find(plain, "brandnew")).results;
+    }
+    expect(results).toEqual(["sub/brandnew.ts"]);
     rmSync(join(plain, "sub/brandnew.ts"));
   });
   test("ignore patterns", () => {

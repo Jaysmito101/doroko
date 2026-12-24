@@ -51,7 +51,7 @@ describe("policy CLI helpers", async () => {
   test("agents/updates settings merge into the file without losing other keys", () => {
     writeFileSync(polFile, JSON.stringify({ allowedRoots: [], custom: { keep: true } }));
     m.setAgents({ enabled: true });
-    m.setUpdates({ allowRemote: false });
+    m.setKey("updates.allowRemote", "off");
     const p = pol();
     expect(p.agents).toEqual({ enabled: true });
     expect(p.updates).toEqual({ allowRemote: false });
@@ -85,12 +85,21 @@ describe("more policy types", async () => {
     expect(pm.ownerPolicy()).toEqual({ readOnly: true, gitNetwork: false });
   });
 
+  test("legacy settings cannot enable automatic or unsigned updates", () => {
+    writeFileSync(polFile, JSON.stringify({ updates: { auto: true, requireSignature: false, allowRemote: false } }));
+    expect(pm.updatePolicy()).toEqual({ allowRemote: false });
+    for (const key of ["updates.auto", "updates.requireSignature"]) {
+      expect(() => m.setKey(key, "on")).toThrow(/unknown policy key/);
+      expect(() => m.getKey(key)).toThrow(/unknown policy key/);
+    }
+    expect(m.describePolicy()).toContain("trusted browser approval required");
+  });
+
   test("policy set validates keys and values; folder lists redirect to their commands", () => {
-    m.setKey("agents.enabled", "on"); m.setKey("files.write", "on"); m.setKey("updates.auto", "true"); m.setKey("readOnly", "off");
+    m.setKey("agents.enabled", "on"); m.setKey("files.write", "on"); m.setKey("readOnly", "off");
     expect(m.getKey("agents.enabled")).toBe(true);
     expect(m.getKey("files.write")).toBe(true);
     expect(pm.filesPolicy().write).toBe(true);
-    expect(m.getKey("updates.auto")).toBe(true);
     expect(m.getKey("readOnly")).toBe(false);
     m.setFiles({ write: false });
     expect(pm.filesPolicy().write).toBe(false);
