@@ -20,7 +20,7 @@ import { Transcript, jumpPending, jumpTo, sendMessage, setResolved, useThread } 
 import { AgentMark } from "./threadlist.tsx";
 import { ThreadMap } from "./threadmap.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
-import { MentorProgress, openCheck, useMentorDefault } from "./mentor.tsx";
+import { MentorChip, MentorSheet, openCheck, useMentorDefault } from "./mentor.tsx";
 import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
 
@@ -55,16 +55,22 @@ function continueItem(checked: boolean, onChange: (enabled: boolean) => void): M
   return { icon: checked ? "check" : "history", label: continueLabel, hint: checked ? "On" : "Off", onClick: () => onChange(!checked) };
 }
 
+/** In the message box's toolbar. Phones have it in the + menu instead. */
+function ContinueButton({ checked, onChange, disabled }: { checked: boolean; onChange: (enabled: boolean) => void; disabled?: boolean }) {
+  return <IconButton icon="history" class="composer-extra composer-toggle" label={`${continueLabel}: ${checked ? "on" : "off"}`} aria-pressed={checked} disabled={disabled} onClick={() => onChange(!checked)} />;
+}
+
+/** Only while a conversation is waiting for a limit to reset. */
 function AutoContinue({ checked, onChange, wait, disabled }: {
-  checked: boolean; onChange: (enabled: boolean) => void; wait?: ThreadSummary["limitWait"]; disabled?: boolean;
+  checked: boolean; onChange: (enabled: boolean) => void; wait: NonNullable<ThreadSummary["limitWait"]>; disabled?: boolean;
 }) {
-  const when = wait && new Date(wait.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  return <div class={"auto-continue" + (wait ? " pending" : "")}>
+  const when = new Date(wait.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return <div class="auto-continue pending">
     <label title="Let this device continue this conversation after a usage limit, even with the browser closed.">
       <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.currentTarget.checked)} />
       {continueLabel}
     </label>
-    {wait && <span role="status">{wait.kind === "busy" ? "Waiting for a free agent slot" : wait.kind === "check" ? `Checking usage · ${when}` : `Resumes ${when}`}</span>}
+    <span role="status">{wait.kind === "busy" ? "Waiting for a free agent slot" : wait.kind === "check" ? `Checking usage · ${when}` : `Resumes ${when}`}</span>
   </div>;
 }
 
@@ -190,6 +196,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     void refresh(); onChanged();
     return true;
   };
+  const [mentorOpen, setMentorOpen] = useState(false);
   const [savingContinue, setSavingContinue] = useState(false);
   const toggleContinue = async (enabled: boolean) => {
     setSavingContinue(true);
@@ -229,6 +236,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
+  const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
   const canResolve = !!meta && (!meta.mentorPending || !!moved || !!meta.resolved) && !running && !meta.limitWait && !queued.length && !meta.threads?.some((k) => k.running);
@@ -239,6 +247,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     void refresh(); onChanged();
     if (to && onClose) leave();
   };
+  const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} onClick={() => setMentorOpen(true)} />;
   const mapButton = !!meta?.family && <button type="button" class="ctx-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
     <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
   </button>;
@@ -283,13 +292,14 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
 
   return (
     <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick} style={sideW ? { "--tp-w": `${sideW}px` } : undefined}>
-      {onClose ? <header class="chat-head thread-head">
+      {onClose ? <header class={"chat-head thread-head" + mentoring}>
         {above && <IconButton icon="chevron-left" label={`Back to “${meta!.branch!.title.replace(/^↳\s*/, "")}”`} onClick={leave} />}
         <span class="thread-head-mark" aria-hidden="true"><Icon name="thread" size={16} /></span>
         <div class="chat-title">
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
           <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
         </div>
+        {mentorChip}
         {mapButton}
         {resolveButton}
         {meta && <Menu label="Thread options" title="Thread" items={[
@@ -301,7 +311,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
         ]} />}
         <IconButton icon="x" label="Close the thread (Esc)" class="thread-close" onClick={onClose} />
-      </header> : <BarHeader class="chat-head">
+      </header> : <BarHeader class={"chat-head" + mentoring}>
         <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
         {sideToggle}
         {meta && <AgentMark agent={meta.agent} name={name} />}
@@ -310,6 +320,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
         <GitChip g={git} at={at} />
+        {mentorChip}
         {mapButton}
         {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
@@ -336,20 +347,21 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
       </BarHeader>}
-      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class="chat-body">
+      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={<>{meta?.mentor && <MentorProgress devId={devId} threadId={threadId} state={meta.learning} onSaved={refresh} onVisit={(id) => visit(id)} onAsk={moved ? undefined : (text) => setPrefill({ text, n: Date.now(), append: true })} />}{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
+          notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
-          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>}
+          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
+      {mentorOpen && meta?.mentor && <MentorSheet devId={devId} threadId={threadId} state={meta.learning} onSaved={refresh} onClose={() => setMentorOpen(false)} onVisit={(id) => visit(id)} onAsk={moved ? undefined : (text) => setPrefill({ text, n: Date.now(), append: true })} />}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {side && meta && <div class="thread-panel" role="complementary" aria-label="Side thread">
         <PanelResizer width={sideW} onWidth={setSideW} />
@@ -522,7 +534,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
     return true;
   };
   return (
-    <div class="chat newchat">
+    <div class={"chat newchat" + (mentor ? " mentoring" : "")}>
       {head}
       <div class="newchat-body">
         <div class="newchat-intro">
@@ -553,13 +565,12 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
         </>}
       </div>
       <Composer dev={devId} workspace={wsId} id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={agent?.images !== false}
-        placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={wsId} />{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}</>}
+        placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={wsId} />{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}{!off && <ContinueButton checked={autoContinue} onChange={setAutoContinue} />}</>}
         more={[model.item, ...(agent ? [usage] : []), ...(off ? [] : [continueItem(autoContinue, setAutoContinue)])]}
         notice={!off && <>
           <label class="mentor-choice"><input type="checkbox" checked={mentor} onChange={e => setMentor(e.currentTarget.checked)} />
             <strong>Mentor Mode</strong>{mentor && <span>Locks after the first message</span>}
           </label>
-          <AutoContinue checked={autoContinue} onChange={setAutoContinue} />
         </>}
         foot={mentor ? "Your mentor guides you, or does the work once the goal is clear. It can edit files and run commands here." : "The agent can edit files and run commands here with full access."} />
       {model.sheet}

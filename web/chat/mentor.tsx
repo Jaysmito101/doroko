@@ -42,23 +42,22 @@ type Props = {
   onVisit: (thread: string) => void; onAsk?: (text: string) => void;
 };
 
-export function MentorProgress(p: Props) {
-  const [open, setOpen] = useState(false);
-  const topics = topicsOf(p.state);
-  const now = openCheck(p.state, p.threadId) ?? topics.find(t => t.thread === p.threadId) ?? topics[0];
+/** In the conversation's header: the latest grade and how many questions are open. Opens the learner profile. */
+export function MentorChip({ state, threadId, onClick }: { state?: MentorState; threadId: string; onClick: () => void }) {
+  const topics = topicsOf(state);
+  const now = openCheck(state, threadId) ?? topics.find(t => t.thread === threadId) ?? topics[0];
   const waiting = topics.filter(isOpen).length;
-  return <>
-    <button type="button" class="mentor-progress" onClick={() => setOpen(true)} aria-label="Mentor Mode: your learning profile">
-      <Icon name="mentor" size={17} />
-      <strong>Mentor Mode</strong>
-      <span class="truncate">{now ? `${stages[now.phase]} · ${now.topic}` : "Your profile"}</span>
-      {waiting > 0 && <b class="mentor-count" title="Open questions" aria-label={`${waiting} open`}>{waiting}</b>}
-      <Icon name="chevron-right" size={14} />
-    </button>
-    {open && <Sheet title="Your learning" large scrollable onClose={() => setOpen(false)}>
-      <Profile {...p} onVisit={id => { setOpen(false); p.onVisit(id); }} onAsk={p.onAsk && (text => { setOpen(false); p.onAsk!(text); })} />
-    </Sheet>}
-  </>;
+  return <button type="button" class="ctx-btn mentor-chip" onClick={onClick} title={now ? `${stages[now.phase]}: ${now.topic}` : "Your learning profile"}
+    aria-label={`Mentor Mode: your learning profile${now?.last ? `, last grade ${now.last.rating} of 5` : ""}${waiting ? `, ${waiting} open` : ""}`}>
+    <Icon name="mentor" size={16} /><span class="desk-only">{now?.last ? `${now.last.rating}/5` : "Mentor"}</span>
+    {waiting > 0 && <span class="git-n">{waiting}</span>}
+  </button>;
+}
+
+export function MentorSheet({ onClose, ...p }: Props & { onClose: () => void }) {
+  return <Sheet title="Your learning" large scrollable onClose={onClose}>
+    <Profile {...p} onVisit={id => { onClose(); p.onVisit(id); }} onAsk={p.onAsk && (text => { onClose(); p.onAsk!(text); })} />
+  </Sheet>;
 }
 
 type Tab = "now" | "skills" | "checks" | "journal" | "me";

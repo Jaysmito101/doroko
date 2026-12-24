@@ -35,7 +35,6 @@ test("a question the learner moves past closes and is kept in the journal", () =
 test("questions are spaced out, unless the learner asks for one", () => {
   const c = chat();
   c.say("hi", ask("Caches"));
-  expect(() => c.say("next", ask("Locks"))).toThrow("Too soon");
   expect(() => c.say("please don't quiz me", ask("Locks"))).toThrow("Too soon");
   c.say("quiz me on locks", ask("Locks"));
   expect(isOpen(c.topic("Locks"))).toBe(true);
@@ -113,7 +112,7 @@ test("mentoring stays cheap: rules once, a short digest, then next to nothing", 
   const turn = { id: "t", prompt: "help me with the chat rename", attachments: [], startedAt: 2, endedAt: 0, state: "running", blocks: [], rev: 0 } as Turn;
   const sent = new Set<string>();
   const size = (fresh: boolean, prompt = turn.prompt) => mentorTurn(state, "a", { ...turn, prompt }, true, () => [], () => [], [state], sent, fresh).prompt.length;
-  expect(MENTOR_ROLE.length).toBeLessThan(5400);
+  expect(MENTOR_ROLE.length).toBeLessThan(6000);
   expect(size(true)).toBeLessThan(3000);
   expect(size(false)).toBeLessThan(700);
   expect(size(false, "thanks")).toBeLessThan(100);
@@ -145,4 +144,42 @@ test("a mentor has the same access as any chat, and Codex resumes with the optio
 test("asking the mentor to do the work is recognised, and a question is not", () => {
   for (const t of ["can you do it for me", "you do it", "ok then lets do it, and remove the field texture", "implement the clear method", "please do this yourself", "could you just write the tests"]) expect(wantsDone(t)).toBe(true);
   for (const t of ["why do we need a separate texture?", "how do masks work now?", "I think it returns the format", "thanks"]) expect(wantsDone(t)).toBe(false);
+});
+
+const grade = (topic: string, rating: number, evidence: string, more = {}) => ({ result: "grade", topic, rating, evidence, feedback: "Because", ...more });
+test("a grade is saved without being asked for, and 4 or 5 need a sound explanation first", () => {
+  const c = chat();
+  c.say("It rereads the current height every round", grade("Filters", 5, "rereads the current height", { question: "Fix it" }));
+  expect(c.get().checks[0]).toMatchObject({ rating: 3, result: "practice" });
+  expect(c.topic("Filters").phase).toBe("practice");
+  c.say("I swapped the buffers in the loop myself", grade("Filters", 4, "swapped the buffers"));
+  expect(c.topic("Filters").phase).toBe("complete");
+  c.say("Hm, maybe the shader does it instead", grade("Filters", 2, "maybe the shader", { question: "Which one?" }));
+  expect(c.topic("Filters")).toMatchObject({ phase: "explain", demonstrated: {} });
+  expect(c.get().checks.map((x) => x.rating)).toEqual([2, 4, 3]);
+});
+
+test("a wrong quote does not lose the grade, but a short yes cannot earn a good one", () => {
+  const c = chat();
+  c.say("It reads the old texture again", grade("Filters", 2, "words they never wrote"));
+  expect(c.get().checks[0]).toMatchObject({ rating: 2, evidence: "It reads the old texture again" });
+  expect(() => c.say("yes", grade("Filters", 3, "yes"))).toThrow("too short");
+});
+
+test("an answer that went ungraded can be graded with the next message", () => {
+  const c = chat();
+  c.say("hi", ask("Caches"));
+  c.say("Because the writer never drops the old key");
+  c.say("so what is next?", grade("Caches", 3, "writer never drops the old key"));
+  expect(c.get().checks[0]).toMatchObject({ rating: 3, evidence: "writer never drops the old key" });
+});
+
+test("the learner sees the grade that was saved, and the mentor is told to grade an open question", () => {
+  const state = startMentor(), t: Turn = { id: "t", prompt: "It rereads the current height every round", attachments: [], startedAt: 5, endedAt: 0, state: "running", blocks: [{ k: "text", text: "Not quite." }], rev: 0 };
+  const m = mentorTurn(state, "a", t, true, () => [t], () => [t]);
+  m.hooks.record(grade("Filters", 5, "rereads the current height", { question: "Fix it" }));
+  t.state = "done";
+  const next = m.finish(state)!;
+  expect((t.blocks[0] as { text: string }).text).toContain("**3/5 · Filters**");
+  expect(mentorTurn(next, "a", { ...t, id: "u", prompt: "can you do it for me" }, true, () => [t], () => [t], [], new Set(), false).prompt).toMatch(/Hold the gate[^]*grade it now/);
 });

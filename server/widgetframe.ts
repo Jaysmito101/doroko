@@ -94,8 +94,11 @@ const HOST = String.raw`(() => {
   let last = 0;
   const size = () => { const h = Math.ceil(document.documentElement.getBoundingClientRect().height); if (h !== last) { last = h; post({ t: "height", h }); } };
   new ResizeObserver(size).observe(document.documentElement);
-  addEventListener("error", (e) => fail(e.error || e.message));
-  addEventListener("unhandledrejection", (e) => fail(e.reason));
+  // Browser extensions run scripts in this frame too. Reaching for the page around it fails, and is not the widget's error unless it tries that itself.
+  let reaches = false;
+  const foreign = (e) => !reaches && /Blocked a frame with origin/.test(String((e && e.message) || e));
+  addEventListener("error", (e) => { if (!foreign(e.error || e.message)) fail(e.error || e.message); });
+  addEventListener("unhandledrejection", (e) => { if (!foreign(e.reason)) fail(e.reason); });
   addEventListener("message", (e) => {
     const m = e.data;
     if (e.source !== P || !m || typeof m !== "object") return;
@@ -103,7 +106,7 @@ const HOST = String.raw`(() => {
       for (const [k, v] of Object.entries(m.vars)) if (/^--[a-z0-9-]{1,30}$/.test(k) && typeof v === "string" && v.length < 200) document.documentElement.style.setProperty(k, v);
       if (m.scheme === "dark" || m.scheme === "light") document.documentElement.style.colorScheme = m.scheme;
     } else if (m.t === "render" && !started) {
-      started = true; data = parse(m.data);
+      started = true; data = parse(m.data); reaches = /\b(parent|top|opener|frames)\b/.test(m.html);
       try { mount(m.html); } catch (err) { fail(err); }
       size();
     } else if (m.t === "data") {

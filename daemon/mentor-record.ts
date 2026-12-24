@@ -174,7 +174,7 @@ export function readNote(input: Record<string, unknown>): MentorNote | undefined
   return { kind: result === "observe" ? "behaviour" : "work", topic, work: work ?? "", text: feedback, at: Date.now() };
 }
 
-export function assess(state: MentorState, input: Record<string, unknown>, thread: string, answer: string, previous: string[]): MentorTopic {
+export function assess(state: MentorState, input: Record<string, unknown>, thread: string, answers: string[], replies: string[]): MentorTopic {
   const { result, topic, work, feedback, question, evidence, rating, insight } = parseInput(assessmentFields, input);
   const old = findTopic(state, topic);
   if (!old && state.topics.length >= MAX_TOPICS) throw bad("This profile is full. Continue an existing topic.");
@@ -187,7 +187,7 @@ export function assess(state: MentorState, input: Record<string, unknown>, threa
     return { ...t, phase: old.phase === "review" && old.demonstrated ? "complete" : "explore", question: "", hold: undefined,
       closed: { question: old.question, phase: old.phase, at: t.at } };
   }
-  if (["ask", "retry", "practice", "review", "stop"].includes(result) && !question) throw bad("Give one specific question or exercise.");
+  if (["ask", "review", "stop"].includes(result) && !question) throw bad("Give one specific question or exercise.");
   if (result === "coach" || result === "ask" || result === "review" || result === "stop") {
     if (rating || evidence || insight) throw bad("Coaching and questions carry no rating. Assess a direct answer first.");
     if (result === "coach") return t;
@@ -196,21 +196,26 @@ export function assess(state: MentorState, input: Record<string, unknown>, threa
     if (result === "ask" && (t.phase === "complete" || t.phase === "review")) throw bad("Use review to retest a demonstrated topic.");
     return ask(result === "review" ? "review" : t.phase === "practice" || t.closed?.phase === "practice" ? "practice" : "explain");
   }
-  if (!validRating(result, rating)) throw bad("Rate retry 1–2, practice 3, pass 4–5 or recall 3–5.");
-  if (!isOpen(t) && t.closed) t.phase = t.closed.phase; // a late answer to a question that had closed
-  if (t.phase === "explore" || t.phase === "complete") throw bad("Ask a question or start a review first.");
-  if ((result === "practice" && t.phase !== "explain") || (result === "pass" && t.phase !== "practice") ||
-      (result === "recall" && t.phase !== "review")) throw bad("Check explanation, application and later recall in separate replies.");
-  const quote = key(evidence ?? "");
-  if (quote.replace(/[^\p{L}\p{N}]/gu, "").length < 12 || !normalize(answer).includes(normalize(evidence)) ||
-      previous.some(p => key(p).includes(quote)) || state.checks.some(c => key(c.evidence).includes(quote))) {
-    throw bad("Quote fresh reasoning from the current learner message. Use coach for an unscored hint.");
-  }
+  // Everything else is a grade. It must never be lost to bookkeeping: the stage follows from the rating and what was asked before.
+  if (!rating) throw bad("A grade needs a rating from 1 to 5.");
+  const letters = (s: string) => key(s).replace(/[^\p{L}\p{N}]/gu, "");
+  const quote = letters(evidence ?? "");
+  const answer = (quote && answers.find(a => letters(a).includes(quote))) || answers[0] || "";
+  if (rating > 2 && letters(answer).length < 12) throw bad("That message is too short to show understanding. Rate it 1 or 2, or ask for the reasoning.");
+  if (letters(answer).length >= 40 && replies.some(r => letters(r).includes(letters(answer)))) throw bad("They repeated your own words. That shows nothing: ask for it in theirs.");
+  const from = isOpen(t) ? t.phase : t.closed?.phase ?? t.phase; // a late answer to a question that had closed still counts
+  const kind: MentorCheck["result"] = rating <= 2 ? "retry" : from === "review" || from === "complete" ? "recall" : from === "practice" && rating >= 4 ? "pass" : "practice";
+  const score = kind === "practice" ? 3 : rating; // 4 and 5 are for applying it on their own, after explaining it
   t.attempts++;
-  t.last = { topic: t.topic, at: t.at, evidence, feedback, rating, result, insight };
-  if (result === "retry") return ask(t.phase === "practice" ? "practice" : "explain");
-  if (result === "practice") return { ...ask("practice"), hold: undefined };
-  return { ...t, phase: "complete", question: "", hold: undefined, closed: undefined, demonstrated: result === "pass" ? { at: t.at, feedback } : t.demonstrated };
+  t.last = { topic: t.topic, at: t.at, evidence: quote && letters(answer).includes(quote) ? evidence : answer.trim().slice(0, 300), feedback, rating: score, result: kind, insight };
+  if (kind === "pass" || kind === "recall") {
+    return { ...t, phase: "complete", question: "", hold: undefined, closed: undefined, demonstrated: kind === "pass" ? { at: t.at, feedback } : t.demonstrated ?? { at: t.at, feedback } };
+  }
+  const phase: OpenPhase = kind === "practice" || from === "practice" ? "practice" : "explain";
+  if (question) return { ...ask(phase), hold: kind === "practice" ? undefined : t.hold };
+  // No follow-up: a wrong answer leaves the same question standing, a sound one waits for its exercise.
+  if (kind === "retry" && isOpen(t)) return { ...t, phase };
+  return { ...t, phase: "explore", question: "", hold: undefined, closed: { question: t.question || t.closed?.question || t.topic, phase, at: t.at } };
 }
 
 /** Only replace topics staged by this reply. Unrelated simultaneous work and learner edits survive. */

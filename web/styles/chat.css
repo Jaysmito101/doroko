@@ -217,6 +217,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 4px 6px 6px; }
 .composer-tools { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; }
 .composer-tools .btn { border-color: transparent; background: transparent; color: var(--text-2); }
+.composer-tools .composer-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .composer-tools .at { font-weight: 600; font-size: 1.05rem; }
 .composer-plus { display: none; }
 .ws-chip { max-width: 260px; } .ws-chip svg { flex: none; color: var(--text-3); }
@@ -269,7 +270,6 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
   .composer.floating textarea { order: 2; flex: 1 1 0; width: 0; min-width: 0; min-height: 44px; max-height: 40dvh; padding: 10px 4px; }
   .composer.floating .composer-actions { order: 3; padding: 4px; }
   .composer.floating .composer-extra, .composer.floating .model-chip, .composer-foot { display: none; }
-  .auto-continue:not(.pending) { display: none; }
   .composer-plus { display: inline-flex; } .composer-plus .btn { width: 40px; min-height: 40px; }
   .composer.floating .composer-send { width: 38px; min-height: 36px; }
   .newchat .composer.floating .model-chip { display: none; }
@@ -351,6 +351,12 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .widget .md-code { border: 0; border-radius: 0; }
 .widget-frame { display: block; width: 100%; border: 0; background: transparent; color-scheme: normal; }
 .widget-frame.full { flex: 1; height: 100%; min-height: 60dvh; }
+/* "Open large" really is large: a diagram and its controls should fit without scrolling. */
+.sheet-lg:has(> .sheet-body > .widget-frame.full) > .sheet-body { padding: var(--sp-2); }
+@media (min-width: 900px) {
+  .sheet-lg:has(> .sheet-body > .widget-frame.full) { width: min(1280px, 95vw); height: 94dvh; max-height: 94dvh; }
+  .widget-frame.full { zoom: 1.25; min-height: 0; } /* drawings have a fixed height, so enlarge them too */
+}
 .widget-status { margin: 0; padding: 4px 12px 8px; }
 
 
