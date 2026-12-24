@@ -1,6 +1,7 @@
 /* Mentor Mode recolours its own conversation: every accent in it turns green (send button, focus, links, badges). */
 .mentoring { --accent: var(--ok); --accent-soft: var(--ok-soft); }
-.chat-body.mentoring, .newchat.mentoring { background: linear-gradient(var(--ok-soft), transparent 140px); }
+/* a page from a study notebook: a faint dot grid */
+.chat-body.mentoring, .newchat.mentoring { background: radial-gradient(circle, color-mix(in srgb, var(--ok) 24%, transparent) 1px, transparent 1.4px) 0 0 / 22px 22px; }
 .chat-head.mentoring:not(.in-bar) { box-shadow: inset 0 2px 0 var(--ok); }
 .mentoring .bubble { background: var(--ok-soft); border-color: transparent; }
 .mentoring .composer-box { border-color: color-mix(in srgb, var(--ok) 45%, var(--border-strong)); }

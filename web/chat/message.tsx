@@ -12,6 +12,7 @@ import { AskCard, MediaCard, NoticeCard, ProgressBar, ScheduledCard } from "./br
 import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { useSmoothText } from "./smooth.ts";
+import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
@@ -85,6 +86,12 @@ function Elapsed({ from }: { from: number }) {
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
   return <span class="elapsed">{duration(Date.now() - from)}</span>;
+}
+
+/** What the agent is doing: the real step when there is one, otherwise a changing word. Screen readers hear the plain one, once. */
+function Doing({ what, writing, from }: { what?: string; writing: boolean; from: number }) {
+  const mood = writing ? "Writing" : "Thinking", word = useWord(mood, from, !what), shown = what ?? word;
+  return <><span class="sr-only">{what ?? mood}</span><span class="doing truncate" key={shown} aria-hidden="true"><span class="shimmer">{shown}</span></span></>;
 }
 
 function Text({ text, live, at }: { text: string; live: boolean; at: Place }) {
@@ -226,7 +233,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
         {open && <div class="work-body">{work.map(draw)}</div>}
       </>}
       {shown.map(draw)}
-      {running && <div class={"working" + (asking ? " asking" : "")} role="status"><span class="spark" aria-hidden="true" /><span class="shimmer truncate">{asking ? "Waiting for your answer" : now ? now.verb : last?.k === "text" ? "Writing" : "Thinking"}</span><Elapsed from={turn.startedAt} /></div>}
+      {running && <div class={"working" + (asking ? " asking" : "")} role="status"><span class="spark" aria-hidden="true" /><Doing what={asking ? "Waiting for your answer" : now?.verb} writing={last?.k === "text"} from={turn.startedAt} /><Elapsed from={turn.startedAt} /></div>}
       {!running && !turn.imported && <ChangeCard turn={turn} files={changedFiles(turn.blocks, at.root)} at={at} />}
       {!turn.imported && previewUrls(turn.blocks).map((u) => (
         <Preview key={u} dev={at.devId} url={u} />

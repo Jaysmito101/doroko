@@ -1,4 +1,5 @@
 // Doroko component library. Pages compose these; they never hand-roll buttons, cards, badges or inputs.
+import { effectsShown } from "./theme.ts";
 import { Component, Fragment, type ComponentChildren, type JSX } from "preact";
 import { createPortal } from "preact/compat";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
@@ -183,6 +184,21 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
   );
 }
 
+/** The dialog is gone at once; a lifeless copy of how it looked plays the closing animation (styles/effects.css). */
+function fadeAway(el: HTMLElement, { width, height, top }: { width: number; height: number; top: number }) {
+  const from = el.parentElement;
+  if (!from || !width || !effectsShown() || document.hidden || el.getElementsByTagName("*").length > 3000) return;
+  const ghost = from.cloneNode(true) as HTMLElement, sheet = ghost.firstElementChild as HTMLElement;
+  ghost.classList.add("closing"); ghost.inert = true; ghost.setAttribute("aria-hidden", "true");
+  sheet.removeAttribute("role"); sheet.style.width = `${width}px`; sheet.style.height = `${height}px`;
+  for (const f of ghost.querySelectorAll("iframe, video, audio")) { f.removeAttribute("src"); f.removeAttribute("srcdoc"); }
+  for (const f of ghost.querySelectorAll("[id]")) f.removeAttribute("id");
+  document.body.append(ghost);
+  const body = sheet.querySelector(":scope > .sheet-body");
+  if (body) body.scrollTop = top;
+  setTimeout(() => ghost.remove(), 170);
+}
+
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
 export function Sheet({ title, onClose, children, large, scrollable, full }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean; scrollable?: boolean; full?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
@@ -202,11 +218,19 @@ export function Sheet({ title, onClose, children, large, scrollable, full }: { t
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     };
     document.addEventListener("keydown", key);
+    // How it looks now, for the closing animation: it is already off the page when this is cleaned up.
+    const last = { width: el.offsetWidth, height: el.offsetHeight, top: 0 };
+    const sizes = new ResizeObserver(() => { if (el.offsetWidth) last.width = el.offsetWidth; last.height = el.offsetHeight || last.height; });
+    sizes.observe(el);
+    const body = el.querySelector(":scope > .sheet-body")!;
+    body.addEventListener("scroll", () => { last.top = body.scrollTop; }, { passive: true });
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";      // the page behind must not scroll (phones)
     return () => {
       document.removeEventListener("keydown", key);
       document.body.style.overflow = overflow;
+      sizes.disconnect();
+      fadeAway(el, last);
       if (opener?.isConnected) opener.focus({ preventScroll: true }); // hand focus back to whatever opened the dialog
     };
   }, []);

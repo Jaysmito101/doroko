@@ -9,6 +9,7 @@ import { forgetConversation, useFreshThreads } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
 import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
+import { LocalMenu } from "./local.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
@@ -212,6 +213,7 @@ function NewChatPane({ dir, sideToggle, onOpen }: { dir: Directory; sideToggle: 
       <span class="nc-sep" aria-hidden="true">/</span>
       <span class="nc-pick"><Icon name="folder" size={14} /><Select sm inline label="Workspace" value={wsId} onChange={setWs} placeholder="Workspace" empty="No workspaces" options={list.map((w) => ({ value: w.id, label: w.name }))} /></span>
     </div>
+    {device && wsId && <LocalMenu dev={device} ws={wsId} />}
   </BarHeader>;
   if (!dir.loading && !usable.length) return <div class="chat newchat">{head}<div class="pad"><Empty icon="monitor" title="No device is online">Start a chat once one of your devices is connected.</Empty></div></div>;
   if (!device || !wsId || !installed.length) {

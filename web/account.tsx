@@ -86,8 +86,8 @@ function Appearance() {
             options={[["system", "Auto"], ["light", "Light"], ["dark", "Dark"]]} />
         </div>
         <div class="row">
-          <div><div class="card-title">Chat animations</div><div class="faint small">Effects when you send, and while the agent thinks and writes. In this browser only; always off when your device asks for less motion.</div></div>
-          <Segmented label="Chat animations" value={effects ? "on" : "off"} onChange={(v) => { setEffects(v === "on"); setE(v === "on"); }} options={[["on", "On"], ["off", "Off"]]} />
+          <div><div class="card-title">Animations</div><div class="faint small">Effects in chats, and movement when pages, menus and dialogs open. In this browser only; always off when your device asks for less motion.</div></div>
+          <Segmented label="Animations" value={effects ? "on" : "off"} onChange={(v) => { setEffects(v === "on"); setE(v === "on"); }} options={[["on", "On"], ["off", "Off"]]} />
         </div>
       </Card>
     </Section>

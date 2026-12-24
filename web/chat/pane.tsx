@@ -20,6 +20,7 @@ import { Transcript, jumpPending, jumpTo, sendMessage, setResolved, useThread } 
 import { AgentMark } from "./threadlist.tsx";
 import { ThreadMap } from "./threadmap.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
+import { LocalMenu } from "../local.tsx";
 import { MentorChip, MentorSheet, openCheck, useMentorDefault } from "./mentor.tsx";
 import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
@@ -326,6 +327,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
         </button>}
         {meta && !moved && !running && turns.length > 0 && <IconButton icon="minimize" class={big ? "" : "desk-only"} label={compacting ? "Compacting…" : `Compact conversation${ctx ? ` (${tokens(ctx)} context)` : ""}`} disabled={compacting} onClick={() => void compact()} />}
+        {meta && toWorkspace && <LocalMenu dev={devId} ws={meta.ws ?? wsId} />}
         {toWorkspace && <IconButton icon="folder-open" class="desk-only" label="Open this chat's workspace (files, git)" onClick={() => go([...wsBase, "files"])} />}
         {meta && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
         {meta && !moved && turns.length > 0 && <IconButton icon="share" class="desk-only" label="Hand over to another agent" onClick={() => setSheet("handover")} />}

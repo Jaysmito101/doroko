@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { rpc, toast } from "./api.ts";
 import { saveWorkspaceFile } from "./lang.ts";
+import { Menu } from "./menu.tsx";
 import { href } from "./router.ts";
 import { matchesProof } from "./local-proof.ts";
 
@@ -55,21 +56,22 @@ export function useLocal(dev: string) {
   return useLocalCheck(dev)?.ticket ?? null;
 }
 
+/** Wait for the verification page, opened in another tab, to hand over its proof. */
+function listenLocal(dev: string, { id, hash, until }: Challenge) {
+  const channel = new BroadcastChannel("doroko-local-" + id);
+  const timer = setTimeout(() => channel.close(), Math.max(0, until - Date.now()));
+  channel.onmessage = async ({ data }) => {
+    if (!await matchesProof(data, hash) || Date.now() >= until) return;
+    channel.close();
+    clearTimeout(timer);
+    checks.set(dev, { until, value: Promise.resolve({ ticket: { id, proof: data } }) });
+    document.dispatchEvent(new Event("doroko:local"));
+  };
+}
+
 function VerifyLocal({ dev, challenge }: { dev: string; challenge: Challenge }) {
-  const { url, id, hash, until } = challenge;
-  function listen() {
-    const channel = new BroadcastChannel("doroko-local-" + id);
-    const timer = setTimeout(() => channel.close(), Math.max(0, until - Date.now()));
-    channel.onmessage = async ({ data }) => {
-      if (!await matchesProof(data, hash) || Date.now() >= until) return;
-      channel.close();
-      clearTimeout(timer);
-      checks.set(dev, { until, value: Promise.resolve({ ticket: { id, proof: data } }) });
-      document.dispatchEvent(new Event("doroko:local"));
-    };
-  }
-  return <a class="btn btn-sm btn-link" href={url} target="_blank" rel="noopener" referrerPolicy="origin"
-    onClick={listen} title="If Doroko runs here, open its local verification page in a new tab.">Verify this machine</a>;
+  return <a class="btn btn-sm btn-link" href={challenge.url} target="_blank" rel="noopener" referrerPolicy="origin"
+    onClick={() => listenLocal(dev, challenge)} title="If Doroko runs here, open its local verification page in a new tab.">Verify this machine</a>;
 }
 
 export function LocalBadge({ dev, verify }: { dev: string; verify?: boolean }) {
@@ -134,6 +136,28 @@ export function LocalBar({ dev, ws, path, line }: { dev: string; ws: string; pat
       {name && button("clear", "Clear")}
     </>}
   </div>;
+}
+
+/** The same controls in a conversation's header, for its workspace. Hidden until this browser may be on the device it runs on. */
+export function LocalMenu({ dev, ws }: { dev: string; ws: string }) {
+  const result = useLocalCheck(dev), ticket = result?.ticket, challenge = result?.challenge;
+  if (!ticket && !challenge) return null;
+  const act = (action: string) => () => void rpc(dev, "local.action", { ws, ...ticket!, action, path: "", line: 0 }).catch((e) => toast(String(e), true));
+  const verify = () => {
+    listenLocal(dev, challenge!);
+    // A real link: the verification page checks which site sent you.
+    const a = Object.assign(document.createElement("a"), { href: challenge!.url, target: "_blank", rel: "noopener", referrerPolicy: "origin" });
+    a.click();
+  };
+  return <Menu class={"desk-only local-menu" + (ticket ? " on" : "")} icon="monitor" label={ticket ? "This machine: open the workspace here" : "Is this chat's device the machine you are on?"} title="This machine" items={ticket ? [
+    { icon: "code", label: "Open in VS Code", onClick: act("editor") },
+    { icon: "folder-open", label: "Reveal in folder", onClick: act("reveal") },
+    { icon: "terminal", label: "Native terminal", onClick: act("terminal") },
+    { icon: "copy", label: "Doroko clipboard", hint: clip ? clip.name : "Empty: set text", onClick: () => {
+      const text = prompt("Keep text in this Doroko tab", clip?.text ?? "");
+      if (text) { clip = { name: "clipboard.txt", text }; toast("Kept in the Doroko clipboard"); }
+    } },
+  ] : [{ icon: "check", label: "Verify this machine", hint: "If Doroko runs here: opens a tab to check", onClick: verify }]} />;
 }
 
 export function clipboardText() { return clip?.text; }
