@@ -12,7 +12,7 @@
 .agentview.has-main .agent-main { display: flex; }
 .side-toggle { display: none; }
 @media (min-width: 1000px) {
-  .agent-side, .agentview.has-main .agent-side { display: flex; flex: 0 0 clamp(280px, 22vw, 336px); border-right: 1px solid var(--border); }
+  .agent-side, .agentview.has-main .agent-side { display: flex; flex: 0 0 clamp(300px, 23vw, 360px); border-right: 1px solid var(--border); }
   .agentview.no-side .agent-side { display: none; }
   .agent-main, .agentview.has-main .agent-main { display: flex; }
   .chat-back, .narrow-only { display: none; }
@@ -39,25 +39,33 @@
 .thread-search svg { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-3); pointer-events: none; }
 .thread-search input { padding-left: 32px; background: transparent; }
 @media (pointer: fine) and (min-width: 701px) { .thread-search input { min-height: 34px; padding-top: 4px; padding-bottom: 4px; font-size: var(--fs-sm); } }
-.thread-day { margin: 0; padding: var(--sp-4) 8px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
+.thread-day { margin: 0; padding: var(--sp-4) 10px 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
 .agent-side section:first-of-type .thread-day { padding-top: var(--sp-2); }
 .thread-fold { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; border: 0; background: none; color: var(--text-3); font: inherit; font-size: var(--fs-xs); font-weight: 600; cursor: pointer; }
 h3 > .thread-fold { padding: 0; }
 .thread-fold:hover { color: var(--text); }
-.threads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.threads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .thread { position: relative; display: flex; align-items: center; border-radius: var(--r-3); transition: background .12s, opacity .12s; }
-.thread.sel { background: var(--surface-2); box-shadow: inset 2px 0 var(--accent); border-radius: 0 var(--r-3) var(--r-3) 0; }
+.thread.sel { background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent); }
 .thread.sel .thread-title { color: var(--text); }
 .thread.going { opacity: .45; pointer-events: none; }
-.thread-link { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 10px; min-height: 56px; padding: 9px 8px; }
-.thread-mark { position: relative; display: inline-flex; margin-top: 1px; }
+.thread-link { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 12px; min-height: 56px; padding: 10px; }
+.thread-mark { position: relative; display: inline-flex; margin-top: 2px; }
+.thread-mark .mark { width: 32px; height: 32px; font-size: 11px; }
+.thread-mark .mentor-mark { position: absolute; right: -5px; bottom: -5px; display: grid; place-items: center; width: 17px; height: 17px; border: 2px solid var(--surface); border-radius: 50%; background: var(--ok); color: var(--surface); }
+.thread-mark .mentor-mark svg { stroke-width: 2.4; }
+.thread-mark .mentor-mark ~ .live { top: -3px; bottom: auto; }
 .live { position: absolute; right: -3px; bottom: -3px; width: 10px; height: 10px; border: 2px solid var(--surface); border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out infinite; }
-.live.ask { background: var(--warn); }
+.live.needs-you { background: var(--warn); }
 .thread-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .thread-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.thread-title { flex: 1; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
-.thread-when { flex: none; font-size: 10.5px; color: var(--text-3); }
-.thread-sub { font-size: var(--fs-xs); color: var(--text-2); }
+.thread-title { flex: 1; font-size: var(--fs-sm); font-weight: 600; line-height: 1.4; color: var(--text); }
+.thread-when { flex: none; font: 400 11px var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text-3); }
+.thread-sub { font-size: var(--fs-xs); line-height: 1.45; color: var(--text-2); }
+.thread-sub .err-text { color: color-mix(in srgb, var(--danger) 72%, var(--text-2)); }
+.thread-meta { display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 3px; font-size: 11px; color: var(--text-3); }
+.thread-meta svg { flex: none; opacity: .8; }
+.thread-count { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
 .thread-sub.faint { color: var(--text-3); font-size: 11px; }
 .thread-sub b { font-weight: 600; }
 .live-text { color: var(--accent); }
@@ -374,6 +382,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .chatsplit .agent-side-list { padding-top: 0; }
 .chats-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 2px; margin: 0 calc(var(--sp-2) * -1); padding: var(--sp-2) var(--sp-2) var(--sp-1); background: var(--surface); }
 .chats-bar .thread-search { margin-right: 4px; }
+.chats-bar .chats-new { margin-left: 4px; background: var(--accent-soft); border-color: transparent; color: var(--accent); }
 .chats-bar .btn-icon.on { color: var(--accent); background: var(--accent-soft); }
 .chats-bar + .chats-filters { padding: var(--sp-1) 0 var(--sp-2); border-bottom: 1px solid var(--border); }
 @media (min-width: 1000px) { .chats-bar { margin-inline: calc(var(--sp-3) * -1); padding-inline: var(--sp-3); } }
@@ -386,10 +395,10 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .step-out .dl-hunk { color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); } .step-out .dl-meta { color: var(--text-3); }
 
 
-/* ---- the chats sidebar: flat tabs and no boxes inside boxes ---- */
-.chats-tabs .seg { display: flex; gap: var(--sp-4); padding: 0; background: none; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; }
-.chats-tabs .seg button { flex: none; min-height: 34px; padding: 0 2px; border-radius: 0; background: none; box-shadow: none; color: var(--text-3); }
-.chats-tabs .seg button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+/* ---- the chats sidebar: no boxes inside boxes ---- */
+.chats-tabs .seg { padding: 3px; background: var(--bg); border-radius: var(--r-3); }
+.chats-tabs .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; border-radius: var(--r-2); color: var(--text-3); }
+.chats-tabs .seg button[aria-pressed="true"] { background: var(--surface-3); color: var(--text); box-shadow: none; }
 .chats-tabs { padding-bottom: 0; }
 .agent-side .card { padding: var(--sp-4) 0; border: 0; background: none; }
 .thread-search input { background: var(--bg); }

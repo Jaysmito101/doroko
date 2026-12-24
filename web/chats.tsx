@@ -3,7 +3,7 @@ import type { ThreadSummary } from "../shared/agentchat.ts";
 import type { ComponentChildren } from "preact";
 import { rpc, toast } from "./api.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
-import { AgentMark } from "./chat/threadlist.tsx";
+import { ThreadMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
 import { forgetConversation, useFreshThreads } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
@@ -107,7 +107,7 @@ export function ChatsPage({ route }: { route: Route }) {
       <div class={"agentview" + (open || fresh ? " has-main" : "") + (side ? "" : " no-side")}>
         <aside class="agent-side" aria-label="Chats">
           <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Chats or notifications" onChange={showList}
-            options={[["chats", "Chats"], ["notifications", unread ? `Notifications (${unread > 99 ? "99+" : unread})` : "Notifications"]]} /></div>
+            options={[["chats", "Chats"], ["notifications", "Notifications", unread]]} /></div>
           <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} current={open ? thread : ""} fresh={fresh} />}</div>
         </aside>
         <section class="agent-main">
@@ -126,6 +126,7 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
   const all = useAllChats(dir);
   const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
   const rows = useMemo(() => all.rows.filter((t) => !t.branch), [all.rows]); // side threads live inside their conversation
+  const manyDevices = useMemo(() => new Set(rows.map((r) => r.dev)).size > 1, [rows]); // with one, its name says nothing
   const agentsSeen = useMemo(() => [...new Set(rows.map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -152,7 +153,7 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
       <div class="chats-bar">
         <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search chats" aria-label="Search chats" onInput={(e) => reset(setQ)(e.currentTarget.value)} /></div>
         <IconButton icon="filter" label="Filters" class={picked ? "on" : undefined} aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)} />
-        <IconButton icon="plus" label="New chat" aria-pressed={fresh} onClick={() => go([], { new: "1" })} />
+        <IconButton icon="plus" label="New chat" class="chats-new" aria-pressed={fresh} onClick={() => go([], { new: "1" })} />
       </div>
       {(showFilters || picked) && <div class="chats-filters">
         <Select sm label="Device" value={device} onChange={reset(setDevice)} options={[{ value: "", label: "All devices" }, ...dir.devices.map((d) => ({ value: d.id, label: d.name, hint: d.online ? undefined : "offline" }))]} />
@@ -165,7 +166,7 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
         {groupThreads(sorted).map(([title, list]) => (
           <section key={title}>
             <h2 class="thread-day">{title}</h2>
-            <ul class="threads">{list.map((t) => <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} />)}</ul>
+            <ul class="threads">{list.map((t) => <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} devices={manyDevices} />)}</ul>
           </section>
         ))}
         <div class="row chats-more">
@@ -180,17 +181,18 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
 
 const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity" };
 
-function ChatRow({ t, dir, sel }: { t: Row; dir: Directory; sel: boolean }) {
-  const where = [dir.devices.find((d) => d.id === t.dev)?.name, workspaceName(dir, { dev: t.dev, ws: t.ws }), t.cached && "saved locally"].filter(Boolean).join(" · ");
+function ChatRow({ t, dir, sel, devices }: { t: Row; dir: Directory; sel: boolean; devices: boolean }) {
+  const where = [workspaceName(dir, { dev: t.dev, ws: t.ws }), devices && dir.devices.find((d) => d.id === t.dev)?.name, t.cached && "saved locally"].filter(Boolean).join(" · ");
+  const threads = t.threads?.filter((k) => k.turns > 0 || k.running).length ?? 0;
   const name = AGENT_LABEL[t.agent] ?? t.agent;
   return (
     <li class={"thread" + (sel ? " sel" : "")}>
       <a class="thread-link" href={href(["c", t.dev, t.ws, t.id])} aria-current={sel ? "true" : undefined}>
-        <span class="thread-mark"><AgentMark agent={t.agent} name={name} />{busy(t) && <i class={"live" + (asking(t) ? " ask" : "")} />}</span>
+        <ThreadMark t={t} name={name} />
         <span class="thread-main">
-          <span class="thread-top">{t.mentor && <span class="mentor-mark" title="Mentor Mode" aria-label="Mentor Mode"><Icon name="mentor" size={14} /></span>}<span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
+          <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
           <span class="thread-sub truncate">{t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>
-          <span class="thread-sub faint truncate">{where}{(() => { const n = t.threads?.filter((k) => k.turns > 0 || k.running).length ?? 0; return n ? ` · ${n} thread${n === 1 ? "" : "s"}` : ""; })()}</span>
+          <span class="thread-meta"><Icon name="folder" size={12} /><span class="truncate">{where}</span>{threads > 0 && <span class="thread-count" role="img" title={`${threads} side thread${threads === 1 ? "" : "s"}`} aria-label={`${threads} side thread${threads === 1 ? "" : "s"}`}><Icon name="thread" size={12} />{threads}</span>}</span>
         </span>
       </a>
     </li>

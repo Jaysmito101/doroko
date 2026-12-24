@@ -4,7 +4,6 @@
 .brand::after { content: ""; width: .55em; height: 3px; background: var(--ok); align-self: center; transform: translate(-.35em,.38em); }
 .nav-icons .brand::after { display: none; }
 .badge { font-variant-numeric: tabular-nums; }
-.thread-when { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
 /* Device availability: one number and a plain meter. */
 .fleet { display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-2) 0; }

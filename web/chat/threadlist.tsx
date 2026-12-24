@@ -10,6 +10,13 @@ const MARK: Record<string, string> = { "claude-code": "CC", codex: "CX", opencod
 export const AgentMark = ({ agent, name }: { agent: string; name: string }) =>
   <span class={`mark mark-${MARK[agent] ? agent : "other"}`} title={name} aria-hidden="true">{MARK[agent] ?? name.slice(0, 2).toUpperCase()}</span>;
 
+/** A conversation's agent, with a book on it in Mentor Mode and a dot while it works or waits for you. */
+export const ThreadMark = ({ t, name }: { t: ThreadSummary; name: string }) => <span class="thread-mark">
+  <AgentMark agent={t.agent} name={name} />
+  {t.mentor && <span class="mentor-mark" role="img" title="Mentor Mode" aria-label="Mentor Mode"><Icon name="mentor" size={10} /></span>}
+  {busy(t) && <i class={"live" + (asking(t) ? " needs-you" : "")} />}
+</span>;
+
 /** The conversations: what runs or needs you first, then by day. A search box appears once there are enough to lose one in. */
 export function ThreadList({ threads, agentName, current, hrefFor, onRename, onResolve, onDelete, busyId }: {
   threads: ThreadSummary[]; agentName: (id: string) => string; current: string; hrefFor: (id: string) => string;
@@ -31,9 +38,9 @@ export function ThreadList({ threads, agentName, current, hrefFor, onRename, onR
             {list.map((t) => (
               <li key={t.id} class={"thread" + (t.id === current ? " sel" : "") + (busyId === t.id ? " going" : "")}>
                 <a class="thread-link" href={hrefFor(t.id)} aria-current={t.id === current ? "true" : undefined}>
-                  <span class="thread-mark"><AgentMark agent={t.agent} name={agentName(t.agent)} />{busy(t) && <i class={"live" + (asking(t) ? " ask" : "")} />}</span>
+                  <ThreadMark t={t} name={agentName(t.agent)} />
                   <span class="thread-main">
-                    <span class="thread-top">{t.mentor && <span class="mentor-mark" title="Mentor Mode" aria-label="Mentor Mode"><Icon name="mentor" size={14} /></span>}<span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
+                    <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
                     <span class="thread-sub truncate">{t.waiting ? <b class="warn-text">Needs your answer</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.waiting) ? <b class="warn-text">A thread needs your answer</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || agentName(t.agent)}</span>
                   </span>
                 </a>

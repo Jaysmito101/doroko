@@ -103,10 +103,10 @@ export function Field({ label, id, hint, children }: { label: string; id?: strin
   return <div class="field"><label for={id}>{label}</label>{children}{hint && <div class="hint">{hint}</div>}</div>;
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
+export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; /** Each may carry a count, shown as a badge. */ options: [T, string, number?][]; onChange: (v: T) => void; label: string }) {
   return (
     <div class="seg" role="group" aria-label={label}>
-      {options.map(([v, text]) => <button type="button" key={v} aria-pressed={value === v} onClick={() => onChange(v)}>{text}</button>)}
+      {options.map(([v, text, n]) => <button type="button" key={v} aria-pressed={value === v} onClick={() => onChange(v)}>{text}{!!n && <span class="seg-n">{n > 99 ? "99+" : n}</span>}</button>)}
     </div>
   );
 }
@@ -184,24 +184,25 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
   );
 }
 
-/** The dialog is gone at once; a lifeless copy of how it looked plays the closing animation (styles/effects.css). */
-function fadeAway(el: HTMLElement, { width, height, top }: { width: number; height: number; top: number }) {
-  const from = el.parentElement;
-  if (!from || !width || !effectsShown() || document.hidden || el.getElementsByTagName("*").length > 3000) return;
-  const ghost = from.cloneNode(true) as HTMLElement, sheet = ghost.firstElementChild as HTMLElement;
-  ghost.classList.add("closing"); ghost.inert = true; ghost.setAttribute("aria-hidden", "true");
-  sheet.removeAttribute("role"); sheet.style.width = `${width}px`; sheet.style.height = `${height}px`;
-  for (const f of ghost.querySelectorAll("iframe, video, audio")) { f.removeAttribute("src"); f.removeAttribute("srcdoc"); }
-  for (const f of ghost.querySelectorAll("[id]")) f.removeAttribute("id");
-  document.body.append(ghost);
-  const body = sheet.querySelector(":scope > .sheet-body");
-  if (body) body.scrollTop = top;
-  setTimeout(() => ghost.remove(), 170);
-}
-
+const CLOSE_MS = 150; // as long as fx-gone in styles/effects.css
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
 export function Sheet({ title, onClose, children, large, scrollable, full }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean; scrollable?: boolean; full?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
+  const [closing, setClosing] = useState(false);
+  const timer = useRef(0), latest = useRef(onClose);
+  latest.current = onClose;
+  // Closed by the person: the dialog itself plays its way out (styles/effects.css), and only then goes. Closed by its owner, it just goes.
+  const close = () => {
+    if (timer.current) return;
+    if (!effectsShown()) { latest.current(); return; }
+    setClosing(true);
+    timer.current = window.setTimeout(() => {
+      latest.current();
+      // Some owners take a moment (they go Back a step). Still here well after that: its owner kept it open, so show it again.
+      timer.current = window.setTimeout(() => { timer.current = 0; setClosing(false); }, 500);
+    }, CLOSE_MS);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     const el = box.current!;
     const opener = document.activeElement as HTMLElement | null;
@@ -209,7 +210,7 @@ export function Sheet({ title, onClose, children, large, scrollable, full }: { t
     // Start inside the dialog (on the container itself, so phones don't pop the on-screen keyboard open)
     el.focus({ preventScroll: true });
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") return onClose();
+      if (e.key === "Escape") return close();
       if (e.key !== "Tab") return;
       const f = focusables();                     // keep Tab/Shift+Tab cycling inside the dialog
       if (!f.length) { e.preventDefault(); return; }
@@ -218,26 +219,18 @@ export function Sheet({ title, onClose, children, large, scrollable, full }: { t
       else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     };
     document.addEventListener("keydown", key);
-    // How it looks now, for the closing animation: it is already off the page when this is cleaned up.
-    const last = { width: el.offsetWidth, height: el.offsetHeight, top: 0 };
-    const sizes = new ResizeObserver(() => { if (el.offsetWidth) last.width = el.offsetWidth; last.height = el.offsetHeight || last.height; });
-    sizes.observe(el);
-    const body = el.querySelector(":scope > .sheet-body")!;
-    body.addEventListener("scroll", () => { last.top = body.scrollTop; }, { passive: true });
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";      // the page behind must not scroll (phones)
     return () => {
       document.removeEventListener("keydown", key);
       document.body.style.overflow = overflow;
-      sizes.disconnect();
-      fadeAway(el, last);
       if (opener?.isConnected) opener.focus({ preventScroll: true }); // hand focus back to whatever opened the dialog
     };
   }, []);
   return (
-    <div class="backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
+    <div class={cx("backdrop", closing && "closing")} onClick={(e) => e.target === e.currentTarget && close()}>
       <div class={cx("sheet", large && "sheet-lg", scrollable && "sheet-scrollable", full && "sheet-full")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
-        <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={onClose} /></div>
+        <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={close} /></div>
         <div class="sheet-body">{children}</div>
       </div>
     </div>

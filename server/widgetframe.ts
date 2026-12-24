@@ -106,7 +106,7 @@ const HOST = String.raw`(() => {
       for (const [k, v] of Object.entries(m.vars)) if (/^--[a-z0-9-]{1,30}$/.test(k) && typeof v === "string" && v.length < 200) document.documentElement.style.setProperty(k, v);
       if (m.scheme === "dark" || m.scheme === "light") document.documentElement.style.colorScheme = m.scheme;
     } else if (m.t === "render" && !started) {
-      started = true; data = parse(m.data); reaches = /\b(parent|top|opener|frames)\b/.test(m.html);
+      started = true; data = parse(m.data); reaches = /\b(window|self|globalThis)\s*\.\s*(parent|top|opener|frames)\b|\b(parent|top|opener)\s*\.\s*(document|location|window|frames)\b/.test(m.html);
       try { mount(m.html); } catch (err) { fail(err); }
       size();
     } else if (m.t === "data") {
