@@ -16,6 +16,7 @@ import * as search from "./search.ts";
 import { forgetFileList } from "./filelist.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
+import { native, probe } from "./native.ts";
 import { loadConfig } from "./config.ts";
 import { filesPolicy, ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
@@ -46,7 +47,7 @@ const waitLane = (method: string, p: Record<string, unknown>): keyof typeof wait
   method === "agents.usage" || method === "agent.models" || method === "agents.detect" ? "cli" : method === "chat.process.logs" && p.wait !== undefined ? "follow" : null;
 /** Everything that changes state on the device. In read-only mode (doroko readonly on) none of these run. */
 const CHANGES_THINGS = new Set([
-  "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
+  "local.action", "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
   "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
@@ -58,8 +59,8 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["local.probe", "net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -170,6 +171,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "peer.rpc": return peerruntime.node().handleRpc(p as any);
     case "desktop.monitors": return desktop.listMonitors();
     case "agent.models": return getAgentModels(p.agent as string);
+    case "local.probe": return probe(loadConfig().server);
+    case "local.action": return native(root(), String(p.id), String(p.proof), String(p.action), String(p.path), Number(p.line));
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);
     case "ws.add": return ws.add(p.path as string);
@@ -331,12 +334,13 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     }
     case "fs.find": return search.find(root(), p.q as string, p as search.FindOpts);
     case "fs.grep": return search.grep(root(), p as search.GrepOpts);
+    case "fs.clipboard": return fsx.clipboardFile(root(), p.path as string);
     case "fs.read": return fsx.read(root(), p.path as string);
     case "fs.raw": return fsx.raw(root(), p.path as string, p.offset as number | undefined);
     case "fs.write.upload": return fsx.writeUpload(p.ws as string, p.upload as string, p.seq as number, p.total as number, p.data as string);
     case "fs.write": {
       const bytes = typeof p.upload === "string" ? fsx.takeWriteUpload(p.ws as string, p.upload) : Buffer.from(p.content as string, "utf8");
-      return fsx.writeFile(root(), p.path as string, bytes, { expectedMtime: p.expectedMtime as number | undefined, force: p.force === true });
+      return fsx.writeFile(root(), p.path as string, bytes, { createOnly: p.createOnly === true, expectedMtime: p.expectedMtime as number | undefined, force: p.force === true });
     }
     case "fs.mkdir": return fsx.mkdir(root(), p.path as string);
     case "fs.rename": return fsx.renamePath(root(), p.from as string, p.to as string);

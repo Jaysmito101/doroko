@@ -1,3 +1,4 @@
+import { LocalBar } from "./local.tsx";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentPanel } from "./agent.tsx";
 import { rpc, toast, useLoad } from "./api.ts";
@@ -121,6 +122,7 @@ export function WorkspacePage({ devId, wsId, tab: rawTab, route }: { devId: stri
         </Header>
         <Tabs items={tabs} current={current} />
       </div>
+      <LocalBar dev={devId} ws={wsId} path={view === "file" ? route.q.get("path") || "" : ""} line={Number(route.q.get("line")) || 0} />
 
       <div ref={wsRef} class={"ws" + (current === "files" ? " ws-ide" : "") + (current === "files" && hideExplorer ? " ws-ide-collapsed" : "") + (current === "agent" ? " single" : view ? " has-view" : wideGit ? " wide" : "")}>
         <section class="pane-list">

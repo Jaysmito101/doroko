@@ -1,3 +1,4 @@
+import { LocalBadge } from "./local.tsx";
 import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, toast, useLoad } from "./api.ts";
@@ -180,7 +181,7 @@ export function DevicesPage() {
             <a class="card card-tap" href={href(["d", d.id])} key={d.id}>
               <div class="row">
                 <div class="grow stack tight">
-                  <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{prefs.get(d.id)?.favorite && "★ "}{d.name}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
+                  <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{prefs.get(d.id)?.favorite && "★ "}{d.name}{d.online && <LocalBadge dev={d.id} />}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
                     {d.freshness === "outdated" && <Badge tone="warn">{d.approved ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
@@ -432,6 +433,7 @@ export function DevicePage({ id }: { id: string }) {
     <>
       <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack>
         <Badge tone={d.online ? "ok" : "neutral"}><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Badge>
+        {d.online && <LocalBadge dev={d.id} />}
         <IconButton icon="pencil" label="Rename device" onClick={() => setRenaming(true)} />
       </Header>
       <div class="page wide">

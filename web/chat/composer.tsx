@@ -1,3 +1,4 @@
+import { clipboardText, droppedPaths, useLocal } from "../local.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { toast } from "../api.ts";
@@ -45,8 +46,8 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands }: {
-  id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
+export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands }: {
+  dev?: string; workspace?: string; id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
   /** While running: queue the message to be sent when the reply finishes. Without it, a running reply can only be stopped. */
   onQueue?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
   placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
@@ -63,6 +64,7 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
   const [caret, setCaret] = useState(0);
   const [items, setItems] = useState<Suggestion[]>([]);
   const [active, setActive] = useState(0);
+  const local = useLocal(dev || "");
   const [dragging, setDragging] = useState(false);
   const chosen = useRef(new Set<string>());
   const box = useRef<HTMLTextAreaElement>(null);
@@ -181,9 +183,18 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
   const queueNow = running && queueing && text.trim().length > 0;
   return (
     <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "")}
-      onDragOver={(e) => { if (allowImages && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+      onDragOver={(e) => { if ((allowImages || local) && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={() => setDragging(false)}
-      onDrop={(e) => { setDragging(false); if (allowImages && e.dataTransfer?.files.length) { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); } }}>
+      onDrop={(e) => { setDragging(false);
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        if (local && dev && workspace && files.length && (e.shiftKey || !allowImages || files.some(f => !f.type.startsWith("image/")))) {
+          e.preventDefault();
+          void droppedPaths(dev, workspace, files.map(f => f.name)).then(paths => {
+            if (paths) setText(old => (old + " " + paths).trimStart());
+          }).catch(err => toast(String(err), true));
+          return;
+        }
+        if (allowImages && e.dataTransfer?.files.length) { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); } }}>
       {notice}
       {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty="No matching files" />}
       {slashOpen && <SuggestList id={id + "-sug"} items={slashItems} active={active} onPick={pickSlash} onHover={setActive} above empty="No such command" />}
@@ -219,6 +230,10 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
             {suggestFiles && <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Tag a file" title="Tag a file with @" disabled={disabled} onClick={tag}><span class="at">@</span></button>}
             {floating && <Menu class="composer-plus" icon="plus" label="Add to message" title="Add to message" items={[
               allowImages && images.length < MAX_IMAGES && { icon: "image", label: "Attach an image", hint: "Photos, screenshots", onClick: () => file.current?.click() },
+              { icon: "file", label: "Paste from Doroko", onClick: () => {
+                const value = clipboardText();
+                if (value) setText(old => old + value); else toast("No text in the Doroko clipboard");
+              } },
               !!suggestFiles && { icon: "file", label: "Tag a file or folder", hint: "Or type @ in the message", onClick: tag }, ...more,
             ]} />}
             {tools}

@@ -139,6 +139,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "agents.detect":
     case "terminal.shells":
     case "desktop.monitors":
+    case "local.probe":
     case "ws.list":
       return {};
     case "agents.usage": {
@@ -307,6 +308,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || !name || (p.mode !== undefined && p.mode !== "ff-only" && p.mode !== "merge")) return null;
       return { ws: w, name, mode: p.mode === "merge" ? "merge" : "ff-only" };
     }
+    case "local.action": {
+      const w = ws();
+      if (!w || typeof p.id !== "string" || !/^[a-f0-9]{48}$/.test(p.id) || typeof p.proof !== "string" || !/^[a-f0-9]{64}$/.test(p.proof) ||
+          typeof p.action !== "string" || !["editor", "reveal", "terminal", "launch", "media"].includes(p.action) ||
+          typeof p.path !== "string" || (p.path && relPath(p.path) !== p.path) ||
+          typeof p.line !== "number" || !Number.isSafeInteger(p.line) || p.line < 0) return null;
+      return { ws: w, id: p.id, proof: p.proof, action: p.action, path: p.path, line: p.line };
+    }
     case "fs.tree": {
       const w = ws(); const path = relPath(p.path === undefined ? "" : p.path, true);
       return w && path !== null ? { ws: w, path } : null;
@@ -368,7 +377,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || !path || path !== p.path) return null;
       if (p.expectedMtime !== undefined && (typeof p.expectedMtime !== "number" || !Number.isFinite(p.expectedMtime) || p.expectedMtime < 0)) return null;
       if (p.force !== undefined && typeof p.force !== "boolean") return null;
-      const baseOut = { ws: w, path, ...(p.expectedMtime !== undefined ? { expectedMtime: p.expectedMtime } : {}), ...(p.force ? { force: true } : {}) };
+      if (p.createOnly !== undefined && typeof p.createOnly !== "boolean") return null;
+      const baseOut = { ws: w, path, ...(p.createOnly && { createOnly: true }), ...(p.expectedMtime !== undefined ? { expectedMtime: p.expectedMtime } : {}), ...(p.force ? { force: true } : {}) };
       if (typeof p.upload === "string" && HEX16.test(p.upload) && p.content === undefined) return { ...baseOut, upload: p.upload };
       if (typeof p.content === "string" && p.content.length <= 8192 && p.upload === undefined) return { ...baseOut, content: p.content };
       return null;
@@ -396,6 +406,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!w || typeof p.q !== "string" || p.q.length < 2 || p.q.length > 100 || CTRL.test(p.q)) return null;
       return { ws: w, q: p.q };
     }
+    case "fs.clipboard":
     case "fs.read":
     case "fs.raw": { // fs.raw returns an image file as base64 (image extensions only; enforced again by the daemon)
       const w = ws(); const path = relPath(p.path);

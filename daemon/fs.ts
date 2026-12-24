@@ -26,6 +26,15 @@ export function tree(root: string, rel: string) {
   return { path: rel, entries, total: all.length };
 }
 
+export function clipboardFile(root: string, rel: string) {
+  const file = resolveIn(root, rel, { forRead: true });
+  const st = statSync(file);
+  if (!st.isFile() || st.size > MAX_READ) throw new Error("Choose a file up to 512 KiB");
+  const data = readFileSync(file);
+  if (data.length > MAX_READ) throw new Error("File exceeds 512 KiB");
+  return { data: data.toString("base64") };
+}
+
 export function read(root: string, rel: string) {
   const f = resolveIn(root, rel, { forRead: true });
   const st = statSync(f);
@@ -82,10 +91,16 @@ function randomTmpSuffix() {
   return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-export function writeFile(root: string, rel: string, data: Buffer | string, opts: { expectedMtime?: number; force?: boolean } = {}) {
+export function writeFile(root: string, rel: string, data: Buffer | string, opts: { createOnly?: boolean; expectedMtime?: number; force?: boolean } = {}) {
   const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : data;
   if (bytes.length > MAX_WRITE) throw new Error("file exceeds 2 MiB edit limit");
   const target = resolveWriteTarget(root, rel);
+  if (opts.createOnly) {
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, bytes, { flag: "wx", mode: 0o644 });
+    const after = statSync(target);
+    return { path: rel, size: after.size, mtimeMs: after.mtimeMs };
+  }
   let mode = 0o644;
   if (existsSync(target)) {
     const st = statSync(target);

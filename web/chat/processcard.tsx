@@ -1,3 +1,4 @@
+import { Preview } from "../local.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
 import { rpc, toast } from "../api.ts";
@@ -152,7 +153,7 @@ export function ProcessCard({ b, devId, threadId }: { b: ProcB; devId: string; t
       </div>
       <div class="pcard-line truncate" title={b.command}>{!open && latest ? latest : <><span class="pcard-prompt" aria-hidden="true">$ </span>{b.command}</>}</div>
       {!!b.urls?.length && <div class="pcard-urls">{b.urls.map((u) => (
-        <a key={u} class="preview-chip" href={href(["browser"], { dev: devId, url: u })} title={`Open ${u} in the remote browser on this device`}><Icon name="globe" size={13} /><span>Preview</span><span class="mono faint">{u.replace(/^https?:\/\//, "")}</span></a>
+        <Preview key={u} dev={devId} url={u} />
       ))}</div>}
       {open && !full && <LogView log={log} problem={problem} onFull={() => setFull(true)} />}
       {full && <Sheet title={b.name} full onClose={() => setFull(false)}><LogView log={log} problem={problem} full /></Sheet>}

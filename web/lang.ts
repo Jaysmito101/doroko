@@ -134,13 +134,13 @@ export async function saveWorkspaceFile(
   devId: string,
   wsId: string,
   path: string,
-  content: string,
-  opts: { expectedMtime?: number; force?: boolean } = {},
+  content: string | Uint8Array,
+  opts: { createOnly?: boolean; expectedMtime?: number; force?: boolean } = {},
 ): Promise<{ path: string; size: number; mtimeMs: number }> {
-  if (content.length <= 8192) {
+  if (typeof content === "string" && content.length <= 8192) {
     return rpc<{ path: string; size: number; mtimeMs: number }>(devId, "fs.write", { ws: wsId, path, content, ...opts });
   }
-  const bytes = new TextEncoder().encode(content);
+  const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
   if (bytes.length > 2 * 1024 * 1024) throw new Error("Files up to 2 MiB can be edited here");
   const encoded = toBase64(bytes);
   const chunkSize = 12 * 1024;

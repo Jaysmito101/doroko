@@ -1,3 +1,4 @@
+import { Preview } from "../local.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Block, BranchView, Turn } from "../../shared/agentchat.ts";
@@ -228,9 +229,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
       {running && <div class="working" role="status"><span class="spark" aria-hidden="true" /><span class="shimmer truncate">{asking ? "Waiting for your answer" : now ? now.verb : last?.k === "text" ? "Writing" : "Thinking"}</span><Elapsed from={turn.startedAt} /></div>}
       {!running && !turn.imported && <ChangeCard turn={turn} files={changedFiles(turn.blocks, at.root)} at={at} />}
       {!turn.imported && previewUrls(turn.blocks).map((u) => (
-        <a key={u} class="preview-chip" href={href(["browser"], { dev: at.devId, url: u })} title={`Open ${u} in the remote browser on this device`}>
-          <Icon name="globe" size={13} /><span>Preview</span><span class="mono faint">{u.replace(/^https?:\/\//, "")}</span>
-        </a>
+        <Preview key={u} dev={at.devId} url={u} />
       ))}
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
       {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
