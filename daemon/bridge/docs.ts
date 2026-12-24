@@ -1,5 +1,5 @@
 import { describe } from "./input.ts";
-import { LIST_MAX, address, available, capabilities, capability, childAddress, directChildren, groups } from "./registry.ts";
+import { LIST_MAX, address, available, capabilities, capability, childAddress, directChildren, groups, seenBy } from "./registry.ts";
 import type { Action, Capability, Child, Session } from "./types.ts";
 import { visualHint } from "./visualcue.ts";
 
@@ -76,8 +76,8 @@ function childLines(c: Capability, list: Child[]) {
 
 /** One capability's skill; with `group`, just that group of its children. */
 export function capabilitySkill(id: string, s: Session, group?: string): string | null {
-  const c = capability(id);
-  if (!c || !capabilities(s).includes(c)) return null;
+  const c = seenBy(id, s);
+  if (!c) return null;
   const all = c.children?.list(s) ?? [];
   if (group !== undefined) {
     const list = all.filter((ch) => ch.group === group);
@@ -109,8 +109,8 @@ export function capabilitySkill(id: string, s: Session, group?: string): string 
 
 /** One child's page (one of the person's tools or skills). */
 export function childSkill(capId: string, name: string, s: Session): string | null {
-  const c = capability(capId);
-  if (!c || !capabilities(s).includes(c)) return null;
+  const c = seenBy(capId, s);
+  if (!c) return null;
   const ch = c.children?.list(s).find((x) => x.name === name);
   return ch ? ch.doc() : null;
 }

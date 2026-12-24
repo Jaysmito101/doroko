@@ -14,7 +14,7 @@ export function MentorSettings() {
     <Card><div class="row">
       <div>
         <div class="card-title">Mentor Mode</div>
-        <div class="faint small">Start new chats in this browser with a tutor. You explain your reasoning and do the work. Your mentor challenges assumptions and reviews your attempt. Once enabled for a thread, it stays on.</div>
+        <div class="faint small">Start new chats in this browser with a tutor. Your mentor makes sure you know what you want, challenges assumptions, and either guides you or does the work once you approve its plan. Once enabled for a thread, it stays on.</div>
       </div>
       <Button sm aria-label="Mentor Mode for new chats" aria-pressed={enabled} class={enabled ? "btn-on" : ""} onClick={() => setEnabled(!enabled)}>{enabled ? "On" : "Off"}</Button>
     </div></Card>
@@ -39,6 +39,7 @@ function Rating({ value = 0 }: { value?: number }) {
 
 type Props = {
   devId: string; threadId: string; state?: MentorState; onSaved: () => void;
+  running?: boolean; onGo?: (text: string) => void;
   onVisit: (thread: string) => void; onAsk?: (text: string) => void;
 };
 
@@ -47,22 +48,34 @@ export function MentorProgress(p: Props) {
   const topics = topicsOf(p.state);
   const now = openCheck(p.state, p.threadId) ?? topics.find(t => t.thread === p.threadId) ?? topics[0];
   const waiting = topics.filter(isOpen).length;
+  const brief = p.state?.briefs?.find(b => b.thread === p.threadId);
   return <>
     <button type="button" class="mentor-progress" onClick={() => setOpen(true)} aria-label="Mentor Mode: your learning profile">
       <Icon name="mentor" size={17} />
       <strong>Mentor Mode</strong>
-      <span class="truncate">{now ? `${stages[now.phase]} · ${now.topic}` : "Your profile"}</span>
+      <span class="truncate">{brief?.approved ? `Agreed work · ${brief.task}` : now ? `${stages[now.phase]} · ${now.topic}` : "Your profile"}</span>
       {waiting > 0 && <b class="mentor-count" title="Open questions" aria-label={`${waiting} open`}>{waiting}</b>}
       <Icon name="chevron-right" size={14} />
     </button>
+    {brief && !brief.approved && !p.running && p.onGo && <div class="mentor-brief" role="group" aria-label={`Plan for ${brief.task}`}>
+      <b>{brief.task}</b>
+      <dl><dt>You want</dt><dd>“{brief.want}”</dd><dt>Plan</dt><dd>{brief.plan}</dd><dt>Done when</dt><dd>{brief.done}</dd></dl>
+      <div class="mentor-brief-actions">
+        <Button sm primary onClick={() => p.onGo!("Go ahead.")}>Go ahead</Button>
+        {p.onAsk && <Button sm onClick={() => p.onAsk!("Change the plan: ")}>Change it</Button>}
+        <span class="faint small">Lets the agent edit files and run commands for this.</span>
+      </div>
+    </div>}
     {open && <Sheet title="Your learning" large scrollable onClose={() => setOpen(false)}>
       <Profile {...p} onVisit={id => { setOpen(false); p.onVisit(id); }} onAsk={p.onAsk && (text => { setOpen(false); p.onAsk!(text); })} />
     </Sheet>}
   </>;
 }
 
-type Tab = "now" | "skills" | "checks" | "me";
-const TABS: [Tab, string][] = [["now", "Now"], ["skills", "Skills"], ["checks", "Checks"], ["me", "Profile"]];
+type Tab = "now" | "skills" | "checks" | "journal" | "me";
+const kinds = { behaviour: "Habit", work: "Work", question: "Question" };
+const aspects = { personality: "Personality", work: "How you work", understanding: "How you understand things", pattern: "Patterns" };
+const TABS: [Tab, string][] = [["now", "Now"], ["skills", "Skills"], ["checks", "Checks"], ["journal", "Journal"], ["me", "Profile"]];
 
 function Profile({ devId, threadId, state, onSaved, onVisit, onAsk }: Props) {
   const [tab, setTab] = useState<Tab>("now");
@@ -74,7 +87,11 @@ function Profile({ devId, threadId, state, onSaved, onVisit, onAsk }: Props) {
   const rated = topics.filter(t => t.last);
   const level = rated.length ? rated.reduce((n, t) => n + t.last!.rating, 0) / rated.length : 0;
   const works = [...new Set(active.map(t => t.work))];
-  const insights = [...new Map(checks.filter(c => c.insight).map(c => [c.insight, c])).values()];
+  const notes = state?.notes ?? [];
+  const traits = state?.traits ?? [];
+  const insights = [...new Map([
+    ...checks.filter(c => c.insight).map(c => ({ text: c.insight!, topic: c.topic, at: c.at })),
+  ].sort((a, b) => b.at - a.at).map(n => [n.text, n])).values()];
 
   const save = async () => {
     setSaving(true);
@@ -102,11 +119,12 @@ function Profile({ devId, threadId, state, onSaved, onVisit, onAsk }: Props) {
     {tab === "now" && (active.length ? works.map(work => <section key={work} class="mentor-group">
       <h3>{work || "General"}</h3>
       {active.filter(t => t.work === work).map(t => <Card key={t.topic} class="mentor-topic">
-        <div class="mentor-line"><b>{t.topic}</b><Badge tone={isOpen(t) ? "warn" : "neutral"}>{stages[t.phase]}</Badge></div>
+        <div class="mentor-line"><b>{t.topic}</b><Badge tone={t.hold ? "danger" : isOpen(t) ? "warn" : "neutral"}>{t.hold ? "Stop and check" : stages[t.phase]}</Badge></div>
         {t.feedback && <p>{t.feedback}</p>}
         {t.question && <div class="mentor-question"><strong>Your turn</strong><p>{t.question}</p></div>}
         <div class="mentor-line faint small">
           <span>{day(t.at)}{t.attempts > 0 && ` · ${t.attempts} checked ${t.attempts === 1 ? "answer" : "answers"}`}</span>
+          {t.thread === threadId && isOpen(t) && onAsk && <Button sm ghost onClick={() => onAsk(`Skip the question on “${t.topic}” for now.`)}>Skip</Button>}
           {t.thread !== threadId && <Button sm ghost icon="thread" onClick={() => onVisit(t.thread)}>Open thread</Button>}
         </div>
       </Card>)}
@@ -129,6 +147,15 @@ function Profile({ devId, threadId, state, onSaved, onVisit, onAsk }: Props) {
       <span class="faint small">{day(c.at)}{c.result === "recall" && " · Refresher"}</span>
     </Card>) : <Empty icon="history" title="No checks yet">Each rating is listed with the words of yours it was based on.</Empty>)}
 
+    {tab === "journal" && (notes.length ? notes.map((n, i) => <Card key={n.at + ":" + i} class="mentor-topic">
+      <div class="mentor-line"><b>{n.work || n.topic}</b><Badge>{n.reason ? `Question · ${n.reason}` : kinds[n.kind]}</Badge></div>
+      <p>{n.text}</p>
+      <div class="mentor-line faint small">
+        <span>{day(n.at)}{n.work && ` · ${n.topic}`}</span>
+        {n.kind === "question" && onAsk && <Button sm ghost icon="undo" onClick={() => onAsk(`Ask me again about “${n.topic}”: ${n.text}`)}>Pick up again</Button>}
+      </div>
+    </Card>) : <Empty icon="list" title="Nothing noted yet">Your work, your habits and questions you moved past are kept here.</Empty>)}
+
     {tab === "me" && <>
       {field("goal", "What I want to learn", "For example: understand how the sync protocol handles conflicts")}
       {field("preferences", "How I learn best", "For example: start from a real bug, keep hints small")}
@@ -136,10 +163,20 @@ function Profile({ devId, threadId, state, onSaved, onVisit, onAsk }: Props) {
       <div><Button primary disabled={saving || !Object.keys(edits).length} onClick={() => void save()}>{saving ? "Saving…" : "Save profile"}</Button></div>
       <section class="mentor-group">
         <h3>What your mentor noticed</h3>
-        {insights.length ? insights.map(c => <div key={c.insight} class="mentor-insight"><p>{c.insight}</p><span class="faint small">{c.topic} · {day(c.at)}</span></div>)
-          : <p class="faint small">Patterns backed by your answers appear here.</p>}
+        {(Object.keys(aspects) as (keyof typeof aspects)[]).map(a => { const list = traits.filter(t => t.aspect === a); return list.length > 0 && <div key={a} class="mentor-group">
+          <span class="faint small">{aspects[a]}</span>
+          {list.map(t => <div key={t.name} class="mentor-insight">
+            <div class="mentor-line"><b>{t.name}</b><span class="faint small">Seen {t.seen}×</span></div>
+            <p>{t.text}</p>
+            {t.evidence && <blockquote>{t.evidence}</blockquote>}
+            <div class="mentor-line faint small"><span>{day(t.at)}</span>
+              {onAsk && <Button sm ghost onClick={() => onAsk(`Forget what you noted about “${t.name}”. It’s not right because `)}>Not true</Button>}</div>
+          </div>)}
+        </div>; })}
+        {insights.length ? insights.map(c => <div key={c.text} class="mentor-insight"><p>{c.text}</p><span class="faint small">{c.topic} · {day(c.at)}</span></div>)
+          : !traits.length && <p class="faint small">Patterns in how you work and answer appear here.</p>}
       </section>
-      <p class="faint small">One profile covers every Mentor Mode thread in this conversation. Ratings are your mentor’s judgement of your own replies. Mentor Mode cannot be turned off here.</p>
+      <p class="faint small">One profile covers every Mentor Mode thread in this conversation. Mentors in your other conversations on this device can read it too. Ratings are your mentor’s judgement of your own replies. Mentor Mode cannot be turned off here.</p>
     </>}
   </div>;
 }

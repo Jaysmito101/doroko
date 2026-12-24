@@ -93,12 +93,40 @@ export type MentorTopic = {
   thread: string; at: number;
   last?: MentorCheck;
   demonstrated?: { at: number; feedback: string };
+  /** When the open question was asked, and how many of the learner's messages in its thread have passed it by. */
+  asked?: number; idle?: number;
+  /** The mentor stopped the learner here: it stays open until answered or explicitly skipped. */
+  hold?: true;
+  /** The last question that closed unanswered. A late answer can still be assessed against it. */
+  closed?: { question: string; phase: "explain" | "practice" | "review"; at: number };
+};
+/** Something the mentor noticed about the learner. Seeing it again strengthens it instead of adding another. */
+export type MentorTrait = {
+  name: string; aspect: "personality" | "work" | "understanding" | "pattern"; text: string;
+  seen: number; first: number; at: number; evidence?: string;
+};
+/** Work the mentor offered to do itself. It can change files only after the learner approves this. */
+export type MentorBrief = {
+  thread: string; task: string; at: number; approved?: true;
+  /** What the learner wants, quoted from their own messages. */
+  want: string;
+  plan: string; done: string;
+};
+export type MentorNote = {
+  kind: "behaviour" | "work" | "question"; topic: string; work: string; text: string; at: number;
+  /** Why a question closed. */
+  reason?: "moved on" | "timed out" | "skipped" | "resolved";
 };
 /** One record for the conversation tree. Most recently touched topics and checks first. */
 export type MentorState = {
   profile: MentorProfile;
   topics: MentorTopic[];
   checks: MentorCheck[];
+  /** Observations, work done and questions that closed unanswered, newest first. */
+  notes?: MentorNote[];
+  traits?: MentorTrait[];
+  /** At most one per thread. Never carried to another device: approval is given where the work happens. */
+  briefs?: MentorBrief[];
 };
 
 export type ThreadSummary = {
@@ -159,6 +187,8 @@ export type Thread = ThreadSummary & {
   branchCtx?: { file: string; briefed: boolean; excerpt?: string };
   /** Which state of its side threads this conversation's agent session was last told about (an index, never their content). */
   threadsKey?: string;
+  /** What this conversation's agent session was already told about the learner (Mentor Mode). */
+  mentorSent?: string[];
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */
   notesKey?: string;
   /** Claude Code's running total cost for this thread's session, as last reported (its turns show the difference). */

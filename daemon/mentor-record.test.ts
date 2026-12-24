@@ -1,0 +1,174 @@
+import { expect, test } from "bun:test";
+import type { Turn } from "../shared/agentchat.ts";
+import { buildArgs } from "./agentchat.ts";
+import { capability, capabilities, invoke } from "./bridge/registry.ts";
+import type { Session } from "./bridge/types.ts";
+import { MENTOR_ROLE, mentorTurn } from "./mentor.ts";
+import { approves, briefFor, closeThreads, findTopic, importMentor, isOpen, mergeProfiles, startMentor, sweep } from "./mentor-record.ts";
+
+const DAY = 86_400_000;
+/** A thread of finished replies: each call is one learner message and what the mentor recorded for it. */
+function chat() {
+  const turns: Turn[] = [];
+  let state = startMentor(), build = false;
+  const say = (prompt: string, ...records: Record<string, unknown>[]) => {
+    const turn: Turn = { id: String(turns.length), prompt, attachments: [], startedAt: Date.now(), endedAt: 0, state: "running", blocks: [{ k: "text", text: "Reply" }], rev: 0 };
+    turns.push(turn);
+    const m = mentorTurn(state, "a", turn, true, () => turns, () => turns);
+    m.approve(); build = m.build;
+    try { for (const r of records) m.hooks.record(r); }
+    finally { turn.state = "done"; state = m.finish(state) ?? state; for (const t of turns) t.startedAt -= 10; for (const t of state.topics) if (t.asked) t.asked -= 10; }
+  };
+  return { say, built: () => build, get: () => state, topic: (n: string) => findTopic(state, n)! };
+}
+const ask = (topic: string, result = "ask") => ({ result, topic, feedback: "Why", question: `Explain ${topic}?` });
+
+test("a question the learner moves past closes and is kept in the journal", () => {
+  const c = chat();
+  c.say("hi", ask("Caches"));
+  c.say("one"); c.say("two");
+  expect(isOpen(c.topic("Caches"))).toBe(true);
+  c.say("three");
+  expect(c.topic("Caches").phase).toBe("explore");
+  expect(c.get().notes).toMatchObject([{ kind: "question", topic: "Caches", reason: "moved on", text: "Explain Caches?" }]);
+});
+
+test("questions are spaced out, unless the learner asks for one", () => {
+  const c = chat();
+  c.say("hi", ask("Caches"));
+  expect(() => c.say("next", ask("Locks"))).toThrow("Too soon");
+  expect(() => c.say("please don't quiz me", ask("Locks"))).toThrow("Too soon");
+  c.say("quiz me on locks", ask("Locks"));
+  expect(isOpen(c.topic("Locks"))).toBe(true);
+  expect(isOpen(c.topic("Caches"))).toBe(false); // replaced
+  expect(() => c.say("quiz me", ask("Queues"), ask("Trees"))).toThrow("One question");
+});
+
+test("a stop survives moving on and time, and can be skipped", () => {
+  const c = chat();
+  c.say("hi", ask("Migrations", "stop"));
+  for (const m of ["1", "2", "3", "4"]) c.say(m);
+  sweep(c.get(), Date.now() + 30 * DAY);
+  closeThreads(c.get(), new Set(["a"]));
+  expect(c.topic("Migrations")).toMatchObject({ hold: true, phase: "explain" });
+  c.say("skip it", { result: "park", topic: "Migrations", feedback: "Learner chose to skip" });
+  expect(c.topic("Migrations").hold).toBeUndefined();
+  expect(c.get().notes![0]).toMatchObject({ reason: "skipped", text: "Explain Migrations?" });
+});
+
+test("old questions time out, and a late answer still counts", () => {
+  const c = chat();
+  c.say("hi", ask("Caches"));
+  expect(sweep(c.get(), Date.now() + DAY)).toBe(false);
+  expect(sweep(c.get(), Date.now() + 3 * DAY)).toBe(true);
+  c.say("The writer must drop the key first", { result: "practice", topic: "Caches", feedback: "Sound", question: "Try it", rating: 3, evidence: "writer must drop the key first" });
+  expect(c.topic("Caches")).toMatchObject({ phase: "practice", closed: undefined });
+  expect(c.get().checks).toHaveLength(1);
+});
+
+test("notes ask nothing, open no topic and survive a handover", () => {
+  const c = chat();
+  c.say("done", { result: "observe", aspect: "work", topic: "Debugging", feedback: "Reproduces before fixing" }, { result: "log", topic: "Rename", work: "Chat", feedback: "Fixed the key" });
+  expect(c.get().topics).toHaveLength(0);
+  expect(importMentor(JSON.parse(JSON.stringify(c.get())), "b").notes).toEqual(c.get().notes);
+  expect(() => c.say("x", { result: "observe", aspect: "work", topic: "D", feedback: "F", question: "Q?" })).toThrow();
+});
+
+const brief = { result: "brief", topic: "Export", feedback: "I add the button, you write the format", done: "A CSV opens in Excel", evidence: "export my notes as CSV" };
+test("the mentor changes files only for a brief in the learner's words that they approved", () => {
+  const c = chat();
+  expect(() => c.say("make it better", brief)).toThrow("Quote what the learner wants");
+  c.say("I need to export my notes as CSV", brief);
+  expect(c.built()).toBe(false);
+  c.say("what about commas?");
+  expect(c.built()).toBe(false);
+  c.say("Go ahead.");
+  expect(c.built()).toBe(true);
+  c.say("also quote the commas"); // approved work carries on until it is closed
+  expect(c.built()).toBe(true);
+  c.say("great", { result: "built", topic: "Export", feedback: "Added the button and quoting" });
+  expect(briefFor(c.get(), "a")).toBeUndefined();
+  expect(c.get().notes![0]).toMatchObject({ kind: "work", topic: "Export" });
+  c.say("yes");
+  expect(c.built()).toBe(false);
+});
+
+test("a changed brief needs approval again, a stop blocks it, and approval never travels", () => {
+  const c = chat();
+  c.say("I need to export my notes as CSV", brief);
+  c.say("yes", { ...brief, feedback: "Bigger plan" });
+  expect(briefFor(c.get(), "a")!.approved).toBeUndefined();
+  c.say("hmm", ask("Encoding", "stop"));
+  c.say("go");
+  expect(c.built()).toBe(false);
+  expect(importMentor(JSON.parse(JSON.stringify(c.get())), "b").briefs).toBeUndefined();
+});
+
+test("only a clear go-ahead approves", () => {
+  for (const s of ["Go ahead.", "yes", "ok do it", "looks good"]) expect(approves(s)).toBe(true);
+  for (const s of ["wait", "ok but don't touch the tests", "yes?", "why this way", "no", "ok, not yet"]) expect(approves(s)).toBe(false);
+});
+
+test("without approval every agent starts read-only", () => {
+  const o = { imageFiles: [], claudeStreamInput: false, mentor: true };
+  for (const [agent, flag] of [["claude-code", "--dangerously-skip-permissions"], ["codex", "--dangerously-bypass-approvals-and-sandbox"], ["opencode", "--auto"], ["antigravity", "--dangerously-skip-permissions"]] as const) {
+    expect(buildArgs(agent, o)).not.toContain(flag);
+    expect(buildArgs(agent, { ...o, build: true })).toContain(flag);
+  }
+});
+
+const trait = (name: string, more = {}) => ({ result: "observe", aspect: "pattern", topic: name, feedback: "Ships before testing", ...more });
+test("seeing a trait again strengthens it, and the learner can have it removed", () => {
+  const c = chat();
+  c.say("just push it", trait("Rushes", { evidence: "just push it" }));
+  c.say("push again", trait("rushes", { feedback: "Asks to push untested work" }));
+  expect(c.get().traits).toMatchObject([{ name: "Rushes", seen: 2, text: "Asks to push untested work", evidence: "just push it" }]);
+  expect(() => c.say("hi", trait("Rushes", { evidence: "never said this" }))).toThrow("Quote");
+  expect(() => c.say("hi", trait("Rushes", { aspect: undefined }))).toThrow("aspect");
+  expect(importMentor(JSON.parse(JSON.stringify(c.get())), "b").traits).toEqual(c.get().traits);
+  c.say("that's wrong", { result: "forget", topic: "rushes", feedback: "Disputed" });
+  expect(c.get().traits).toEqual([]);
+});
+
+test("profiles combine across conversations without counting a fork twice", () => {
+  const a = chat(), b = chat();
+  a.say("x", trait("Rushes")); b.say("x", trait("Rushes"));
+  b.get().traits![0]!.first += 5;
+  const fork = importMentor(JSON.parse(JSON.stringify(a.get())), "f");
+  expect(mergeProfiles([a.get(), fork, b.get()]).traits).toMatchObject([{ name: "Rushes", seen: 2 }]);
+});
+
+test("a mentor can read other conversations but never act on them", async () => {
+  const s = { mode: "chat", hooks: { mentor: { status() {}, record() {} } } } as unknown as Session;
+  const full = capability("conversations")!;
+  expect(capabilities(s).find((c) => c.id === "conversations")!.actions.map((a) => a.name).sort()).toEqual(["list", "profile", "read", "shared", "threads"]);
+  for (const action of full.actions.filter((a) => !["list", "profile", "read", "shared", "threads"].includes(a.name))) {
+    await expect(invoke(s, { cap: full, action }, {})).rejects.toThrow("not available");
+  }
+});
+
+test("mentoring stays cheap: rules once, a short digest, then next to nothing", () => {
+  const text = "Explains the invalidation order clearly but forgets the concurrent writer; next trace two writers racing on one key. ".repeat(2);
+  const state = startMentor();
+  state.profile = { goal: text, preferences: text, reflection: text };
+  state.topics = Array.from({ length: 100 }, (_, i) => ({ topic: `Topic ${i} rename`, work: "Chat rename", question: "", feedback: text, attempts: 1, phase: "explore", thread: "a", at: 1 }));
+  state.traits = Array.from({ length: 60 }, (_, i) => ({ name: `Trait ${i}`, aspect: "work", text, seen: 1, first: i, at: 1 }));
+  const turn = { id: "t", prompt: "help me with the chat rename", attachments: [], startedAt: 2, endedAt: 0, state: "running", blocks: [], rev: 0 } as Turn;
+  const sent = new Set<string>();
+  const size = (fresh: boolean, prompt = turn.prompt) => mentorTurn(state, "a", { ...turn, prompt }, true, () => [], () => [], false, [state], sent, fresh).prompt.length;
+  expect(MENTOR_ROLE.length).toBeLessThan(4400);
+  expect(size(true)).toBeLessThan(3000);
+  expect(size(false)).toBeLessThan(700);
+  expect(size(false, "thanks")).toBeLessThan(100);
+});
+
+test("records on the last line are hidden, and one bad note does not cost the rest", () => {
+  const turn: Turn = { id: "t", prompt: "I moved it into the writer", attachments: [], startedAt: 1, endedAt: 0, state: "running", blocks: [{ k: "text", text: "" }], rev: 0 };
+  const m = mentorTurn(startMentor(), "a", turn, true, () => [turn], () => [turn]);
+  const block = turn.blocks[0] as { text: string };
+  for (const part of ["Good move.\nDORO", "KO_MENTOR: ", JSON.stringify([{ result: "observe", topic: "No aspect", feedback: "x" }, { result: "log", topic: "Cache", feedback: "Moved it" }])]) block.text = m.append(block.text, part);
+  turn.state = "done";
+  const next = m.finish(startMentor())!;
+  expect(block.text.trim()).toBe("Good move.");
+  expect(next.notes).toMatchObject([{ kind: "work", topic: "Cache" }]);
+});

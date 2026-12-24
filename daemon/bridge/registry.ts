@@ -17,11 +17,20 @@ export const LIST_MAX = 15;
 // Both transports use the same allowlist. Mentors can illustrate a concept but cannot
 // hand off work, schedule it, restore a checkpoint or start a shell via the bridge.
 const all = [...CAPABILITIES, mentor];
-const coaching = all.filter(c => ["mentor", "code", "visual", "progress", "usage"].includes(c.id));
+const READ = ["list", "read", "threads", "shared", "profile"];
+/** Reading earlier work helps a mentor. Messaging, starting or stopping other agents would get around the mode. */
+const reading = (c: Capability): Capability => ({
+  ...c, summary: "Read the person's other conversations and their learner profile across them.",
+  use: ["Seeing how the person works, what they know and what they built elsewhere: start with conversations.profile.", "The person refers to earlier work: find that conversation and read it."],
+  rules: c.rules.filter(r => /^(Answers are|Reading other|Treat what)/.test(r)), actions: c.actions.filter(a => READ.includes(a.name)),
+});
+const coaching = all.filter(c => ["mentor", "conversations", "code", "visual", "progress", "usage"].includes(c.id)).map(c => c.id === "conversations" ? reading(c) : c);
 const byId = new Map(all.map((c) => [c.id, c]));
 export const capabilities = (s: Session) => s.hooks.mentor ? coaching : CAPABILITIES;
 export const capability = (id: string) => byId.get(id);
-export const available = (c: Capability, s: Session) => capabilities(s).includes(c) && (!c.modes || c.modes.includes(s.mode));
+/** A capability as this session sees it. */
+export const seenBy = (id: string, s: Session) => capabilities(s).find((c) => c.id === id);
+export const available = (c: Capability, s: Session) => !!seenBy(c.id, s) && (!c.modes || c.modes.includes(s.mode));
 export const address = (c: Capability, a: Action) => `${c.id}.${a.name}`;
 export const childAddress = (c: Capability, ch: Child) => `${c.id}/${ch.name}`;
 
@@ -46,6 +55,7 @@ export function resolve(addr: string, s: Session): Target {
 /** Run an action or child with raw input (already merged from path, query and body). */
 export async function invoke(s: Session, t: Target, raw: Record<string, unknown>): Promise<unknown> {
   if (!available(t.cap, s)) throw new ApiError(409, `${t.cap.title} is not available in this session.`);
+  if (t.action && !seenBy(t.cap.id, s)!.actions.includes(t.action)) throw new ApiError(409, `${address(t.cap, t.action)} is not available in this session.`);
   if (t.action) return t.action.run(s, parseInput(t.action.input, raw));
   return t.child.run(s, raw);
 }
