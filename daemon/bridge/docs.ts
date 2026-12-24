@@ -33,13 +33,14 @@ function childCount(c: Capability, s: Session): string {
 }
 
 export function rootSkill(s: Session): string {
+  const example = s.hooks.mentor ? "/mentor" : "/context";
   const sections = new Map<string, string[]>();
-  for (const c of capabilities()) {
+  for (const c of capabilities(s)) {
     const ok = available(c, s), count = childCount(c, s);
     const line = `- [${c.id}](${skillUrl(c)}): ${ok ? c.summary : `not available in ${s.mode} mode`}${ok && count ? ` (${count})` : ""}`;
     (sections.get(c.section) ?? sections.set(c.section, []).get(c.section)!).push(line);
   }
-  const direct = capabilities().flatMap((c) => directChildren(c, s).map((ch) => `- \`${childAddress(c, ch)}\`: ${ch.summary}`));
+  const direct = capabilities(s).flatMap((c) => directChildren(c, s).map((ch) => `- \`${childAddress(c, ch)}\`: ${ch.summary}`));
   return `# Doroko bridge
 
 You were started by Doroko, the app the person uses to run coding agents from a phone or browser; they may not be watching your output.
@@ -48,8 +49,8 @@ Read only the page you need: each capability below links its own short skill.
 
 ## How to call it
 - Base URL: env \`DOROKO_BRIDGE_URL\`; every request needs \`Authorization: Bearer <DOROKO_BRIDGE_TOKEN>\`. Never print the token.
-- bash: \`${curl("GET", "/context")}\`
-- PowerShell: \`${pwsh("GET", "/context")}\` (in Windows PowerShell \`curl\` is not curl: use \`curl.exe\`)
+- bash: \`${curl("GET", example)}\`
+- PowerShell: \`${pwsh("GET", example)}\` (in Windows PowerShell \`curl\` is not curl: use \`curl.exe\`)
 - Bodies and answers are JSON. Errors are \`{"error", "skill"}\` with a 4xx status: the skill has the rule you hit. Every answer also has a \`Link: <skill>; rel="describedby"\` header.
 - MCP server "doroko": one tool, \`doroko\`. \`{path}\` reads any page here; \`{action, input}\` runs any action by address (\`calendar.create\`, \`tools/<name>\`).
 
@@ -76,7 +77,7 @@ function childLines(c: Capability, list: Child[]) {
 /** One capability's skill; with `group`, just that group of its children. */
 export function capabilitySkill(id: string, s: Session, group?: string): string | null {
   const c = capability(id);
-  if (!c) return null;
+  if (!c || !capabilities(s).includes(c)) return null;
   const all = c.children?.list(s) ?? [];
   if (group !== undefined) {
     const list = all.filter((ch) => ch.group === group);
@@ -109,7 +110,8 @@ export function capabilitySkill(id: string, s: Session, group?: string): string 
 /** One child's page (one of the person's tools or skills). */
 export function childSkill(capId: string, name: string, s: Session): string | null {
   const c = capability(capId);
-  const ch = c?.children?.list(s).find((x) => x.name === name);
+  if (!c || !capabilities(s).includes(c)) return null;
+  const ch = c.children?.list(s).find((x) => x.name === name);
   return ch ? ch.doc() : null;
 }
 
@@ -117,7 +119,7 @@ export function childSkill(capId: string, name: string, s: Session): string | nu
 export function catalog(s: Session) {
   return {
     auth: "Authorization: Bearer $DOROKO_BRIDGE_TOKEN",
-    capabilities: capabilities().map((c) => ({
+    capabilities: capabilities(s).map((c) => ({
       id: c.id, section: c.section, title: c.title, summary: c.summary, available: available(c, s), skill: skillUrl(c), rules: c.rules,
       actions: c.actions.map((a) => ({ address: address(c, a), method: a.method, path: c.base + a.path, summary: a.summary, ...(a.mcp ? { mcp: a.mcp } : {}), inputs: a.input ?? [] })),
       ...(c.children ? { children: groups(c.children.list(s)).map(([g, list]) => ({ group: g, items: list.map((ch) => ({ name: ch.name, address: childAddress(c, ch), summary: ch.summary, pinned: ch.pinned, skill: `${skillUrl(c)}/${ch.name}` })) })) } : {}),
@@ -168,8 +170,8 @@ export function hints(s: Session, message: string): string {
 
 /** Added to every agent's instructions: capability names and counts, where the skills are; never the whole tree. */
 export function preamble(s: Session): string {
-  const caps = capabilities().filter((c) => available(c, s)).map((c) => { const n = childCount(c, s); return n && !n.startsWith("no ") ? `${c.id} (${n})` : c.id; });
-  const direct = capabilities().flatMap((c) => directChildren(c, s).map((ch) => childAddress(c, ch)));
+  const caps = capabilities(s).filter((c) => available(c, s)).map((c) => { const n = childCount(c, s); return n && !n.startsWith("no ") ? `${c.id} (${n})` : c.id; });
+  const direct = capabilities(s).flatMap((c) => directChildren(c, s).map((ch) => childAddress(c, ch)));
   // Short on purpose: it is in every model call. What fits a given message is pointed out with that message (hints), not here.
   return `Doroko bridge: reaches the person using Doroko (they may be on their phone) and their setup. Capabilities: ${caps.join(", ")}.` +
     `${direct.length ? ` Their tools: ${direct.join(", ")}.` : ""} ` +

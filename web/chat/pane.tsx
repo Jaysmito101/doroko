@@ -20,6 +20,7 @@ import { Transcript, jumpPending, jumpTo, sendMessage, setResolved, useThread } 
 import { AgentMark } from "./threadlist.tsx";
 import { ThreadMap } from "./threadmap.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
+import { MentorProgress, useMentorDefault } from "./mentor.tsx";
 import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
 
@@ -219,8 +220,17 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     catch (e) { toast(/invalid request/.test((e as Error).message) ? "Update this device's daemon to compact conversations" : (e as Error).message, true); }
     setCompacting(false);
   };
-  // put it away (or bring it back); a resolved side thread closes, like a settled comment (back to the one above, if any)
-  const canResolve = !!meta && !running && !meta.limitWait && !queued.length && !meta.threads?.some((k) => k.running);
+  const mentorItem: MenuItem | false = !!meta && !meta.mentor && !moved && !running && !meta.limitWait && !queued.length && !meta.resolved && {
+    icon: "mentor", label: "Enable Mentor Mode", hint: "Permanent", onClick: async () => {
+      if (!confirm("Enable Mentor Mode permanently for this thread? The agent will coach while you do the work. You’ll need to explain and apply each topic before resolving the thread.")) return;
+      try {
+        await rpc(devId, "chat.mentor", { thread: threadId, enabled: true });
+        await refresh(); onChanged();
+      } catch (e) { toast((e as Error).message, true); }
+    },
+  };
+  // Resolving a side thread closes it and returns to its parent.
+  const canResolve = !!meta && (!meta.mentor || meta.learning?.phase === "complete" || !!moved || !!meta.resolved) && !running && !meta.limitWait && !queued.length && !meta.threads?.some((k) => k.running);
   const resolve = async () => {
     if (!meta) return;
     const to = !meta.resolved;
@@ -285,6 +295,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
+          mentorItem,
           resolveItem,
           { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
         ]} />}
@@ -319,6 +330,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           !moved && !running && turns.length > 0 && { icon: "minimize", label: compacting ? "Compacting…" : "Compact conversation", hint: ctx ? `${tokens(ctx)} context` : undefined, onClick: () => void compact() },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
+          mentorItem,
           resolveItem,
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
@@ -330,10 +342,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={<>{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
+          notice={<>{meta?.mentor && <MentorProgress state={meta.learning} />}{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
+          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.learning?.phase === "explain" ? "Explain your reasoning…" : meta?.learning?.phase === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
@@ -355,7 +367,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
               return;
             }
             if (!direct) { setPrefill({ text: text + "\n\n", n: Date.now(), append: true }); setSide(null); return; }
-            void post({ text, images: [], mentions: [] }, running).then((ok) => { if (ok) { toast(running ? "Queued for the main conversation" : "Sent to the main conversation"); setSide(null); } });
+            void post({ text, images: [], mentions: [] }, true).then((ok) => { if (ok) { toast(running ? "Queued for the main conversation" : "Sent to the main conversation"); setSide(null); } });
           }} />
       </div>}
       {model.sheet}
@@ -480,6 +492,13 @@ const STARTERS: [IconName, string, string, string][] = [
   ["check", "Get tests passing", "Find failures and fix what caused them.", "Run the tests, find out why any fail, and fix the causes."],
 ];
 
+const MENTOR_STARTERS: typeof STARTERS = [
+  ["folder", "Trace the code", "Follow one input through this project.", "Help me trace one input through this project. Ask me to predict each step."],
+  ["changes", "Defend my design", "Find assumptions in my changes.", "Review my changes and challenge a design decision I need to justify."],
+  ["search", "Debug together", "Build and check a hypothesis.", "Guide me through diagnosing a bug. Help me decide what evidence would prove the cause."],
+  ["check", "Design a test", "Identify a case that could fail.", "Help me design a test for an important edge case in this project."],
+];
+
 /** A new conversation: who to ask, a few ways to begin, and the message box. */
 export function NewChat({ devId, wsId, wsName, base, installed, choice, head, onSent, open }: {
   devId: string; wsId: string; wsName?: string; base: string[]; installed: AgentInfo[]; choice: AgentChoice; head: ComponentChildren; onSent: () => void;
@@ -488,13 +507,15 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
 }) {
   const [prefill, setPrefill] = useState<Prefill>();
   const [usageOpen, setUsageOpen] = useState(false);
+  const [defaultMentor] = useMentorDefault();
+  const [mentor, setMentor] = useState(defaultMentor);
   const [autoContinue, setAutoContinue] = useState(false);
   const model = useModelPicker(choice, installed);
   const agent = installed.find((a) => a.id === choice.sel);
   const usage: MenuItem = { icon: "list", label: "Usage limits", onClick: () => setUsageOpen(true) };
   const off = installed.every((a) => a.enabled === false);
   const send = async (o: Outgoing) => {
-    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options, autoContinue });
+    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options, autoContinue, mentor });
     if (!t) return false;
     onSent(); if (open) open(t); else go(base, { t: t.id });
     return true;
@@ -504,9 +525,9 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
       {head}
       <div class="newchat-body">
         <div class="newchat-intro">
-          <span class="newchat-kicker"><Icon name="message" size={14} /> Start a conversation</span>
-          <h2>What should we work on{wsName ? <> in <span class="newchat-ws">{wsName}</span></> : ""}?</h2>
-          <p>Choose a starting point or describe what you need in your own words.</p>
+          <span class={"newchat-kicker" + (mentor ? " mentoring" : "")}><Icon name={mentor ? "mentor" : "message"} size={14} /> {mentor ? "Mentor Mode" : "Start a conversation"}</span>
+          <h2>{mentor ? "What do you want to learn" : "What should we work on"}{wsName ? <> in <span class="newchat-ws">{wsName}</span></> : ""}?</h2>
+          <p>{mentor ? "Your mentor will challenge your reasoning and review your own work, one concept at a time." : "Choose a starting point or describe what you need in your own words."}</p>
         </div>
         {off ? <DisabledNotice /> : <>
           {installed.length > 1 && <section class="newchat-section">
@@ -519,8 +540,8 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
             ))}</div>
           </section>}
           <section class="newchat-section">
-            <span class="newchat-label">Or start with a task</span>
-            <div class="starters">{STARTERS.map(([icon, label, detail, text]) => (
+            <span class="newchat-label">{mentor ? "Start with a question" : "Or start with a task"}</span>
+            <div class="starters">{(mentor ? MENTOR_STARTERS : STARTERS).map(([icon, label, detail, text]) => (
               <button type="button" class="starter" key={label} onClick={() => setPrefill({ text, n: Date.now() })}>
                 <span class="starter-icon"><Icon name={icon} size={17} /></span>
                 <span class="starter-copy"><b>{label}</b><span>{detail}</span></span>
@@ -533,8 +554,13 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
       <Composer dev={devId} workspace={wsId} id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={agent?.images !== false}
         placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={wsId} />{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}</>}
         more={[model.item, ...(agent ? [usage] : []), ...(off ? [] : [continueItem(autoContinue, setAutoContinue)])]}
-        notice={!off && <AutoContinue checked={autoContinue} onChange={setAutoContinue} />}
-        foot="The agent can edit files and run commands here with full access." />
+        notice={!off && <>
+          <label class="mentor-choice"><input type="checkbox" checked={mentor} onChange={e => setMentor(e.currentTarget.checked)} />
+            <strong>Mentor Mode</strong>{mentor && <span>Locks after the first message</span>}
+          </label>
+          <AutoContinue checked={autoContinue} onChange={setAutoContinue} />
+        </>}
+        foot={mentor ? "You write the solution. Your mentor checks your reasoning and reviews your work." : "The agent can edit files and run commands here with full access."} />
       {model.sheet}
       {agent && usageOpen && <UsageSheet key={`${devId}:${agent.id}`} devId={devId} agent={agent.id} name={agent.name} onClose={() => setUsageOpen(false)} />}
     </div>

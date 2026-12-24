@@ -22,7 +22,7 @@ const TOOL = {
 
 /** The one tool, described with what this session can actually do, by section, so an agent sees the capabilities in its tool list. */
 function toolDescription(s: Session): string {
-  const ids = capabilities().filter((c) => available(c, s)).map((c) => c.id);
+  const ids = capabilities(s).filter((c) => available(c, s)).map((c) => c.id);
   return `Doroko bridge: reach the person (maybe on their phone) and their setup: ${ids.join(", ")}. No arguments: index. {path}: a capability's rules. {action, input}: run.`;
 }
 
@@ -44,8 +44,8 @@ async function call(s: Session, name: string, args: Record<string, unknown>): Pr
     input = isObj(args.input) ? args.input : {};
   } else {
     input = args;
-    const pinned = capabilities().flatMap((c) => c.actions.filter((a) => a.mcp === name).map((action) => ({ cap: c, action } as Target)))[0];
-    const child = pinned ? undefined : capabilities().map((c) => ({ cap: c, child: directChildren(c, s).find((ch) => ch.name === name) })).find((x) => x.child);
+    const pinned = capabilities(s).flatMap((c) => c.actions.filter((a) => a.mcp === name).map((action) => ({ cap: c, action } as Target)))[0];
+    const child = pinned ? undefined : capabilities(s).map((c) => ({ cap: c, child: directChildren(c, s).find((ch) => ch.name === name) })).find((x) => x.child);
     if (pinned) t = pinned; else if (child) t = child as Target; else throw new ApiError(404, `unknown tool "${name}"`);
   }
   return invoke(s, t, input);
@@ -70,7 +70,7 @@ export async function handle(s: Session, msg: unknown): Promise<unknown | null> 
         const extra = isObj(r) && Array.isArray((r as Record<symbol, unknown>)[MCP_CONTENT]) ? ((r as Record<symbol, unknown>)[MCP_CONTENT] as McpContentItem[]) : [];
         return ok({ content: [{ type: "text", text: typeof r === "string" ? r : JSON.stringify(r) }, ...extra], isError: isObj(r) && r.ok === false });
       } catch (e) {
-        const c = e instanceof ApiError && typeof p.name === "string" ? capabilities().find((x) => x.actions.some((a) => a.mcp === p.name)) : undefined;
+        const c = e instanceof ApiError && typeof p.name === "string" ? capabilities(s).find((x) => x.actions.some((a) => a.mcp === p.name)) : undefined;
         return ok({ content: [{ type: "text", text: (e as Error).message + (c ? ` (rules: doroko {path: "${c.id}"})` : "") }], isError: true });
       }
     }

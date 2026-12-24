@@ -3,6 +3,8 @@ import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
+import { writeAtomic } from "./atomicfile.ts";
+import { importMentor, mentorOpenCode, mentorTurn, startMentor, MENTOR_ROLE } from "./mentor.ts";
 import * as bridge from "./bridge/index.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
@@ -30,7 +32,7 @@ import { checkStructured, describeAnswer, upsertEnv, validSecretValue, SECRET_FI
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
- * Agent sessions are opt-in per device and use full CLI permissions with a terminal's environment (agentenv.ts).
+ * Agent sessions are opt-in per device. Mentor Mode restricts the usual full-access CLI and bridge.
  * Prompts go on stdin. An agent may print as much as it likes; only a bounded part is kept for display.
  * This module stores and displays the conversation.
  */
@@ -139,7 +141,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.mentor ? { mentor: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -154,6 +156,7 @@ function threadsAbove(id: string): Thread[] {
   for (let p = threads.get(threads.get(id)?.branch?.parent ?? ""); p && p.id !== id && !out.includes(p); p = threads.get(p.branch?.parent ?? "")) out.push(p);
   return out;
 }
+const unfinished = (t: Thread) => t.mentor && !t.handedOver && t.turnList.length > 0 && t.learning?.phase !== "complete";
 const working = (t: Thread) => t.running || !!t.limitWait || !!t.queue?.length;
 /** When something last happened in it; reopening it counts. */
 const activeAt = (t: Thread) => Math.max(t.updatedAt, t.reopenedAt ?? 0);
@@ -165,7 +168,7 @@ const treeActiveAt = (t: Thread) => Math.max(activeAt(t), ...threadsBelow(t.id).
  */
 function resolvedOf(t: Thread, now = Date.now()): Resolved | undefined {
   if (t.resolved) return t.resolved;
-  if ([t, ...threadsBelow(t.id)].some(working)) return undefined;
+  if ([t, ...threadsBelow(t.id)].some(x => working(x) || unfinished(x))) return undefined;
   const quietSince = treeActiveAt(t);
   return now - quietSince >= RESOLVE_AFTER_MS ? { at: quietSince + RESOLVE_AFTER_MS, auto: true } : undefined;
 }
@@ -176,6 +179,7 @@ export function setResolved(id: string, resolved: boolean): ThreadSummary {
   if (!t) throw new Error("unknown thread");
   if (resolved) {
     if ([t, ...threadsBelow(id)].some(working)) throw new Error("wait for the agent to finish (or stop it) before resolving this");
+    if ([t, ...threadsBelow(id)].some(unfinished)) throw new Error("Finish the Mentor Mode checks in this conversation and its side threads first.");
     t.resolved = { at: Date.now() }; delete t.reopenedAt;
   } else { delete t.resolved; t.reopenedAt = Date.now(); }
   t.rev++; save(t); notify(t.ws, "chat");
@@ -349,6 +353,7 @@ export function branch(logger: Logger, parentId: string, turnId: string): Thread
   const t: Thread = {
     id, agent: p.agent, ws: p.ws, title: ("↳ " + (target.prompt.replace(/\s+/g, " ").trim() || p.title)).slice(0, 60), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
     ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}),
+    ...(p.mentor ? { mentor: true, learning: startMentor() } : {}),
     branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now }, branchCtx: { file, briefed: false, excerpt },
   };
   threads.set(id, t);
@@ -454,7 +459,7 @@ export function poll(id: string, rev: number): ThreadPoll {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  return { thread: summary(t), rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
+  return { thread: { ...summary(t), ...(t.mentor ? { learning: t.learning } : {}) }, rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
 }
 
 function removeFiles(t: Thread) {
@@ -586,6 +591,23 @@ export function recoverContinuations(logger: Logger) {
       armContinuation(logger, t);
     } else { cancelContinuation(t); save(t); }
   }
+}
+
+/** No inverse RPC. Do not resume a session that was previously told to use full access. */
+export function enableMentor(id: string): ThreadSummary {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (t.mentor) return summary(t);
+  if (working(t) || t.handedOver || t.resolved) throw new Error("Open an idle conversation with no queued messages before enabling Mentor Mode.");
+  const locked: Thread = { ...t, mentor: true, learning: startMentor(), updatedAt: Date.now(), rev: t.rev + 1,
+    session: undefined, sessionCost: undefined, context: undefined };
+  // Report success only after the one-way switch is durable.
+  secureDir(dir());
+  writeAtomic(join(dir(), id + ".json"), JSON.stringify(locked));
+  Object.assign(t, locked);
+  notify(t.ws, "chat");
+  return summary(t);
 }
 
 export function setAutoContinue(logger: Logger, id: string, enabled: boolean) {
@@ -746,7 +768,7 @@ export function media(id: string, offset?: number): { kind: "image" | "video"; m
 
 // ---------------- running a turn ----------------
 type SendArgs = {
-  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; autoContinue?: boolean; via?: "resume" | "steer" | "widget" | "compact" | "agent" | "event" | "answer";
+  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; mentor?: boolean; queue?: boolean; autoContinue?: boolean; via?: "resume" | "steer" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
   /** Steer or automatic continuation: the message that may never have reached the agent's own session. */
@@ -837,7 +859,7 @@ function takeQueued(t: Thread, id: string) {
   if (!t.queue!.length) delete t.queue;
   return q!;
 }
-const argsOf = (t: Thread, q: QueuedMessage): SendArgs & { thread: string } => ({ ws: t.ws, agent: t.agent, thread: t.id, prompt: q.prompt, ...(q.via ? { via: q.via } : {}), ...(q.images ? { images: q.images } : {}), ...(q.mentions ? { mentions: q.mentions } : {}), ...(q.model ? { model: q.model } : {}), ...(q.effort ? { effort: q.effort } : {}) });
+const argsOf = (t: Thread, q: QueuedMessage): SendArgs & { thread: string } => ({ ws: t.ws, agent: t.agent, thread: t.id, queue: true, prompt: q.prompt, ...(q.via ? { via: q.via } : {}), ...(q.images ? { images: q.images } : {}), ...(q.mentions ? { mentions: q.mentions } : {}), ...(q.model ? { model: q.model } : {}), ...(q.effort ? { effort: q.effort } : {}) });
 const requeue = (t: Thread, q: QueuedMessage) => { (t.queue ??= []).unshift(q); queueChanged(t); };
 
 /** Send now: a waiting message interrupts the running reply (a steer), or starts one at once when nothing is running. */
@@ -917,27 +939,30 @@ function drain(logger: Logger, thread: string) {
 }
 
 /** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
-export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string }): string[] {
+export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string; mentor?: boolean; bridgeUrl?: string }): string[] {
   const model = o.model ? (agent === "opencode" && o.effort ? `${o.model}#${o.effort}` : o.model) : "";
   switch (agent) {
     case "claude-code": return [
       "-p", ...(o.session ? ["--resume", o.session] : []), ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
-      "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+      ...(o.mentor ? ["--permission-mode", "dontAsk", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep,mcp__doroko__doroko"] : ["--dangerously-skip-permissions"]),
+      "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ...(o.claudeStreamInput ? ["--input-format", "stream-json"] : []),
       ...(o.mcpConfig ? ["--mcp-config", o.mcpConfig] : []),
-      "--append-system-prompt", AGENT_PREAMBLE + (o.system ? "\n\n" + o.system : ""),
+      "--append-system-prompt", (o.mentor ? MENTOR_ROLE : AGENT_PREAMBLE) + (o.system ? "\n\n" + o.system : ""),
     ];
     case "codex": return [
-      "exec", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
+      "exec", ...(o.mentor ? ["--sandbox", "read-only", "--ignore-user-config", "-c", 'approval_policy="never"'] : ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"]), "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
+      ...(o.mentor && o.bridgeUrl ? ["-c", `mcp_servers.doroko.url="${o.bridgeUrl}/mcp"`, "-c", 'mcp_servers.doroko.bearer_token_env_var="DOROKO_BRIDGE_TOKEN"'] : []),
       ...o.imageFiles.flatMap((f) => ["--image", f]),
       "--skip-git-repo-check", "--color", "never", "--ephemeral", "-",
     ];
     case "opencode": return [
       "run", ...(o.session ? ["-s", o.session] : []), ...o.imageFiles.flatMap((f) => ["-f", f]),
-      "--agent", "build", "--auto", "--format", "json", ...(model ? ["--model", model] : []),
+      ...(o.mentor ? ["--agent", "mentor"] : ["--agent", "build", "--auto"]), "--format", "json", ...(model ? ["--model", model] : []),
     ];
     case "antigravity": return [
-      "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS,
+      "--input-format", "stream-json", "--output-format", "stream-json",
+      ...(o.mentor ? ["--mode", "plan", "--sandbox", "--disable-slash-commands"] : ["--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS]),
       ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
     ];
     default: throw new Error("unknown agent");
@@ -1022,6 +1047,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (!t) {
     t = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
     threads.set(t.id, t);
+    if (a.mentor) { t.mentor = true; t.learning = startMentor(); }
     if (a.autoContinue) t.autoContinue = true;
     // a conversation is as recent as its newest side thread, and goes after the threads below it: none is ever left without its parent
     const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
@@ -1077,12 +1103,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const lead = history ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "";
   const body = via === "compact" ? lead + COMPACT_PROMPT : recap + lead + (via === "steer" ? steerNote(a.interrupted) : "") + brief + a.prompt + tagged + notes + threadIndex + sharedNote(t.id, resume ? t.sharedSeen ?? 0 : 0);
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
+  const mentor = t.mentor ? mentorTurn(t.learning ?? startMentor(), turn, !via && !a.job && !a.queue, t.turnList) : undefined;
   const thread0 = t;
   let bump = () => {};
   const blockOf = <K extends Block["k"]>(k: K, pred: (b: Extract<Block, { k: K }>) => boolean = () => true) => turn.blocks.find((b) => b.k === k && pred(b as Extract<Block, { k: K }>)) as Extract<Block, { k: K }> | undefined;
   const br = bridge.open({
     logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort,
     hooks: {
+      mentor: mentor?.hooks,
       ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
       settle: (id, state, answer, extra) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; if (extra) Object.assign(b, extra); bump(); } },
       notice: (n) => { turn.blocks.push({ k: "notice", ...n }); bump(); },
@@ -1125,13 +1153,19 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const needsPreamble = a.agent !== "claude-code" && !resume;
   // hints only for the person's own words: not for messages from other agents, the calendar, queues or widgets
   const hint = (via && via !== "steer") || a.job || a.origin || /^\[(Sent|Scheduled|Started) by /.test(a.prompt) ? "" : br.hints(a.prompt);
-  const text = (needsPreamble ? `[Context for you, not the user: ${AGENT_PREAMBLE}\n\n${system}]\n\n` : "") + body + (hint ? `\n\n${hint}` : "");
+  const instructions = mentor ? system + "\n" + mentor.prompt : needsPreamble ? AGENT_PREAMBLE + "\n\n" + system : "";
+  const text = (instructions ? `[Context for you, not the user: ${instructions}]\n\n` : "") + body + (hint ? `\n\n${hint}` : "");
 
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
   try {
-    args = buildArgs(a.agent, { model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
-    env = { ...agentEnv(a.agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...JSON.parse(OPENCODE_FULL_ACCESS), mcp: br.opencodeMcp() }) } : {}, root), ...br.env };
+    args = buildArgs(a.agent, { mentor: t.mentor, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
+    const overrides: Record<string, string> = {};
+    if (a.agent === "opencode") {
+      const config = mentor ? mentorOpenCode : JSON.parse(OPENCODE_FULL_ACCESS);
+      overrides.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...config, mcp: br.opencodeMcp() });
+    }
+    env = { ...agentEnv(overrides, root), ...br.env };
   } catch (e) { br.close(); if (created) threads.delete(thread0.id); throw e; }
 
   const owner = `chat:${t.id}`;
@@ -1144,14 +1178,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   delete t.resolved; // a new message reopens it, and every conversation above it
   for (const up of threadsAbove(t.id)) if (up.resolved) { delete up.resolved; up.rev++; save(up); }
   // what "undo this reply" goes back to: recorded now, before the agent (which needs a model round-trip first) can change anything
-  if (via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
+  if (!mentor && via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
   if (RESUMES.has(a.agent)) { t.threadsKey = tKey; t.sharedSeen = now; }
   if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   if (t.branchCtx) t.branchCtx.briefed = true;
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
   t.proc = { pid: proc.pid, bin: basename(bin) }; save(t); // written now: if the daemon dies, the next one can stop this agent
-  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (full access${images.length ? `, ${images.length} image(s)` : ""})`);
+  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (${mentor ? "mentor" : "full access"}${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
     const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text }];
     proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
@@ -1167,7 +1201,11 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     if (a.agent === "codex" && e.t === "done") codexCompleted = true;
     const last = turn.blocks[turn.blocks.length - 1];
     if (e.t === "textstart") { if (!(last?.k === "text" && last.text === "")) turn.blocks.push({ k: "text", text: "" }); }
-    else if (e.t === "text") { if (last?.k === "text") last.text += e.delta; else turn.blocks.push({ k: "text", text: e.delta }); }
+    else if (e.t === "text") {
+      const block = last?.k === "text" ? last : { k: "text" as const, text: "" };
+      block.text = mentor ? mentor.append(block.text, e.delta) : block.text + e.delta;
+      if (block !== last) turn.blocks.push(block);
+    }
     else if (e.t === "tool") { // the same call again: its name or input arrived (or grew) after it started, so update it in place
       const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined;
       if (b) { if (e.name) b.name = e.name; if (e.input && e.input !== "{}") b.input = e.input; }
@@ -1213,6 +1251,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     turn.endedAt = Date.now();
     // Codex can emit a transient error before turn.completed. A successful completion must not run again.
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
+    const assessment = mentor?.finish();
+    if (assessment) thread.learning = assessment;
     if (lv.steered) turn.interrupted = "steer";
     if (via === "compact" && turn.state === "done") {
       const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
@@ -1293,7 +1333,7 @@ export function exportThread(id: string, fork = false) {
   const slim = (x: Turn): Turn => ({ ...x, attachments: kept(x), blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
   let turns = t.turnList.filter((x) => x.state !== "running").map(slim); // a fork of a running conversation: as far as its finished replies
   const meta = { title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) };
-  const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
+  const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.mentor ? { mentor: true, learning: t.learning } : {}), ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
   let bundle = pack();
   while (Buffer.byteLength(bundle) > CAL_LIMITS.handover * 0.7 && turns.length > 1) { turns = turns.slice(Math.ceil(turns.length / 10)); bundle = pack(); }
   // The pasted images travel separately (the dashboard copies each one with chat.image → chat.upload): newest first, a bounded number.
@@ -1364,6 +1404,7 @@ export function importThread(logger: Logger, a: { ws: string; upload: string; ag
   const t: Thread = {
     id, agent: a.agent, ws: a.ws, title: (a.from.fork ? `Fork: ${a.from.title}` : a.from.title).slice(0, 60) || (a.from.fork ? "Forked conversation" : "Handed-over conversation"), createdAt: now, updatedAt: now, turns: turns.length, running: false, rev: turns.length,
     turnList: turns.map((x, i) => ({ ...x, rev: i + 1 })), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
+    ...(bundle.mentor === true ? { mentor: true, learning: importMentor(bundle.learning) } : {}),
     handover: { from: a.from, file, briefed: false },
   };
   threads.set(id, t);

@@ -1,5 +1,6 @@
 // One consistent icon set: 24px grid, 1.6 stroke, round caps, currentColor. No emoji or glyph icons anywhere in the UI.
 const P: Record<string, string> = {
+  mentor: "M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1zM12 6v14",
   monitor: "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 21h8M12 17v4",
   desktop: "M3 4h18v13H3zM8 21h8M12 17v4M8 10h3l1.5-2 2 4 1.5-2h1",
   calendar: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 3v4M16 3v4",

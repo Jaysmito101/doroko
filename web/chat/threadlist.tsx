@@ -33,7 +33,7 @@ export function ThreadList({ threads, agentName, current, hrefFor, onRename, onR
                 <a class="thread-link" href={hrefFor(t.id)} aria-current={t.id === current ? "true" : undefined}>
                   <span class="thread-mark"><AgentMark agent={t.agent} name={agentName(t.agent)} />{busy(t) && <i class={"live" + (asking(t) ? " ask" : "")} />}</span>
                   <span class="thread-main">
-                    <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
+                    <span class="thread-top">{t.mentor && <span class="mentor-mark" title="Mentor Mode" aria-label="Mentor Mode"><Icon name="mentor" size={14} /></span>}<span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
                     <span class="thread-sub truncate">{t.waiting ? <b class="warn-text">Needs your answer</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.waiting) ? <b class="warn-text">A thread needs your answer</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || agentName(t.agent)}</span>
                   </span>
                 </a>

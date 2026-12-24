@@ -185,7 +185,7 @@ function ChatRow({ t, dir, sel }: { t: Row; dir: Directory; sel: boolean }) {
       <a class="thread-link" href={href(["c", t.dev, t.ws, t.id])} aria-current={sel ? "true" : undefined}>
         <span class="thread-mark"><AgentMark agent={t.agent} name={name} />{busy(t) && <i class={"live" + (asking(t) ? " ask" : "")} />}</span>
         <span class="thread-main">
-          <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
+          <span class="thread-top">{t.mentor && <span class="mentor-mark" title="Mentor Mode" aria-label="Mentor Mode"><Icon name="mentor" size={14} /></span>}<span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
           <span class="thread-sub truncate">{t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>
           <span class="thread-sub faint truncate">{where}{(() => { const n = t.threads?.filter((k) => k.turns > 0 || k.running).length ?? 0; return n ? ` · ${n} thread${n === 1 ? "" : "s"}` : ""; })()}</span>
         </span>

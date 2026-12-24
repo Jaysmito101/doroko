@@ -1,0 +1,18 @@
+.mentor-progress {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; margin: 0 0 5px;
+  padding: 6px 10px; border: 0; border-radius: var(--r-3); background: var(--ok-soft);
+  color: var(--ok); font: inherit; font-size: var(--fs-sm); cursor: pointer;
+}
+.mentor-progress strong, .mentor-progress svg { flex: none; }
+.mentor-progress span { margin-left: auto; color: var(--text-2); }
+.mentor-record { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.mentor-record h3, .mentor-record p { margin: 0; }
+.mentor-record p { line-height: 1.55; }
+.mentor-steps { display: flex; gap: 4px; font-weight: 600; font-size: var(--fs-xs); color: var(--text-2); }
+.mentor-steps span { flex: 1; text-align: center; padding: 8px 2px; background: var(--surface-2); border-radius: var(--r-2); }
+.mentor-steps [aria-current] { background: var(--ok-soft); color: var(--ok); }
+.mentor-choice { display: flex; gap: 8px; align-items: center; font-size: var(--fs-sm); min-height: 36px; padding: 0 4px; cursor: pointer; }
+.mentor-choice input:checked { accent-color: var(--ok); }
+.mentor-choice input:checked + strong, .thread-top .mentor-mark, .newchat-kicker.mentoring { color: var(--ok); }
+.mentor-choice span { font-size: var(--fs-xs); color: var(--text-2); }
+.mentor-mark { display: inline-flex; align-items: center; }

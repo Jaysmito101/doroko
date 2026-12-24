@@ -8,6 +8,7 @@ import { href } from "./router.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
 import { TurnRelays } from "./turnui.tsx";
+import { MentorSettings } from "./chat/mentor.tsx";
 
 type Account = { accountId: string };
 
@@ -170,6 +171,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
         {data && <>
           <AccountKeySection requests={browserRequests} />
           <Appearance />
+          <MentorSettings />
           <EncryptedDashboard />
           <TurnRelays />
           <DeviceKeys />

@@ -1,4 +1,5 @@
 import { TOOL_NAME } from "../../shared/bridge.ts";
+import { mentor } from "./capabilities/mentor.ts";
 import { CAPABILITIES } from "./capabilities/index.ts";
 import { parseInput } from "./input.ts";
 import { ApiError, type Action, type Capability, type Child, type Session } from "./types.ts";
@@ -13,10 +14,14 @@ export const AUTO_DIRECT_MAX = 5;
 /** A capability's skill lists children one by one up to this many; past it, it lists groups and each group gets its own page. */
 export const LIST_MAX = 15;
 
-const byId = new Map(CAPABILITIES.map((c) => [c.id, c]));
-export const capabilities = () => CAPABILITIES;
+// Both transports use the same allowlist. Mentors can illustrate a concept but cannot
+// hand off work, schedule it, restore a checkpoint or start a shell via the bridge.
+const all = [...CAPABILITIES, mentor];
+const coaching = all.filter(c => ["mentor", "code", "visual", "progress", "usage"].includes(c.id));
+const byId = new Map(all.map((c) => [c.id, c]));
+export const capabilities = (s: Session) => s.hooks.mentor ? coaching : CAPABILITIES;
 export const capability = (id: string) => byId.get(id);
-export const available = (c: Capability, s: Session) => !c.modes || c.modes.includes(s.mode);
+export const available = (c: Capability, s: Session) => capabilities(s).includes(c) && (!c.modes || c.modes.includes(s.mode));
 export const address = (c: Capability, a: Action) => `${c.id}.${a.name}`;
 export const childAddress = (c: Capability, ch: Child) => `${c.id}/${ch.name}`;
 
@@ -40,14 +45,14 @@ export function resolve(addr: string, s: Session): Target {
 
 /** Run an action or child with raw input (already merged from path, query and body). */
 export async function invoke(s: Session, t: Target, raw: Record<string, unknown>): Promise<unknown> {
-  if (!available(t.cap, s)) throw new ApiError(409, `${t.cap.title} is not available in ${s.mode} mode (only in: ${t.cap.modes!.join(", ")}).`);
+  if (!available(t.cap, s)) throw new ApiError(409, `${t.cap.title} is not available in this session.`);
   if (t.action) return t.action.run(s, parseInput(t.action.input, raw));
   return t.child.run(s, raw);
 }
 
 type Route = { method: string; re: RegExp; params: string[]; target: (s: Session, m: RegExpExecArray) => Target };
 const routes: Route[] = [];
-for (const cap of CAPABILITIES) {
+for (const cap of all) {
   // exact paths before ones with parameters: "/conversations/threads" is not a conversation called "threads"
   for (const action of [...cap.actions].sort((a, b) => Number(a.path.includes("{")) - Number(b.path.includes("{")))) {
     const params: string[] = [];
@@ -79,7 +84,7 @@ export function route(method: string, path: string, s: Session): { target: Targe
 }
 
 /** The capability a path belongs to (for skill links on answers, even when the call failed). */
-export const capabilityForPath = (path: string) => CAPABILITIES.find((c) => path === c.base || path.startsWith(c.base + "/"));
+export const capabilityForPath = (path: string) => all.find((c) => path === c.base || path.startsWith(c.base + "/"));
 
 /** Children shown directly: all of them while there are few, otherwise only pinned ones. */
 export function directChildren(c: Capability, s: Session): Child[] {

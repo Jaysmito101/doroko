@@ -81,7 +81,19 @@ export type Turn = {
   rev: number;
 };
 
+export type MentorState = {
+  phase: "start" | "explain" | "practice" | "complete";
+  topic: string;
+  question: string;
+  feedback: string;
+  attempts: number;
+  learned: { topic: string; feedback: string }[];
+};
+
 export type ThreadSummary = {
+  /** One way switch. Detailed progress only travels with the open conversation. */
+  mentor?: true;
+  learning?: MentorState;
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string; effort?: string;
   /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */
