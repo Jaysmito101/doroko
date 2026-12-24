@@ -11,12 +11,12 @@ import { uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
-export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean }): Promise<ThreadSummary | null> {
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean }): Promise<ThreadSummary | null> {
   try {
     const ids: string[] = [];
     for (const im of o.images) ids.push(await uploadImage(devId, im.blob));
     return await rpc<ThreadSummary>(devId, "chat.send", {
-      ws: wsId, agent: a.agent, prompt: o.text, ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
+      ws: wsId, agent: a.agent, prompt: o.text, ...(a.autoContinue ? { autoContinue: true } : {}), ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
       ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}),
     });
   } catch (e) {
@@ -108,12 +108,13 @@ export function useThread(devId: string, wsId: string, threadId: string) {
         // the cached copy does not match the device (an older revision there, or turns that differ): load it all again
         // or the daemon restarted since (its revisions started over from what it had saved)
         if (from && (r.rev < from || m.size !== r.total || (r.boot && boot.current && r.boot !== boot.current))) { rev.current = 0; again.current = true; continue; }
+        const metaChanged = r.rev !== from;
         rev.current = r.rev; boot.current = r.boot; setMeta(r.thread); setError("");
         fresh.set(seenKey(devId, r.thread.id), { meta: r.thread, at: Date.now() }); for (const f of freshSubs) f();
         if (r.turns.length || !from) show([...m.values()].sort(byStart));
         const c: CachedThread = { meta: r.thread, turns: cur.current, rev: r.rev, ...(r.boot ? { boot: r.boot } : {}) };
         remember(devId, c);
-        if (r.turns.length || !from) persist(c);
+        if (metaChanged || !from) persist(c);
       } while (again.current && alive.current);
     } catch (e) {
       if (!alive.current) return;

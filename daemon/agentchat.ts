@@ -14,7 +14,9 @@ import { parserFor, type AgentEvent } from "./agentparse.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { IMAGE_CHUNK, MAX_IMAGE, MAX_IMAGE_TOTAL } from "./fs.ts";
-import { agentPolicy, resolveIn } from "./policy.ts";
+import { CHECK_INTERVAL, limitWait, nextCheck } from "./chatlimits.ts";
+import { getAgentUsage } from "./agentusage.ts";
+import { agentPolicy, ownerPolicy, resolveIn } from "./policy.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
@@ -137,7 +139,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: q.images?.length ?? 0, at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -152,7 +154,7 @@ function threadsAbove(id: string): Thread[] {
   for (let p = threads.get(threads.get(id)?.branch?.parent ?? ""); p && p.id !== id && !out.includes(p); p = threads.get(p.branch?.parent ?? "")) out.push(p);
   return out;
 }
-const working = (t: Thread) => t.running || !!t.queue?.length;
+const working = (t: Thread) => t.running || !!t.limitWait || !!t.queue?.length;
 /** When something last happened in it; reopening it counts. */
 const activeAt = (t: Thread) => Math.max(t.updatedAt, t.reopenedAt ?? 0);
 /** The same, counting the side threads below it. */
@@ -267,6 +269,7 @@ export async function restoreCheckpoint(logger: Logger, id: string, cp: string) 
   if (t.running) throw new Error("wait for the agent to finish (or stop it) before restoring a checkpoint");
   const found = findBlock(t, "checkpoint", cp);
   if (!found) throw new Error("unknown checkpoint");
+  if (t.limitWait) setAutoContinue(logger, id, false);
   const r = await worktree.restoreTree(ws.get(t.ws).path, found.b.tree);
   found.b.restoredAt = Date.now();
   touchTurn(t, found.turn);
@@ -469,6 +472,7 @@ export function del(logger: Logger, id: string) {
   if (!t) throw new Error("unknown thread");
   const l = live.get(id);
   if (l) { l.stopped = true; try { l.proc?.kill(); } catch {} live.delete(id); }
+  cancelContinuation(t);
   clearTimeout(timers.get(id)); timers.delete(id);
   procs.stopAll(`chat:${id}`); // its background processes go with it
   threads.delete(id);
@@ -516,11 +520,96 @@ export function setPins(id: string, pins: string[]) {
   return summary(t);
 }
 
+// A timer only wakes the daemon. The pending turn and its due time live with the
+// thread, so closing every browser or restarting the device doesn't lose the wait.
+const continuations = new Map<string, ReturnType<typeof setTimeout>>();
+function cancelContinuation(t: Thread) {
+  clearTimeout(continuations.get(t.id));
+  continuations.delete(t.id);
+  delete t.limitWait;
+}
+
+function armContinuation(logger: Logger, t: Thread) {
+  const wait = t.limitWait!;
+  clearTimeout(continuations.get(t.id));
+  const current = () => threads.get(t.id) === t && t.autoContinue && t.limitWait === wait && t.turnList.at(-1)?.id === wait.turn
+    && !t.running && !t.handedOver && !t.resolved;
+  const timer = setTimeout(async () => {
+    if (!current()) return;
+    continuations.delete(t.id);
+    if (Date.now() < wait.at) { armContinuation(logger, t); return; }
+    const turn = t.turnList.at(-1)!;
+    const later = (next: NonNullable<Thread["limitWait"]>) => {
+      t.limitWait = next; t.rev++; save(t); notify(t.ws, "chat"); armContinuation(logger, t);
+    };
+    try {
+      if (wait.kind === "check") {
+        if (ownerPolicy().readOnly || !agentPolicy().enabled) throw new Error("agent sessions are disabled or the device is read-only");
+        const [usage] = await getAgentUsage(t.agent, true);
+        if (!current()) return; // cancelled or superseded during the CLI call
+        if (usage?.kind === "error" && Date.now() - turn.endedAt < 24 * 3600_000) {
+          later({ ...wait, at: Date.now() + CHECK_INTERVAL }); return;
+        }
+        if (!usage?.windows.length) throw new Error("the agent did not report a reset time or usable quota");
+        const next = nextCheck(usage.windows, turn, Date.now());
+        if (next) { later(next); return; }
+      }
+      if (ownerPolicy().readOnly) throw new Error("this device is read-only");
+      if (agentlock.all().length >= agentPolicy().max) {
+        later({ ...wait, kind: "busy", at: Date.now() + 30_000 }); return;
+      }
+      const original = t.turnList.findLast((x) => x.via !== "resume");
+      if (!original) throw new Error("the interrupted message is missing");
+      send(logger, {
+        ws: t.ws, agent: t.agent, thread: t.id, via: "resume", interrupted: original.prompt,
+        prompt: "Continue from where the usage limit interrupted you. Check what is already done and avoid repeating completed actions.",
+        images: original.attachments.map((im) => im.id), mentions: original.mentions,
+      });
+    } catch (e) {
+      if (!current()) return;
+      cancelContinuation(t);
+      const why = e instanceof Error ? e.message : String(e);
+      turn.blocks.push({ k: "notice", level: "warn", title: "Could not continue automatically", body: why });
+      turn.rev = ++t.rev; save(t); notify(t.ws, "chat");
+      logger.warn(`agent thread ${t.id}: could not continue automatically: ${why}`);
+    }
+  }, Math.min(24 * 3600_000, Math.max(0, wait.at - Date.now())));
+  continuations.set(t.id, timer);
+}
+
+export function recoverContinuations(logger: Logger) {
+  load();
+  for (const t of threads.values()) {
+    if (!t.limitWait) continue;
+    const last = t.turnList.at(-1);
+    if (t.autoContinue && !t.handedOver && !t.resolved && last?.id === t.limitWait.turn && limitWait(last) && Number.isFinite(t.limitWait.at)) {
+      armContinuation(logger, t);
+    } else { cancelContinuation(t); save(t); }
+  }
+}
+
+export function setAutoContinue(logger: Logger, id: string, enabled: boolean) {
+  load();
+  const t = threads.get(id);
+  if (!t) throw new Error("unknown thread");
+  if (enabled && (t.handedOver || t.resolved)) throw new Error("reopen this conversation before enabling automatic continuation");
+  if (enabled === !!t.autoContinue) return summary(t);
+  if (!enabled) { delete t.autoContinue; cancelContinuation(t); }
+  else {
+    t.autoContinue = true;
+    const last = t.turnList.at(-1);
+    if (last && (t.limitWait = limitWait(last))) armContinuation(logger, t);
+  }
+  t.rev++; save(t); notify(t.ws, "chat");
+  return summary(t);
+}
+
 export function stop(logger: Logger, id: string) {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   const l = live.get(id);
+  if (t.limitWait) return setAutoContinue(logger, id, false);
   if (l?.proc) { l.stopped = true; killTreeAsync(l.proc.pid); logger.info(`agent thread ${id} stopped`); }
   return summary(t);
 }
@@ -657,10 +746,10 @@ export function media(id: string, offset?: number): { kind: "image" | "video"; m
 
 // ---------------- running a turn ----------------
 type SendArgs = {
-  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; via?: "steer" | "widget" | "compact" | "agent" | "event" | "answer";
+  ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; mentions?: string[]; autoContinue?: boolean; via?: "resume" | "steer" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
-  /** Steer: the message whose reply was interrupted (it may never have reached the agent's own session). */
+  /** Steer or automatic continuation: the message that may never have reached the agent's own session. */
   interrupted?: string;
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
   context?: string; contextTitle?: string;
@@ -776,6 +865,7 @@ export async function undoTurn(logger: Logger, thread: string, turnId: string) {
   const root = ws.get(t.ws).path;
   const { files, created } = undo.touched(turn, root);
   if (!files.length) throw new Error("this reply did not change any files");
+  if (t.limitWait) setAutoContinue(logger, thread, false);
   const r = await undo.restore(root, turn.snapshot, files, created);
   turn.undone = { at: Date.now(), restored: r.restored.length, removed: r.removed.length, skipped: r.skipped.slice(0, 50) };
   turn.rev = ++t.rev; t.updatedAt = Date.now(); save(t); notify(t.ws, "chat");
@@ -932,14 +1022,16 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (!t) {
     t = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
     threads.set(t.id, t);
+    if (a.autoContinue) t.autoContinue = true;
     // a conversation is as recent as its newest side thread, and goes after the threads below it: none is ever left without its parent
-    const old = [...threads.values()].filter((x) => !x.running && !threadsBelow(x.id).some((c) => c.running))
+    const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
       .sort((p, q) => treeActiveAt(q) - treeActiveAt(p) || threadsAbove(p.id).length - threadsAbove(q.id).length).slice(LIMITS.threads);
     for (const o of old) { threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
     id: randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
+    ...(a.mentions?.length ? { mentions: a.mentions } : {}),
     attachments: images.map((im, i) => ({ id: (a.images ?? [])[i]!, name: `image-${i + 1}.${im.ext}`, mime: im.mime, size: readFileSync(im.file).length })),
   };
   const resume = RESUMES.has(a.agent) ? t.session : undefined;
@@ -947,6 +1039,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const tagged = mentions.length ? `\n\nThe user referenced these files or folders (read them as needed): ${mentions.join(", ")}` : "";
   // Shared context and handovers: the agent is pointed at a private transcript file rather than given it inline (it can be long).
   let brief = "";
+  if (via === "resume" && a.interrupted && !history.includes(a.interrupted)) {
+    brief += `[The usage limit interrupted the following request. It may already be in your session.]\n${a.interrupted}\n\n`;
+  }
   if (a.context) {
     const f = writePrivate(sharedDir(), `context-${turn.id}.md`, a.context);
     brief += `[The person shared the conversation "${a.contextTitle || "untitled"}" with you as context for this task. Its transcript is in ${f}: read it before you start.]\n\n`;
@@ -1044,6 +1139,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }
+  cancelContinuation(t);
   t.turnList.push(turn); t.turns = t.turnList.length; t.running = true; t.updatedAt = now;
   delete t.resolved; // a new message reopens it, and every conversation above it
   for (const up of threadsAbove(t.id)) if (up.resolved) { delete up.resolved; up.rev++; save(up); }
@@ -1066,7 +1162,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const thread = t;
   const touch = () => { turn.rev = ++thread.rev; thread.updatedAt = Date.now(); saveSoon(thread); notify(thread.ws, "chat"); };
   bump = () => { trim(turn); touch(); };
+  let codexCompleted = false;
   const apply = (e: AgentEvent) => {
+    if (a.agent === "codex" && e.t === "done") codexCompleted = true;
     const last = turn.blocks[turn.blocks.length - 1];
     if (e.t === "textstart") { if (!(last?.k === "text" && last.text === "")) turn.blocks.push({ k: "text", text: "" }); }
     else if (e.t === "text") { if (last?.k === "text") last.text += e.delta; else turn.blocks.push({ k: "text", text: e.delta }); }
@@ -1082,7 +1180,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       else turn.blocks.push({ k: "tool", id, name: e.name, input: "{}", status: e.state, output: e.detail ?? "" });
     }
     else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
-    else if (e.t === "error") turn.blocks.push({ k: "error", text: e.text });
+    else if (e.t === "error") { turn.limitResetAt = e.limitResetAt; turn.blocks.push({ k: "error", text: e.text }); }
     else if (e.t === "session") thread.session = e.id;
     else if (e.t === "context") thread.context = e.tokens;
     else if (e.t === "usage") { const u = (turn.usage ??= { input: 0, output: 0 }); u.input += e.input; u.output += e.output; if (e.cached) u.cached = (u.cached ?? 0) + e.cached;
@@ -1113,7 +1211,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
     const hadError = turn.blocks.some((b) => b.k === "error");
     turn.endedAt = Date.now();
-    turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && !hadError ? "done" : "error";
+    // Codex can emit a transient error before turn.completed. A successful completion must not run again.
+    turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
     if (lv.steered) turn.interrupted = "steer";
     if (via === "compact" && turn.state === "done") {
       const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
@@ -1125,6 +1224,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
     live.delete(thread.id); thread.running = false; delete thread.proc; agentlock.release(owner); touch();
+    if (thread.autoContinue && !thread.handedOver && threads.has(thread.id) && (thread.limitWait = limitWait(turn))) armContinuation(logger, thread);
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
     if (a.job) reportJob(a.job, turn, thread.id);
@@ -1309,6 +1409,7 @@ export function handedOver(logger: Logger, id: string, to: { dev: string; device
   const l = live.get(id);
   if (l?.proc) { l.stopped = true; try { l.proc.kill(); } catch {} }
   if (remove) return del(logger, id);
+  cancelContinuation(t); delete t.autoContinue;
   t.handedOver = { ...to, at: Date.now() }; t.rev++;
   save(t); notify(t.ws, "chat");
   logger.info(`agent thread ${id} handed over to ${to.agent} on ${to.device}`);

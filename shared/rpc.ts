@@ -431,6 +431,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.model !== undefined && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model))) return null;
       if (p.effort !== undefined && (typeof p.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.effort))) return null;
       if (p.thread !== undefined && (typeof p.thread !== "string" || !HEX16.test(p.thread))) return null;
+      if (p.autoContinue !== undefined && (typeof p.autoContinue !== "boolean" || p.thread !== undefined)) return null;
       let images: string[] = [];
       if (p.images !== undefined) { if (!Array.isArray(p.images) || p.images.length > 3 || !p.images.every((x) => typeof x === "string" && HEX16.test(x))) return null; images = p.images as string[]; }
       let mentions: string[] = [];
@@ -445,7 +446,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.origin !== undefined && p.origin !== "queue" && p.origin !== "handover") return null;
       if (p.context !== undefined && (typeof p.context !== "string" || !p.context.trim() || p.context.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.context))) return null;
       if (p.contextTitle !== undefined && (typeof p.contextTitle !== "string" || p.contextTitle.length > 120 || CTRL.test(p.contextTitle))) return null;
-      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}),
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.autoContinue ? { autoContinue: true } : {}), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}),
         ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
     }
     case "chat.upload": {
@@ -465,6 +466,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.q === "string" && p.q.length <= 100 && !/[\x00-\x1f\x7f]/.test(p.q) ? { thread: p.thread, q: p.q } : null;
     }
     case "chat.unshare": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.note === "string" && HEX16.test(p.note) ? { thread: p.thread, note: p.note } : null;
+    case "chat.autoContinue": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.enabled === "boolean" ? { thread: p.thread, enabled: p.enabled } : null;
     case "chat.resolve": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.resolved === "boolean" ? { thread: p.thread, resolved: p.resolved } : null;
     case "chat.rename": {
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || typeof p.title !== "string") return null;

@@ -49,6 +49,24 @@ function useModelPicker(choice: AgentChoice, installed: AgentInfo[], current?: s
   };
 }
 
+const continueLabel = "Auto-continue when usage limits reset";
+function continueItem(checked: boolean, onChange: (enabled: boolean) => void): MenuItem {
+  return { icon: checked ? "check" : "history", label: continueLabel, hint: checked ? "On" : "Off", onClick: () => onChange(!checked) };
+}
+
+function AutoContinue({ checked, onChange, wait, disabled }: {
+  checked: boolean; onChange: (enabled: boolean) => void; wait?: ThreadSummary["limitWait"]; disabled?: boolean;
+}) {
+  const when = wait && new Date(wait.at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  return <div class={"auto-continue" + (wait ? " pending" : "")}>
+    <label title="Let this device continue this conversation after a usage limit, even with the browser closed.">
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.currentTarget.checked)} />
+      {continueLabel}
+    </label>
+    {wait && <span role="status">{wait.kind === "busy" ? "Waiting for a free agent slot" : wait.kind === "check" ? `Checking usage · ${when}` : `Resumes ${when}`}</span>}
+  </div>;
+}
+
 /** One open conversation. On a phone it has the whole screen; Back returns to the list. */
 export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideToggle, onChanged, onDelete, onRename, onClose, onSendBack, mainId, onNavigate, startWith }: {
   devId: string; wsId: string; root?: string; base: string[]; threadId: string; installed: AgentInfo[]; sideToggle: ComponentChildren;
@@ -161,7 +179,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (was.current === running) return;
     const finished = was.current && !running;
     was.current = running; onChanged(); // keep the list in step
-    if (finished && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
+    if (finished && !meta?.limitWait && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
   }, [running]);
 
   const post = async (o: Outgoing, queue = false) => {
@@ -170,6 +188,15 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (!t) return false;
     void refresh(); onChanged();
     return true;
+  };
+  const [savingContinue, setSavingContinue] = useState(false);
+  const toggleContinue = async (enabled: boolean) => {
+    setSavingContinue(true);
+    try {
+      await rpc(devId, "chat.autoContinue", { thread: threadId, enabled });
+      onChanged();
+    } catch (e) { toast((e as Error).message, true); }
+    finally { await refresh(); setSavingContinue(false); }
   };
   const queued = meta?.queued ?? [];
   const sendNow = async (id: string) => {
@@ -193,7 +220,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     setCompacting(false);
   };
   // put it away (or bring it back); a resolved side thread closes, like a settled comment (back to the one above, if any)
-  const canResolve = !!meta && !running && !queued.length && !meta.threads?.some((k) => k.running);
+  const canResolve = !!meta && !running && !meta.limitWait && !queued.length && !meta.threads?.some((k) => k.running);
   const resolve = async () => {
     if (!meta) return;
     const to = !meta.resolved;
@@ -296,18 +323,20 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
       </BarHeader>}
-      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <>
+      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class="chat-body">
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
-            onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}
+          notice={<>{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
+            {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
+            onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? "Queue a message…" : `Message ${name || "the agent"}…`}
-          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>} more={[model.item]} commands={commands} />}
-      </>}
+          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} /></>}
+          more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
+      </div>}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {side && meta && <div class="thread-panel" role="complementary" aria-label="Side thread">
         <PanelResizer width={sideW} onWidth={setSideW} />
@@ -459,12 +488,13 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
 }) {
   const [prefill, setPrefill] = useState<Prefill>();
   const [usageOpen, setUsageOpen] = useState(false);
+  const [autoContinue, setAutoContinue] = useState(false);
   const model = useModelPicker(choice, installed);
   const agent = installed.find((a) => a.id === choice.sel);
   const usage: MenuItem = { icon: "list", label: "Usage limits", onClick: () => setUsageOpen(true) };
   const off = installed.every((a) => a.enabled === false);
   const send = async (o: Outgoing) => {
-    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options });
+    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options, autoContinue });
     if (!t) return false;
     onSent(); if (open) open(t); else go(base, { t: t.id });
     return true;
@@ -502,7 +532,8 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
       </div>
       <Composer id={`new-${wsId}`} floating prefill={prefill} disabled={off} onSend={send} suggestFiles={fileSuggester(devId, wsId)} allowImages={agent?.images !== false}
         placeholder={`Ask ${agent?.name ?? "an agent"}…`} tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={wsId} />{agent && <IconButton class="composer-extra" icon={usage.icon} label={usage.label} onClick={usage.onClick} />}</>}
-        more={agent ? [model.item, usage] : [model.item]}
+        more={[model.item, ...(agent ? [usage] : []), ...(off ? [] : [continueItem(autoContinue, setAutoContinue)])]}
+        notice={!off && <AutoContinue checked={autoContinue} onChange={setAutoContinue} />}
         foot="The agent can edit files and run commands here with full access." />
       {model.sheet}
       {agent && usageOpen && <UsageSheet key={`${devId}:${agent.id}`} devId={devId} agent={agent.id} name={agent.name} onClose={() => setUsageOpen(false)} />}

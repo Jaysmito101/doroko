@@ -7,7 +7,7 @@ import { config } from "./config.ts";
 import { db } from "./db.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
-import { respond, json, err, readJson } from "./http.ts";
+import { respond, json, err, readJson, dashboardPermissions } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
@@ -622,6 +622,7 @@ const server = Bun.serve<WsData>({
       if (!a) return respond("not found", 404);
       return respond(a.body as unknown as BodyInit, 200, {
         "Content-Type": a.type,
+        ...(path === "/" || path === "/index.html" ? { "Permissions-Policy": dashboardPermissions } : {}),
         "Cache-Control": path === "/" || path === "/sw.js" || path.endsWith(".html") ? "no-store" : "public, max-age=3600",
       });
     } catch (e) {

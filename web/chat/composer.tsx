@@ -15,6 +15,10 @@ export type Prefill = { text: string; n: number; append?: boolean };
 export type SlashCommand = { name: string; hint: string; icon?: Suggestion["icon"]; arg?: string; run: (arg: string) => void };
 
 const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+function fitDraft(box: HTMLTextAreaElement) {
+  box.style.height = "auto";
+  box.style.height = Math.min(box.scrollHeight, 220) + "px";
+}
 const HIST = "doroko-sent";
 const loadHistory = (): string[] => { try { const v = JSON.parse(sessionStorage.getItem(HIST) ?? "[]"); return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(-30) : []; } catch { return []; } };
 const saveHistory = (l: string[]) => { try { sessionStorage.setItem(HIST, JSON.stringify(l)); } catch { /* private mode */ } };
@@ -68,7 +72,20 @@ export function Composer({ id, onSend, onStop, onQueue, running, disabled, place
 
   useEffect(() => { setText(readDraft(id)); setImages([]); chosen.current = new Set(); }, [id]);
   useEffect(() => { writeDraft(id, text); }, [text, id]);
-  useEffect(() => { const t = box.current; if (!t) return; t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 220) + "px"; }, [text]);
+  useEffect(() => { if (box.current) fitDraft(box.current); }, [text]);
+  // Opening or resizing a side panel can rewrap the draft without changing its text.
+  useEffect(() => {
+    const t = box.current;
+    if (!t) return;
+    let width = t.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === t.offsetWidth) return;
+      width = t.offsetWidth;
+      fitDraft(t);
+    });
+    observer.observe(t);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => { if (prefill) { const next = prefill.append && text.trim() ? text.trimEnd() + "\n\n" + prefill.text : prefill.text; setText(next); recall.current = fresh(); placeCaret(next, next.length); } }, [prefill?.n]);
 

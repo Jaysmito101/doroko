@@ -61,8 +61,12 @@ export type Turn = {
   usage?: { input: number; output: number; cost?: number; cached?: number };
   /** The model and effort this reply was asked to use (none: the agent's own default). */
   model?: string; effort?: string;
-  /** How it started: the person steering a running reply, the account calendar's queue, a handover (and "schedule" from older daemons). */
-  via?: "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer";
+  /** Reset timestamp supplied by the CLI when it rejected the request. */
+  limitResetAt?: number;
+  /** File references to include again if this message is interrupted by a usage limit. */
+  mentions?: string[];
+  /** How it started, including an automatic continuation after a usage limit. */
+  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -80,6 +84,9 @@ export type Turn = {
 export type ThreadSummary = {
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string; effort?: string;
+  /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */
+  autoContinue?: boolean;
+  limitWait?: { turn: string; at: number; kind: "reset" | "check" | "busy" };
   /** The running reply is waiting for the person to answer a question. */
   waiting?: boolean;
   /** How the latest reply stands. */

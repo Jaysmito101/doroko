@@ -27,6 +27,11 @@ out({ type: "assistant", message: { id: "msg_a", content: [{ type: "text", text:
 await sleep(150);
 out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_fake1", content: [{ type: "text", text: "a.txt" }] }] } });
 if (prompt.includes("SLOW")) await sleep(30_000);
+if (!resume && prompt.includes("LIMIT_RESET")) {
+  out({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 2 } });
+  out({ type: "result", is_error: true, result: "You've hit your 5-hour limit" });
+  process.exit(1);
+}
 // "BRIDGE": use the Doroko bridge like a real agent would (notify, progress, a question it waits on, a tool the person defined).
 let bridgeNote = "";
 if (prompt.includes("BRIDGE")) {

@@ -5,6 +5,7 @@ import { forgetHere, localState, pushRevocations, revoke, serverKey, trustWithRe
 import { ApproveBrowserSheet, RequestBrowserSheet } from "./browserpairui.tsx";
 import { fingerprintOf } from "./devicekeys.ts";
 import { PairDevice } from "./pairui.tsx";
+import { BrowserInvite } from "./pairqr.tsx";
 import { Badge, Button, Card, Field, Notice, Section, Sheet, Spinner } from "./ui.tsx";
 
 type Device = { id: string; name: string; online: boolean };
@@ -56,7 +57,12 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
         {!key?.rootPk ? <>
           Identity unavailable.
         </> : <>
-          {local.hasRoot && <Button sm onClick={() => void navigator.clipboard.writeText(location.origin + "/#pair=" + key.rootPk).then(() => toast("Open the link in your new browser"), () => toast("Could not copy the link", true))}>Copy browser pairing link</Button>}
+          {local.trusted && local.hasRoot && requests.filter((req) => !approved.includes(req.id)).map((req) => (
+            <Notice key={req.id} tone="accent" action={<Button sm onClick={() => setReviewing(req)}>Review request</Button>}>
+              {req.label} is requesting access.
+            </Notice>
+          ))}
+          {local.hasRoot && <BrowserInvite root={key.rootPk} />}
           <div class="faint small">Fingerprint <span class="mono">{fp}</span>. On a device, <code>doroko account</code> shows the key it belongs to: the two must match.</div>
           {!local.trusted && <div class="stack">
             <Button primary block onClick={() => setSheet("link")}>Approve from another browser</Button>
@@ -76,11 +82,6 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
           })}</div>
 
           <div class="card-title">Trusted browsers</div>
-          {local.hasRoot && requests.filter((req) => !approved.includes(req.id)).map((req) => (
-            <Notice key={req.id} tone="accent" action={<Button sm onClick={() => setReviewing(req)}>Review request</Button>}>
-              {req.label} is requesting access.
-            </Notice>
-          ))}
           <div class="list">{browsers.map((c) => (
             <div class="item" key={c.pk}>
               <span class="item-main"><span class="item-title">{c.label} {c.pk === local.clientPk && <Badge tone="ok">This browser</Badge>}</span><span class="item-sub">trusted {when(c.iat)}</span></span>

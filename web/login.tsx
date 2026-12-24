@@ -1,6 +1,8 @@
 import { useEffect, useState } from "preact/hooks";
 import { createAccountKey, requestApproval, resumeIdentity, savedIdentity, trustWithRecoveryCode } from "./accountkey.ts";
 import { Logo } from "./icons.tsx";
+import { PairScanner } from "./pairqr.tsx";
+import { validPairRoot } from "./pairlink.ts";
 import { Button, Card, Field } from "./ui.tsx";
 
 export function Login({ onCreated }: { onCreated: (code: string) => Promise<void> }) {
@@ -12,8 +14,9 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
   const [recover, setRecover] = useState(location.hash === "#recover");
   const [code, setCode] = useState("");
   const [pending, setPending] = useState<{ code: string; controller: AbortController }>();
-  const params = new URLSearchParams(location.hash.slice(1));
-  const pair = params.get("pair");
+  const [scanning, setScanning] = useState(false);
+  const [scanned, setScanned] = useState<string>();
+  const pair = scanned ?? new URLSearchParams(location.hash.slice(1)).get("pair");
   useEffect(() => () => pending?.controller.abort(), [pending]);
   const enter = () => {
     if (pair || recover) history.replaceState(null, "", "/");
@@ -30,7 +33,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
     } finally { setBusy(false); }
   };
   const join = async () => {
-    if (!pair || !/^[a-f0-9]{64}$/.test(pair)) throw new Error("Invalid pairing link.");
+    if (!pair || !validPairRoot(pair)) throw new Error("Invalid pairing link.");
     const controller = new AbortController();
     const request = await requestApproval(controller.signal, pair);
     setPending({ code: request.code, controller });
@@ -69,7 +72,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
         <Button onClick={() => void navigator.clipboard.writeText(backup).catch(() => setError("Select and copy the code manually."))}>Copy code</Button>
         <Button primary onClick={enter}>I saved it</Button>
       </> : pending ? <>
-        <p>Enter this code on the browser that sent the link.</p>
+        <p>On the owner browser, open <b>Account → Account key → Review request</b> and enter this code.</p>
         <div class="mono recovery-code">{pending.code}</div>
         <Button onClick={() => pending.controller.abort()}>Cancel</Button>
       </> : pair ? <>
@@ -83,10 +86,12 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
       </> : <>
         {saved && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}
         <Button primary={!saved} disabled={busy} onClick={() => void run(create, true)}>Create new account</Button>
+        <Button disabled={busy} onClick={() => { setError(""); setScanning(true); }}>Scan QR code</Button>
         <Button disabled={busy} onClick={() => setRecover(true)}>Use recovery code</Button>
-        <p class="small faint">To pair, open a browser pairing link from your owner browser here.</p>
+        <p class="small faint">To pair, scan the QR code or open the pairing link from your owner browser’s Account page.</p>
       </>}
       {error && <p role="alert">{error}</p>}
     </div></Card>
+    {scanning && <PairScanner onClose={() => setScanning(false)} onScan={root => { setScanning(false); setScanned(root); }} />}
   </main>;
 }

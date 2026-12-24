@@ -33,6 +33,9 @@ put(CORRUPT, "{ this is not json");
 put(MISMATCH, thread("ffffffffffffffff")); // the file name and the id inside disagree
 const QUEUED = "9a9a9a9a9a9a9a9a", Q1 = "0000000000000001", Q2 = "0000000000000002", Q3 = "0000000000000003";
 put(QUEUED, thread(QUEUED, { queue: [Q1, Q2, Q3].map((id, i) => ({ id, prompt: "message " + (i + 1), at: i, ...(i === 1 ? { images: [ATT] } : {}) })) }));
+const LIMITED = "7777777777777777", now = Date.now();
+put(LIMITED, thread(LIMITED, { ws: "limits", updatedAt: now, turnList: [{ ...thread(LIMITED).turnList[0], state: "error", endedAt: now,
+  blocks: [{ k: "error", text: "You've hit your 5-hour limit · resets in 3 hours" }] }] }));
 const PARENT = "7a7a7a7a7a7a7a7a";
 put(PARENT, thread(PARENT, { title: "Auth work", turnList: [
   { id: "aaaaaaaaaaa1", prompt: "first question", attachments: [], startedAt: 1, endedAt: 2, state: "done", blocks: [{ k: "text", text: "first answer" }], rev: 1 },
@@ -64,7 +67,7 @@ describe("saved conversations", () => {
   });
   test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
     const ids = chat.list().map((t) => t.id).sort();
-    expect(ids).toEqual([RUNNING, DONE, QUEUED, PARENT, ...NEST].sort());
+    expect(ids).toEqual([RUNNING, DONE, QUEUED, LIMITED, PARENT, ...NEST].sort());
   });
   test("listing is newest first and can be limited to one workspace", () => {
     expect(chat.list("w1").length).toBe(4);
@@ -80,6 +83,27 @@ describe("saved conversations", () => {
     expect(JSON.parse(readFileSync(join(threadsDir, DONE + ".json"), "utf8")).title).toBe("Better name");
     expect(() => chat.rename("9999999999999999", "x")).toThrow(/unknown thread/);
   });
+});
+
+test("a pending continuation is saved, recovered and cancellable without sending another message", () => {
+  const disk = () => JSON.parse(readFileSync(join(threadsDir, LIMITED + ".json"), "utf8"));
+  expect(chat.poll(LIMITED, 0).thread.autoContinue).toBeUndefined();
+  const wait = chat.setAutoContinue(log, LIMITED, true).limitWait;
+  expect(wait).toEqual({ kind: "reset", turn: "t1", at: now + 3 * 3600_000 + 5000 });
+  expect(disk().limitWait).toEqual(wait);
+  chat.recoverContinuations(log);
+  expect(chat.poll(LIMITED, 0).thread.limitWait).toEqual(wait);
+  expect(() => chat.setResolved(LIMITED, true)).toThrow(/stop/);
+  expect(chat.stop(log, LIMITED).limitWait).toBeUndefined();
+  expect(disk().autoContinue).toBeUndefined();
+  expect(disk().limitWait).toBeUndefined();
+  expect(disk().turnList).toHaveLength(1);
+  chat.setAutoContinue(log, LIMITED, true);
+  chat.handedOver(log, LIMITED, { ws: "w2", dev: "d2", device: "two", thread: "abcdef0000000000", agent: "codex" }, false);
+  const moved = chat.poll(LIMITED, 0).thread;
+  expect(moved.limitWait).toBeUndefined();
+  expect(moved.autoContinue).toBeUndefined();
+  chat.del(log, LIMITED);
 });
 
 describe("attached images", () => {

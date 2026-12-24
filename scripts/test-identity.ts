@@ -1,3 +1,8 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadIdentity } from "../daemon/identity.ts";
+import { clientProofText, credText } from "../shared/account.ts";
+import type { PqOffer } from "../shared/pqc.ts";
 import { prepareIdentity } from "../web/accountkey.ts";
 import { signedRequest, creationText, identityText } from "../shared/identity.ts";
 
@@ -25,5 +30,15 @@ export async function testIdentity(origin: string) {
     const signedFetch = async (url: string, init?: RequestInit) => fetch(await request(url, init));
     return { signer, signedFetch, request, code, replay: () => post("finish", body) };
   }
-  return { ...await login(true), login };
+  const proof = async (dev: string, offer: PqOffer) => ({ cred, sig: await sign(client.priv, clientProofText(dev, "rpc", offer)) });
+  // Authorize an enrolled test device with this test account before starting its daemon.
+  const pinDevice = async (dir: string) => {
+    const dev = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).deviceId;
+    const pk = loadIdentity(dir).publicHex;
+    const body = { v: 1 as const, acct: rootPk, kind: "device" as const, pk, dev, label: "test", iat: Date.now() };
+    const cred = { ...body, sig: await sign(root, credText(body)) };
+    writeFileSync(join(dir, "account.json"), JSON.stringify({ v: 1, acct: rootPk, cred }), { mode: 0o600 });
+    return cred;
+  };
+  return { ...await login(true), login, proof, pinDevice };
 }

@@ -22,6 +22,7 @@ import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, rollbackUpdate, updateAndRestart } from "./update.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
+import { recoverContinuations } from "./agentchat.ts";
 import * as continuous from "./continuous.ts";
 import * as desktop from "./desktop.ts";
 import * as e2e from "./e2e.ts";
@@ -89,6 +90,7 @@ function run() {
   tunnels.start(); // local ports that lead to other devices (doroko tunnel add ...)
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
+  recoverContinuations(logger);
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   let attempt = 0;
   let ws: WebSocket | null = null;

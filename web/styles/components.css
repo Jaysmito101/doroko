@@ -280,4 +280,7 @@
 .keygate-brand { display: flex; align-items: center; gap: var(--sp-3); }
 .keygate-brand h1 { margin: 0; font-size: var(--fs-xl); }
 .pair-wait { display: flex; align-items: center; gap: var(--sp-2); }
+.pair-qr, .pair-camera { align-self: center; width: min(100%, 288px); aspect-ratio: 1; flex: none; border-radius: var(--r-2); }
+.pair-qr { image-rendering: pixelated; }
+.pair-camera { object-fit: cover; background: var(--surface-2); }
 .steps-list { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }

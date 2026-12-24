@@ -1,5 +1,8 @@
 import { config } from "./config.ts";
 
+const restrictedFeatures = "microphone=(), geolocation=(), payment=(), usb=()";
+export const dashboardPermissions = `camera=(self), ${restrictedFeatures}`;
+
 export const SEC_HEADERS: Record<string, string> = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' https://api.github.com; manifest-src 'self'; frame-src 'self'; " +
@@ -9,7 +12,7 @@ export const SEC_HEADERS: Record<string, string> = {
   "Referrer-Policy": "no-referrer",
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Resource-Policy": "same-origin",
-  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  "Permissions-Policy": `camera=(), ${restrictedFeatures}`,
   ...(config.https ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
 };
 export function respond(body: BodyInit | null, status = 200, extra: Record<string, string> = {}) {

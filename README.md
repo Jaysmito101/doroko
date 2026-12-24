@@ -16,7 +16,9 @@ bun run start
 
 Choose **Create new account** to generate a cryptographic identity. Expand **Save recovery code** before reloading to back it up. Anyone who can reach the server can create an independent identity. Restrict network access for a private installation.
 
-To add a browser, use **Account → Copy browser pairing link** on an owner browser. Open the link in the new browser and enter its verification code on the owner. Recovery grants full owner authority. Signing out clears local identity keys and disconnects tabs in that browser. Save your recovery code first. To deny a browser future access, revoke its key under Account.
+To add a browser, open **Account → Account key → Show QR code** on an owner browser. On the new browser’s sign-in page at the same Doroko site, select **Scan QR code** and allow camera access. You can also use **Copy browser pairing link** and open that link in the new browser. Select **Pair this browser**, then **Review request** on the owner browser and enter the six-digit code shown on the new browser.
+
+Recovery grants full owner authority. Signing out clears local identity keys and disconnects tabs in that browser. Save your recovery code first. To deny a browser future access, revoke its key under Account.
 
 ### Starting fresh
 
@@ -162,6 +164,9 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
 - Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
   conversation and its attached images from the device). Claude Code and opencode continue their own sessions; Codex and Antigravity get the earlier turns
   replayed as context.
+- **Auto-continue when usage limits reset** is off by default. Turn it on above the message box or in the **+** menu on phones. You can opt in before sending, while the agent works, or after a limit stops a reply.
+  The device waits for the reported reset or checks the agent's usage, then continues in the same conversation with the usual permissions. You can close the browser.
+  Uncheck it to cancel. Sending a new message replaces the pending continuation. If the agent reports neither a reset time nor usable quota information, Doroko leaves the conversation paused.
 - *Account → Notifications* can notify this browser when an agent finishes while Doroko is in the background (the tab title also gets a marker). It only works while Doroko is open in some tab or window, since there is no push service, and the notification never contains anything that was said.
 - The conversation's menu copies the whole thread as Markdown (your messages, the agent's text, and a one-line note per tool call; tool output is never included).
 - Each finished reply ends with a small usage line (time taken, tokens in and out, and cost where the agent reports it).

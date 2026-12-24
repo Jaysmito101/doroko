@@ -89,7 +89,7 @@ async function call(path: string, method = "GET", body?: unknown, hdr: Record<st
 }
 let devId = "";
 const dashboardClient = () => {
-  dashboard ??= createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+  dashboard ??= createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, auth!.proof);
   return dashboard;
 };
 const rpcTo = (id: string, method: string, params: any = {}) => dashboardClient().rpc(id, method, params);
@@ -134,6 +134,9 @@ try {
   const enr = Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } });
   ok(enr.exitCode === 0, "daemon enrolls", enr.stderr.toString());
   ok(Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } }).exitCode !== 0, "enrollment token is single-use");
+  const cfgOf = (env: Record<string, string | undefined>) => join(process.platform === "win32" ? env.LOCALAPPDATA! : process.platform === "darwin" ? join(env.HOME!, "Library", "Application Support") : env.XDG_CONFIG_HOME!, process.platform === "win32" || process.platform === "darwin" ? "Doroko" : "doroko", "config.json");
+  const polDir = dirname(cfgOf(dEnv));
+  await owner.pinDevice(polDir);
   procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv, stdout: "ignore", stderr: "inherit" }));
   for (let i = 0; i < 60; i++) { const d = (await call("/api/devices")).data[0]; if (d?.online) { devId = d.id; break; } await Bun.sleep(150); }
   ok(!!devId, "daemon connects and shows online");
@@ -164,7 +167,7 @@ try {
 
   // ---- re-running the install command on a machine that is already set up renews it, never adds a duplicate ----
   const newTok = async () => /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
-  const cfgOf = (env: Record<string, string | undefined>) => join(process.platform === "win32" ? env.LOCALAPPDATA! : process.platform === "darwin" ? join(env.HOME!, "Library", "Application Support") : env.XDG_CONFIG_HOME!, process.platform === "win32" || process.platform === "darwin" ? "Doroko" : "doroko", "config.json");
+
   const enrollAs = async (env: Record<string, string | undefined>) => Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...env, DOROKO_TOKEN: await newTok() } as any });
   const id2 = JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId as string;
   const again = await enrollAs(dEnv2);
@@ -312,7 +315,7 @@ try {
   ok((await rpc("agent.run", { ws, agent: "codex", prompt: "   " })).status === 400, "empty prompt rejected");
   const off = await rpc("agent.run", { ws, agent: "codex", prompt: "hello" });
   ok(off.status === 422 && /disabled/.test(off.data.error), "agent sessions are off by default");
-  const polDir = process.platform === "win32" ? join(dEnv.LOCALAPPDATA, "Doroko") : join(dEnv.XDG_CONFIG_HOME, "doroko");
+
   mkdirSync(polDir, { recursive: true });
   writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
   // (aae1238 removed the repo-config refusal on purpose: agent sessions run with the CLI's full permissions)
@@ -343,7 +346,7 @@ try {
   const txt1C = t1C.blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("\n");
   ok(/Looking at the files\./.test(txt1C) && /preamble:yes prompt:hello thread/.test(txt1C) && txt1C.includes("doroko-image:pixel.png"), "text is assembled, the image instruction reaches the agent, and image links survive");
   ok(/resumed:no/.test(txt1C), "the first turn does not resume anything");
-  ok(t1C.usage?.input === 1200 && t1C.usage?.output === 340 && Math.abs((t1C.usage?.cost ?? 0) - 0.0123) < 1e-9, "what the agent reports using (tokens, cost) is kept on the reply");
+  ok(t1C.usage?.input === 200 && t1C.usage?.cached === 1000 && t1C.usage?.output === 340 && Math.abs((t1C.usage?.cost ?? 0) - 0.0123) < 1e-9, "what the agent reports using (tokens, cost) is kept on the reply");
   const onlyC = await rpc("chat.thread", { thread: thC, rev: done1C.rev });
   ok(onlyC.data.result.turns.length === 0 && onlyC.data.result.rev === done1C.rev, "polling with the current revision returns no turns (cheap)");
   const c2C = await rpc("chat.send", { ws, agent: "claude-code", prompt: "second message", thread: thC });
@@ -391,6 +394,22 @@ try {
   const cfC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "FAIL now" });
   const dfC = await waitC(cfC.data.result.id, (r) => r.turns.length > 0 && lastTurnC(r).state !== "running");
   ok(lastTurnC(dfC).state === "error" && lastTurnC(dfC).blocks.some((b: any) => b.k === "error" && /simulated failure/.test(b.text)), "a failing turn shows the agent's error");
+  // The CLI reports a reset. One thread opts in when sent, the other after the error and then cancels.
+  const limited = async (autoContinue: boolean) => {
+    const r = await rpc("chat.send", { ws, agent: "claude-code", prompt: "LIMIT_RESET", autoContinue, model: "opus" });
+    return waitC(r.data.result.id, (r) => lastTurnC(r)?.state === "error");
+  };
+  const limitedA = await limited(true), limitedB = await limited(false);
+  ok(limitedA.thread.limitWait?.kind === "reset" && !limitedB.thread.limitWait, "only the opted-in chat waits for its usage reset");
+  const toggle = (enabled: boolean) => rpc("chat.autoContinue", { thread: limitedB.thread.id, enabled });
+  ok((await toggle(true)).data.result.limitWait?.turn === lastTurnC(limitedB).id, "can opt in after the limit error");
+  ok(!(await toggle(false)).data.result.limitWait, "turning the setting off cancels the pending continuation");
+  const resumed = await waitC(limitedA.thread.id, (r) => lastTurnC(r)?.state === "done");
+  ok(resumed.turns.length === 2 && lastTurnC(resumed).via === "resume" && lastTurnC(resumed).model === "opus" &&
+    /resumed:fa4e/.test(JSON.stringify(lastTurnC(resumed).blocks)) && !resumed.thread.limitWait &&
+    lastTurnC(resumed).startedAt >= limitedA.thread.limitWait?.at, "after reset the same agent session continues once with its model");
+  await Bun.sleep(Math.max(0, lastTurnC(limitedB).limitResetAt + 5500 - Date.now()));
+  ok((await pollC(limitedB.thread.id)).turns.length === 1, "a cancelled continuation stays cancelled past the reset");
   // live: a dashboard watching this workspace is told when a chat reply changes (so it need not poll)
   const evMsgsC: any[] = [];
   const stopChatEvents = dashboardClient().onEvent((event) => evMsgsC.push(event));
@@ -435,6 +454,7 @@ try {
   const peerBox = await enrollHome("home-peerbox");
   await call(`/api/devices/${peerBox.id}`, "PATCH", { name: "peer-box" });
   const peerCfgDir = dirname(cfgOf(peerBox.env));
+  await owner.pinDevice(peerCfgDir);
   writeFileSync(join(peerCfgDir, "policy.json"), JSON.stringify({ agents: { remoteShell: true } })); // that device's owner says yes to commands (and only commands), locally
   const startPeer = async () => {
     const proc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: peerBox.env as any, stdout: "ignore", stderr: "ignore" });
@@ -471,6 +491,7 @@ try {
   // the other device's key changes (reinstalled / reset): the sender refuses before anyone is asked
   peerProc.kill(); await peerProc.exited;
   rmSync(join(peerCfgDir, "identity.json"));
+  await owner.pinDevice(peerCfgDir); // the replacement key needs its own device credential
   peerProc = await startPeer();
   ok((await fpOf()) !== fp1, "the new key reaches the server at the next connect");
   const r3 = await peerRun(null);
@@ -1032,14 +1053,14 @@ try {
   plainDash.sock.send(JSON.stringify({ t: "sub", items: [] }));
   ok(await Promise.race([plainDash.closed, Bun.sleep(3000).then(() => -1)]) === 1008, "a plaintext dashboard message closes the socket");
   { // device presence is pushed too
-    const d2 = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+    const d2 = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, auth!.proof);
     await d2.connect();
     d2.close();
   }
 
   // ---- API and RPC carried over the dashboard socket obey the same guards as the HTTP ones ----
   {
-    const dws = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+    const dws = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, auth!.proof);
     await dws.connect();
     const api = (path: string, method: string, body?: any) => dws.api(path, method, body);
     const rpcW = async (dev: string, method: string, params: any = {}) => {

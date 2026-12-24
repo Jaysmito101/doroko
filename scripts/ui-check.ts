@@ -48,17 +48,19 @@ const fakeBin = join(tmp, "fakebin"); mkdirSync(fakeBin, { recursive: true });
 Bun.spawnSync([process.execPath, "build", "--compile", join(root, "scripts", "fake-agent.ts"), "--outfile", join(fakeBin, "claude" + (process.platform === "win32" ? ".exe" : ""))], { cwd: root });
 const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
 const dEnv: Record<string, string | undefined> = { ...process.env, [pathKey]: fakeBin + delimiter + (process.env[pathKey] ?? ""), USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), XDG_CONFIG_HOME: join(home, ".config") };
-const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Doroko") : join(home, ".config", "doroko");
+const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Doroko") : process.platform === "darwin" ? join(home, "Library", "Application Support", "Doroko") : join(home, ".config", "doroko");
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
 
-const { signer, signedFetch, code: recoveryCode } = await testIdentity(B);
+const { signer, signedFetch, code: recoveryCode, proof, pinDevice } = await testIdentity(B);
 const en = await (await signedFetch(B + "/api/enroll", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
+const cred = await pinDevice(polDir);
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
 let devId = "";
 for (let i = 0; i < 80 && !devId; i++) { const d = await (await signedFetch(B + "/api/devices")).json(); if (d[0]?.online) devId = d[0].id; else await Bun.sleep(150); }
-const dashboard = createEncryptedDashboardClient(B, signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined);
+await signedFetch(B + "/api/account/key/creds", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ cred }) });
+const dashboard = createEncryptedDashboardClient(B, signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, proof);
 const rpc = async (method: string, params: any = {}) => (await dashboard.rpc(devId, method, params)).data.result;
 const ws = (await rpc("ws.add", { path: repo })).id;
 const base = `#/d/${devId}/w/${ws}`;
@@ -190,7 +192,7 @@ try {
     ok(await page.$eval(".md-imgbtn img", (i: any) => i.complete && i.naturalWidth > 0), `${name}: the image the agent pointed at shows inline`);
     ok(!!(await page.$(".msg-user .chip, .msg-user .att")), `${name}: the message shows its attachment`);
     ok(!!(await page.$(".reply-actions")), `${name}: finished replies offer Copy`);
-    ok(/1\.2k in/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line shows tokens used`);
+    ok(/200 in · 1\.0k cached · 340 out/.test(await page.$eval(".reply-actions .usage", (e: Element) => e.textContent ?? "").catch(() => "")), `${name}: the usage line separates new and cached input`);
     await page.bringToFront(); // the clipboard only works for a focused page
     // the conversation's actions are in its ⋯ menu (a sheet on a phone, a popover on a desktop)
     const headAction = async (item: RegExp, _icon: string) => {
@@ -200,6 +202,31 @@ try {
     if (mobile) {
       const room = await page.evaluate(() => ({ nav: getComputedStyle(document.querySelector(".nav")!).display, top: document.querySelector(".top") ? getComputedStyle(document.querySelector(".top")!).display : "none", transcript: document.querySelector(".transcript")!.getBoundingClientRect().height, vh: innerHeight, composer: document.querySelector(".composer")!.getBoundingClientRect().height }));
       ok(room.nav === "none" && room.top === "none" && room.transcript > room.vh * 0.7 && room.composer < 70, `${name}: an open conversation gets the whole phone screen (${JSON.stringify(room)})`);
+    } else {
+      await page.focus(".composer textarea");
+      await page.keyboard.sendCharacter("A draft that wraps when the chat narrows. ".repeat(4));
+      await page.click('.reply-actions button[aria-label^="Reply in a side thread"]');
+      await page.waitForSelector(".thread-panel .composer-send");
+      await page.waitForFunction(() => {
+        const draft = document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+        return draft.value.length > 0 && draft.scrollHeight <= draft.clientHeight + 1;
+      });
+      const fits = () => page.evaluate(() => {
+        const boxes = [...document.querySelectorAll(".composer")];
+        return boxes.length === 2 && boxes.every((c) => {
+          const pane = c.closest(".chat")!.querySelector(".transcript-wrap")!.getBoundingClientRect();
+          const box = c.querySelector(".composer-box")!.getBoundingClientRect();
+          const send = c.querySelector(".composer-send")!, r = send.getBoundingClientRect();
+          return box.left >= pane.left && box.right <= pane.right && send.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        });
+      });
+      ok(await fits(), "both message boxes and send buttons fit beside a side thread");
+      await page.focus(".thread-resize");
+      await page.keyboard.press("ArrowLeft");
+      ok(await fits(), "both message boxes stay in their panes after resizing");
+      await page.click(".thread-close");
+      await page.waitForSelector(".thread-panel", { hidden: true });
+      await page.$eval(".composer textarea", (e: HTMLTextAreaElement) => { e.value = ""; e.dispatchEvent(new Event("input", { bubbles: true })); });
     }
     await headAction(/Copy as Markdown/, "Copy as Markdown"); await sleep(400);
     const clip: string = await page.evaluate(() => navigator.clipboard.readText()).catch((e: Error) => "ERR " + e.message);

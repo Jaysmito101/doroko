@@ -2,7 +2,7 @@ import type { ThreadSummary } from "../../shared/agentchat.ts";
 import { addDays, startOfDay } from "../calendar/model.ts";
 
 /** A conversation counts as working, or as needing you, when it or any of its side threads does. */
-export const busy = (t: ThreadSummary) => !!t.running || !!t.threads?.some((k) => k.running);
+export const busy = (t: ThreadSummary) => !!t.running || !!t.limitWait || !!t.threads?.some((k) => k.running);
 export const asking = (t: ThreadSummary) => !!t.waiting || !!t.threads?.some((k) => k.waiting);
 
 /** The section of the conversations that were put away. */

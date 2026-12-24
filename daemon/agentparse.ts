@@ -15,7 +15,7 @@ export type AgentEvent =
   | { t: "usage"; input: number; output: number; cost?: number; cached?: number }
   /** Tokens one model call read (prompt + history): the active context size. */
   | { t: "context"; tokens: number }
-  | { t: "error"; text: string }
+  | { t: "error"; text: string; limitResetAt?: number }
   | { t: "done" };
 
 export type LineParser = (line: string) => AgentEvent[];
@@ -70,11 +70,16 @@ export function claudeParser(): LineParser {
   const tools = new Set<string>();
   let current = "";
   let any = false;
+  let limitResetAt: number | undefined;
   return (line) => {
     const m = parse(line); if (!m) return [];
     const out: AgentEvent[] = [];
     if (m.type === "system" && m.subtype === "init" && sid(m.session_id)) out.push({ t: "session", id: m.session_id });
-    else if (m.type === "stream_event") {
+    else if (m.type === "rate_limit_event") {
+      const info = m.rate_limit_info;
+      const at = info?.resetsAt;
+      limitResetAt = info?.status === "rejected" && Number.isFinite(at) && at > 0 ? (at < 1e10 ? at * 1000 : at) : undefined;
+    } else if (m.type === "stream_event") {
       const e = m.event;
       if (e?.type === "message_start") {
         current = str(e.message?.id);
@@ -94,7 +99,7 @@ export function claudeParser(): LineParser {
         out.push({ t: "toolres", id: b.tool_use_id, ok: b.is_error !== true, output: cut(clean(textOf(b.content)), LIMITS.toolOutput) });
     } else if (m.type === "result") {
       if (!any && typeof m.result === "string" && m.result) out.push({ t: "textstart" }, { t: "text", delta: clean(m.result) });
-      if (m.is_error === true || (typeof m.subtype === "string" && m.subtype.startsWith("error"))) out.push({ t: "error", text: cut(clean(resultError(m)), 500) });
+      if (m.is_error === true || (typeof m.subtype === "string" && m.subtype.startsWith("error"))) out.push({ t: "error", text: cut(clean(resultError(m)), 500), ...(limitResetAt ? { limitResetAt } : {}) });
       const u = m.usage;
       if (u && typeof u === "object") out.push(...usage(count(u.input_tokens) + count(u.cache_creation_input_tokens), count(u.output_tokens), money(m.total_cost_usd), count(u.cache_read_input_tokens)));
       out.push({ t: "done" });
