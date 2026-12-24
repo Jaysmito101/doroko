@@ -4,22 +4,21 @@ import { buildArgs } from "./agentchat.ts";
 import { capability, capabilities, invoke } from "./bridge/registry.ts";
 import type { Session } from "./bridge/types.ts";
 import { MENTOR_ROLE, mentorTurn, wantsDone } from "./mentor.ts";
-import { approves, briefFor, closeThreads, findTopic, importMentor, isOpen, mergeProfiles, startMentor, sweep } from "./mentor-record.ts";
+import { closeThreads, findTopic, importMentor, isOpen, mergeProfiles, startMentor, sweep } from "./mentor-record.ts";
 
 const DAY = 86_400_000;
 /** A thread of finished replies: each call is one learner message and what the mentor recorded for it. */
 function chat() {
   const turns: Turn[] = [];
-  let state = startMentor(), build = false;
+  let state = startMentor();
   const say = (prompt: string, ...records: Record<string, unknown>[]) => {
     const turn: Turn = { id: String(turns.length), prompt, attachments: [], startedAt: Date.now(), endedAt: 0, state: "running", blocks: [{ k: "text", text: "Reply" }], rev: 0 };
     turns.push(turn);
     const m = mentorTurn(state, "a", turn, true, () => turns, () => turns);
-    m.approve(); build = m.build;
     try { for (const r of records) m.hooks.record(r); }
     finally { turn.state = "done"; state = m.finish(state) ?? state; for (const t of turns) t.startedAt -= 10; for (const t of state.topics) if (t.asked) t.asked -= 10; }
   };
-  return { say, built: () => build, get: () => state, topic: (n: string) => findTopic(state, n)! };
+  return { say, get: () => state, topic: (n: string) => findTopic(state, n)! };
 }
 const ask = (topic: string, result = "ask") => ({ result, topic, feedback: "Why", question: `Explain ${topic}?` });
 
@@ -74,48 +73,6 @@ test("notes ask nothing, open no topic and survive a handover", () => {
   expect(() => c.say("x", { result: "observe", aspect: "work", topic: "D", feedback: "F", question: "Q?" })).toThrow();
 });
 
-const brief = { result: "brief", topic: "Export", feedback: "I add the button, you write the format", done: "A CSV opens in Excel", evidence: "export my notes as CSV" };
-test("the mentor changes files only for a brief in the learner's words that they approved", () => {
-  const c = chat();
-  expect(() => c.say("make it better", brief)).toThrow("Quote what the learner wants");
-  c.say("I need to export my notes as CSV", brief);
-  expect(c.built()).toBe(false);
-  c.say("what about commas?");
-  expect(c.built()).toBe(false);
-  c.say("Go ahead.");
-  expect(c.built()).toBe(true);
-  c.say("also quote the commas"); // approved work carries on until it is closed
-  expect(c.built()).toBe(true);
-  c.say("great", { result: "built", topic: "Export", feedback: "Added the button and quoting" });
-  expect(briefFor(c.get(), "a")).toBeUndefined();
-  expect(c.get().notes![0]).toMatchObject({ kind: "work", topic: "Export" });
-  c.say("yes");
-  expect(c.built()).toBe(false);
-});
-
-test("a changed brief needs approval again, a stop blocks it, and approval never travels", () => {
-  const c = chat();
-  c.say("I need to export my notes as CSV", brief);
-  c.say("yes", { ...brief, feedback: "Bigger plan" });
-  expect(briefFor(c.get(), "a")!.approved).toBeUndefined();
-  c.say("hmm", ask("Encoding", "stop"));
-  c.say("go");
-  expect(c.built()).toBe(false);
-  expect(importMentor(JSON.parse(JSON.stringify(c.get())), "b").briefs).toBeUndefined();
-});
-
-test("only a clear go-ahead approves", () => {
-  for (const s of ["Go ahead.", "yes", "ok do it", "looks good"]) expect(approves(s)).toBe(true);
-  for (const s of ["wait", "ok but don't touch the tests", "yes?", "why this way", "no", "ok, not yet"]) expect(approves(s)).toBe(false);
-});
-
-test("without approval every agent starts read-only", () => {
-  const o = { imageFiles: [], claudeStreamInput: false, mentor: true };
-  for (const [agent, flag] of [["claude-code", "--dangerously-skip-permissions"], ["codex", "--dangerously-bypass-approvals-and-sandbox"], ["opencode", "--auto"], ["antigravity", "--dangerously-skip-permissions"]] as const) {
-    expect(buildArgs(agent, o)).not.toContain(flag);
-    expect(buildArgs(agent, { ...o, build: true })).toContain(flag);
-  }
-});
 
 const trait = (name: string, more = {}) => ({ result: "observe", aspect: "pattern", topic: name, feedback: "Ships before testing", ...more });
 test("seeing a trait again strengthens it, and the learner can have it removed", () => {
@@ -155,8 +112,8 @@ test("mentoring stays cheap: rules once, a short digest, then next to nothing", 
   state.traits = Array.from({ length: 60 }, (_, i) => ({ name: `Trait ${i}`, aspect: "work", text, seen: 1, first: i, at: 1 }));
   const turn = { id: "t", prompt: "help me with the chat rename", attachments: [], startedAt: 2, endedAt: 0, state: "running", blocks: [], rev: 0 } as Turn;
   const sent = new Set<string>();
-  const size = (fresh: boolean, prompt = turn.prompt) => mentorTurn(state, "a", { ...turn, prompt }, true, () => [], () => [], false, [state], sent, fresh).prompt.length;
-  expect(MENTOR_ROLE.length).toBeLessThan(4600);
+  const size = (fresh: boolean, prompt = turn.prompt) => mentorTurn(state, "a", { ...turn, prompt }, true, () => [], () => [], [state], sent, fresh).prompt.length;
+  expect(MENTOR_ROLE.length).toBeLessThan(5400);
   expect(size(true)).toBeLessThan(3000);
   expect(size(false)).toBeLessThan(700);
   expect(size(false, "thanks")).toBeLessThan(100);
@@ -173,14 +130,15 @@ test("records on the last line are hidden, and one bad note does not cost the re
   expect(next.notes).toMatchObject([{ kind: "work", topic: "Cache" }]);
 });
 
-test("a resumed Codex session is read-only again unless this reply is approved", () => {
+test("a mentor has the same access as any chat, and Codex resumes with the options resume takes", () => {
   const id = "01a2a9cf-3808-7272-8411-b0586dad56a3", o = { imageFiles: ["x.png"], claudeStreamInput: false, session: id };
-  const locked = buildArgs("codex", { ...o, mentor: true });
-  expect(locked.slice(0, 2)).toEqual(["exec", "resume"]);
-  expect(locked.slice(-2)).toEqual([id, "-"]);
-  expect(locked).toContain('sandbox_mode="read-only"');
-  for (const args of [locked, buildArgs("codex", o)]) for (const flag of ["--sandbox", "--color", "--ephemeral"]) expect(args).not.toContain(flag);
-  expect(buildArgs("codex", { ...o, mentor: true, build: true })).not.toContain('sandbox_mode="read-only"');
+  for (const [agent, flag] of [["claude-code", "--dangerously-skip-permissions"], ["codex", "--dangerously-bypass-approvals-and-sandbox"], ["opencode", "--auto"], ["antigravity", "--dangerously-skip-permissions"]] as const) {
+    expect(buildArgs(agent, { ...o, mentor: true })).toContain(flag);
+  }
+  const args = buildArgs("codex", o);
+  expect(args.slice(0, 2)).toEqual(["exec", "resume"]);
+  expect(args.slice(-2)).toEqual([id, "-"]);
+  for (const flag of ["--sandbox", "--color", "--ephemeral"]) expect(args).not.toContain(flag);
   expect(buildArgs("codex", { ...o, session: undefined })).not.toContain("resume");
 });
 

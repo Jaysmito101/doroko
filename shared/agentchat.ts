@@ -105,13 +105,6 @@ export type MentorTrait = {
   name: string; aspect: "personality" | "work" | "understanding" | "pattern"; text: string;
   seen: number; first: number; at: number; evidence?: string;
 };
-/** Work the mentor offered to do itself. It can change files only after the learner approves this. */
-export type MentorBrief = {
-  thread: string; task: string; at: number; approved?: true;
-  /** What the learner wants, quoted from their own messages. */
-  want: string;
-  plan: string; done: string;
-};
 export type MentorNote = {
   kind: "behaviour" | "work" | "question"; topic: string; work: string; text: string; at: number;
   /** Why a question closed. */
@@ -125,8 +118,6 @@ export type MentorState = {
   /** Observations, work done and questions that closed unanswered, newest first. */
   notes?: MentorNote[];
   traits?: MentorTrait[];
-  /** At most one per thread. Never carried to another device: approval is given where the work happens. */
-  briefs?: MentorBrief[];
 };
 
 export type ThreadSummary = {

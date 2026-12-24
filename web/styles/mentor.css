@@ -24,11 +24,6 @@
 .mentor-rating i { width: 12px; height: 5px; border-radius: var(--r-1); background: var(--surface-3); }
 .mentor-rating i.on { background: var(--ok); }
 .mentor-rating span { margin-left: 5px; }
-.mentor-brief { margin: 0 0 5px; padding: 10px; border: 1px solid var(--border); border-left: 2px solid var(--ok); border-radius: var(--r-3); background: var(--surface); font-size: var(--fs-sm); max-height: 40dvh; overflow-y: auto; overflow-wrap: anywhere; }
-.mentor-brief dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 6px 0 10px; }
-.mentor-brief dt { color: var(--text-3); }
-.mentor-brief dd { margin: 0; }
-.mentor-brief-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-2); }
 .mentor-choice { display: flex; gap: 8px; align-items: center; font-size: var(--fs-sm); min-height: 36px; padding: 0 4px; cursor: pointer; }
 .mentor-choice input:checked { accent-color: var(--ok); }
 .mentor-choice input:checked + strong, .thread-top .mentor-mark, .newchat-kicker.mentoring { color: var(--ok); }

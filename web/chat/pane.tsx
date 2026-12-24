@@ -222,7 +222,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
   const mentorItem: MenuItem | false = !!meta && !meta.mentor && !moved && !running && !meta.limitWait && !queued.length && !meta.resolved && {
     icon: "mentor", label: "Enable Mentor Mode", hint: "Permanent", onClick: async () => {
-      if (!confirm("Enable Mentor Mode permanently for this thread? The agent makes sure you know what you want, guides you, and changes files only for work you approve. It shares one learner profile with the other Mentor Mode threads of this conversation. If the mentor stops you on something important, settle it before resolving.")) return;
+      if (!confirm("Enable Mentor Mode permanently for this thread? The agent makes sure you know what you want, and decides when to guide you and when to do the work itself, with full access to files and commands. It shares one learner profile with the other Mentor Mode threads of this conversation. If the mentor stops you on something important, settle it before resolving.")) return;
       try {
         await rpc(devId, "chat.mentor", { thread: threadId, enabled: true });
         await refresh(); onChanged();
@@ -343,7 +343,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={<>{meta?.mentor && <MentorProgress running={running} onGo={moved || !!meta.resolved ? undefined : (text) => void post({ text, images: [], mentions: [] })} devId={devId} threadId={threadId} state={meta.learning} onSaved={refresh} onVisit={(id) => visit(id)} onAsk={moved ? undefined : (text) => setPrefill({ text, n: Date.now(), append: true })} />}{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
+          notice={<>{meta?.mentor && <MentorProgress devId={devId} threadId={threadId} state={meta.learning} onSaved={refresh} onVisit={(id) => visit(id)} onAsk={moved ? undefined : (text) => setPrefill({ text, n: Date.now(), append: true })} />}{meta && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
           suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
@@ -561,7 +561,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
           </label>
           <AutoContinue checked={autoContinue} onChange={setAutoContinue} />
         </>}
-        foot={mentor ? "Your mentor guides you, or does the work once you’ve agreed what it should be." : "The agent can edit files and run commands here with full access."} />
+        foot={mentor ? "Your mentor guides you, or does the work once the goal is clear. It can edit files and run commands here." : "The agent can edit files and run commands here with full access."} />
       {model.sheet}
       {agent && usageOpen && <UsageSheet key={`${devId}:${agent.id}`} devId={devId} agent={agent.id} name={agent.name} onClose={() => setUsageOpen(false)} />}
     </div>

@@ -1,4 +1,4 @@
-import type { MentorBrief, MentorCheck, MentorNote, MentorState, MentorTopic, MentorTrait } from "../shared/agentchat.ts";
+import type { MentorCheck, MentorNote, MentorState, MentorTopic, MentorTrait } from "../shared/agentchat.ts";
 import { assessmentFields } from "./bridge/capabilities/mentor.ts";
 import { parseInput } from "./bridge/input.ts";
 import { bad } from "./bridge/types.ts";
@@ -71,31 +71,10 @@ export function mergeProfiles(states: MentorState[]) {
   };
 }
 
-export const briefFor = (state: MentorState, thread: string) => state.briefs?.find(b => b.thread === thread);
-export function setBrief(state: MentorState, thread: string, brief: MentorBrief | null) {
-  state.briefs = [...(brief ? [brief] : []), ...(state.briefs ?? []).filter(b => b.thread !== thread)];
-}
-/** Quoting the learner keeps the mentor from inventing what they want. */
-export function readBrief(input: Record<string, unknown>, thread: string, said: string[]): MentorBrief {
-  const { topic, feedback, evidence, done, question, rating, insight } = parseInput(assessmentFields, input);
-  if (question || rating || insight) throw bad("A brief takes topic, feedback (your plan), done and evidence.");
-  if (!done) throw bad("Say what observable result will show that this is done.");
-  const want = normalize(evidence ?? "");
-  if (want.replace(/[^\p{L}\p{N}]/gu, "").length < 12 || !said.some(s => normalize(s).includes(want))) {
-    throw bad("Quote what the learner wants from their own messages in this thread. If they haven't said it clearly, ask them.");
-  }
-  return { thread, task: topic, want, plan: feedback, done, at: Date.now() };
-}
-/** Only a clear go-ahead approves a brief. Anything else is treated as more discussion. */
-export const approves = (s: string) =>
-  /^\s*(go\b|yes\b|yep\b|yeah\b|ok(ay)?\b|sure\b|do it\b|build it\b|please do\b|proceed\b|approved?\b|start\b|looks good\b|sounds good\b|lgtm\b)/i.test(s) &&
-  !/\b(don['’]?t|do not|not yet|wait|hold on|stop|cancel|but first|no)\b|\?/i.test(s);
-
 /** Close questions the conversation has left behind: at most one ordinary question stays open per thread. */
 export function sweep(state: MentorState, now = Date.now()): boolean {
   const seen = new Set<string>();
   let changed = false;
-  if (state.briefs?.some(b => now - b.at >= QUESTION_MS)) { state.briefs = state.briefs.filter(b => now - b.at < QUESTION_MS); changed = true; }
   for (const t of state.topics.filter(t => isOpen(t) && !t.hold).sort((a, b) => askedAt(b) - askedAt(a))) {
     const reason = now - askedAt(t) >= QUESTION_MS ? "timed out" : seen.has(t.thread) || (t.idle ?? 0) >= QUESTION_IDLE ? "moved on" : undefined;
     if (reason) { closeQuestion(state, t, reason, now); changed = true; } else seen.add(t.thread);
@@ -106,9 +85,7 @@ export function sweep(state: MentorState, now = Date.now()): boolean {
 export function closeThreads(state: MentorState, threads: Set<string>, now = Date.now()): boolean {
   const open = state.topics.filter(t => isOpen(t) && !t.hold && threads.has(t.thread));
   for (const t of open) closeQuestion(state, t, "resolved", now);
-  const briefs = state.briefs?.length ?? 0;
-  if (briefs) state.briefs = state.briefs!.filter(b => !threads.has(b.thread));
-  return open.length > 0 || briefs !== (state.briefs?.length ?? 0);
+  return open.length > 0;
 }
 
 const ratings = { retry: [1, 2], practice: [3], pass: [4, 5], recall: [3, 4, 5] };

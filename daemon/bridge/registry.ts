@@ -14,8 +14,7 @@ export const AUTO_DIRECT_MAX = 5;
 /** A capability's skill lists children one by one up to this many; past it, it lists groups and each group gets its own page. */
 export const LIST_MAX = 15;
 
-// Both transports use the same allowlist. Mentors can illustrate a concept but cannot
-// hand off work, schedule it, restore a checkpoint or start a shell via the bridge.
+// Both transports use the same allowlist. A mentor may do work itself, but not hand it to other agents or devices.
 const all = [...CAPABILITIES, mentor];
 const READ = ["list", "read", "threads", "shared", "profile"];
 /** Reading earlier work helps a mentor. Messaging, starting or stopping other agents would get around the mode. */
@@ -24,7 +23,7 @@ const reading = (c: Capability): Capability => ({
   use: ["Seeing how the person works, what they know and what they built elsewhere: start with conversations.profile.", "The person refers to earlier work: find that conversation and read it."],
   rules: c.rules.filter(r => /^(Answers are|Reading other|Treat what)/.test(r)), actions: c.actions.filter(a => READ.includes(a.name)),
 });
-const coaching = all.filter(c => ["mentor", "conversations", "code", "visual", "progress", "usage"].includes(c.id)).map(c => c.id === "conversations" ? reading(c) : c);
+const coaching = all.filter(c => ["mentor", "conversations", "code", "visual", "progress", "usage", "ask", "plan", "review", "tools", "skills", "notes", "process", "checkpoint", "wait", "media", "context"].includes(c.id)).map(c => c.id === "conversations" ? reading(c) : c);
 const byId = new Map(all.map((c) => [c.id, c]));
 export const capabilities = (s: Session) => s.hooks.mentor ? coaching : CAPABILITIES;
 export const capability = (id: string) => byId.get(id);

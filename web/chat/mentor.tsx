@@ -14,7 +14,7 @@ export function MentorSettings() {
     <Card><div class="row">
       <div>
         <div class="card-title">Mentor Mode</div>
-        <div class="faint small">Start new chats in this browser with a tutor. Your mentor makes sure you know what you want, challenges assumptions, and either guides you or does the work once you approve its plan. Once enabled for a thread, it stays on.</div>
+        <div class="faint small">Start new chats in this browser with a tutor. Your mentor makes sure you know what you want, challenges assumptions, and decides when to guide you and when to do the work. Once enabled for a thread, it stays on.</div>
       </div>
       <Button sm aria-label="Mentor Mode for new chats" aria-pressed={enabled} class={enabled ? "btn-on" : ""} onClick={() => setEnabled(!enabled)}>{enabled ? "On" : "Off"}</Button>
     </div></Card>
@@ -39,7 +39,6 @@ function Rating({ value = 0 }: { value?: number }) {
 
 type Props = {
   devId: string; threadId: string; state?: MentorState; onSaved: () => void;
-  running?: boolean; onGo?: (text: string) => void;
   onVisit: (thread: string) => void; onAsk?: (text: string) => void;
 };
 
@@ -48,24 +47,14 @@ export function MentorProgress(p: Props) {
   const topics = topicsOf(p.state);
   const now = openCheck(p.state, p.threadId) ?? topics.find(t => t.thread === p.threadId) ?? topics[0];
   const waiting = topics.filter(isOpen).length;
-  const brief = p.state?.briefs?.find(b => b.thread === p.threadId);
   return <>
     <button type="button" class="mentor-progress" onClick={() => setOpen(true)} aria-label="Mentor Mode: your learning profile">
       <Icon name="mentor" size={17} />
       <strong>Mentor Mode</strong>
-      <span class="truncate">{brief?.approved ? `Agreed work · ${brief.task}` : now ? `${stages[now.phase]} · ${now.topic}` : "Your profile"}</span>
+      <span class="truncate">{now ? `${stages[now.phase]} · ${now.topic}` : "Your profile"}</span>
       {waiting > 0 && <b class="mentor-count" title="Open questions" aria-label={`${waiting} open`}>{waiting}</b>}
       <Icon name="chevron-right" size={14} />
     </button>
-    {brief && !brief.approved && !p.running && p.onGo && <div class="mentor-brief" role="group" aria-label={`Plan for ${brief.task}`}>
-      <b>{brief.task}</b>
-      <dl><dt>You want</dt><dd>“{brief.want}”</dd><dt>Plan</dt><dd>{brief.plan}</dd><dt>Done when</dt><dd>{brief.done}</dd></dl>
-      <div class="mentor-brief-actions">
-        <Button sm primary onClick={() => p.onGo!("Go ahead.")}>Go ahead</Button>
-        {p.onAsk && <Button sm onClick={() => p.onAsk!("Change the plan: ")}>Change it</Button>}
-        <span class="faint small">Lets the agent edit files and run commands for this.</span>
-      </div>
-    </div>}
     {open && <Sheet title="Your learning" large scrollable onClose={() => setOpen(false)}>
       <Profile {...p} onVisit={id => { setOpen(false); p.onVisit(id); }} onAsk={p.onAsk && (text => { setOpen(false); p.onAsk!(text); })} />
     </Sheet>}

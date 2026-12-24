@@ -805,7 +805,7 @@ function WorkPanel({ devId, wsId, base, status, run, busy, repository, pull, com
 
     {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
     <Button primary block icon="agent" disabled={!agentReady || sending} onClick={() => void askAgent()}>{sending ? "Sending…" : mentor ? "Review with a mentor" : pull.mergeable === false ? "Ask agent to resolve conflicts" : "Ask agent to address feedback"}</Button>
-    {reason ? <p class="faint xs">{reason}</p> : mentor ? <p class="faint xs">Mentor Mode will stay on in this chat. It guides you, and changes files only for work you approve.</p> : <p class="faint xs">The agent edits the working tree only. Review its diff, then commit and push.</p>}
+    {reason ? <p class="faint xs">{reason}</p> : mentor ? <p class="faint xs">Mentor Mode will stay on in this chat. It guides you, and makes changes itself when that fits.</p> : <p class="faint xs">The agent edits the working tree only. Review its diff, then commit and push.</p>}
     {installed.length > 0 && <Disclosure title="Agent options" icon="settings" flat><AgentPicker choice={choice} installed={installed} /></Disclosure>}
   </Card>;
 }

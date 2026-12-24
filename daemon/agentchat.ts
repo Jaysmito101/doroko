@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
-import { mentorOpenCode, mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
+import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
@@ -33,7 +33,7 @@ import { checkStructured, describeAnswer, upsertEnv, validSecretValue, SECRET_FI
 
 /**
  * Agent chat: threads of turns with a coding agent, kept on this device so they survive restarts and can be deleted.
- * Agent sessions are opt-in per device. Mentor Mode restricts the usual full-access CLI and bridge.
+ * Agent sessions are opt-in per device. Mentor Mode uses the same access with its own rules and a smaller bridge.
  * Prompts go on stdin. An agent may print as much as it likes; only a bounded part is kept for display.
  * This module stores and displays the conversation.
  */
@@ -644,7 +644,7 @@ export function recoverContinuations(logger: Logger) {
   }
 }
 
-/** No inverse RPC. Do not resume a session that was previously told to use full access. */
+/** No inverse RPC. The session starts over, so the agent does not carry on in its old role. */
 export function enableMentor(id: string): ThreadSummary {
   load();
   const t = threads.get(id);
@@ -1002,32 +1002,30 @@ function drain(logger: Logger, thread: string) {
 }
 
 /** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
-export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string; mentor?: boolean; build?: boolean; bridgeUrl?: string }): string[] {
-  const locked = o.mentor && !o.build; // a mentor reads only, except in a reply doing work the learner approved
+export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string; mentor?: boolean; bridgeUrl?: string }): string[] {
   const model = o.model ? (agent === "opencode" && o.effort ? `${o.model}#${o.effort}` : o.model) : "";
   switch (agent) {
     case "claude-code": return [
       "-p", ...(o.session ? ["--resume", o.session] : []), ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
-      ...(locked ? ["--permission-mode", "dontAsk", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep,mcp__doroko__doroko"] : ["--dangerously-skip-permissions"]),
+      "--dangerously-skip-permissions",
       "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ...(o.claudeStreamInput ? ["--input-format", "stream-json"] : []),
       ...(o.mcpConfig ? ["--mcp-config", o.mcpConfig] : []),
       "--append-system-prompt", (o.mentor ? MENTOR_ROLE : AGENT_PREAMBLE) + (o.system ? "\n\n" + o.system : ""),
     ];
     case "codex": return [
-      // "exec resume" has no --sandbox: the config key does the same for both, and replaces whatever access the session had before.
-      "exec", ...(o.session ? ["resume"] : []), ...(locked ? ["--ignore-user-config", "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'] : ["--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust"]), "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
+      "exec", ...(o.session ? ["resume"] : []), "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
       ...(o.mentor && o.bridgeUrl ? ["-c", `mcp_servers.doroko.url="${o.bridgeUrl}/mcp"`, "-c", 'mcp_servers.doroko.bearer_token_env_var="DOROKO_BRIDGE_TOKEN"'] : []),
       ...o.imageFiles.flatMap((f) => ["--image", f]),
       "--skip-git-repo-check", ...(o.session ? [o.session] : ["--color", "never"]), "-",
     ];
     case "opencode": return [
       "run", ...(o.session ? ["-s", o.session] : []), ...o.imageFiles.flatMap((f) => ["-f", f]),
-      ...(locked ? ["--agent", "mentor"] : ["--agent", "build", "--auto"]), "--format", "json", ...(model ? ["--model", model] : []),
+      "--agent", "build", "--auto", "--format", "json", ...(model ? ["--model", model] : []),
     ];
     case "antigravity": return [
       "--input-format", "stream-json", "--output-format", "stream-json",
-      ...(locked ? ["--mode", "plan", "--sandbox", "--disable-slash-commands"] : ["--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS]),
+      "--mode", "accept-edits", "--dangerously-skip-permissions", "--settings", AGY_SETTINGS,
       ...(model ? ["--model", model] : []), ...(o.effort ? ["--effort", o.effort] : []),
     ];
     default: throw new Error("unknown agent");
@@ -1174,8 +1172,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const id0 = t.id;
   if (t.mentor) sweep(learningOf(t));
   const mentorSent = new Set(resume ? t.mentorSent ?? [] : []); // what this session has already been told about the learner
-  const mentor = t.mentor ? mentorTurn(learningOf(t), t.id, turn, !via && !a.job && !a.queue, () => { const root = threads.get(rootOf(id0)); return root ? [root, ...threadsBelow(root.id)].flatMap((x) => x.turnList) : []; }, () => threads.get(id0)?.turnList ?? [], via === "steer" || via === "resume", learnerProfiles().filter((x) => x.id !== rootOf(id0)).map((x) => x.learning), mentorSent, !resume) : undefined;
-  if (mentor?.approve()) setLearning(t, learningOf(t));
+  const mentor = t.mentor ? mentorTurn(learningOf(t), t.id, turn, !via && !a.job && !a.queue, () => { const root = threads.get(rootOf(id0)); return root ? [root, ...threadsBelow(root.id)].flatMap((x) => x.turnList) : []; }, () => threads.get(id0)?.turnList ?? [], learnerProfiles().filter((x) => x.id !== rootOf(id0)).map((x) => x.learning), mentorSent, !resume) : undefined;
   const thread0 = t;
   let bump = () => {};
   const blockOf = <K extends Block["k"]>(k: K, pred: (b: Extract<Block, { k: K }>) => boolean = () => true) => turn.blocks.find((b) => b.k === k && pred(b as Extract<Block, { k: K }>)) as Extract<Block, { k: K }> | undefined;
@@ -1235,10 +1232,10 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
   try {
-    args = buildArgs(a.agent, { mentor: t.mentor, build: mentor?.build, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
+    args = buildArgs(a.agent, { mentor: t.mentor, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
     const overrides: Record<string, string> = {};
     if (a.agent === "opencode") {
-      const config = mentor && !mentor.build ? mentorOpenCode : JSON.parse(OPENCODE_FULL_ACCESS);
+      const config = JSON.parse(OPENCODE_FULL_ACCESS);
       overrides.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...config, mcp: br.opencodeMcp() });
     }
     env = { ...agentEnv(overrides, root), ...br.env };
@@ -1254,14 +1251,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   delete t.resolved; // a new message reopens it, and every conversation above it
   for (const up of threadsAbove(t.id)) if (up.resolved) { delete up.resolved; up.rev++; save(up); }
   // what "undo this reply" goes back to: recorded now, before the agent (which needs a model round-trip first) can change anything
-  if ((!mentor || mentor.build) && via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
+  if (via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
   if (RESUMES.has(a.agent)) { t.threadsKey = tKey; t.sharedSeen = now; }
   if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   if (t.branchCtx) t.branchCtx.briefed = true;
   const lv: Live = { proc, stopped: false }; live.set(t.id, lv);
   t.proc = { pid: proc.pid, bin: basename(bin) }; save(t); // written now: if the daemon dies, the next one can stop this agent
-  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (${mentor ? mentor.build ? "mentor, approved work" : "mentor" : "full access"}${images.length ? `, ${images.length} image(s)` : ""})`);
+  logger.info(`agent turn ${turn.id} started: ${a.agent} in workspace ${a.ws} thread ${t.id} (${mentor ? "mentor" : "full access"}${images.length ? `, ${images.length} image(s)` : ""})`);
   if (claudeStream) {
     const content = [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text }];
     proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
