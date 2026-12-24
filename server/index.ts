@@ -660,12 +660,14 @@ const server = Bun.serve<WsData>({
         return respond(Bun.file(f), 200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
       }
 
-      const a = assets.get(path === "/" ? "/index.html" : path);
+      const dashboard = path === "/" || path === "/index.html";
+      const a = assets.get(dashboard ? "/index.html" : path);
       if (!a) return respond("not found", 404);
       return respond(a.body as unknown as BodyInit, 200, {
         "Content-Type": a.type,
-        ...(path === "/" || path === "/index.html" ? { "Permissions-Policy": dashboardPermissions } : {}),
-        "Cache-Control": path === "/" || path === "/sw.js" || path.endsWith(".html") ? "no-store" : "public, max-age=3600",
+        // Keep Cloudflare from injecting an inline challenge into the strict-CSP dashboard.
+        ...(dashboard ? { "Permissions-Policy": dashboardPermissions, "Cache-Control": "no-store, no-transform" }
+          : { "Cache-Control": path === "/sw.js" || path.endsWith(".html") ? "no-store" : "public, max-age=3600" }),
       });
     } catch (e) {
       console.error("request error", e instanceof Error ? e.message : e);

@@ -433,7 +433,7 @@ export function DevicePage({ id }: { id: string }) {
   return (
     <>
       <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack>
-        {d.online && <LocalBadge dev={d.id} />}
+        {d.online && <LocalBadge dev={d.id} verify />}
         <Badge tone={d.online ? "ok" : "neutral"}><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Badge>
         <IconButton icon="pencil" label="Rename device" onClick={() => setRenaming(true)} />
       </Header>

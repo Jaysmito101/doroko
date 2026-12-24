@@ -97,12 +97,14 @@
 input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; accent-color: var(--accent); }
 
 /* ---- Changes view ---- */
+.git-changes { gap: var(--sp-2); }
+.git-changes > .section { gap: var(--sp-1); }
 .git-changes-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); }
 .fview { justify-content: flex-end; margin-left: auto; }
 
-.frow { display: flex; align-items: stretch; min-height: 48px; transition: background .1s; }
+.git-changes .frow { display: flex; align-items: stretch; min-height: var(--hit); transition: background .1s; }
 .frow.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
-.check { flex: 0 0 46px; display: flex; align-items: center; justify-content: center; }
+.check { flex: 0 0 var(--hit); display: flex; align-items: center; justify-content: center; }
 .check-box {
   width: 20px; height: 20px; display: flex; align-items: center; justify-content: center;
   border: 1.5px solid var(--border-strong); border-radius: var(--r-2);
@@ -112,7 +114,8 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
 .check:disabled { opacity: .5; }
 @media (hover: hover) { .check:hover:not(:disabled) .check-box { border-color: var(--accent); } }
 
-.fmain { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 4px; text-align: left; }
+.frow .fmain { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center; gap: 6px; padding: 2px 6px 2px 2px; text-align: left; }
+.frow .tree-guides { margin-block: -2px; }
 .fconflict .fmain { padding-left: 12px; }
 .fconflict .fmain > .badge:last-child { margin-left: auto; }
 .frow .fpath { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
@@ -132,6 +135,14 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
   min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
   background: var(--surface-3); color: var(--text-2); font-size: 11px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+@media (pointer: fine) and (min-width: 701px) {
+  .git-changes-bar { --ctl-h: 30px; --ctl-h-sm: 24px; }
+  .git-changes .git-search input { min-height: 30px; padding-block: 3px; font-size: var(--fs-sm); }
+  .git-changes .frow { min-height: 28px; }
+  .frow .check, .frow .fdiscard { flex-basis: 30px; }
+  .frow .check-box { width: 16px; height: 16px; }
+  .frow .fpath { flex-flow: row wrap; align-items: baseline; column-gap: 6px; }
 }
 
 /* ---- Commit composer card ---- */
@@ -340,9 +351,6 @@ input[type="checkbox"] { width: 18px; min-height: 0; height: 18px; margin: 0; ac
 .ide-tmenu .btn-icon { width: 30px; min-height: 30px; color: var(--text-3); opacity: .75; }
 .tree-row:hover .ide-tmenu .btn-icon { opacity: 1; }
 .ide-tree-note { padding: 6px 10px; }
-.frow.tree-row { min-height: 46px; }
-.frow.tree-row .tree-main { min-height: 46px; padding: 6px 8px; }
-.frow.tree-row .tree-guides { margin-top: -6px; margin-bottom: -6px; }
 @media (pointer: coarse), (max-width: 700px) {
   .tree-row, .tree-main { min-height: 42px; }
   .ide-tmenu .btn-icon { width: 38px; min-height: 38px; opacity: 1; }

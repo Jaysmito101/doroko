@@ -10,10 +10,25 @@ export function probe(server: string) {
   listener ??= Bun.serve({
     hostname: "127.0.0.1", port: 0, development: false,
     fetch(req, host) {
-      const id = new URL(req.url).pathname.slice(1);
+      const path = new URL(req.url).pathname;
+      const verify = path.startsWith("/verify/");
+      const id = path.slice(verify ? "/verify/".length : 1);
       const ticket = tickets.get(id);
-      if (req.headers.get("host") !== "127.0.0.1:" + host.port || req.headers.get("origin") !== origin ||
-          !ticket || ticket.expires <= Date.now() || !["GET", "OPTIONS"].includes(req.method)) return new Response(null, { status: 403 });
+      const h = req.headers;
+      const denied = () => new Response(null, { status: 403 });
+      if (h.get("host") !== "127.0.0.1:" + host.port || !ticket || ticket.expires <= Date.now()) return denied();
+      if (verify) {
+        // A link navigation has no Origin. Require a click from the enrolled dashboard
+        // and only redirect there. The fragment never goes to the dashboard server.
+        if (req.method !== "GET" || h.get("sec-fetch-mode") !== "navigate" || h.get("sec-fetch-dest") !== "document" ||
+            h.get("sec-fetch-user") !== "?1" || h.get("referer") !== origin + "/" ||
+            (h.has("origin") && h.get("origin") !== origin)) return denied();
+        return new Response(null, { status: 303, headers: {
+          Location: origin + "/#local-check=" + id + "." + ticket.proof,
+          "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        } });
+      }
+      if (h.get("origin") !== origin || !["GET", "OPTIONS"].includes(req.method)) return denied();
       return new Response(req.method === "GET" ? ticket.proof : null, { headers: {
         "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET",
         "Access-Control-Allow-Private-Network": "true", "Cache-Control": "no-store", "Content-Type": "text/plain",

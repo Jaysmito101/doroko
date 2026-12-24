@@ -494,7 +494,7 @@ function Changes({ base, route, status, run, busy, loading, devId, wsId }: { dev
   void devId; void wsId;
 
   return (
-    <div class="stack">
+    <div class="stack git-changes">
       {status.entries.length > 0 && (
         <div class="git-changes-bar">
           <span class="small faint">{summaryParts.join(" · ")}</span>

@@ -2,24 +2,29 @@ import { useEffect, useState } from "preact/hooks";
 import { rpc, toast } from "./api.ts";
 import { saveWorkspaceFile } from "./lang.ts";
 import { href } from "./router.ts";
+import { matchesProof } from "./local-proof.ts";
 
 type Ticket = { id: string; proof: string };
-const checks = new Map<string, { until: number; value: Promise<Ticket | null> }>();
-async function check(dev: string) {
+type Challenge = { url: string; id: string; hash: string; until: number };
+type Result = { ticket: Ticket; challenge?: never } | { challenge: Challenge; ticket?: never };
+const checks = new Map<string, { until: number; value: Promise<Result | null> }>();
+async function check(dev: string): Promise<Result | null> {
+  const until = Date.now() + 80000; // Leave a margin before the daemon's 90 second expiry.
   const { port, id, hash } = await rpc(dev, "local.probe");
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-f0-9]{48}$/.test(id)) return null;
-  const response = await fetch("http://127.0.0.1:" + port + "/" + id, {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^[a-f0-9]{48}$/.test(id) || !/^[a-f0-9]{64}$/.test(hash)) return null;
+  const base = "http://127.0.0.1:" + port;
+  const response = await fetch(base + "/" + id, {
     credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(8000),
-  });
+    targetAddressSpace: "loopback",
+  } as RequestInit).catch(() => null);
+  if (!response) return { challenge: { url: base + "/verify/" + id, id, hash, until } };
   if (!response.ok) return null;
   const proof = await response.text();
-  if (!/^[a-f0-9]{64}$/.test(proof)) return null;
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(proof));
-  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("") === hash ? { id, proof } : null;
+  return await matchesProof(proof, hash) ? { ticket: { id, proof } } : null;
 }
 
-export function useLocal(dev: string) {
-  const [state, set] = useState<{ dev: string; ticket: Ticket | null }>();
+function useLocalCheck(dev: string) {
+  const [state, set] = useState<{ dev: string; result: Result | null }>();
   useEffect(() => {
     if (!dev) return;
     let live = true;
@@ -30,18 +35,47 @@ export function useLocal(dev: string) {
         entry = { until: Date.now() + 45000, value: check(dev).catch(() => null) };
         checks.set(dev, entry);
       }
-      void entry.value.then(ticket => { if (live) set({ dev, ticket }); });
+      void entry.value.then(result => { if (live && checks.get(dev) === entry) set({ dev, result }); });
     }
     refresh();
     const timer = setInterval(refresh, 15000);
     document.addEventListener("visibilitychange", refresh);
-    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
+    document.addEventListener("doroko:local", refresh);
+    return () => {
+      live = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("doroko:local", refresh);
+    };
   }, [dev]);
-  return state?.dev === dev ? state.ticket : null;
+  return state?.dev === dev ? state.result : null;
 }
 
-export function LocalBadge({ dev }: { dev: string }) {
-  return useLocal(dev) ? <span class="local-badge">This machine</span> : null;
+export function useLocal(dev: string) {
+  return useLocalCheck(dev)?.ticket ?? null;
+}
+
+function VerifyLocal({ dev, challenge }: { dev: string; challenge: Challenge }) {
+  const { url, id, hash, until } = challenge;
+  function listen() {
+    const channel = new BroadcastChannel("doroko-local-" + id);
+    const timer = setTimeout(() => channel.close(), Math.max(0, until - Date.now()));
+    channel.onmessage = async ({ data }) => {
+      if (!await matchesProof(data, hash) || Date.now() >= until) return;
+      channel.close();
+      clearTimeout(timer);
+      checks.set(dev, { until, value: Promise.resolve({ ticket: { id, proof: data } }) });
+      document.dispatchEvent(new Event("doroko:local"));
+    };
+  }
+  return <a class="btn btn-sm btn-link" href={url} target="_blank" rel="noopener" referrerPolicy="origin"
+    onClick={listen} title="If Doroko runs here, open its local verification page in a new tab.">Verify this machine</a>;
+}
+
+export function LocalBadge({ dev, verify }: { dev: string; verify?: boolean }) {
+  const result = useLocalCheck(dev);
+  if (result?.ticket) return <span class="local-badge">This machine</span>;
+  return verify && result?.challenge ? <VerifyLocal dev={dev} challenge={result.challenge} /> : null;
 }
 
 export function Preview({ dev, url }: { dev: string; url: string }) {
@@ -56,7 +90,8 @@ export function Preview({ dev, url }: { dev: string; url: string }) {
 // Kept in this dashboard tab only. Never touch the system clipboard or persist file contents.
 let clip: { name: string; text?: string; bytes?: Uint8Array } | undefined;
 export function LocalBar({ dev, ws, path, line }: { dev: string; ws: string; path: string; line: number }) {
-  const ticket = useLocal(dev);
+  const result = useLocalCheck(dev);
+  const ticket = result?.ticket;
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(clip?.name);
   async function run(action: string) {
@@ -82,6 +117,7 @@ export function LocalBar({ dev, ws, path, line }: { dev: string; ws: string; pat
   }
   const button = (action: string, label: string) => <button type="button" onClick={() => void run(action)}>{label}</button>;
   return <div class="local-bar">
+    {result?.challenge && <VerifyLocal dev={dev} challenge={result.challenge} />}
     {ticket && <span class="local-badge">This machine</span>}
     {ticket && button("editor", "Open in VS Code")}
     {ticket && button("reveal", "Reveal in folder")}

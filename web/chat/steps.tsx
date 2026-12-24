@@ -34,7 +34,10 @@ function StepBody({ s, kind, full, link }: { s: Step; kind: Kind; full: string; 
   const diffs = kind === "edit" ? editDiff(s.input) : null;
   if (diffs) return (
     <div class="step-body">
-      {diffs.map((d, n) => <pre class="step-diff" key={n}>{d.before && lines(d.before).map((l, i) => <span class="del" key={"d" + i}><Code text={l} />{"\n"}</span>)}{lines(d.after).map((l, i) => <span class="add" key={"a" + i}><Code text={l} />{"\n"}</span>)}</pre>)}
+      {diffs.map((d, n) => <pre class="step-diff" key={n}>
+        {d.before && <Code file={full} text={d.before.replace(/\n$/, "")} change="del" />}
+        <Code file={full} text={d.after.replace(/\n$/, "")} change="add" />
+      </pre>)}
       {s.status === "error" && s.output && <pre class="step-err">{s.output}</pre>}
     </div>
   );

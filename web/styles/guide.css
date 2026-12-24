@@ -1,0 +1,88 @@
+/* Built-in code walkthroughs. Source stays selectable, with its own scroll area. */
+.cg { min-width: 0; overflow-wrap: anywhere; }
+.cg .widget-head { padding-block: 3px; }
+.cg .widget-head > svg { color: var(--accent); }
+.cg-body { min-width: 0; font-size: var(--fs-sm); }
+.cg-summary { padding: 10px 14px 6px; color: var(--text-2); }
+.cg-file, .cg-modes, .cg-find, .cg-nav { display: flex; align-items: center; gap: 3px; padding: 3px 6px 3px 12px; min-height: 36px; }
+.cg-body .btn-icon { width: var(--ctl-h-sm); min-height: var(--ctl-h-sm); }
+.cg-body .btn-icon svg { width: 16px; height: 16px; }
+.cg-body .btn[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+.cg-path { flex: 1; display: flex; gap: 4px; align-items: center; min-width: 0; font: 12px/1.45 var(--font-mono); color: var(--text-2); }
+.cg-path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.cg-path svg, .cg-path b { flex: none; white-space: nowrap; }
+.cg-path b, a.cg-path:hover { color: var(--accent); font-weight: 500; }
+.cg-modes { gap: 10px; padding-bottom: 8px; font: 12px var(--font-mono); flex-wrap: wrap; }
+.cg-modes .seg button { padding: 0 9px; font: 500 12px var(--font-sans); min-height: 25px; }
+.cg-modes b:first-of-type, .cg-add b { color: var(--ok); }
+.cg-modes b:last-of-type, .cg-del b { color: var(--danger); }
+.cg-find { padding-bottom: 6px; }
+.cg-find input { flex: 1; min-width: 0; min-height: var(--ctl-h-sm); padding: 2px 8px; font-size: inherit; }
+.cg-find span { font-size: var(--fs-xs); color: var(--text-2); }
+.cg-scroll, .cg-fields, .cg-map {
+  max-height: 350px; overflow: auto; border-block: 1px solid var(--border); background: var(--bg);
+  outline-offset: -2px;
+}
+.cg-scroll { padding: 10px 0; font: 13px/22px Consolas, var(--font-mono); tab-size: 4; }
+.cg-hunk { color: var(--text-3); padding: 0 12px 6px; font-size: 12px; }
+.cg-lines { display: table; width: 100%; }
+.cg-line { display: table-row; }
+.cg-gutter, .cg-line code { display: table-cell; vertical-align: top; }
+.cg-gutter {
+  position: sticky; left: 0; white-space: nowrap; text-align: right; user-select: none;
+  color: var(--text-3); background: var(--bg); border-right: 1px solid var(--border); width: 1%;
+}
+.cg-gutter span, .cg-gutter button { display: inline-block; padding: 0 9px; min-width: 6ch; font-size: 12px; line-height: inherit; }
+.cg-gutter:has(b) span { min-width: 4ch; padding-inline: 4px; }
+.cg-gutter button { color: var(--accent); width: 100%; text-align: right; }
+.cg-gutter button:hover { text-decoration: underline; }
+.cg-gutter b { display: inline-block; width: 2ch; text-align: center; }
+.cg-line code { background: none; font: inherit; padding: 0 12px; white-space: pre; }
+.cg-lines.wrap code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cg-line[aria-current], .cg-fields [aria-current] { background: var(--accent-soft); }
+.cg-line[aria-current] .cg-gutter { color: var(--accent); box-shadow: inset 3px 0 var(--accent); background: var(--surface-2); }
+.cg-add { background: var(--diff-add-bg); }
+.cg-del { background: var(--diff-del-bg); }
+.cg-change { background: color-mix(in srgb, var(--ok) 25%, transparent); }
+.cg-del .cg-change { background: color-mix(in srgb, var(--danger) 25%, transparent); }
+.cg-match, .cg-line.cg-jump { background: var(--warn-soft); }
+.cg-symbol { background: var(--accent-soft); outline: 1px solid var(--accent); border-radius: 2px; }
+.cg-match.current { background: var(--warn); color: var(--bg); }
+.tok-call { color: var(--mark-3); }
+.cg-nav { gap: 6px; padding: 6px 9px 3px 14px; }
+.cg-nav > span { flex: none; font: 12px var(--font-mono); color: var(--accent); background: var(--accent-soft); padding: 3px 7px; border-radius: var(--r-3); }
+.cg-nav select { flex: 1; min-width: 0; font-size: inherit; font-weight: 600; padding: 2px 3px; min-height: var(--ctl-h-sm); background: var(--surface); border-color: transparent; text-overflow: ellipsis; }
+.cg-nav select:hover, .cg-nav .btn { border-color: var(--border); }
+.cg-detail { display: grid; gap: 8px; padding: 0 14px 12px; line-height: 1.55; }
+.cg-detail > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; }
+.cg-detail > div > span { color: var(--text-3); font-size: var(--fs-xs); }
+.cg-detail code { color: var(--mark-2); background: var(--surface-2); font-size: 12.5px; padding: 2px 6px; }
+.cg-fields button { display: flex; width: 100%; gap: 12px; padding: 7px 14px; border-bottom: 1px solid var(--border); }
+.cg-fields button:last-child { border: 0; }
+.cg-fields code { background: none; padding: 0; font-size: 13px; }
+.cg-fields code:first-child { color: var(--accent); flex: 0 1 35%; }
+.cg-fields code + code { color: var(--warn); }
+.cg-map { padding: 12px; }
+.cg-limb { display: flex; flex-direction: column; align-items: center; }
+.cg-map > .cg-limb { width: max-content; min-width: 100%; }
+.cg-limb .btn, .cg-choices .btn { white-space: normal; line-height: 1.4; padding-block: 5px; flex-shrink: 1; }
+.cg-limb .btn { max-width: 142px; }
+.cg-limb .cg-link { border-style: dashed; }
+.cg-limb [aria-current] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.cg-branches { display: flex; gap: 8px; padding: 12px 4px 0; background: linear-gradient(var(--text-3),var(--text-3)) center top / 1px 12px no-repeat; }
+.cg-branches > .cg-limb { position: relative; }
+.cg-branches > .cg-limb::before { content: ""; position: absolute; inset: 0 -4px auto; border-top: 1px solid var(--text-3); }
+.cg-branches > .cg-limb:first-child::before { left: 50%; }
+.cg-branches > .cg-limb:last-child::before { right: 50%; }
+.cg-limb > span { max-width: 140px; padding: 8px 0; color: var(--text-2); text-align: center; font-size: 12px; background: linear-gradient(var(--text-3),var(--text-3)) center top / 1px 6px no-repeat, linear-gradient(var(--text-3),var(--text-3)) center bottom / 1px 6px no-repeat; }
+.cg-choices:empty { display: none; }
+.cg .sheet-lg { width: min(1100px, 100vw); height: 92dvh; }
+.cg .sheet-body { padding: 0; }
+.cg .sheet-body .cg-scroll, .cg .sheet-body .cg-map, .cg .sheet-body .cg-fields { max-height: 58dvh; }
+@media (pointer: coarse), (max-width: 700px) {
+  .cg-line code { padding-inline: 7px; }
+  .cg-body .btn-icon, .cg .widget-head .btn, .cg-modes .seg button { min-height: 38px; }
+  .cg-find input { font-size: 16px; }
+  .cg-nav { gap: 3px; padding-inline: 8px; }
+  .cg-fields button { min-height: 40px; }
+}

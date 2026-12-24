@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import { parseDiff, type Hunk, type Line } from "../shared/diffparse.ts";
 import { Icon } from "./icons.tsx";
 import { useWrap } from "./prefs.ts";
-import { tokenize } from "./code.tsx";
+import { tokenize } from "./tokenize.ts";
 import { Badge, Button, Notice, type Tone } from "./ui.tsx";
 
 export { parseDiff, type FileDiff } from "../shared/diffparse.ts";

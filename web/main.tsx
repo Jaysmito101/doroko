@@ -8,6 +8,7 @@ import { restoreAccount, useToasts } from "./api.ts";
 import { DevicePage, DevicesPage } from "./devices.tsx";
 import { Icon, Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
+import { finishLocalCheck } from "./local-proof.ts";
 import { LogsPage } from "./logs.tsx";
 import { TopBar } from "./topbar.tsx";
 import { KeyGate } from "./keygate.tsx";
@@ -224,4 +225,4 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(e => console.warn("Offline dashboard unavailable", e));
 }
 
-render(<App />, document.getElementById("app")!);
+if (!finishLocalCheck()) render(<App />, document.getElementById("app")!);

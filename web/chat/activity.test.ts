@@ -36,6 +36,17 @@ test("a summary counts files once and keeps one order", () => {
   expect(changedFiles([...s, step("Edit", { file_path: "bad" }, "error"), step("Write", { file_path: "c" })])).toEqual(["a", "c"]);
 });
 
+test("the hook trust warning appears once per reply and genuine errors stay errors", () => {
+  const warning: Block = { k: "error", text: "`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation." };
+  const failure: Block = { k: "error", text: "Unknown option: --dangerously-bypass-hook-trust" };
+  const parts = partsOf([warning, warning, text("Working."), failure]);
+  expect(parts).toHaveLength(3);
+  expect(parts[0]).toMatchObject({ t: "block", b: { k: "notice", level: "warn" } });
+  expect(parts[1]).toMatchObject({ t: "text", text: "Working." });
+  expect(parts[2]).toMatchObject({ t: "block", b: failure });
+  expect(partsOf([warning])).toEqual([parts[0]!]);
+});
+
 test("finished work folds away; the answer, questions and errors do not", () => {
   const ask: Block = { k: "ask", id: "q", question: "?", options: [], allowText: true, state: "answered", answer: "y", at: 0 };
   const blocks = [text("Looking."), step("Read", {}), step("Read", {}), ask, text("Now editing."), step("Edit", {}), text("All done.")];

@@ -1,10 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
 import { VISUAL_MARKER, WIDGET_LIMITS, clampHeight } from "../../shared/widget.ts";
 import { rpc, toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, Sheet } from "../ui.tsx";
 import { CodeBlock } from "./Markdown.tsx";
+import { GuideCard } from "./CodeGuide.tsx";
+import { readGuide } from "./guide.ts";
+import type { FileLink } from "./steps.tsx";
 
 type W = Extract<Block, { k: "widget" }>;
 const THEME = ["--bg", "--surface", "--surface-2", "--text", "--text-2", "--text-3", "--border", "--border-strong", "--accent", "--accent-fg", "--ok", "--warn", "--danger", "--mark-1", "--mark-2", "--mark-3", "--mark-4"];
@@ -53,8 +56,10 @@ function Frame({ b, threadId, devId, full }: { b: W; threadId: string; devId: st
 }
 
 /** A widget in a reply: its frame, and buttons for its code and a larger view. A new page from the agent starts it again. */
-export function WidgetCard({ b, threadId, devId }: { b: W; threadId: string; devId: string }) {
+export function WidgetCard({ b, threadId, devId, root, link }: { b: W; threadId: string; devId: string; root?: string; link?: FileLink }) {
   const [code, setCode] = useState(false), [full, setFull] = useState(false);
+  const guide = useMemo(() => readGuide(b.html), [b.html]);
+  if (guide) return <GuideCard key={b.html} guide={guide} title={b.title} root={root} link={link} />;
   return (
     <div class="widget">
       <div class="widget-head">

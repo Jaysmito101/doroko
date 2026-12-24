@@ -4,7 +4,7 @@ import { Fragment } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { PatchReviewComment } from "../shared/continuous.ts";
 import { toast } from "./api.ts";
-import { tokenize } from "./code.tsx";
+import { tokenize } from "./tokenize.ts";
 import { Icon } from "./icons.tsx";
 import { compareRevisions, fingerprint, unifiedRows, type FileChange, type SplitFile } from "./patchmodel.ts";
 import { href } from "./router.ts";

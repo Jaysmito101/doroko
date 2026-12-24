@@ -96,15 +96,23 @@ export function summarize(steps: Step[], root = ""): string {
 export const changedFiles = (blocks: Block[], root = "") =>
   [...new Set(blocks.flatMap((b) => (b.k === "tool" && b.status === "ok" && kindOf(b.name) === "edit" ? filesOf(b, root) : [])))];
 
+// Codex can report this startup warning twice as an error in the same reply.
+const hookTrustWarning = /^`?--dangerously-bypass-hook-trust`? is enabled\. Enabled hooks may run without review for this invocation\.$/;
+
 /** A reply as it is drawn: text, runs of consecutive steps, and everything else (questions, notices, errors…) on its own. */
 export type Part = { t: "text"; key: string; text: string } | { t: "steps"; key: string; steps: Step[] } | { t: "block"; key: string; b: Exclude<Block, { k: "text" | "tool" }> };
 export function partsOf(blocks: Block[]): Part[] {
   const out: Part[] = [];
+  let warnedAboutHooks = false;
   blocks.forEach((b, i) => {
     const last = out[out.length - 1];
     if (b.k === "text") { if (b.text.trim()) out.push({ t: "text", key: "x" + i, text: b.text }); }
     else if (b.k === "tool") { if (last?.t === "steps") last.steps.push(b); else out.push({ t: "steps", key: "s" + i, steps: [b] }); }
-    else out.push({ t: "block", key: "b" + i, b });
+    else if (b.k === "error" && hookTrustWarning.test(b.text.trim())) {
+      if (warnedAboutHooks) return;
+      warnedAboutHooks = true;
+      out.push({ t: "block", key: "b" + i, b: { k: "notice", level: "warn", title: "Enabled hooks may run without review for this reply.", body: "" } });
+    } else out.push({ t: "block", key: "b" + i, b });
   });
   return out;
 }

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, Spinner } from "../ui.tsx";
-import { Code } from "./highlight.tsx";
+import { renderTokens } from "./highlight.tsx";
+import { syntax } from "./syntax.ts";
 import { type Place, fileHref } from "./message.tsx";
 
 const MAX_LINES = 5000;
@@ -22,7 +23,8 @@ export function FilePeek({ at, path, line, onClose }: { at: Place; path: string;
     return () => { alive = false; };
   }, [at.devId, at.wsId, path]);
   useEffect(() => { if (r && line) box.current?.querySelector(`[data-n="${line}"]`)?.scrollIntoView({ block: "center" }); }, [r, line]);
-  const lines = r && !r.binary ? r.content.replace(/\n$/, "").split("\n") : [];
+  const lines = useMemo(() => r && !r.binary ? r.content.replace(/\n$/, "").split("\n") : [], [r]);
+  const rows = useMemo(() => syntax(lines.slice(0, MAX_LINES).join("\n"), path), [lines, path]);
   return (
     <aside class="peek" aria-label={`File ${path}`}>
       <div class="peek-head">
@@ -35,8 +37,8 @@ export function FilePeek({ at, path, line, onClose }: { at: Place; path: string;
         {err ? <p class="pad small err-text">{err}</p>
           : !r ? <Spinner />
           : r.binary ? <p class="pad small faint">A binary file; open it in the file viewer.</p>
-          : <pre class="peek-code">{lines.slice(0, MAX_LINES).map((l, i) => (
-            <div key={i} data-n={i + 1} class={"pk-l" + (line === i + 1 ? " hit" : "")}><span class="pk-n" aria-hidden="true">{i + 1}</span><span><Code text={l} /></span></div>
+          : <pre class="peek-code">{rows.map((row, i) => (
+            <div key={i} data-n={i + 1} class={"pk-l" + (line === i + 1 ? " hit" : "")}><span class="pk-n" aria-hidden="true">{i + 1}</span><span>{renderTokens(row)}</span></div>
           ))}</pre>}
         {r && (r.truncated || lines.length > MAX_LINES) && <p class="pad faint xs">Only the start of this file is shown; open it for the rest.</p>}
       </div>

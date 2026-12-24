@@ -1,7 +1,8 @@
 import { useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { toast } from "../api.ts";
-import { tokenize } from "../code.tsx";
+import { Code } from "./highlight.tsx";
+import { fenceFile } from "./syntax.ts";
 import { Icon } from "../icons.tsx";
 import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
 
@@ -25,7 +26,7 @@ export function CodeBlock({ lang, text, open }: { lang?: string; text: string; o
         <span class="faint xs">{lang || "text"}</span>
         <button type="button" class="md-copy" onClick={copy} aria-label="Copy code"><Icon name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button>
       </div>
-      <pre tabIndex={0}><code>{plain ? text : text.split("\n").map((l, i) => <span key={i}>{i > 0 && "\n"}{tokenize(l).map((t, j) => (t.t ? <span class={"tk-" + t.t} key={j}>{t.v}</span> : t.v))}</span>)}{open ? "▍" : ""}</code></pre>
+      <pre tabIndex={0}><code>{plain ? text : <Code text={text} file={fenceFile(lang ?? "")} />}{open ? "▍" : ""}</code></pre>
     </div>
   );
 }

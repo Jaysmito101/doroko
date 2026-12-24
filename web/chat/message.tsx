@@ -206,7 +206,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
       case "notice": return <NoticeCard key={p.key} b={b} />;
       case "scheduled": return <ScheduledCard key={p.key} b={b} />;
       case "media": return <MediaCard key={p.key} b={b} devId={at.devId} />;
-      case "widget": return <WidgetCard key={p.key} b={b} threadId={at.threadId} devId={at.devId} />;
+      case "widget": return <WidgetCard key={p.key} b={b} threadId={at.threadId} devId={at.devId} root={at.root} link={(f, l) => fileHref(at, f, l)} />;
       case "progress": return running && !b.done ? <ProgressBar key={p.key} b={b} /> : null;
     }
   };
