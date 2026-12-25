@@ -8,11 +8,11 @@ export const startMentor = (): MentorState => ({ profile: { goal: "", preference
 const normalize = (s: string) => s.replace(/\s+/g, " ").trim();
 const key = (s: string) => normalize(s).toLowerCase();
 export const findTopic = (state: MentorState, name: string) => state.topics.find(t => key(t.topic) === key(name));
-const MAX_CHECKS = 80;
+const MAX_CHECKS = 300;
 const MAX_TOPICS = 100;
-const MAX_NOTES = 200;
+const MAX_NOTES = 1000;
 const MAX_TRAITS = 60;
-const MAX_HUNTS = 60;
+const MAX_HUNTS = 200;
 /** A bug nobody has touched for this long was left alone. */
 const HUNT_MS = 7 * 86_400_000;
 const aspects = ["personality", "work", "understanding", "pattern"] as const;
@@ -42,7 +42,7 @@ export function readHunt(state: MentorState, input: Record<string, unknown>, thr
   const over = outcome === "found" || outcome === "told";
   if (over && !rating) throw bad("Rate how they investigated, 1 to 5, when a hunt ends.");
   const how = outcome === "found" && given === 4 ? "told" : outcome; // what was told was not found
-  return { topic: old?.topic ?? topic, work: work ?? old?.work ?? "", thread, first: old?.first ?? at, at, steps: (old?.steps ?? 0) + 1, hints: given, outcome: how,
+  return { topic: old?.topic ?? topic, work: work ?? old?.work ?? "", thread, first: old?.first ?? Math.max(at, ...(state.hunts ?? []).map(h => h.first + 1)), at, steps: (old?.steps ?? 0) + 1, hints: given, outcome: how,
     feedback, ...(over ? { rating: how === "told" ? Math.min(rating!, 2) : rating } : {}) };
 }
 export function addHunts(state: MentorState, hunts: MentorHunt[]) {

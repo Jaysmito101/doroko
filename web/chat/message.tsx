@@ -57,7 +57,7 @@ export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string
   return (
     <div class="msg-user">
       {via && <div class="via"><Icon name={via[0]} size={12} />{via[1]}</div>}
-      {turn.attachments.length > 0 && <div class="atts">{turn.attachments.map((a) => <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>}
+      {turn.attachments.length > 0 && <div class="atts">{turn.attachments.map((a) => a.file ? <span key={a.id} class="chip"><Icon name="file" size={12} />{a.name} · {fmtSize(a.size)}</span> : <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>}
       <div class="bubble">
         <p class={long && !open ? "clamped" : ""}>{turn.prompt.split(/(@[^\s@]+)/g).map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
         {long && <button type="button" class="more-text" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}

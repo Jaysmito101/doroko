@@ -2,6 +2,7 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
+import { LIMITS } from "./agentchat.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
@@ -444,8 +445,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.thread !== undefined && (typeof p.thread !== "string" || !HEX16.test(p.thread))) return null;
       if (p.mentor !== undefined && (p.mentor !== true || p.thread !== undefined)) return null;
       if (p.autoContinue !== undefined && (typeof p.autoContinue !== "boolean" || p.thread !== undefined)) return null;
-      let images: string[] = [];
-      if (p.images !== undefined) { if (!Array.isArray(p.images) || p.images.length > 3 || !p.images.every((x) => typeof x === "string" && HEX16.test(x))) return null; images = p.images as string[]; }
+      const ids = (v: unknown): string[] | null => v === undefined ? [] : Array.isArray(v) && v.length <= LIMITS.attachments && v.every((x) => typeof x === "string" && HEX16.test(x)) ? v as string[] : null;
+      const images = ids(p.images), files = ids(p.files);
+      if (!images || !files || images.length + files.length > LIMITS.attachments) return null;
       let mentions: string[] = [];
       if (p.mentions !== undefined) {
         if (!Array.isArray(p.mentions) || p.mentions.length > 20) return null;
@@ -459,7 +461,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.context !== undefined && (typeof p.context !== "string" || !p.context.trim() || p.context.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.context))) return null;
       if (p.contextTitle !== undefined && (typeof p.contextTitle !== "string" || p.contextTitle.length > 120 || CTRL.test(p.contextTitle))) return null;
       return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.mentor ? { mentor: true } : {}), ...(p.autoContinue ? { autoContinue: true } : {}), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}),
-        ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(mentions.length ? { mentions } : {}) };
+        ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(mentions.length ? { mentions } : {}) };
+    }
+    case "chat.file": {
+      const most = Math.ceil(LIMITS.fileBytes / LIMITS.fileChunk), total = int(p.total, 1, most, 1), seq = int(p.seq, 0, most - 1, 0);
+      if (typeof p.upload !== "string" || !HEX16.test(p.upload) || seq === null || total === null || seq >= total) return null;
+      if (typeof p.name !== "string" || !p.name || p.name.length > 255) return null;
+      if (typeof p.data !== "string" || p.data.length > Math.ceil(LIMITS.fileChunk / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
+      return { upload: p.upload, name: p.name, seq, total, data: p.data };
     }
     case "chat.upload": {
       const seq = int(p.seq, 0, 199, 0), total = int(p.total, 1, 200, 1);
@@ -468,6 +477,15 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { upload: p.upload, seq, total, data: p.data };
     }
     case "chat.learner": return {};
+    case "chat.journal": {
+      const from = int(p.from, 0, 1e6, 0), limit = int(p.limit, 1, 100, 25);
+      if (from === null || limit === null) return null;
+      if (p.thread !== undefined && (typeof p.thread !== "string" || !HEX16.test(p.thread))) return null;
+      if (p.kind !== undefined && !["work", "behaviour", "question"].includes(p.kind as string)) return null;
+      if (p.find !== undefined && (typeof p.find !== "string" || p.find.length > 100 || CTRL.test(p.find))) return null;
+      if (p.ws !== undefined && (!Array.isArray(p.ws) || p.ws.length > 100 || !p.ws.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100 && !CTRL.test(x)))) return null;
+      return { from, limit, ...(p.thread ? { thread: p.thread } : {}), ...(p.kind ? { kind: p.kind } : {}), ...(p.find ? { find: p.find } : {}), ...(p.ws ? { ws: p.ws } : {}) };
+    }
     case "chat.threads": { if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
     case "chat.thread": {
       const rev = int(p.rev, 0, 1e9, 0);

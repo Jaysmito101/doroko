@@ -179,7 +179,9 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
   is running or waiting for you, then by day, and can be searched. On wide screens the list can be hidden.
 - **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the
   existing image preview (policy checked, image types only) and shows it inline. Web images in a reply are never fetched.
-- **Images in:** paste, drop or attach up to three images (Antigravity cannot take them). They are shrunk in the browser, sent to the device in small pieces,
+- **Files in:** paste, drop or attach any number of images and other files (up to 200 MB each). A file is saved in a private folder in the device's temporary
+  directory, the agent is told where, and it is removed after a week or with the conversation. Files do not travel with a handover to another device.
+- **Images in:** images are shrunk in the browser (Antigravity gets them as files), sent to the device in small pieces,
   and checked there as real png/jpeg/gif/webp by their bytes. An image that is uploaded but never sent is removed from the device after an hour.
 - **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
   cannot be tagged.

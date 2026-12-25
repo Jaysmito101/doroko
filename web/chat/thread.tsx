@@ -7,17 +7,22 @@ import { Icon } from "../icons.tsx";
 import { IconButton } from "../ui.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
-import { uploadImage } from "./images.ts";
+import { uploadFile, uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
 export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean }): Promise<ThreadSummary | null> {
   try {
-    const ids: string[] = [];
-    for (const im of o.images) ids.push(await uploadImage(devId, im.blob));
+    const ids: string[] = [], files: string[] = [], all = o.images.reduce((n, x) => n + x.blob.size, 0);
+    let sent = 0;
+    const add = (n: number) => { sent += n; o.onProgress?.(all ? sent / all : 1); };
+    for (const x of o.images) {
+      if (x.url) { ids.push(await uploadImage(devId, x.blob)); add(x.blob.size); }
+      else files.push(await uploadFile(devId, x.blob, x.name, add));
+    }
     return await rpc<ThreadSummary>(devId, "chat.send", {
       ws: wsId, agent: a.agent, prompt: o.text, ...(a.mentor ? { mentor: true } : {}), ...(a.autoContinue ? { autoContinue: true } : {}), ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
-      ...(ids.length ? { images: ids } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}),
+      ...(ids.length ? { images: ids } : {}), ...(files.length ? { files } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}),
     });
   } catch (e) {
     const m = (e as Error).message;

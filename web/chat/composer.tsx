@@ -1,14 +1,15 @@
+
 import { clipboardText, droppedPaths, useLocal } from "../local.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { toast } from "../api.ts";
+import { fmtSize, toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { Menu, type MenuItem } from "../menu.tsx";
-import { MAX_IMAGES, type Picked, prepareImage } from "./images.ts";
+import { type Picked, prepareFile } from "./images.ts";
 import { back, forward, fresh, remember } from "./history.ts";
 import { SuggestList, type Suggestion, suggestKey } from "./suggest.tsx";
 
-export type Outgoing = { text: string; images: Picked[]; mentions: string[] };
+export type Outgoing = { text: string; /** Pictures and files. */ images: Picked[]; mentions: string[]; /** How much of them has been sent, 0 to 1. */ onProgress?: (part: number) => void };
 /** Words to put in the box from outside (a starter, "edit and send again"). A new `n` applies it, even with the same text. */
 /** Text put in the box from outside; `append` keeps what was already typed. */
 export type Prefill = { text: string; n: number; append?: boolean };
@@ -62,7 +63,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
 }) {
   const [text, setText] = useState(() => readDraft(id));
   const [images, setImages] = useState<Picked[]>([]);
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState(false), [progress, setProgress] = useState<number | null>(null);
   const [caret, setCaret] = useState(0);
   const [items, setItems] = useState<Suggestion[]>([]);
   const [active, setActive] = useState(0);
@@ -121,9 +122,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
 
   const addFiles = async (files: Iterable<File>) => {
     for (const f of files) {
-      if (!f.type.startsWith("image/")) continue;
-      if (images.length >= MAX_IMAGES) { toast(`At most ${MAX_IMAGES} images per message`, true); break; }
-      try { const p = await prepareImage(f); setImages((cur) => (cur.length >= MAX_IMAGES ? cur : [...cur, p])); }
+      try { const p = await prepareFile(f, !!allowImages); setImages((cur) => [...cur, p]); }
       catch (e) { toast((e as Error).message, true); }
     }
   };
@@ -167,10 +166,10 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     if (!canSend) return;
     setSending(true); setLaunched((n) => n + 1);
     try {
-      const ok = await (queueing ? onQueue! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current) });
+      const ok = await (queueing ? onQueue! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current), ...(images.length ? { onProgress: setProgress } : {}) });
       if (ok !== false) {
         saveHistory(remember(loadHistory(), text)); recall.current = fresh(); setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
-    } finally { setSending(false); }
+    } finally { setSending(false); setProgress(null); }
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -186,18 +185,20 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
   const queueNow = running && queueing && text.trim().length > 0;
   return (
     <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "") + (running ? " running" : "")}
-      onDragOver={(e) => { if ((allowImages || local) && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+      onDragOver={(e) => { if (!disabled && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => { setDragging(false);
         const files = Array.from(e.dataTransfer?.files ?? []);
-        if (local && dev && workspace && files.length && (e.shiftKey || !allowImages || files.some(f => !f.type.startsWith("image/")))) {
+        if (disabled || !files.length) return;
+        // on this machine: a file that is in the workspace is named rather than copied
+        if (local && dev && workspace && (e.shiftKey || files.some(f => !f.type.startsWith("image/")))) {
           e.preventDefault();
           void droppedPaths(dev, workspace, files.map(f => f.name)).then(paths => {
             if (paths) setText(old => (old + " " + paths).trimStart());
-          }).catch(err => toast(String(err), true));
+          }).catch(() => addFiles(files));
           return;
         }
-        if (allowImages && e.dataTransfer?.files.length) { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); } }}>
+        e.preventDefault(); void addFiles(files); }}>
       {notice}
       {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty="No matching files" />}
       {slashOpen && <SuggestList id={id + "-sug"} items={slashItems} active={active} onPick={pickSlash} onHover={setActive} above empty="No such command" />}
@@ -205,8 +206,8 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
         {images.length > 0 && (
           <div class="composer-imgs">
             {images.map((im, i) => (
-              <div class="composer-img" key={im.url}>
-                <img src={im.url} alt={im.name} />
+              <div class={"composer-img" + (im.url ? "" : " composer-file")} key={im.key}>
+                {im.url ? <img src={im.url} alt={im.name} /> : <><Icon name="file" size={16} /><span><b class="truncate">{im.name}</b><span class="faint">{fmtSize(im.blob.size)}</span></span></>}
                 <button type="button" aria-label={`Remove ${im.name}`} onClick={() => { setImages(images.filter((_, k) => k !== i)); }}><Icon name="x" size={12} /></button>
               </div>
             ))}
@@ -221,18 +222,18 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
           onKeyUp={(e) => { const t = e.target as HTMLTextAreaElement; if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) setCaret(t.selectionStart ?? 0); }}
           onClick={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
           onPaste={(e) => {
-            const fs = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
-            if (allowImages && fs.length) { e.preventDefault(); void addFiles(fs); }
+            const fs = Array.from(e.clipboardData?.files ?? []);
+            if (fs.length) { e.preventDefault(); void addFiles(fs); }
           }} />
         <div class="composer-bar">
           <div class="composer-tools">
-            {allowImages && <>
-              <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Attach an image" title="Attach an image (or paste / drop one)" disabled={disabled || images.length >= MAX_IMAGES} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
-              <input ref={file} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
-            </>}
+            <>
+              <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Attach files" title="Attach images or files (or paste / drop them)" disabled={disabled} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
+              <input ref={file} type="file" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
+            </>
             {suggestFiles && <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Tag a file" title="Tag a file with @" disabled={disabled} onClick={tag}><span class="at">@</span></button>}
             {floating && <Menu class="composer-plus" icon="plus" label="Add to message" title="Add to message" items={[
-              allowImages && images.length < MAX_IMAGES && { icon: "image", label: "Attach an image", hint: "Photos, screenshots", onClick: () => file.current?.click() },
+              { icon: "attach", label: "Attach files", hint: "Photos, documents, anything", onClick: () => file.current?.click() },
               { icon: "file", label: "Paste from Doroko", onClick: () => {
                 const value = clipboardText();
                 if (value) setText(old => old + value); else toast("No text in the Doroko clipboard");
@@ -241,6 +242,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
             ]} />}
             {tools}
           </div>
+          {progress !== null && progress < 1 && <span class="faint xs" role="status">Sending {Math.round(progress * 100)}%</span>}
           {text.length > maxLength * 0.9 && <span class="faint xs">{maxLength - text.length} left</span>}
           <div class="composer-actions">
             {launched > 0 && <span class="send-burst" key={launched} aria-hidden="true"><Icon name="arrow-up" size={18} /></span>}

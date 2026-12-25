@@ -46,7 +46,7 @@ export type AskExtra = {
   secret?: { name: string; file: string; ignored?: boolean };
 };
 
-export type Attachment = { name: string; mime: string; size: number; id: string };
+export type Attachment = { name: string; mime: string; size: number; id: string; /** Not a picture: saved in the device's temporary folder. */ file?: true };
 
 export type Turn = {
   id: string;
@@ -134,8 +134,11 @@ export type MentorState = {
   /** Newest first. */
   hunts?: MentorHunt[];
 };
-/** A conversation's record, for the Learning page. */
-export type LearnerRecord = { id: string; title: string; ws: string; updatedAt: number; learning: MentorState };
+/** A conversation's record, for the Learning page. Its notes are read a page at a time (JournalPage): here only when they were made. */
+export type LearnerRecord = { id: string; title: string; ws: string; updatedAt: number; learning: MentorState; noted: number[] };
+export type JournalEntry = MentorNote & { id: string; ws: string };
+/** Newest first. `total`: how many match, on this device. */
+export type JournalPage = { entries: JournalEntry[]; total: number };
 
 export type ThreadSummary = {
   /** One way switch. Detailed progress only travels with the open conversation. */
@@ -182,9 +185,9 @@ export type SharedNote = { id: string; from: string; title: string; text: string
 export type ThreadTree = { root: string; nodes: TreeNode[]; notes: SharedNote[] };
 export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number };
 export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
-export type QueuedView = { id: string; prompt: string; images: number; at: number };
+export type QueuedView = { id: string; prompt: string; /** Pictures and files. */ images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
-export type QueuedMessage = { id: string; prompt: string; images?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" };
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" };
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string; fork?: true };
 export type Thread = ThreadSummary & {
@@ -225,9 +228,11 @@ export type ThreadPoll = { thread: ThreadSummary; rev: number; turns: Turn[]; to
 
 export const LIMITS = {
   prompt: 8000,
-  images: 3,
+  attachments: 500, // per message, pictures and files together: a guard against a runaway request, not a limit anyone should meet
+  inlineImages: 20, inlineImageBytes: 15 * 1024 * 1024, // handed to the model directly; further pictures are given as files it can open
+  fileBytes: 200 * 1024 * 1024, fileChunk: 144 * 1024, // any other file, and the bytes per piece
   imageBytes: 1_500_000, // after the browser downsizes it; the daemon enforces this too
-  chunkBytes: 12 * 1024, // base64 characters per upload message (requests are capped at 16 KB)
+  chunkBytes: 12 * 1024, // base64 characters per upload message for a picture
   mentions: 20,
   queued: 10, // messages waiting for the running reply, per conversation
   turnBytes: 256 * 1024, // per turn, newest kept

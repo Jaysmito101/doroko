@@ -46,7 +46,7 @@ const SHOWN = 60;
 /** Every result as a mark (a dot for an answer, a diamond for a bug) and their moving average as the line. */
 export function ScoreChart({ results }: { results: Progress["results"] }) {
   const all = rolling(results.map((r) => r.value)), list = results.slice(-SHOWN), avg = all.slice(-SHOWN), n = list.length;
-  const H = 210, top = 14, bottom = H - 26, left = 22, right = 34;
+  const H = 168, top = 14, bottom = H - 26, left = 22, right = 34;
   const x = (i: number, w: number) => n === 1 ? (left + w - right) / 2 : left + 8 + (i * (w - left - right - 16)) / (n - 1);
   const y = (v: number) => bottom - ((v - 1) / 4) * (bottom - top);
   return <figure class="lc-fig">
@@ -75,7 +75,7 @@ export function ScoreChart({ results }: { results: Progress["results"] }) {
 export const HINTS = ["No hints", "An area", "The place", "Nearly told", "Told"];
 /** How much help each finished bug took: shorter is better. */
 export function HintChart({ hunts }: { hunts: MentorHunt[] }) {
-  const list = hunts.slice(-30), n = list.length, H = 180, top = 12, bottom = H - 26, left = 74, right = 8;
+  const list = hunts.slice(-30), n = list.length, H = 132, top = 12, bottom = H - 26, left = 74, right = 8;
   const slot = (w: number) => Math.min(44, (w - left - right) / n), x = (i: number, w: number) => left + slot(w) * (i + .5);
   const y = (v: number) => bottom - (v / 4) * (bottom - top);
   return <figure class="lc-fig">
@@ -115,7 +115,7 @@ const dayStart = (now: Date, back: number) => new Date(now.getFullYear(), now.ge
 /** One square per day, a column per week, darker with more recorded. */
 export function Activity({ times }: { times: number[] }) {
   const [ref, w] = useWidth(), now = new Date(), weekday = (now.getDay() + 6) % 7;
-  const cell = 15, weeks = Math.max(4, Math.min(26, Math.floor((w - 34) / cell)));
+  const cell = 13, weeks = Math.max(4, Math.min(53, Math.floor((w - 34) / cell)));
   const days = new Map<number, number>();
   for (const t of times) { const d = new Date(t), k = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); days.set(k, (days.get(k) ?? 0) + 1); }
   const total = [...days].filter(([k]) => k > now.getTime() - weeks * 7 * DAY);

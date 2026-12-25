@@ -36,7 +36,7 @@ describe("hybrid post-quantum E2E (ML-KEM-768 + X25519 + AES-256-GCM)", () => {
     await expect(serverSess.decrypt("s", env1)).rejects.toThrow();
 
     // Tampered ciphertext fails AES-GCM authentication tag
-    const tampered = { ...env1, ct: "A" + env1.ct.slice(1) };
+    const tampered = { ...env1, ct: (env1.ct[0] === "A" ? "B" : "A") + env1.ct.slice(1) };
     await expect(serverSess.decrypt("c", tampered)).rejects.toThrow();
 
     // Out-of-order within window works cleanly; replay of same seq is rejected

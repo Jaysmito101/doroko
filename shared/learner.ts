@@ -1,4 +1,4 @@
-import type { LearnerRecord, MentorCheck, MentorHunt, MentorState, MentorTopic, MentorTrait } from "./agentchat.ts";
+import type { JournalEntry, JournalPage, LearnerRecord, MentorCheck, MentorHunt, MentorNote, MentorState, MentorTopic, MentorTrait } from "./agentchat.ts";
 
 /**
  * One picture of the learner out of many conversations' Mentor Mode records, and whether they are getting better. Used by the daemon (what
@@ -79,3 +79,14 @@ export function progressText(states: MentorState[]): string {
 /** The latest word on each topic. */
 export const allTopics = (states: MentorState[]): MentorTopic[] =>
   uniqBy(states.flatMap((s) => s.topics ?? []), (t) => learnerKey(t.topic), (a, b) => a.at > b.at).sort((a, b) => b.at - a.at);
+
+export type JournalQuery = { from?: number; limit?: number; thread?: string; ws?: string[]; kind?: MentorNote["kind"]; find?: string };
+/** Notes from many conversations as one list, newest first, a page at a time. A note a fork copied is listed once. */
+export function journalPage(records: { id: string; ws: string; learning: MentorState }[], { from = 0, limit = 25, thread, ws, kind, find }: JournalQuery): JournalPage {
+  const seen = new Set<string>(), q = learnerKey(find ?? "");
+  const all = records.filter((r) => (!thread || r.id === thread) && (!ws || ws.includes(r.ws)))
+    .flatMap((r) => (r.learning.notes ?? []).map((n): JournalEntry => ({ ...n, id: r.id, ws: r.ws })))
+    .filter((n) => { const k = `${n.at}\0${n.topic}\0${n.text}`; return (!kind || n.kind === kind) && (!q || learnerKey(`${n.topic} ${n.work} ${n.text}`).includes(q)) && !seen.has(k) && !!seen.add(k); })
+    .sort((a, b) => b.at - a.at);
+  return { entries: all.slice(from, from + limit), total: all.length };
+}
