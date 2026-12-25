@@ -2,7 +2,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readF
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, type Block, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
@@ -190,7 +190,11 @@ export function learnerProfiles(id?: string) {
   load();
   const only = id ? rootOf(id) : undefined;
   return [...threads.values()].filter((t) => t.learning && (only ? t.id === only : !t.handedOver && !t.branch))
-    .sort((a, b) => b.updatedAt - a.updatedAt).map((t) => ({ id: t.id, title: t.title, updatedAt: t.updatedAt, learning: t.learning! }));
+    .sort((a, b) => b.updatedAt - a.updatedAt).map((t) => ({ id: t.id, title: t.title, ws: t.ws, updatedAt: t.updatedAt, learning: t.learning! }));
+}
+/** For the Learning page: each conversation's record, with the long lists cut so the answer stays small. */
+export function learnerRecords(): LearnerRecord[] {
+  return learnerProfiles().slice(0, 60).map((r) => ({ ...r, learning: { ...r.learning, notes: (r.learning.notes ?? []).slice(0, 60) } }));
 }
 /** Deleting a side thread does not settle its open questions: they move to the conversation it was opened from. */
 function releaseTopics(t: Thread) {

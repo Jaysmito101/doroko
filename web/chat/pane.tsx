@@ -21,7 +21,7 @@ import { AgentMark } from "./threadlist.tsx";
 import { ThreadMap } from "./threadmap.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
 import { LocalMenu } from "../local.tsx";
-import { MentorChip, MentorSheet, openCheck, useMentorDefault } from "./mentor.tsx";
+import { MentorChip, openCheck, useMentorDefault } from "./mentor.tsx";
 import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
 
@@ -197,7 +197,6 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     void refresh(); onChanged();
     return true;
   };
-  const [mentorOpen, setMentorOpen] = useState(false);
   const [savingContinue, setSavingContinue] = useState(false);
   const toggleContinue = async (enabled: boolean) => {
     setSavingContinue(true);
@@ -248,7 +247,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     void refresh(); onChanged();
     if (to && onClose) leave();
   };
-  const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} onClick={() => setMentorOpen(true)} />;
+  const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} mainId={mainId} />;
   const mapButton = !!meta?.family && <button type="button" class="ctx-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
     <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
   </button>;
@@ -363,7 +362,6 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
-      {mentorOpen && meta?.mentor && <MentorSheet devId={devId} threadId={threadId} state={meta.learning} onSaved={refresh} onClose={() => setMentorOpen(false)} onVisit={(id) => visit(id)} onAsk={moved ? undefined : (text) => setPrefill({ text, n: Date.now(), append: true })} />}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {side && meta && <div class="thread-panel" role="complementary" aria-label="Side thread">
         <PanelResizer width={sideW} onWidth={setSideW} />

@@ -9,16 +9,10 @@
 .mentor-chip { background: var(--ok-soft); border-color: transparent; }
 .mentor-record { display: grid; gap: var(--sp-3); min-width: 0; overflow-wrap: anywhere; }
 .mentor-record h3, .mentor-record p, .mentor-record blockquote { margin: 0; }
-.mentor-record h3 { font-size: var(--fs-sm); color: var(--text-2); }
 .mentor-record p { line-height: 1.5; }
-.mentor-record .seg { display: flex; }
-.mentor-record .seg button { flex: 1; padding: 0 4px; }
-.mentor-group { display: grid; gap: var(--sp-2); min-width: 0; }
 .mentor-topic { display: grid; gap: var(--sp-2); min-width: 0; }
 .mentor-topic blockquote, .mentor-insight blockquote { padding-left: 10px; border-left: 2px solid var(--border-strong); color: var(--text-2); font-size: var(--fs-sm); }
 .mentor-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px var(--sp-2); }
-.mentor-question { padding: 8px 10px; border-left: 2px solid var(--ok); background: var(--ok-soft); }
-.mentor-question strong { color: var(--ok); font-size: var(--fs-xs); }
 .mentor-gap { color: var(--warn); font-size: var(--fs-sm); }
 .mentor-insight { padding-left: 10px; border-left: 2px solid var(--ok); }
 .mentor-rating { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); color: var(--text-2); }

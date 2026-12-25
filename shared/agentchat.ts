@@ -110,6 +110,19 @@ export type MentorNote = {
   /** Why a question closed. */
   reason?: "moved on" | "timed out" | "skipped" | "resolved";
 };
+/** A bug the learner tracked down with the mentor's quiet help: how far they got on their own, and how much had to be given away. */
+export type MentorHunt = {
+  /** Named by the symptom, never the cause: an open one is shown to the learner. */
+  topic: string; work: string; thread: string; first: number; at: number;
+  /** Replies spent on it. */
+  steps: number;
+  /** The strongest hint so far: 0 none, 1 an area, 2 a place, 3 nearly said, 4 told. */
+  hints: number;
+  outcome: "open" | "found" | "told" | "dropped";
+  /** How well they investigated, 1 to 5. Once it is over. */
+  rating?: number;
+  feedback: string;
+};
 /** One record for the conversation tree. Most recently touched topics and checks first. */
 export type MentorState = {
   profile: MentorProfile;
@@ -118,7 +131,11 @@ export type MentorState = {
   /** Observations, work done and questions that closed unanswered, newest first. */
   notes?: MentorNote[];
   traits?: MentorTrait[];
+  /** Newest first. */
+  hunts?: MentorHunt[];
 };
+/** A conversation's record, for the Learning page. */
+export type LearnerRecord = { id: string; title: string; ws: string; updatedAt: number; learning: MentorState };
 
 export type ThreadSummary = {
   /** One way switch. Detailed progress only travels with the open conversation. */

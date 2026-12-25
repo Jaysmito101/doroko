@@ -25,6 +25,7 @@ import { WorkspacePage } from "./workspace.tsx";
 import { CalendarPage } from "./calendar/page.tsx";
 import { ChatsPage } from "./chats.tsx";
 import { useInboxFeed } from "./inbox.tsx";
+import { LearnPage } from "./learn.tsx";
 import { ToolsPage } from "./tools/page.tsx";
 import type { ComponentType } from "preact";
 
@@ -96,6 +97,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else if (a === "devices") page = <DevicesPage />;
   else if (a === "inbox") page = <ChatsPage route={route} />;
   else if (a === "calendar") page = <CalendarPage view={route.q.get("view") ?? "agenda"} />;
+  else if (a === "learn") page = <LearnPage route={route} />;
   else if (a === "d" && b && c === "tools") page = <ToolsPage key={b} devId={b} tab={route.q.get("tab") ?? "tools"} />;
   else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
@@ -107,6 +109,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const onBrowser = a === "browser";
   const onChats = !a || a === "inbox" || a === "new" || a === "c";
   const onCalendar = a === "calendar";
+  const onLearn = a === "learn";
   const [more, setMore] = useState(false);
   useEffect(() => setMore(false), [route]);
   const unread = useInboxFeed();
@@ -139,20 +142,22 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
       <nav class="nav" aria-label="Main">
         <div class="brand nav-brand"><Logo size={24} /><span class="nav-brand-text">Doroko</span></div>
         <a class="nav-link" href={href([])} {...tip("Chats")} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
-        <a class="nav-link" href={href(["devices"])} {...tip("Devices")} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onBrowser && !onCalendar ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
+        <a class="nav-link" href={href(["devices"])} {...tip("Devices")} aria-current={!onChats && !onAccount && !onShares && !onTerminal && !onDesktop && !onBrowser && !onCalendar && !onLearn ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
         <a class="nav-link" href={href(["calendar"])} {...tip("Calendar")} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
         <a class="nav-link" href={href(["terminal"])} {...tip("Remote shell")} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
+        <a class="nav-link nav-wide" href={href(["learn"])} {...tip("Learning")} aria-current={onLearn ? "page" : undefined}><Icon name="mentor" size={20} /><span>Learning</span></a>
         <a class="nav-link nav-wide" href={href(["browser"])} {...tip("Browser")} aria-current={onBrowser ? "page" : undefined}><Icon name="globe" size={20} /><span>Browser</span></a>
         <a class="nav-link nav-wide" href={href(["desktop"])} {...tip("Desktop")} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
         <a class="nav-link nav-wide" href={href(["shares"])} {...tip("Shared assets")} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
         <a class="nav-link nav-wide" href={href(["account"])} {...tip("Account")} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
         <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" {...tip("Search (Ctrl+K)")} onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
-        <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
+        <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount || onLearn ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
         <a class="nav-foot" href={href(["account"])} aria-current={onAccount ? "page" : undefined} {...tip("Account and settings")}><span class="nav-avatar" aria-hidden="true">{(user[0] ?? "?").toUpperCase()}</span><span class="truncate">{user.slice(0, 12)}</span></a>
       </nav>
       <main class="main"><TopBar route={route} connected={connected} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting…</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
+          <a class="menu-item" href={href(["learn"])}><Icon name="mentor" size={18} /><span>Learning</span></a>
           <a class="menu-item" href={href(["browser"])}><Icon name="globe" size={18} /><span>Remote browser</span></a>
           <a class="menu-item" href={href(["desktop"])}><Icon name="desktop" size={18} /><span>Remote desktop</span></a>
           <a class="menu-item" href={href(["shares"])}><Icon name="image" size={18} /><span>Shared assets</span></a>

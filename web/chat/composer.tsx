@@ -25,6 +25,8 @@ const loadHistory = (): string[] => { try { const v = JSON.parse(sessionStorage.
 const saveHistory = (l: string[]) => { try { sessionStorage.setItem(HIST, JSON.stringify(l)); } catch { /* private mode */ } };
 const draftKey = (k: string) => "doroko-draft-" + k;
 const readDraft = (k: string) => { try { return sessionStorage.getItem(draftKey(k)) ?? ""; } catch { return ""; } };
+/** Leave a message in a conversation's box, after what is already there, for when it is opened. */
+export const appendDraft = (k: string, v: string) => { const old = readDraft(k); writeDraft(k, old.trim() ? old.trimEnd() + "\n\n" + v : v); };
 const writeDraft = (k: string, v: string) => { try { v ? sessionStorage.setItem(draftKey(k), v) : sessionStorage.removeItem(draftKey(k)); } catch { /* private mode */ } };
 
 /** The @word being typed right before the caret, if any. */

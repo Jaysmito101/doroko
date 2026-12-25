@@ -3,7 +3,7 @@ import type { Turn } from "../shared/agentchat.ts";
 import { buildArgs } from "./agentchat.ts";
 import { capability, capabilities, invoke } from "./bridge/registry.ts";
 import type { Session } from "./bridge/types.ts";
-import { MENTOR_ROLE, mentorTurn, wantsDone } from "./mentor.ts";
+import { MENTOR_ROLE, bringsBug, mentorTurn, wantsDone } from "./mentor.ts";
 import { closeThreads, findTopic, importMentor, isOpen, mergeProfiles, startMentor, sweep } from "./mentor-record.ts";
 
 const DAY = 86_400_000;
@@ -182,4 +182,38 @@ test("the learner sees the grade that was saved, and the mentor is told to grade
   const next = m.finish(state)!;
   expect((t.blocks[0] as { text: string }).text).toContain("**3/5 · Filters**");
   expect(mentorTurn(next, "a", { ...t, id: "u", prompt: "can you do it for me" }, true, () => [t], () => [t], [], new Set(), false).prompt).toMatch(/Hold the gate[^]*grade it now/);
+});
+
+const hunt = (o: Record<string, unknown> = {}) => ({ result: "hunt", topic: "Texture is black", work: "Renderer", feedback: "Compared two frames", ...o });
+test("a bug hunt grows over several replies, keeps its strongest hint and ends once", () => {
+  const c = chat();
+  c.say("the texture is black", hunt({ hints: 1 }));
+  c.say("maybe the format?", hunt({ topic: "texture is  black", hints: 0 }));
+  expect(c.get().hunts).toMatchObject([{ steps: 2, hints: 1, outcome: "open", thread: "a" }]);
+  expect(() => c.say("got it", hunt({ outcome: "found" }))).toThrow("Rate how");
+  c.say("the mips are never filled", hunt({ outcome: "found", rating: 4 }));
+  expect(c.get().hunts).toMatchObject([{ steps: 3, hints: 1, outcome: "found", rating: 4 }]);
+  expect(importMentor(JSON.parse(JSON.stringify(c.get())), "a").hunts).toEqual(c.get().hunts);
+  c.say("black again", hunt()); // the same symptom later is a new bug
+  expect(c.get().hunts).toHaveLength(2);
+  expect(sweep(c.get(), Date.now() + 8 * DAY)).toBe(true);
+  expect(c.get().hunts![0]!.outcome).toBe("dropped");
+});
+
+test("a cause the mentor gave away does not count as found", () => {
+  const c = chat();
+  c.say("why", hunt({ hints: 4 }));
+  c.say("oh, the mips", hunt({ outcome: "found", rating: 5 }));
+  expect(c.get().hunts).toMatchObject([{ outcome: "told", rating: 2 }]);
+});
+
+test("bringing a bug is recognised, and the open hunt is paced", () => {
+  for (const s of ["the popup flickers", "it crashes on resize", "the texture doesn't show up", "I'm getting an error here", "why is the screen black"]) expect(bringsBug(s)).toBe(true);
+  for (const s of ["explain mip levels", "add a button to the toolbar", "what does this function do", "why is it done this way"]) expect(bringsBug(s)).toBe(false);
+  const state = startMentor();
+  const turn = (prompt: string): Turn => ({ id: "t", prompt, attachments: [], startedAt: 1, endedAt: 0, state: "running", blocks: [], rev: 0 });
+  const prompt = (p: string) => { const t = turn(p); return mentorTurn(state, "a", t, true, () => [t], () => [t]).prompt; };
+  expect(prompt("it crashes on resize")).toContain("let them find it");
+  state.hunts = [{ topic: "Crash on resize", work: "", thread: "a", first: 1, at: 1, steps: 2, hints: 1, outcome: "open", feedback: "" }];
+  expect(prompt("so I logged the size")).toContain("step 3, hints given 1 of 4");
 });

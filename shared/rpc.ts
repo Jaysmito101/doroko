@@ -467,6 +467,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (typeof p.data !== "string" || p.data.length < 1 || p.data.length > 12 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data)) return null;
       return { upload: p.upload, seq, total, data: p.data };
     }
+    case "chat.learner": return {};
     case "chat.threads": { if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
     case "chat.thread": {
       const rev = int(p.rev, 0, 1e9, 0);

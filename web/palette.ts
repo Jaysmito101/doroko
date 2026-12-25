@@ -1,5 +1,5 @@
 /** One thing the quick switcher can jump to. */
-export type TargetIcon = "message" | "monitor" | "calendar" | "user" | "folder" | "file" | "branch" | "terminal" | "agent";
+export type TargetIcon = "message" | "monitor" | "calendar" | "user" | "folder" | "file" | "branch" | "terminal" | "agent" | "mentor";
 /** `hash` is where it goes (an address like "#/d/abc/w/xyz/git"). */
 export type Target = { id: string; label: string; hint?: string; icon: TargetIcon; hash: string };
 

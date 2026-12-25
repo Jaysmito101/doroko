@@ -1,4 +1,5 @@
-import type { MentorCheck, MentorNote, MentorState, MentorTopic, MentorTrait } from "../shared/agentchat.ts";
+import { allTopics, allTraits } from "../shared/learner.ts";
+import type { MentorCheck, MentorHunt, MentorNote, MentorState, MentorTopic, MentorTrait } from "../shared/agentchat.ts";
 import { assessmentFields } from "./bridge/capabilities/mentor.ts";
 import { parseInput } from "./bridge/input.ts";
 import { bad } from "./bridge/types.ts";
@@ -11,6 +12,9 @@ const MAX_CHECKS = 80;
 const MAX_TOPICS = 100;
 const MAX_NOTES = 200;
 const MAX_TRAITS = 60;
+const MAX_HUNTS = 60;
+/** A bug nobody has touched for this long was left alone. */
+const HUNT_MS = 7 * 86_400_000;
 const aspects = ["personality", "work", "understanding", "pattern"] as const;
 /** An ordinary question closes after two days, or once this many messages in its thread have passed it by. */
 const QUESTION_MS = 2 * 86_400_000;
@@ -29,6 +33,23 @@ function closeQuestion(state: MentorState, t: MentorTopic, reason: NonNullable<M
   Object.assign(t, { closed: { question: t.question, phase: t.phase, at: now }, question: "", hold: undefined, idle: 0,
     phase: t.phase === "review" && t.demonstrated ? "complete" : "explore" });
 }
+/** One bug, over several replies. It starts and grows with each record, and ends once. */
+export function readHunt(state: MentorState, input: Record<string, unknown>, thread: string): MentorHunt {
+  const { topic, work, feedback, hints, outcome = "open", rating, question, evidence } = parseInput(assessmentFields, input);
+  if (question || evidence) throw bad("A hunt takes topic, work, feedback, hints, outcome and, once it is over, rating.");
+  const old = state.hunts?.find(h => h.outcome === "open" && key(h.topic) === key(topic));
+  const at = Date.now(), given = Math.max(old?.hints ?? 0, outcome === "told" ? 4 : hints ?? 0);
+  const over = outcome === "found" || outcome === "told";
+  if (over && !rating) throw bad("Rate how they investigated, 1 to 5, when a hunt ends.");
+  const how = outcome === "found" && given === 4 ? "told" : outcome; // what was told was not found
+  return { topic: old?.topic ?? topic, work: work ?? old?.work ?? "", thread, first: old?.first ?? at, at, steps: (old?.steps ?? 0) + 1, hints: given, outcome: how,
+    feedback, ...(over ? { rating: how === "told" ? Math.min(rating!, 2) : rating } : {}) };
+}
+export function addHunts(state: MentorState, hunts: MentorHunt[]) {
+  const same = (a: MentorHunt, b: MentorHunt) => a.first === b.first && key(a.topic) === key(b.topic);
+  state.hunts = [...hunts, ...(state.hunts ?? []).filter(h => !hunts.some(n => same(n, h)))].slice(0, MAX_HUNTS);
+}
+
 /** Seen again: stronger and reworded. The weakest and oldest make room when it is full. */
 export function addTraits(state: MentorState, seen: MentorTrait[], forget: string[] = []) {
   const all = new Map((state.traits ?? []).map(t => [key(t.name), t]));
@@ -49,24 +70,11 @@ export function readTrait(input: Record<string, unknown>, said: string): MentorT
 
 /** One picture of the learner from several conversations. Forks copy a record, so the same origin is counted once. */
 export function mergeProfiles(states: MentorState[]) {
-  const origins = new Map<string, MentorTrait>(), traits = new Map<string, MentorTrait>(), topics = new Map<string, MentorTopic>();
-  for (const t of states.flatMap(s => s.traits ?? [])) {
-    const id = key(t.name) + "\0" + t.first, old = origins.get(id);
-    if (!old || t.seen > old.seen) origins.set(id, t);
-  }
-  for (const t of origins.values()) {
-    const old = traits.get(key(t.name));
-    traits.set(key(t.name), old ? { ...(t.at > old.at ? t : old), seen: old.seen + t.seen, first: Math.min(old.first, t.first) } : t);
-  }
-  for (const t of states.flatMap(s => s.topics)) if (t.last || t.demonstrated) {
-    const old = topics.get(key(t.topic));
-    if (!old || t.at > old.at) topics.set(key(t.topic), t);
-  }
   const uniq = (k: "goal" | "preferences" | "reflection") => [...new Set(states.map(s => s.profile[k]).filter(Boolean))];
   return {
     goals: uniq("goal"), preferences: uniq("preferences"), reflections: uniq("reflection"),
-    traits: [...traits.values()].sort((a, b) => b.seen - a.seen || b.at - a.at),
-    topics: [...topics.values()].sort((a, b) => b.at - a.at),
+    traits: allTraits(states),
+    topics: allTopics(states.map(s => ({ ...s, topics: s.topics.filter(t => t.last || t.demonstrated) }))),
     work: states.flatMap(s => s.notes ?? []).filter(n => n.kind === "work").sort((a, b) => b.at - a.at),
   };
 }
@@ -78,6 +86,10 @@ export function sweep(state: MentorState, now = Date.now()): boolean {
   for (const t of state.topics.filter(t => isOpen(t) && !t.hold).sort((a, b) => askedAt(b) - askedAt(a))) {
     const reason = now - askedAt(t) >= QUESTION_MS ? "timed out" : seen.has(t.thread) || (t.idle ?? 0) >= QUESTION_IDLE ? "moved on" : undefined;
     if (reason) { closeQuestion(state, t, reason, now); changed = true; } else seen.add(t.thread);
+  }
+  if (state.hunts?.some(h => h.outcome === "open" && now - h.at >= HUNT_MS)) {
+    state.hunts = state.hunts.map(h => h.outcome === "open" && now - h.at >= HUNT_MS ? { ...h, outcome: "dropped" } : h);
+    changed = true;
   }
   return changed;
 }
@@ -142,6 +154,12 @@ export function importMentor(raw: unknown, thread: string): MentorState {
   if (Array.isArray(v.traits)) state.traits = v.traits.slice(0, MAX_TRAITS).flatMap((t): MentorTrait[] => {
     const name = clean(t?.name, 100), text = clean(t?.text, 320), aspect = aspects.find(a => a === t?.aspect), evidence = clean(t?.evidence, 300);
     return name && text && aspect ? [{ name, text, aspect, seen: count(t.seen) || 1, first: count(t.first), at: count(t.at), ...(evidence ? { evidence } : {}) }] : [];
+  });
+  if (Array.isArray(v.hunts)) state.hunts = v.hunts.slice(0, MAX_HUNTS).flatMap((h): MentorHunt[] => {
+    const topic = clean(h?.topic, 100), feedback = clean(h?.feedback, 320), outcome = (["open", "found", "told", "dropped"] as const).find(o => o === h?.outcome);
+    if (!topic || !feedback || !outcome) return [];
+    const rating = count(h.rating);
+    return [{ topic, feedback, outcome, thread, work: clean(h.work, 140), first: count(h.first), at: count(h.at), steps: count(h.steps) || 1, hints: Math.min(4, count(h.hints)), ...(rating >= 1 && rating <= 5 ? { rating } : {}) }];
   });
   if (Array.isArray(v.notes)) state.notes = v.notes.slice(0, MAX_NOTES).flatMap((n): MentorNote[] => {
     const text = clean(n?.text, 400), topic = clean(n?.topic, 100);
