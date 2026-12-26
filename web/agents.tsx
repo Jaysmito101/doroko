@@ -98,6 +98,12 @@ function DeskStrip({ desk, device, call }: { desk: DeskOn; device: string; call:
     {desk.helpers.map((h) => <span class="desk-pill" key={h.thread}><i class={h.running ? "on" : ""} />Helper in {h.wsName}
       <IconButton icon={h.running ? "stop" : "x"} label={h.running ? "Stop this helper" : "End this helper: the next task starts a new one"} onClick={() => void rpc(desk.dev, h.running ? "chat.stop" : "chat.delete", { thread: h.thread }).then(() => call("desk.list"), (e) => toast((e as Error).message, true))} /></span>)}
     {desk.queue.map((q) => <span class="desk-pill" key={q.id} title={q.prompt}><Icon name="history" size={12} /><span class="truncate">{q.title}</span><IconButton icon="x" label="Remove from its queue" onClick={() => void call("desk.drop", { id: q.id })} /></span>)}
+    {desk.plans?.map((plan) => <span class="desk-pill desk-plan" key={plan.id} title={plan.task}>
+      <Icon name={plan.kind === "watch" ? "eye" : "history"} size={12} />
+      <span class="truncate">{plan.kind === "watch" ? "Watching" : "Scheduled"} · {plan.task}</span>
+      <span>{plan.at ? new Date(plan.at).toLocaleString() : plan.until ? "Until " + new Date(plan.until).toLocaleString() : "Until stopped"} · {plan.reply ? "Thread" : "DM"}</span>
+      <IconButton icon="x" label={plan.kind === "watch" ? "Stop watching" : "Cancel scheduled task"} onClick={() => void call("desk.cancelPlan", { id: plan.id })} />
+    </span>)}
     {desk.errands.map((e) => <span class="desk-pill" key={e.id}><Icon name="share" size={12} />Waiting for {e.device}<IconButton icon="x" label="Cancel this errand" onClick={() => void call("desk.cancel", { id: e.id })} /></span>)}
   </section>;
 }

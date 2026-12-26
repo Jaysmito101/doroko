@@ -27,7 +27,11 @@ export type SelfUsage = {
 };
 
 /** What an agent without file access works through (capabilities/mind.ts). */
+export type PlanInput = { task: string; thread?: string; device?: string; reply?: string; replyDevice?: string; afterSec?: number; at?: string; durationSec?: number; until?: string };
 export type MindHooks = {
+  plan(kind: "watch" | "later", input: PlanInput): Promise<unknown>;
+  plans(): unknown;
+  cancelPlan(id: string): unknown;
   helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperStop(): unknown;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number): Promise<string>;
   errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number): Promise<string>;

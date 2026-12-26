@@ -497,7 +497,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { persona: p.persona, ...(p.agent ? { agent: p.agent } : {}), ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.speak !== undefined ? { speak: p.speak } : {}), ...(p.carry ? { carry: p.carry } : {}) };
     }
     case "desk.end": case "desk.stop": case "desk.compact": case "desk.restart": case "desk.carry": return typeof p.persona === "string" && HEX16.test(p.persona) ? { persona: p.persona } : null;
-    case "desk.drop": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
+    case "desk.drop": case "desk.cancelPlan": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
     case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":

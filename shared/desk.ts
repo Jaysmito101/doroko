@@ -22,14 +22,21 @@ export type DeskJob = {
   prompt: string; /** What the person themselves wrote: only that can name an errand's destination. */ said: string;
   images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Another agent asked, not the person: its name. */ from?: string;
   /** A chat on another device: that device sent what was said there, and runs the helpers itself. */
-  remote?: { place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string };
+  remote?: { delegated?: true; place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string };
 };
 export type DeskErrand = { id: string; device: string; to: string; at: number; op: Record<string, unknown>; thread: string };
+export type DeskTarget = { thread: string; device?: string };
+export type DeskPlan = {
+  id: string; kind: "watch" | "later"; task: string; source?: DeskTarget; reply?: DeskTarget;
+  at?: number; until?: number; cursor?: string; pending?: { id: string; text: string };
+};
 export type Desk = {
+  plans?: DeskPlan[];
   persona: string; jobs: DeskJob[]; /** When it last heard each chat. */ heard: Record<string, number>; workspaces: { id: string; name: string; at: number }[];
   speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string;
 };
 export type DeskView = {
+  plans?: Omit<DeskPlan, "pending" | "cursor">[];
   id: string; thread: string; agent: string; model?: string; effort?: string; startedAt: number; state: "idle" | "working" | "helper" | "limit"; speak: Speak; looked?: Looked; turns: number; context?: number; compactAt: number; limitUntil?: number;
   now?: DeskPlace; queue: { id: string; title: string; prompt: string; at: number }[]; workspaces: Desk["workspaces"]; helpers: { thread: string; wsName: string; running: boolean; at: number }[]; errands: { id: string; device: string; to: string; at: number }[];
 };

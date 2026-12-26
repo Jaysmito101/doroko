@@ -43,7 +43,9 @@ export type ModelOp = { op: "model"; thread: string; model?: string; effort?: st
 export type FetchOp = { op: "fetch"; ws: string; path: string; fromWs: string; fromPath: string; dry?: boolean };
 /** An agent whose session is on the receiving device is called from a chat on the sending one, which follows the reply and runs its helpers itself (daemon/desks.ts). */
 export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
-  | { q: "call"; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
+  | { q: "observe"; thread: string; cursor?: string }
+  | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
+  | { q: "call"; delegated?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
   | { q: "poll" | "stop"; job: string }
   /** One small question about the last exchange in a chat of the sending device, answered at once; `posted` says that what came of it is in that chat. */
   | { q: "look"; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true }
@@ -97,13 +99,21 @@ export function validPeerOp(v: unknown): PeerOp | null {
     const text = (x: unknown, max: number, empty = true) => typeof x === "string" && x.length <= max && (empty || !!x.trim()) && !CTRL_NOT_TEXT.test(x) ? x : null, id = (x: unknown) => typeof x === "string" && HEX16.test(x) ? x : null;
     const persona = id(v.persona), job = id(v.job);
     if (!persona) return null;
+    if (v.q === "observe") {
+      const thread = id(v.thread), cursor = text(v.cursor, 64);
+      return thread && (v.cursor === undefined || cursor !== null) ? { op: "desk", q: "observe", persona, thread, ...(cursor ? { cursor } : {}) } : null;
+    }
+    if (v.q === "deliver") {
+      const thread = id(v.thread), key = id(v.id), body = text(v.text, 6000, false);
+      return thread && key && body && (v.kind === "watch" || v.kind === "later") ? { op: "desk", q: "deliver", persona, thread, id: key, kind: v.kind, text: body } : null;
+    }
     if (v.q === "poll" || v.q === "stop") return job ? { op: "desk", q: v.q, persona, job } : null;
     if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
     if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}) } : null; }
     if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;
     const prompt = text(v.prompt, 8000), said = text(v.said, 8000), heard = text(v.heard, 20_000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread);
-    return prompt !== null && said !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "call", persona, prompt, said, heard, title, thread, wsName, ...(v.hints === true ? { hints: true as const } : {}), ...(typeof v.team === "string" && text(v.team, 6000) ? { team: v.team } : {}) } : null;
+    return prompt !== null && said !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "call", persona, prompt, said, heard, title, thread, wsName, ...(v.delegated === true ? { delegated: true as const } : {}), ...(v.hints === true ? { hints: true as const } : {}), ...(typeof v.team === "string" && text(v.team, 6000) ? { team: v.team } : {}) } : null;
   }
   if (v.op === "fetch") {
     const ws = typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
