@@ -8,7 +8,7 @@ import { usePageTitle } from "./prefs.ts";
 import { go, href, type Route } from "./router.ts";
 import { Badge, Button, Card, Empty, Field, Header, IconButton, Notice, Segmented, Sheet, Spinner } from "./ui.tsx";
 
-const PROTOCOL = 34;
+const PROTOCOL = 35;
 
 // ---------------- portraits ----------------
 /** What each device last said, so a conversation can show portraits without every poll carrying them. */
@@ -169,7 +169,7 @@ export function PersonalitiesPage({ route }: { route: Route }) {
         {s.enabled && <div class="persona-opts">
           {onOff("Pick for me", s.auto, (auto) => set({ auto }), "Choose one that fits each conversation. Off: only the ones you choose.")}
           {onOff("Web research", s.research, (research) => set({ research }), "Look up what people in a field enjoy. Searches only see the general field, never your chats.")}
-          {onOff("Keep improving", s.grow ?? true, (grow) => set({ grow }), "Your agent notices when the voice could suit you or the work better, and has it learn from the chat. Each time counts as a background run.")}
+          {onOff("Keep improving", s.grow ?? true, (grow) => set({ grow }), "Your agent notices when the voice could suit you or the work better, and has it learn from the chat; it also checks in by itself every 15 replies. Each time counts as a background run.")}
           {onOff("Texting look", s.texting ?? true, (texting) => set({ texting }), "As one settles into a chat, it slowly starts to look like texting them.")}
           <Segmented label="New ideas a day" value={String(s.perDay)} options={[...new Set(["0", "1", "3", "10", String(s.perDay)])].sort((x, y) => Number(x) - Number(y)).map((n) => [n, n === "0" ? "None" : n] as [string, string])} onChange={(n) => set({ perDay: Number(n) })} />
           <span class="faint small">background runs a day · this week {runs.length}, {fmt(runs.reduce((n, r) => n + r.tokens, 0))} tokens{runs.some((r) => r.cost) ? ` ($${runs.reduce((n, r) => n + r.cost, 0).toFixed(2)})` : ""}{runs[0]?.model ? ` · ${runs[0].model}` : ""}</span>
@@ -213,7 +213,8 @@ function Detail({ p, busy, onClose, onSave, onDelete, onGrow }: { p: Persona; bu
       <div class="row-actions"><Button type="submit" primary>Save</Button><Button onClick={() => setEdit(null)}>Cancel</Button></div>
     </form> : <>
       <p>{p.voice}</p>
-      {p.quirks.length > 0 && <ul class="persona-list">{p.quirks.map((q) => <li key={q}>{q}</li>)}</ul>}
+      {p.quirks.length > 0 && <ul class="persona-list">{p.quirks.map((q) => { const on = !!p.pinned?.includes(q); return <li key={q}><span>{q}</span><IconButton icon="pin" class={on ? "btn-on" : ""} aria-pressed={on} label={on ? "Pinned: it stays. Unpin" : "Pin: keep this habit however it develops"}
+        onClick={() => save({ pinned: on ? p.pinned!.filter((x) => x !== q) : [...(p.pinned ?? []), q] }, "edited", on ? "Unpinned a habit" : "Pinned a habit")} /></li>; })}</ul>}
       {p.skill && <div class="persona-skill"><button type="button" aria-expanded={skill} onClick={() => setSkill(!skill)}><Icon name="chevron-right" size={14} class={"chev" + (skill ? " open" : "")} /><b>{p.skill.title}</b><span class="faint small truncate">{p.skill.when}</span></button>{skill && <pre>{p.skill.text}</pre>}</div>}
       {p.memories.length > 0 && <><h3>Shared moments</h3><ul class="persona-list">{p.memories.map((m) => <li key={m}><span>{m}</span><IconButton icon="x" label={`Forget "${m}"`} onClick={() => save({ memories: p.memories.filter((x) => x !== m) }, "edited", "A moment was forgotten")} /></li>)}</ul></>}
       <div class="persona-opts">

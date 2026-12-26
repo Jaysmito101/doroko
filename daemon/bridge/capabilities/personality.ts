@@ -3,7 +3,7 @@ import { bad, spend, type Capability, type Field } from "../types.ts";
 
 const look: Field[] = [
   { name: "voice", type: "string", max: PERSONA.voice, desc: "How it speaks, in the second person, at most 45 words." },
-  { name: "quirks", type: "string[]", maxItems: PERSONA.quirks, max: PERSONA.quirk, desc: "Its habits. Replaces the ones it has." },
+  { name: "quirks", type: "string[]", maxItems: PERSONA.quirks, max: PERSONA.quirk, desc: "Its habits. Replaces the ones it has, except those the person pinned." },
   { name: "skillTitle", type: "string", max: 60, desc: "Its method for this work: a name." },
   { name: "skillWhen", type: "string", max: 90, desc: "When to use the method." },
   { name: "skillText", type: "text", max: PERSONA.skill, desc: "The method, as a few short lines." },

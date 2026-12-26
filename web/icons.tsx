@@ -1,5 +1,6 @@
 // One consistent icon set: 24px grid, 1.6 stroke, round caps, currentColor. No emoji or glyph icons anywhere in the UI.
 const P: Record<string, string> = {
+  pin: "M9 3h6l-1 7 4 4H6l4-4zM12 14v7",
   smile: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 14q4 4 8 0M9 9.2v.6M15 9.2v.6",
   "thumbs-up": "M14 9V5.5A2.5 2.5 0 0 0 11.5 3L8 11v10h9.7a2 2 0 0 0 2-1.7l1.2-8a2 2 0 0 0-2-2.3zM8 21H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h3",
   "thumbs-down": "M10 15v3.5a2.5 2.5 0 0 0 2.5 2.5L16 13V3H6.3a2 2 0 0 0-2 1.7l-1.2 8a2 2 0 0 0 2 2.3zM16 3h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3",

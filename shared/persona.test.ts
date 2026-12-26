@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, matchPersona, mergePersonas, namesReal, settled, voted, type Persona } from "./persona.ts";
+import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, matchPersona, mergePersonas, namesReal, settled, voted, withPinned, type Persona } from "./persona.ts";
 
 const make = (n: number, v: Partial<Persona> = {}) => cleanPersona({ id: String(n).padStart(16, "0"), name: "P" + n, voice: "You speak plainly.", work: ["shader", "texture", "gpu"], createdAt: 1, updatedAt: n, ...v })!;
 const SVG = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#fa5"/></svg>';
@@ -47,6 +47,14 @@ test("the card stays small, and is due again only when the voice changes", () =>
   expect(cardText(full).length).toBeLessThan(1900); expect(cardText(full)).not.toContain("SECRET METHOD");
   expect(cardKey({ ...full, memories: [], likes: 5 })).toBe(cardKey(full));
   expect(cardKey({ ...full, strength: 1 })).not.toBe(cardKey(full));
+});
+
+test("pinned habits survive any rewrite, and a pin goes with its habit", () => {
+  const p = make(1, { quirks: ["Hums at bugs", "Counts pixels", "Shrugs"], pinned: ["Hums at bugs", "never had this"] });
+  expect(p.pinned).toEqual(["Hums at bugs"]);
+  expect(withPinned(p, ["a", "hums at bugs.", "b", "c", "d"])).toEqual(["Hums at bugs", "a", "b", "c"]);
+  expect(withPinned({ ...p, pinned: undefined }, ["a"])).toEqual(["a"]);
+  expect(cleanPersona({ ...p, quirks: ["Shrugs"] })!.pinned).toBeUndefined();
 });
 
 test("copies from two devices: the newest change wins, a deletion included", () => {

@@ -9,7 +9,7 @@ export type Persona = {
   id: string; name: string; /** The sort of figure it is, in general words. Never a real title or person. */ from: string; kind: "character" | "speech";
   /** The kind of work it was found for, and the words that say a conversation is about that. */
   field: string; work: string[];
-  voice: string; quirks: string[];
+  voice: string; quirks: string[]; /** The habits the person wants kept, word for word, however it develops. */ pinned?: string[];
   /** How it goes about the work. Only its title is in the card; the agent reads the rest when it applies. */
   skill?: PersonaSkill;
   /** Shared moments worth coming back to, newest first. */
@@ -33,7 +33,7 @@ export type PersonaState = { settings: PersonaSettings; personas: Persona[]; run
 export type PersonaRef = { id: string; name: string; emoji: string; hue: number; v: number };
 export type PersonaPick = { id: string; by: "auto" | "you" };
 
-export const PERSONA = { max: 30, voice: 360, quirk: 90, quirks: 4, memory: 120, memories: 12, skill: 1200, avatar: 5000, work: 12, history: 40, runs: 60, settle: 10 } as const;
+export const PERSONA = { max: 30, voice: 360, quirk: 90, quirks: 4, memory: 120, memories: 12, skill: 1200, avatar: 5000, work: 12, history: 40, runs: 60, settle: 10, checkIn: 15 } as const;
 export const PERSONA_DEFAULTS: PersonaSettings = { enabled: false, auto: true, research: true, grow: true, texting: true, perDay: 3, updatedAt: 0 };
 
 /** One plain line. It ends up in an agent's instructions and may come from the web: no links, brackets or markup that could pass for something else. */
@@ -63,10 +63,11 @@ export function cleanPersona(v: any, now = Date.now()): Persona | null {
   if (!v || typeof v !== "object" || typeof v.id !== "string" || !/^[0-9a-f]{16}$/.test(v.id)) return null;
   const name = line(v.name, 40), voice = line(v.voice, PERSONA.voice);
   if (!name || !voice) return null;
+  const quirks = list(v.quirks, PERSONA.quirks, PERSONA.quirk), pinned = list(v.pinned, PERSONA.quirks, PERSONA.quirk).filter((q) => quirks.includes(q));
   const skill = cleanSkill(v.skill), avatar = cleanAvatar(v.avatar), at = (x: unknown) => num(x, 0, now + 60_000, now);
   return {
     id: v.id, name, from: line(v.from, 80), kind: v.kind === "speech" ? "speech" : "character", field: line(v.field, 80), work: list(v.work, PERSONA.work, 24).map((w) => w.toLowerCase()),
-    voice, quirks: list(v.quirks, PERSONA.quirks, PERSONA.quirk), ...(skill ? { skill } : {}), memories: list(v.memories, PERSONA.memories, PERSONA.memory),
+    voice, quirks, ...(pinned.length ? { pinned } : {}), ...(skill ? { skill } : {}), memories: list(v.memories, PERSONA.memories, PERSONA.memory),
     emoji: typeof v.emoji === "string" && /^\p{Extended_Pictographic}[\p{Extended_Pictographic}\u200d\ufe0f]{0,6}$/u.test(v.emoji) ? v.emoji : "🎭", hue: num(v.hue, 0, 359, 220), ...(avatar ? { avatar } : {}),
     strength: num(v.strength, 1, 3, 2) as 1 | 2 | 3, level: num(v.level, 1, 999, 1), likes: num(v.likes, 0, 1e6, 0), dislikes: num(v.dislikes, 0, 1e6, 0), uses: num(v.uses, 0, 1e6, 0),
     ...(v.rested ? { rested: true as const } : {}), ...(v.deleted ? { deleted: true as const } : {}), by: v.by === "you" || v.by === "agent" ? v.by : "scout", createdAt: at(v.createdAt), updatedAt: at(v.updatedAt),
@@ -76,6 +77,11 @@ export function cleanPersona(v: any, now = Date.now()): Persona | null {
 export function cleanSettings(v: any, now = Date.now()): PersonaSettings {
   const b = (x: unknown, d: boolean) => typeof x === "boolean" ? x : d;
   return { enabled: b(v?.enabled, false), auto: b(v?.auto, true), research: b(v?.research, true), grow: b(v?.grow, true), texting: b(v?.texting, true), perDay: num(v?.perDay, 0, 20, 3), updatedAt: num(v?.updatedAt, 0, now + 60_000, 0) };
+}
+/** New habits for one, whoever wrote them: the pinned ones stay, first and unchanged, and the new ones get the room that is left. */
+export function withPinned(p: Persona, next: string[]): string[] {
+  const kept = p.pinned ?? [], same = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(), had = new Set(kept.map(same));
+  return [...kept, ...next.filter((q) => typeof q === "string" && !had.has(same(q)))].slice(0, PERSONA.quirks);
 }
 export const refOf = (p: Persona): PersonaRef => ({ id: p.id, name: p.name, emoji: p.emoji, hue: p.hue, v: p.updatedAt });
 export const logged = (p: Persona, what: PersonaEvent["what"], text?: string, now = Date.now()): Persona => ({ ...p, updatedAt: now, history: [{ at: now, what, ...(text ? { text } : {}) }, ...p.history].slice(0, PERSONA.history) });

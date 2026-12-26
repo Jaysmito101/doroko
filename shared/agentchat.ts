@@ -207,7 +207,7 @@ export type Thread = ThreadSummary & {
   /** What this conversation's agent session was already told about the learner (Mentor Mode). */
   mentorSent?: string[];
   /** The personality picked for this conversation ("": none, by choice), what its session was last told, ones sent away here, and how many replies ago they were asked. */
-  persona?: PersonaPick; personaKey?: string; personaAvoid?: string[]; personaSince?: number;
+  persona?: PersonaPick; personaKey?: string; personaAvoid?: string[]; personaSince?: number; /** Replies here since the voice last learned from this conversation. */ personaGrown?: number;
   /** Which wording of the Mentor Mode rules this conversation's agent session has. */
   mentorRules?: string;
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */

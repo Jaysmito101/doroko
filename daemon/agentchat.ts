@@ -9,7 +9,7 @@ import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.t
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
 import * as personas from "./persona.ts";
-import { refOf, settled } from "../shared/persona.ts";
+import { PERSONA, refOf, settled, withPinned } from "../shared/persona.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
@@ -1419,6 +1419,8 @@ function personaAfter(logger: Logger, t: Thread, turn: Turn) {
   if (!personas.enabled()) return;
   if (turn.persona) {
     t.personaSince = (t.personaSince ?? 0) + 1;
+    // it learns now and then even when nobody rates it and the agent asks for nothing; held back by the daily limit, it stays due
+    if ((t.personaGrown = (t.personaGrown ?? 0) + 1) >= PERSONA.checkIn && personas.mayLearn(engineOf(t)) && personas.get(turn.persona.id)) learnFrom(logger, t, turn.persona.id, "Nothing in particular: a regular check-in. Keep it as it is unless the conversation gives a reason.");
     if (t.personaSince >= ASK_AFTER && Math.random() < ASK_CHANCE) { turn.persona.ask = true; t.personaSince = 0; turn.rev = ++t.rev; notify(t.ws, "chat"); }
     return;
   }
@@ -1444,7 +1446,11 @@ function findPersona(logger: Logger, t: Thread) {
   if (!personas.view().settings.auto || !personas.mayRun(engineOf(t))) return;
   personas.scout(logger, engineOf(t), { chat: chatText(t) }, t.personaAvoid).then((p) => { if (p && threads.get(t.id) === t && !t.persona) setVoice(t, { id: p.id, by: "auto" }); }, (e) => logger.warn(`personality: ${(e as Error).message}`));
 }
-function setVoice(t: Thread, pick: Thread["persona"]) { if (pick) t.persona = pick; else delete t.persona; t.personaSince = 0; t.rev++; save(t); notify(t.ws, "chat"); }
+function learnFrom(logger: Logger, t: Thread, id: string, note: string) {
+  t.personaGrown = 0;
+  personas.develop(logger, engineOf(t), id, "learn", `## What the agent noticed\n${note}\n\n${chatText(t)}`).then(() => { t.rev++; notify(t.ws, "chat"); }, (e) => logger.warn(`personality: ${(e as Error).message}`));
+}
+function setVoice(t: Thread, pick: Thread["persona"]) { t.personaGrown = 0; if (pick) t.persona = pick; else delete t.persona; t.personaSince = 0; t.rev++; save(t); notify(t.ws, "chat"); }
 const own = (id: string) => { load(); const t = threads.get(id); if (!t) throw new Error("unknown thread"); return t; };
 
 /** The person's choice for one conversation: a personality, "none", or "auto". It starts with the next message. */
@@ -1480,10 +1486,10 @@ function personaHooks(logger: Logger, t: Thread) {
     learn: (note: string) => {
       const p = now();
       if (!personas.mayLearn(engineOf(t))) return { ok: false, note: "Not now: it is switched off, busy, or today's background runs are used up. Carry on." };
-      personas.develop(logger, engineOf(t), p.id, "learn", `## What the agent noticed\n${note}\n\n${chatText(t)}`).then(() => { t.rev++; notify(t.ws, "chat"); }, (e) => logger.warn(`personality: ${(e as Error).message}`));
+      learnFrom(logger, t, p.id, note);
       return { ok: true, note: "It is worked out in the background and applies from a later message." };
     },
-    update: (v: Record<string, unknown>) => { const p = personas.change(now().id, v.avatar && Object.keys(v).length === 1 ? "portrait" : "edited", undefined, () => v); if (v.avatar && !p?.avatar) throw new Error("that portrait was not accepted: one small flat SVG with a viewBox, without text, styles, links, images or animation"); return { ok: true, note: "It applies from the next message." }; },
+    update: (v: Record<string, unknown>) => { const p = personas.change(now().id, v.avatar && Object.keys(v).length === 1 ? "portrait" : "edited", undefined, (x) => Array.isArray(v.quirks) ? { ...v, quirks: withPinned(x, v.quirks as string[]) } : v); if (v.avatar && !p?.avatar) throw new Error("that portrait was not accepted: one small flat SVG with a viewBox, without text, styles, links, images or animation"); return { ok: true, note: "It applies from the next message." }; },
     use: (id: string) => { chooseVoice(t.id, id); return { ok: true, note: "It applies from the next message." }; },
     create: (v: Record<string, unknown>) => { const p = personas.create(v, "agent"); chooseVoice(t.id, p.id); return { ...brief(p), note: "It applies from the next message." }; },
   };
