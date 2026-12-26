@@ -11,7 +11,7 @@ import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.
 import { Icon } from "./icons.tsx";
 import { LocalMenu } from "./local.tsx";
 import { DeskChat, SessionOptions, stateOf, useDesks } from "./agents.tsx";
-import { Avatar, useAgentDirectory } from "./persona.tsx";
+import { Avatar, ProfileSheet, useAgentDirectory } from "./persona.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
@@ -99,6 +99,7 @@ export function ChatsPage({ route }: { route: Route }) {
     return p ? [{ desk, p, status: stateOf(desk), device: people.nameOf(desk.dev), at: desk.updatedAt ?? desk.startedAt }] : [];
   }).sort((a, b) => b.at - a.at || a.p.name.localeCompare(b.p.name)) : [];
   const selected = contacts.find(({ desk }) => desk.thread === dm);
+  const [profile, setProfile] = useState("");
   const [query, setQuery] = useState("");
   const matches = contacts.filter(({ p, device, desk }) => [p.name, device, desk.preview].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
@@ -153,13 +154,15 @@ export function ChatsPage({ route }: { route: Route }) {
               {selected ? <>
                 <Avatar p={selected.p} svg={selected.p.avatar} size={30} />
                 <div class="grow truncate"><strong>{selected.p.name}</strong><div class="small faint truncate">{selected.status.text} · {selected.device}</div></div>
-                <Button onClick={() => go(["personalities", selected.p.id])}>Agent page</Button>
+                <Button sm onClick={() => setProfile(selected.p.id)}>Profile</Button>
+                <Button sm onClick={() => go(["personalities", selected.p.id])}>Agent page</Button>
                 <SessionOptions key={selected.desk.thread} p={selected.p} desk={selected.desk}
                   devices={people.able.map((id) => ({ id, name: people.nameOf(id) }))} nameOf={people.nameOf}
                   onChange={() => { sessions.reload(); people.reload(); }}
                   onNavigate={(thread) => go([], { view: "dms", dm: thread })} />
               </> : <strong>Direct messages</strong>}
             </BarHeader>
+            {selected && profile === selected.p.id && <ProfileSheet p={selected.p} dir={people} onClose={() => setProfile("")} onDeleted={() => { setProfile(""); go([], { view: "dms" }); }} />}
             {selected ? <DeskChat key={dm} desk={selected.desk} name={selected.p.name} onChange={sessions.reload} /> :
               loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
           </> : open

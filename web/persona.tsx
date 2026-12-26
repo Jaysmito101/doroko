@@ -277,6 +277,16 @@ function Memory({ p, onSave }: { p: Persona; onSave: (v: Partial<Persona>, text:
     {p.memories.length > 0 && <><h3>Shared moments</h3><ul class="notes">{p.memories.map((m) => <li key={m}><span class="note">{m}</span><IconButton icon="x" label={`Forget "${m}"`} onClick={() => onSave({ memories: p.memories.filter((x) => x !== m) }, "A moment was forgotten")} /></li>)}</ul></>}
   </section>;
 }
+/** An agent's profile, opened from outside the Agents page. */
+export function ProfileSheet({ p, dir, onClose, onDeleted }: { p: Persona; dir: ReturnType<typeof useAgentDirectory>; onClose: () => void; onDeleted: () => void }) {
+  const able = dir.states.find((x) => x.scout)?.dev;
+  const grow = async (how: "deepen" | "portrait") => {
+    if (!able) return;
+    try { await rpc(able, "persona.develop", { id: p.id, how }); toast("Working on it in the background"); dir.reload(); } catch (e) { toast((e as Error).message, true); }
+  };
+  return <Detail key={p.id} p={p} busy={!!dir.busy || !able || !dir.settings?.enabled} onClose={onClose} onSave={(next) => dir.tell("persona.put", { persona: next })}
+    onDelete={async () => { await dir.tell("persona.delete", { id: p.id }); onDeleted(); }} onGrow={(how) => void grow(how)} />;
+}
 function Detail({ p, busy, onClose, onSave, onDelete, onGrow }: { p: Persona; busy: boolean; onClose: () => void; onSave: (p: Persona) => Promise<void>; onDelete: () => void; onGrow: (how: "deepen" | "portrait") => void }) {
   const [edit, setEdit] = useState<{ name: string; voice: string; quirks: string; work: string } | null>(null), [skill, setSkill] = useState(false), [tab, setTab] = useState<"about" | "memory" | "history">("about");
   const save = (v: Partial<Persona>, what: PersonaEvent["what"] = "edited", text?: string) => {
