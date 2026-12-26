@@ -46,8 +46,8 @@ export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "call"; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
   | { q: "poll" | "stop"; job: string }
   /** One small question about the last exchange in a chat of the sending device, answered at once; `posted` says that what came of it is in that chat. */
-  | { q: "look"; prompt: string; heard: string; named?: true; /** By chance, not because the words fit. */ random?: true }
-  | { q: "posted"; job: string; text: string; title: string; thread: string; wsName: string }
+  | { q: "look"; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true }
+  | { q: "posted"; job: string; text: string }
   | { q: "report"; job: string; id: string; state: "done" | "error" | "stopped"; report: string });
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
@@ -99,8 +99,8 @@ export function validPeerOp(v: unknown): PeerOp | null {
     if (!persona) return null;
     if (v.q === "poll" || v.q === "stop") return job ? { op: "desk", q: v.q, persona, job } : null;
     if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
-    if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 1200); return prompt !== null && heard !== null ? { op: "desk", q: "look", persona, prompt, heard, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}) } : null; }
-    if (v.q === "posted") { const said = text(v.text, 600, false), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return job && said !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "posted", persona, job, text: said, title, thread, wsName } : null; }
+    if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 1200), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}) } : null; }
+    if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;
     const prompt = text(v.prompt, 8000), said = text(v.said, 8000), heard = text(v.heard, 20_000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread);
     return prompt !== null && said !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "call", persona, prompt, said, heard, title, thread, wsName, ...(v.hints === true ? { hints: true as const } : {}), ...(typeof v.team === "string" && text(v.team, 6000) ? { team: v.team } : {}) } : null;

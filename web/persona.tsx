@@ -48,6 +48,14 @@ function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number
 /** Who is speaking, above a reply. */
 export const SpokenBy = ({ dev, p, first }: { dev: string; p: PersonaRef; /** It wrote by itself: when. */ first?: string }) => <div class="persona-by"><RefAvatar dev={dev} p={p} size={18} /><span>{p.name}</span>{first && <span class="faint xs">out of the blue · {first}</span>}</div>;
 
+/** Under a reply: agents that read it on their own and left it at that. */
+export const SeenBy = ({ dev, seen }: { dev: string; seen: NonNullable<Turn["seen"]> }) => <div class="seen-by" title={seen.map((p) => `${p.name} read this at ${new Date(p.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and had nothing to add`).join("\n")}>{seen.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}<span>{seen.length > 1 ? `${seen.length} agents` : seen[0]!.name} read this</span></div>;
+/** In a conversation's header while agents read along. */
+export function ReadingNow({ dev, who }: { dev: string; who: PersonaRef[] }) {
+  const names = who.map((p) => p.name), text = `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)} are` : `${names[0]} is`} reading`;
+  return <span class="reading-now" role="status" aria-label={text} title={`${text} along. They may say something, or not.`}><span class="faces">{who.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={18} />)}</span><span class="truncate">{text}</span></span>;
+}
+
 const vote = (dev: string, thread: string, v: 1 | 0 | -1, more: { turn?: string; how?: "tone" | "switch" } = {}) =>
   rpc<ThreadSummary>(dev, "persona.vote", { thread, vote: v, ...more }).catch((e) => { toast((e as Error).message, true); return null; });
 

@@ -16,7 +16,7 @@ import { useSmoothText } from "./smooth.ts";
 import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
-import { AskVoice, SpokenBy } from "../persona.tsx";
+import { AskVoice, SeenBy, SpokenBy } from "../persona.tsx";
 import { type HelperBlock, useHelperTurn } from "../agents.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
 import { ProcessCard } from "./processcard.tsx";
@@ -54,12 +54,12 @@ const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona" | "round" | "call"
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {
-  const long = turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
+  const asked = turn.via === "agent", long = asked ? turn.prompt.length > 160 || turn.prompt.split("\n").length > 2 : turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
   const [open, setOpen] = useState(false);
   const via = turn.via && turn.via !== "persona" && turn.via !== "round" && turn.via !== "call" && VIA[turn.via];
   return (
-    <div class="msg-user">
-      {via && <div class="via"><Icon name={via[0]} size={12} />{via[1]}</div>}
+    <div class={"msg-user" + (asked ? " asked" : "")}>
+      {via && <div class="via"><Icon name={via[0]} size={12} />{asked && turn.by ? turn.persona ? `${turn.by} asked ${turn.persona.name}` : `${turn.by} asked` : via[1]}</div>}
       {turn.attachments.length > 0 && <div class="atts">{turn.attachments.map((a) => a.file ? <span key={a.id} class="chip"><Icon name="file" size={12} />{a.name} · {fmtSize(a.size)}</span> : <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>}
       <div class="bubble">
         <p class={long && !open ? "clamped" : ""}>{turn.prompt.split(/(@[^\s@]+)/g).map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
@@ -278,6 +278,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
         {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}
+      {!!turn.seen?.length && <SeenBy dev={at.devId} seen={turn.seen} />}
       {latest && !running && <AskVoice dev={at.devId} thread={at.threadId} turn={turn} />}
     </div>
   );

@@ -86,14 +86,14 @@ export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: { p
     {sheet === "move" && desk && <EngineSheet title={`Hand ${p.name} over`} action="Hand over" devices={devices.filter((d) => d.id !== desk.dev)} hint="It takes its summary and recent history along. Messages still waiting here are dropped." onClose={() => setSheet(null)} onGo={move} />}
   </main>;
 }
-const SPEAKS = [["0", "Never", "Only answers when called"], ["1", "Rarely", "Up to 3 looks a day"], ["2", "Sometimes", "Up to 8 looks a day"], ["3", "Often", "Up to 20 looks a day"]] as const;
+const SPEAKS = [["0", "Never", "Only answers when called"], ["1", "Rarely", "Follows your chats, and up to 3 ideas of its own a day"], ["2", "Sometimes", "Follows your chats, and up to 8 ideas of its own a day"], ["3", "Often", "Follows your chats, and up to 20 ideas of its own a day"]] as const;
 /** The session in one line: where it runs, how full its memory is, how often it speaks up, and whatever is going on, each with its own way out. */
 function DeskStrip({ desk, device, call }: { desk: DeskOn; device: string; call: (method: string, more?: Record<string, unknown>, done?: string) => Promise<void> }) {
   const full = desk.context ? Math.min(100, Math.round(desk.context / desk.compactAt * 100)) : 0, on = `${device} · ${AGENT_NAME[desk.agent] ?? desk.agent}`;
   return <section class="desk-strip" aria-label="Session">
     <span class="desk-fact" title={[on, desk.model, desk.effort].filter(Boolean).join(" · ")}><Icon name="monitor" size={13} />{on}</span>
     <span class="desk-fact" title={`${tokens(desk.context ?? 0)} of ${tokens(desk.compactAt)} tokens. When it is full, it sums up what it knows and carries on.`}><progress max={100} value={full} aria-label="How full its memory is" />{full}% full</span>
-    <span class="desk-fact" title={`Follows your chats by their words, which costs nothing, and takes a small look when one concerns it. Today: ${desk.looked?.n ?? 0} looks, ${tokens(desk.looked?.tokens ?? 0)} tokens.`}><Icon name="message" size={13} />Speaks up<Select sm inline label="How often it speaks up uninvited" value={String(desk.speak)} options={SPEAKS.map(([value, label, hint]) => ({ value, label, hint }))} onChange={(v) => void call("desk.set", { speak: Number(v) as Speak })} /></span>
+    <span class="desk-fact" title={`While you have Doroko open, it follows your chats by their words, which costs nothing, and reads along when one concerns it. Now and then it looks for something to say by itself. Today it read ${desk.looked?.n ?? 0} times, ${tokens(desk.looked?.tokens ?? 0)} tokens.`}><Icon name="message" size={13} />Speaks up<Select sm inline label="How often it speaks up uninvited" value={String(desk.speak)} options={SPEAKS.map(([value, label, hint]) => ({ value, label, hint }))} onChange={(v) => void call("desk.set", { speak: Number(v) as Speak })} /></span>
     {desk.helpers.map((h) => <span class="desk-pill" key={h.thread}><i class={h.running ? "on" : ""} />Helper in {h.wsName}
       <IconButton icon={h.running ? "stop" : "x"} label={h.running ? "Stop this helper" : "End this helper: the next task starts a new one"} onClick={() => void rpc(desk.dev, h.running ? "chat.stop" : "chat.delete", { thread: h.thread }).then(() => call("desk.list"), (e) => toast((e as Error).message, true))} /></span>)}
     {desk.queue.map((q) => <span class="desk-pill" key={q.id} title={q.prompt}><Icon name="history" size={12} /><span class="truncate">{q.title}</span><IconButton icon="x" label="Remove from its queue" onClick={() => void call("desk.drop", { id: q.id })} /></span>)}
@@ -114,7 +114,7 @@ function DeskChat({ desk, name, onChange }: { desk: DeskOn; name: string; onChan
 export function PlaceLine({ dev, turn }: { dev: string; turn: Turn }) {
   const p = turn.place;
   if (!p) return null;
-  const to = placeHref(dev, p), text = <><Icon name="message" size={12} />{p.title}<span class="faint">{p.wsName}{p.device ? ` on ${p.device}` : ""}</span></>;
+  const to = placeHref(dev, p), text = <><Icon name={turn.read ? "eye" : "message"} size={12} />{turn.read ? `Read ${p.title}` : p.title}<span class="faint">{p.wsName}{p.device ? ` on ${p.device}` : ""}{turn.read ? ` · ${new Date(turn.startedAt).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</span></>;
   return to ? <a class="place-line" href={to}>{text}</a> : <span class="place-line">{text}</span>;
 }
 export type HelperBlock = Extract<Block, { k: "helper" }>;

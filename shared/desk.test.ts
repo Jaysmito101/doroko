@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DESK, compactAt, maySpeak, named, newestLuna, pickChat, relevance, RELEVANT, safeText } from "./desk.ts";
+import { DESK, compactAt, maySpeak, mentions, named, newestLuna, pickChat, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
 
 test("a session is compacted at 500k tokens, or sooner when the model holds less", () => {
   expect([compactAt(1_000_000), compactAt(200_000), compactAt()]).toEqual([500_000, 160_000, 160_000]);
@@ -25,13 +25,25 @@ test("busier chats are likelier to be looked at, quiet ones still possible", () 
   expect(pickChat([], now, 0.5)).toBeUndefined();
 });
 
-test("speaking up keeps to its hours, its own limit, and the one all agents share", () => {
+test("looking for something to say keeps to its own limit and the one all agents share, at any hour", () => {
   const noon = new Date(2026, 5, 10, 12).getTime(), h = 3600_000, d = (speak: 0 | 1 | 2 | 3, ...ago: number[]) => ({ speak, looks: ago.map((x) => noon - x * h) });
-  expect(maySpeak(d(0), [], noon)).toBe(false); expect(maySpeak(d(1), [], noon)).toBe(true);
+  expect(maySpeak(d(0), [], noon)).toBe(false); expect(maySpeak(d(1), [], noon)).toBe(true); expect(maySpeak(d(1), [], noon + 13 * h)).toBe(true);
   expect(maySpeak(d(1, 5, 6, 7), [], noon)).toBe(false); expect(maySpeak(d(2, 5, 6, 7), [], noon)).toBe(true); expect(maySpeak(d(1, 25), [], noon)).toBe(true);
   expect(maySpeak(d(1), [noon - DESK.gap + 1000], noon)).toBe(false);
   expect(maySpeak(d(3), Array.from({ length: DESK.looks }, (_, i) => noon - (i + 1) * h / 2), noon)).toBe(false);
-  expect(maySpeak(d(1), [], noon + 11 * h)).toBe(false); // 23:00
+});
+
+test("an agent is mentioned however its name is accented, cut short or misspelt, and not by everyday words", () => {
+  for (const said of ["ask Morrígan", "ask morrigan", "@morri", "MORRIGAN?", "morigan what now", "morrgian"]) expect(mentions("Morrígan", said)).toBe(true);
+  for (const said of ["good morning", "tomorrow", "more", "organ", "mor"]) expect(mentions("Morrígan", said)).toBe(false);
+  expect(mentions("The Emperor", "the build is red")).toBe(false); expect(mentions("The Emperor", "what would emperor do")).toBe(true);
+  expect(mentions("Redeemer Queen", "redeemer?")).toBe(true); expect(mentions("Tom", "tom?")).toBe(true); expect(mentions("Tom", "too, atom, tim")).toBe(false);
+});
+
+test("a remark that says what another agent just said is told by its words", () => {
+  const first = "The password is compared in plain text; hash it with argon2 first.";
+  expect(repeats("Hash the password: it is compared as plain text.", first)).toBe(true);
+  expect(repeats("Returning the whole user row leaks reset tokens.", first)).toBe(false); expect(repeats("", first)).toBe(false);
 });
 
 test("a look on Codex takes the newest Luna there is", () => {
@@ -47,5 +59,9 @@ test("whether a message concerns an agent is told from its words, without a mode
   expect(relevance(p, "Update this code please, thanks", "I updated the code")).toBe(0);
   expect(relevance(p, "what would Ada say?", "")).toBeGreaterThanOrEqual(100); expect(relevance(p, "Adaptive layout", "")).toBe(0);
   expect(relevance({ name: "Zib Farrow", words: [] }, "ask Zib Farrow", "")).toBe(100);
+  const m = { name: "Morrígan", words: ["debugging", "regressions", "logs"] };
+  expect(relevance(m, "can you debug the regresion", "")).toBe(4); expect(relevance(m, "look at the logs", "")).toBeLessThan(RELEVANT);
+  expect(relevance(m, "look at the logs", "", "a regression to debug")).toBe(4); // what came before adds to it
+  expect(relevance(m, "thanks, bye", "bye", "debugging a regression in the logs")).toBe(0); // but is not enough alone
   expect(relevance({ name: "C++ (x", words: [] }, "a C++ (x b", "")).toBe(100);
 });

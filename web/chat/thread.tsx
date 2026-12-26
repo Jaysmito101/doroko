@@ -174,7 +174,7 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
   const called = turn.guest ? turn.persona : undefined; // agents have a look of their own
   const edit = !!onEdit && latest && turn.state !== "running";
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
-  return useMemo(() => (
+  return useMemo(() => turn.read ? <div class="turn"><PlaceLine dev={at.devId} turn={turn} /></div> : (
     <div class={"turn" + (called ? " texting" : "")} style={called ? { "--close": "1", "--hue": String(called.hue) } : undefined}>
       <PlaceLine dev={at.devId} turn={turn} />
       {!unprompted(turn) && <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}

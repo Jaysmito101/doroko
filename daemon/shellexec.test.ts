@@ -78,11 +78,11 @@ test("it does not hand the daemon's own settings to a command, and a command tha
 }, 40_000);
 
 test("a look into another device's chat is a small, bounded request", () => {
-  const persona = "0123456789abcdef", look = { op: "desk", q: "look", persona, prompt: "Fix the shader", heard: "Done" };
+  const persona = "0123456789abcdef", look = { op: "desk", q: "look", persona, prompt: "Fix the shader", heard: "Done", title: "Chat", thread: persona, wsName: "app" };
   expect(validPeerOp(look)).toEqual(look as never);
   expect(validPeerOp({ ...look, named: true, random: true, extra: 1 })).toEqual({ ...look, named: true, random: true } as never);
-  for (const bad of [{ prompt: "" }, { prompt: "x".repeat(1001) }, { heard: "x".repeat(1201) }, { persona: "../x" }]) expect(validPeerOp({ ...look, ...bad })).toBeNull();
-  const posted = { op: "desk", q: "posted", persona, job: persona, text: "Mind the cache", title: "Chat", thread: persona, wsName: "app" };
+  for (const bad of [{ prompt: "" }, { prompt: "x".repeat(1001) }, { heard: "x".repeat(1201) }, { thread: "x" }, { persona: "../x" }]) expect(validPeerOp({ ...look, ...bad })).toBeNull();
+  const posted = { op: "desk", q: "posted", persona, job: persona, text: "Mind the cache" };
   expect(validPeerOp(posted)).toEqual(posted as never);
-  for (const bad of [{ text: "" }, { text: "x".repeat(601) }, { thread: "x" }, { job: undefined }]) expect(validPeerOp({ ...posted, ...bad })).toBeNull();
+  for (const bad of [{ text: "" }, { text: "x".repeat(601) }, { job: undefined }]) expect(validPeerOp({ ...posted, ...bad })).toBeNull();
 });

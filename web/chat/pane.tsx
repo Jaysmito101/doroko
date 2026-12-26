@@ -1,5 +1,5 @@
 import { handleOf, taggedIn } from "../../shared/persona.ts";
-import { usePeople } from "../persona.tsx";
+import { ReadingNow, usePeople } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -333,6 +333,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
           <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
         </div>
+        {meta?.reading && <ReadingNow dev={devId} who={meta.reading} />}
         {mentorChip}
         {mapButton}
         {resolveButton}
@@ -355,6 +356,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
         <GitChip g={git} at={at} />
+        {meta?.reading && <ReadingNow dev={devId} who={meta.reading} />}
         {mentorChip}
         {mapButton}
         {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">

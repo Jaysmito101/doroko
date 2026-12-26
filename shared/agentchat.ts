@@ -90,6 +90,12 @@ export type Turn = {
   undone?: { at: number; restored: number; removed: number; skipped: string[] };
   /** The personality it was written with. `ask`: a good moment to ask whether they like it; `vote`: what they said (0: closed). */
   persona?: PersonaRef & { ask?: true; vote?: 1 | 0 | -1 };
+  /** Which agent asked this, when it was not the person. */
+  by?: string;
+  /** Agents that read this exchange on their own and had nothing to add. */
+  seen?: (PersonaRef & { at: number })[];
+  /** On an agent's desk: it read what is in `place`, and wrote nothing there. */
+  read?: true;
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };
@@ -164,6 +170,8 @@ export type ThreadSummary = {
   agentsOut?: true;
   /** An agent's own desk: whose. */
   deskOf?: string;
+  /** The agents that are reading along right now. */
+  reading?: PersonaRef[];
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string; effort?: string;
   /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */

@@ -8,9 +8,9 @@ export const DESK_WS = "doroko-agents";
 export const DESK = {
   compactAt: 500_000, /** ...or this part of what the model can hold, when that is less. */ compactPart: 0.8, /** For a model that never said. */ window: 200_000,
   queue: 20, errands: 5, helperIdle: 24 * 3600_000, helperContext: 150_000, helperKeep: 7 * 24 * 3600_000, carry: 60_000,
-  /** Uninvited messages: all agents of a device together, and how far apart. */ looks: 30, gap: 10 * 60_000,
+  /** Looks of their own accord: all agents of a device together, a day, and how far apart. */ looks: 30, gap: 10 * 60_000,
 } as const;
-/** How often it may speak up uninvited, a day: off, rarely, sometimes, often. */
+/** How often it may go looking for something to say, a day: never (nor follow chats), rarely, sometimes, often. */
 export const SPEAK = [0, 3, 8, 20] as const;
 export type Speak = 0 | 1 | 2 | 3;
 
@@ -49,16 +49,41 @@ export function named(said: string, to: { names: string[]; device?: string }): b
   const flat = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `, text = flat(said), has = (n: string) => flat(n).trim().length > 1 && text.includes(flat(n));
   return to.names.some(has) && (!to.device || has(to.device));
 }
-const stems = (s: string) => new Set((s.toLowerCase().match(/[\p{L}\p{N}+#]{3,}/gu) ?? []).map((w) => w.length > 4 ? w.replace(/(ing|es|ed|s|e)$/, "") : w));
+const plain = (s: string) => s.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase();
+const wordsOf = (s: string) => plain(s).match(/[\p{L}\p{N}+#]{3,}/gu) ?? [];
+const stems = (s: string) => new Set(wordsOf(s).map((w) => w.length > 4 ? w.replace(/(ing|es|ed|s|e)$/, "") : w));
+/** One letter wrong, missing, extra, or two swapped. */
+function typo(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+}
+/** The same word, give or take an ending ("debug", "debugging") or a slip of the finger. */
+const near = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 5 && (a.startsWith(b) || b.startsWith(a))) || (Math.min(a.length, b.length) >= 6 && a[0] === b[0] && typo(a, b));
+const has = (all: Set<string>, w: string) => { if (all.has(w)) return true; if (w.length >= 5) for (const x of all) if (near(x, w)) return true; return false; };
+/** Whether a message mentions an agent: any part of its name that is not an everyday word, however it is accented or capitalised, cut short ("morri") or slightly misspelt. */
+export function mentions(name: string, text: string): boolean {
+  const said = wordsOf(text), whole = plain(name).trim(), parts = wordsOf(name).filter((w) => !COMMON.has(w));
+  if (!parts.length) return whole.length > 2 && ` ${plain(text).replace(/\s+/g, " ")} `.includes(` ${whole} `);
+  return parts.slice(0, 1).some((n) => said.some((w) => w === n || (w.length >= 4 && w.length * 2 >= n.length && n.startsWith(w) && !COMMON.has(w)) || (n.length >= 5 && w.length >= 5 && w[0] === n[0] && typo(w, n))));
+}
+const COMMON = new Set("the and for with that this from you your are was not but she her his him its our who how why what when where one two old new big red all any can may will".split(" "));
 /**
- * How much a message is something for an agent, by its words alone: no model is asked. Being named counts most; a word of its work counts
- * two in what the person wrote and one in the reply. From RELEVANT on it is worth asking the agent whether it has something to say.
+ * How much the talk in a chat is something for an agent, by its words alone: no model is asked. Being named counts most; a word of its work
+ * counts two in what the person just wrote, one in the reply, and one when it only came up a little earlier. From RELEVANT on it is worth a
+ * look, but never for what came up earlier alone: that had its look then.
  */
 export const RELEVANT = 4;
-export function relevance(p: { name: string; words: string[] }, asked: string, reply: string): number {
-  const first = p.name.split(/\s+/)[0]!, named = [p.name, first].some((n) => n.length > 2 && new RegExp(`(^|[^\\p{L}\\p{N}])${n.replace(/[\\^$.*+?()[\]{}|\/]/g, "\\$&")}([^\\p{L}\\p{N}]|$)`, "u").test(asked));
-  const said = stems(asked), heard = stems(reply);
-  return (named ? 100 : 0) + [...stems(p.words.join(" "))].filter((w) => !DULL.has(w)).reduce((n, w) => n + (said.has(w) ? 2 : heard.has(w) ? 1 : 0), 0);
+export function relevance(p: { name: string; words: string[] }, asked: string, reply: string, before = ""): number {
+  const said = stems(asked), heard = stems(reply), past = stems(before); let now = 0, then = 0;
+  for (const w of stems(p.words.join(" "))) if (!DULL.has(w)) { if (has(said, w)) now += 2; else if (has(heard, w)) now += 1; else if (has(past, w)) then += 1; }
+  return (mentions(p.name, asked) ? 100 : 0) + (now >= 2 ? now + then : 0);
+}
+/** Whether one remark mostly says what another already did: most of its words are in there. */
+export function repeats(a: string, b: string): boolean {
+  const said = stems(b), mine = [...stems(a)].filter((w) => !COMMON.has(w) && !DULL.has(w));
+  return mine.length > 0 && mine.filter((w) => has(said, w)).length / mine.length >= 0.6;
 }
 const DULL = stems("the and for with that this from work works working any code file files make new use using used good app project thing things general");
 /** Which chat to look in on: one in use is likelier, a quiet one still possible. `roll`: 0 to 1. */
@@ -67,12 +92,10 @@ export function pickChat<T extends { at: number }>(chats: T[], now: number, roll
   let r = roll * w.reduce((a, b) => a + b, 0);
   return chats.find((_, i) => (r -= w[i]!) < 0) ?? chats.at(-1);
 }
-/** Hours an uninvited message may come, by the clock of the device whose chat it is. */
-export const awake = (now = Date.now()) => { const hour = new Date(now).getHours(); return hour >= 9 && hour < 22; };
-/** Whether all agents together have a look left. */
+/** Whether all agents together have a look of their own accord left. */
 export const lookLeft = (everyone: number[], now = Date.now()) => { const all = everyone.filter((x) => now - x < 24 * 3600_000); return all.length < DESK.looks && !all.some((x) => now - x < DESK.gap); };
-export const spare = (d: Pick<Desk, "speak" | "looks">, everyone: number[], now = Date.now()) => d.looks.filter((x) => now - x < 24 * 3600_000).length < SPEAK[d.speak]! && lookLeft(everyone, now);
-export const maySpeak = (d: Pick<Desk, "speak" | "looks">, everyone: number[], now = Date.now()) => awake(now) && spare(d, everyone, now);
+/** Whether an agent may go looking for something to say. Looks that a message called for are not counted, and not limited. */
+export const maySpeak = (d: Pick<Desk, "speak" | "looks">, everyone: number[], now = Date.now()) => d.looks.filter((x) => now - x < 24 * 3600_000).length < SPEAK[d.speak]! && lookLeft(everyone, now);
 /** The newest of Codex's small models ("gpt-6-luna", "gpt-6.1-luna"), for looks. */
 export function newestLuna(ids: string[]): string | undefined {
   const all = ids.flatMap((id) => { const m = /^gpt-(\d+)(?:\.(\d+))?-luna$/i.exec(id); return m ? [{ id, v: Number(m[1]) * 1000 + Number(m[2] ?? 0) }] : []; });

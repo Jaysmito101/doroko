@@ -12,6 +12,7 @@ import {
 import type { Logger } from "./log.ts";
 import { iceServers, setLocalAndGather } from "./shellrtc.ts";
 import { setWatched } from "./watch.ts";
+import * as presence from "./presence.ts";
 
 /**
  * The device's end of the dashboard's direct request channel (see shared/rtcrpc.ts). One channel per tab connection; requests are
@@ -64,7 +65,7 @@ function close(c: Conn) {
   c.closed = true;
   for (const session of c.sessions) terminal.handleMessage(c.logger, { t: "terminal", session, action: "close" }, () => {});
   c.sessions.clear();
-  conns.delete(c.id);
+  if (conns.delete(c.id) && !c.pairingOnly) presence.gone();
   if (c.watch.size) rewatch();
   try { c.ch?.close(); } catch {}
   try { c.pc.close(); } catch {}
@@ -215,7 +216,7 @@ export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; cli
   const pc = new RTCPeerConnection({ iceServers: servers as any });
   const now = Date.now();
   const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), asm: new Reassembler(), bin: new BinReassembler(), closed: false, wire, q: new SendQueue(maxLagFor(wire)), logger, sessions: new Set(), watch: new Set() };
-  conns.set(c.id, c);
+  conns.set(c.id, c); if (!pairingOnly) presence.arrived();
   sweeper ??= setInterval(sweep, 10_000);
   pc.onDataChannel.subscribe((ch) => attach(logger, c, ch));
   pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") close(c); };

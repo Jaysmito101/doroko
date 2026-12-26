@@ -18,6 +18,7 @@ const P: Record<string, string> = {
   changes: "M12 5v8M8 9h8M8 18h8",
   history: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
   search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+  eye: "M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   filter: "M4 6h16M7 12h10M10 18h4",
   "chevron-right": "m9 6 6 6-6 6",
   "chevron-left": "m15 6-6 6 6 6",
