@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { arch, platform } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
@@ -7,6 +7,7 @@ import { builtLibc, platformKey } from "../shared/platform.ts";
 import { releaseHash } from "../shared/updateapproval.ts";
 import { NOT_AUTHORIZED, pinned, requireUpdateApproval } from "./account.ts";
 import type { Config } from "./config.ts";
+import { downloadTo } from "./download.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
@@ -172,37 +173,6 @@ const backupExePath = () => {
   const exe = exePath();
   return platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".prev.exe" : exe + ".prev";
 };
-
-/**
- * Streams `url` to `dest`. Gives up if no data arrives for `stallMs` (a dead connection must not wedge the updater),
- * or if the whole transfer takes longer than `totalMs`. Logs progress roughly every 20%.
- */
-export async function downloadTo(url: string, dest: string, opts: { size?: number; stallMs?: number; totalMs?: number; log?: (m: string) => void } = {}) {
-  const { size = 0, stallMs = 30_000, totalMs = 15 * 60_000, log = () => {} } = opts;
-  const ctl = new AbortController();
-  let stall: ReturnType<typeof setTimeout> | undefined;
-  const arm = () => { clearTimeout(stall); stall = setTimeout(() => ctl.abort(new Error(`download stalled (no data for ${Math.round(stallMs / 1000)}s)`)), stallMs); };
-  const total = setTimeout(() => ctl.abort(new Error("download took too long")), totalMs);
-  arm();
-  try {
-    const res = await fetch(url, { redirect: "error", signal: ctl.signal });
-    if (!res.ok || !res.body) throw new Error(`download failed (${res.status})`);
-    const fd = openSync(dest, "w", 0o700); // plain fd: closed deterministically (Windows will not run an exe that is still open)
-    let got = 0, nextPct = 20;
-    try {
-      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-        arm();
-        writeSync(fd, chunk);
-        got += chunk.length;
-        if (size && (got / size) * 100 >= nextPct) { log(`downloaded ${Math.min(100, Math.round((got / size) * 100))}%`); nextPct += 20; }
-      }
-    } finally { closeSync(fd); }
-    return got;
-  } catch (e) {
-    rmSync(dest, { force: true });
-    throw ctl.signal.aborted && ctl.signal.reason instanceof Error ? ctl.signal.reason : e;
-  } finally { clearTimeout(stall); clearTimeout(total); }
-}
 
 /** Verify release signature before downloading any executable. */
 export function verifyReleaseManifest(release: Release) {

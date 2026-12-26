@@ -18,6 +18,15 @@ export const SEC_HEADERS: Record<string, string> = {
 export function respond(body: BodyInit | null, status = 200, extra: Record<string, string> = {}) {
   return new Response(body, { status, headers: { ...SEC_HEADERS, ...extra } });
 }
+/** A file, or the one part of it a `Range: bytes=from-to` header asks for (Bun answers with the whole file by itself). Other forms get the whole file. */
+export function respondFile(req: Request, path: string, extra: Record<string, string> = {}) {
+  const file = Bun.file(path), size = file.size, m = /^bytes=(\d{1,15})-(\d{0,15})$/.exec(req.headers.get("range") ?? ""), head = { ...extra, "Accept-Ranges": "bytes" };
+  if (!m) return respond(file, 200, head);
+  const from = Number(m[1]), to = Math.min(m[2] ? Number(m[2]) : size - 1, size - 1);
+  if (from >= size) return respond(null, 416, { ...head, "Content-Range": `bytes */${size}` });
+  if (to < from) return respond(file, 200, head);
+  return respond(file.slice(from, to + 1), 206, { ...head, "Content-Range": `bytes ${from}-${to}/${size}` });
+}
 export const json = (data: unknown, status = 200, extra: Record<string, string> = {}) =>
   respond(JSON.stringify(data), status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra });
 export const err = (status: number, msg: string, extra: Record<string, unknown> = {}) =>

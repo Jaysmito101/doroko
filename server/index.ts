@@ -7,7 +7,7 @@ import { config } from "./config.ts";
 import { db } from "./db.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
-import { respond, json, err, readJson, dashboardPermissions } from "./http.ts";
+import { respond, respondFile, json, err, readJson, dashboardPermissions } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { VISUAL_FRAME_HTML, WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
@@ -653,11 +653,11 @@ const server = Bun.serve<WsData>({
       }
       const dl = /^\/dl\/([a-z0-9-]+)$/.exec(path);
       if (dl && Object.hasOwn(PLATFORMS, dl[1]!)) {
-        if (!hit(`dl:${ip}`, 20, 60_000)) return respond("slow down", 429);
+        if (!hit(`dl:${ip}`, 120, 60_000)) /* a download comes in pieces, and a slow one is asked for again */ return respond("slow down", 429);
         if (!releaseAllowed()) return respond("signed daemon build not available", 503);
         const f = join(config.distDir, "daemon", PLATFORMS[dl[1]! as keyof typeof PLATFORMS]);
         if (!existsSync(f) || !statSync(f).isFile()) return respond("not found", 404);
-        return respond(Bun.file(f), 200, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
+        return respondFile(req, f, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
       }
 
       const dashboard = path === "/" || path === "/index.html";
