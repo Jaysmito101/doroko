@@ -27,7 +27,7 @@ function defaultModel(agent: string): string | undefined {
 }
 
 /** What Codex has to act with besides web search. */
-const CODEX_OFF = ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "browser_use", "computer_use", "in_app_browser", "image_generation", "memories", "view_image"];
+export const CODEX_OFF = ["shell_tool", "unified_exec", "apps", "plugins", "hooks", "browser_use", "computer_use", "in_app_browser", "image_generation", "memories", "view_image"];
 /** Plan mode alone still lets Antigravity write and run things: these rules do not. Its own web search is the one thing it has no rule for. */
 const AGY_LOCKED = JSON.stringify({ toolPermission: "strict", enableTerminalSandbox: true, allowNonWorkspaceAccess: false,
   permissions: { allow: [], deny: ["command", "write_file", "read_file", "execute_url", "read_url", "mcp"].map((x) => `${x}(*)`) } });

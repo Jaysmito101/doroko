@@ -6,7 +6,7 @@ import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { Menu } from "../menu.tsx";
 import { go, href } from "../router.ts";
-import { IconButton, Notice } from "../ui.tsx";
+import { Button, IconButton, Notice } from "../ui.tsx";
 import { type Part, changedFiles, describe, duration, foldWork, latestPlan, lineCounts, partsOf, previewUrls } from "./activity.ts";
 import { AskCard, MediaCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
 import { Lightbox, WorkspaceImage } from "./image.tsx";
@@ -16,6 +16,7 @@ import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
 import { AskVoice, SpokenBy } from "../persona.tsx";
+import { type HelperBlock, useHelperTurn } from "../agents.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
 import { ProcessCard } from "./processcard.tsx";
 import { CheckpointCard, WaitCard } from "./runcards.tsx";
@@ -95,8 +96,10 @@ function Doing({ what, writing, from }: { what?: string; writing: boolean; from:
   return <><span class="sr-only">{what ?? mood}</span><span class="doing truncate" key={shown} aria-hidden="true"><span class="shimmer">{shown}</span></span></>;
 }
 
+/** A link an agent gives to another chat on the same device. */
+const chatLinks = (text: string, dev: string) => text.replace(/\(doroko-chat:([\w-]{1,32})\/([0-9a-f]{16})\)/g, (_m, ws: string, id: string) => `(${location.origin}${location.pathname}${href(["c", dev, ws, id])})`);
 function Text({ text, live, at }: { text: string; live: boolean; at: Place }) {
-  return <div class={"said" + (live ? " streaming" : "")}><Markdown text={useSmoothText(text, live)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} /></div>;
+  return <div class={"said" + (live ? " streaming" : "")}><Markdown text={chatLinks(useSmoothText(text, live), at.devId)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} /></div>;
 }
 
 /**
@@ -187,6 +190,16 @@ function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: s
   );
 }
 
+const HELPER = { waiting: "Getting a helper", running: "Helper at work", done: "Helper finished", error: "Helper failed", stopped: "Helper stopped" } as const;
+/** What an agent's helper did for it: folded, with its steps and report inside. */
+function HelperCard({ b, at }: { b: HelperBlock; at: Place }) {
+  const [open, setOpen] = useState(false), turn = useHelperTurn(at.devId, b, open || b.state === "running"), asks = turn?.blocks.some((x) => x.k === "ask" && x.state === "waiting");
+  return <div class="helper-card">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="chevron-right" size={14} class={"chev" + (open ? " open" : "")} />
+      <b class={asks ? "warn-text" : b.state === "running" ? "live-text" : ""}>{asks ? "Helper needs your answer" : HELPER[b.state]}</b><span class="faint small truncate">{b.task}</span></button>
+    {open && <div class="helper-body"><p class="small">{b.task}</p>{turn ? <Reply turn={turn} at={{ ...at, threadId: b.thread }} latest={false} /> : <p class="faint small">{b.thread ? "Loading its steps…" : "Its steps are on the device the chat is on."}</p>}</div>}
+  </div>;
+}
 type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
   threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void };
 export function AssistantMessage(p: ReplyProps) {
@@ -195,7 +208,7 @@ export function AssistantMessage(p: ReplyProps) {
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }
 function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: ReplyProps) {
-  const running = turn.state === "running";
+  const running = turn.state === "running" && !turn.held;
   const watched = useRef(running);
   if (running) watched.current = true;
   const [picked, setPicked] = useState<boolean | null>(null);
@@ -217,6 +230,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
       case "process": return <ProcessCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "checkpoint": return <CheckpointCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} running={running} />;
       case "wait": return <WaitCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
+      case "helper": return <HelperCard key={p.key} b={b} at={at} />;
       case "notice": return <NoticeCard key={p.key} b={b} />;
       case "scheduled": return <ScheduledCard key={p.key} b={b} />;
       case "media": return <MediaCard key={p.key} b={b} devId={at.devId} />;
@@ -232,6 +246,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
   return (
     <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
       {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} first={turn.via === "persona" ? clock(turn.startedAt) : undefined} />}
+      {turn.state === "running" && turn.guest && <div class="agent-wait small">{turn.held && <span class="faint" role="status">{turn.held}</span>}<Button sm icon={turn.held ? "x" : "stop"} onClick={() => { rpc(at.devId, "chat.stopTurn", { thread: at.threadId, turn: turn.id }).catch((e) => toast((e as Error).message, true)); }}>{turn.held ? "Never mind" : "Stop"}</Button></div>}
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>
@@ -247,7 +262,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
         <Preview key={u} dev={at.devId} url={u} />
       ))}
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
-      {!running && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
+      {!running && !turn.held && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
       {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {text && <CopyButton text={text} label="Copy reply" />}

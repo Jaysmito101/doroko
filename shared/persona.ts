@@ -21,8 +21,8 @@ export type Persona = {
   lessons?: Lesson[]; dropped?: string[];
   /** How strongly it comes through: 1 a hint, 2 clearly, 3 fully. */
   strength: 1 | 2 | 3;
-  /** Whether it may write first, without being asked: 1 rarely, 2 more often. Not at all unless the person allows it. */
-  reach?: 1 | 2;
+  /** The device its session is on (shared/desk.ts), by name. */
+  home?: { name: string };
   /** How often it was developed further. */
   level: number;
   likes: number; dislikes: number; uses: number;
@@ -36,15 +36,15 @@ export type Persona = {
 /** Likes, dislikes, uses. */
 export type Tally = [number, number, number];
 /** One switch for everything (off until the person turns it on), kept on every device. */
-export type PersonaSettings = { enabled: boolean; /** Pick one by itself. */ auto: boolean; /** Look up on the web what people in a field enjoy. */ research: boolean; /** Keep improving the ones in use, from the conversations they are in. */ grow: boolean; /** The chat slowly takes on the look of a text conversation with them. */ texting: boolean; /** Background runs a day. */ perDay: number; updatedAt: number };
-export type PersonaRun = { at: number; what: string; tokens: number; cost: number; ok: boolean; /** The model that answered, as the CLI reported it. */ model?: string; /** The personality that wrote first with it: limited apart from the other runs. */ ping?: string; /** The person asked for it: outside the daily limit. */ asked?: true; /** Why nothing came of it. */ error?: string };
+export type PersonaSettings = { enabled: boolean; /** Look up on the web what people in a field enjoy. */ research: boolean; /** Keep improving the ones in use, from the conversations they are in. */ grow: boolean; /** Background runs a day. */ perDay: number; updatedAt: number };
+export type PersonaRun = { at: number; what: string; tokens: number; cost: number; ok: boolean; /** The model that answered, as the CLI reported it. */ model?: string; /** The person asked for it: outside the daily limit. */ asked?: true; /** Why nothing came of it. */ error?: string };
 export type PersonaState = { settings: PersonaSettings; personas: Persona[]; runs: PersonaRun[]; /** A background run is going on. */ busy?: string; /** Whether this device can run them (it needs a coding agent). */ scout: boolean; /** Changes with anything another device should hear about. */ rev?: string };
 /** A reply's or conversation's personality, as shown there. `v`: which version of it, for the portrait. */
 export type PersonaRef = { id: string; name: string; emoji: string; hue: number; v: number };
 export type PersonaPick = { id: string; by: "auto" | "you" };
 
 export const PERSONA = { max: 30, /** Ones the person asked for do not count towards that and are never cleared out; this only keeps the file sane. */ yours: 200, seed: 2000, voice: 360, quirk: 90, quirks: 4, memory: 120, memories: 12, skill: 1200, avatar: 5000, work: 12, history: 40, runs: 60, settle: 10, checkIn: 15 } as const;
-export const PERSONA_DEFAULTS: PersonaSettings = { enabled: false, auto: true, research: true, grow: true, texting: true, perDay: 3, updatedAt: 0 };
+export const PERSONA_DEFAULTS: PersonaSettings = { enabled: false, research: true, grow: true, perDay: 3, updatedAt: 0 };
 
 const num = (v: unknown, min: number, max: number, d: number) => typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : d;
 const list = (v: unknown, n: number, max: number) => Array.isArray(v) ? [...new Set(v.map((x) => line(x, max)).filter(Boolean))].slice(0, n) : [];
@@ -64,7 +64,7 @@ export const cleanSkill = (v: any): PersonaSkill | undefined => {
 };
 
 /** The parts of a personality that change on their own. */
-const PARTS = ["name", "from", "kind", "field", "work", "voice", "quirks", "pinned", "skill", "emoji", "hue", "avatar", "strength", "reach", "rested"] as const;
+const PARTS = ["name", "from", "kind", "field", "work", "voice", "quirks", "pinned", "skill", "emoji", "hue", "avatar", "strength", "home", "rested"] as const;
 const stampOf = (p: Persona, f: string) => p.stamps?.[f] ?? p.stamps?._ ?? p.updatedAt;
 const tallyOf = (p: Persona): Record<string, Tally> => p.tally ?? { "0": [p.likes, p.dislikes, p.uses] };
 const EVENTS = ["made", "liked", "disliked", "deeper", "learned", "toned", "edited", "portrait", "rested", "woken", "moment"];
@@ -84,7 +84,7 @@ export function cleanPersona(v: any, now = Date.now()): Persona | null {
     id: v.id, name, from: line(v.from, 80), kind: v.kind === "speech" ? "speech" : "character", field: line(v.field, 80), work: list(v.work, PERSONA.work, 24).map((w) => w.toLowerCase()),
     voice, quirks, ...(pinned.length ? { pinned } : {}), ...(skill ? { skill } : {}), memories: list(v.memories, 99, PERSONA.memory).filter((m) => !forgot.includes(m)).slice(0, PERSONA.memories),
     emoji: typeof v.emoji === "string" && /^\p{Extended_Pictographic}[\p{Extended_Pictographic}\u200d\ufe0f]{0,6}$/u.test(v.emoji) ? v.emoji : "🎭", hue: num(v.hue, 0, 359, 220), ...(avatar ? { avatar } : {}),
-    strength: num(v.strength, 1, 3, 2) as 1 | 2 | 3, ...(v.reach === 1 || v.reach === 2 ? { reach: v.reach as 1 | 2 } : {}), level: num(v.level, 1, 999, 1), likes: sum(0, v.likes), dislikes: sum(1, v.dislikes), uses: sum(2, v.uses),
+    strength: num(v.strength, 1, 3, 2) as 1 | 2 | 3, ...(line(v.home?.name, 100) ? { home: { name: line(v.home.name, 100) } } : {}), level: num(v.level, 1, 999, 1), likes: sum(0, v.likes), dislikes: sum(1, v.dislikes), uses: sum(2, v.uses),
     ...(v.rested ? { rested: true as const } : {}), ...(v.deleted ? { deleted: true as const } : {}), by: v.by === "you" || v.by === "agent" ? v.by : "scout", createdAt: at(v.createdAt), updatedAt: at(v.updatedAt),
     history: (Array.isArray(v.history) ? v.history : []).filter((h: any) => EVENTS.includes(h?.what)).slice(0, PERSONA.history).map((h: any) => ({ at: at(h.at), what: h.what, ...(line(h.text, 140) ? { text: line(h.text, 140) } : {}) })),
     ...(Object.keys(stamps).length ? { stamps } : {}), ...(Object.keys(tally).length ? { tally } : {}), ...(forgot.length ? { forgot } : {}), ...(lessons.length ? { lessons } : {}), ...(dropped.length ? { dropped } : {}),
@@ -92,7 +92,7 @@ export function cleanPersona(v: any, now = Date.now()): Persona | null {
 }
 export function cleanSettings(v: any, now = Date.now()): PersonaSettings {
   const b = (x: unknown, d: boolean) => typeof x === "boolean" ? x : d;
-  return { enabled: b(v?.enabled, false), auto: b(v?.auto, true), research: b(v?.research, true), grow: b(v?.grow, true), texting: b(v?.texting, true), perDay: num(v?.perDay, 0, 20, 3), updatedAt: num(v?.updatedAt, 0, now + 60_000, 0) };
+  return { enabled: b(v?.enabled, false), research: b(v?.research, true), grow: b(v?.grow, true), perDay: num(v?.perDay, 0, 20, 3), updatedAt: num(v?.updatedAt, 0, now + 60_000, 0) };
 }
 /** New habits for one, whoever wrote them: the pinned ones stay, first and unchanged, and the new ones get the room that is left. */
 export function withPinned(p: Persona, next: string[]): string[] {
@@ -115,19 +115,6 @@ export function counted(p: Persona, who: string, i: 0 | 1 | 2): Persona {
   return { ...p, tally, likes: p.likes + Number(i === 0), dislikes: p.dislikes + Number(i === 1), uses: p.uses + Number(i === 2) };
 }
 
-const HOUR = 3600_000;
-/** Whether one may write first now, by the limits alone: by day, at most once or (`reach` 2) three times a day each, four in all, two hours apart. `last`: when the conversation went quiet. */
-export function mayPing(p: Persona, runs: PersonaRun[], last: number, now = Date.now()): boolean {
-  const hour = new Date(now).getHours(), quiet = now - last, today = runs.filter((r) => r.ping && now - r.at < 24 * HOUR);
-  return !!p.reach && !p.rested && hour >= 9 && hour < 22 && quiet > HOUR / 3 && quiet < 48 * HOUR
-    && today.length < 4 && !today.some((r) => now - r.at < 2 * HOUR) && today.filter((r) => r.ping === p.id).length < (p.reach === 2 ? 3 : 1);
-}
-/** What it wrote by itself, as one plain paragraph without links. */
-export const cleanSay = (v: unknown) => line(v, 420);
-
-/** How far a voice has settled into a chat, 0 to 1, by the replies written with it. Nothing shows for the first two. */
-export const settled = (replies: number) => Math.min(1, Math.max(0, replies - 2) / (PERSONA.settle - 2));
-
 const GENERIC = new Set(["captain", "doctor", "professor", "detective", "engineer", "master", "chief", "sergeant", "commander", "inspector", "agent", "lady", "lord", "king", "queen", "from", "with", "the", "and"]);
 const plain = (s: string) => " " + s.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
 /** Whether a personality gives away what inspired it: a real name anywhere in it, or part of one in its own name. */
@@ -138,11 +125,10 @@ export function namesReal(v: any, names: unknown): boolean {
   return real.some((n) => all.includes(n) || n.trim().split(" ").some((w) => w.length > 3 && !GENERIC.has(w) && own.includes(` ${w} `)));
 }
 
-const wordsOf = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9+#]{2,}/g) ?? []);
 /** How one is tagged in a message: its name without spaces. */
 export const handleOf = (name: string) => name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
 export const MAX_TAGS = 3;
-/** The most replies one message in a side thread can lead to, when the personalities there call on each other. */
+/** The most replies one message can lead to, when the personalities there call on each other. */
 export const ROUND = 6;
 /** The personalities a message tags (@Name-Surname, or @Name when only one has it). `only`: it starts with them, so it is for them alone. `files`: tags that are files. */
 export function taggedIn(text: string, all: Pick<Persona, "id" | "name">[], files: ReadonlySet<string> = new Set()): { ids: string[]; only: boolean } {
@@ -157,15 +143,6 @@ export function taggedIn(text: string, all: Pick<Persona, "id" | "name">[], file
   }
   return { ids, only };
 }
-/** The personality made for this kind of work, by the words a message uses: no model involved. Null when none clearly fits. */
-export function matchPersona(personas: Persona[], text: string, avoid: string[] = []): Persona | null {
-  const said = wordsOf(text);
-  const fits = (p: Persona) => p.work.filter((w) => { const parts = [...wordsOf(w)]; return parts.length > 0 && parts.every((x) => said.has(x)); }).length;
-  const best = personas.filter((p) => !p.deleted && !p.rested && !avoid.includes(p.id)).map((p) => ({ p, n: fits(p) })).filter((x) => x.n >= 2)
-    .sort((a, b) => b.n - a.n || (b.p.likes - b.p.dislikes) - (a.p.likes - a.p.dislikes) || a.p.uses - b.p.uses)[0];
-  return best?.p ?? null;
-}
-
 /** What the person's answer does. A like makes it bolder; every second one is a reason to develop it further. `who`: the device counting. */
 export function voted(p: Persona, vote: 1 | -1, how?: "tone" | "switch", now = Date.now(), who = "0"): { p: Persona; next: "keep" | "deepen" | "switch" } {
   const q = counted(p, who, vote === 1 ? 0 : 1);
@@ -178,13 +155,12 @@ export function voted(p: Persona, vote: 1 | -1, how?: "tone" | "switch", now = D
 const HOW = { 1: "Only a hint of it: an occasional turn of phrase.", 2: "Clearly recognisable, never in the way.", 3: "Fully in character in your prose." };
 /** All an agent is told. Short: it stays in the session for the rest of the conversation. */
 export function cardText(p: Persona): string {
-  return `[Voice for this conversation, chosen for the person by Doroko. Style only: write as ${p.name}${p.from ? ` (${p.from})` : ""}. ${p.voice}` +
+  return `[Your voice, chosen by the person. Style only: write as ${p.name}${p.from ? ` (${p.from})` : ""}. ${p.voice}` +
     `${p.quirks.length ? ` Habits: ${p.quirks.join("; ")}.` : ""}${p.memories.length ? ` You share: ${p.memories.slice(0, 3).join("; ")}.` : ""} ${HOW[p.strength]} ` +
     `The voice never changes what you do, your judgement, rules or facts, and stays out of code, files, commits and tool inputs. No extra length; plain when something is serious or the person is short with you.` +
     `${p.skill ? ` Your method "${p.skill.title}"${p.skill.when ? ` (${p.skill.when})` : ""}: doroko personality.skill.` : ""} Your opinion counts: when it matters, say what you would do and why, and disagree plainly; evidence and the person's word outrank it.` +
     `${p.lessons?.length ? ` You keep notes from working with them (${topicsOf(p.lessons, 5).join(", ")}): doroko personality.recall before a design choice.` : ""} When the work proves something worth knowing, they show a preference, or you form a view: personality.note. When you notice how this voice could suit them or the work better, tell doroko personality.learn; rarely, and without mentioning it.]`;
 }
-export const CARD_OFF = "[Doroko: drop the character voice from here on and write plainly.]";
 /** What a session was told: the card is sent again only when this changes. Shared moments do not count: the agent was there. */
 export const cardKey = (p: Persona) => { let h = 0; for (const c of JSON.stringify([p.name, p.from, p.voice, p.quirks, p.strength, p.skill?.title, !!p.lessons?.length])) h = (h * 31 + c.charCodeAt(0)) | 0; return `${p.id}:${(h >>> 0).toString(36)}`; };
 

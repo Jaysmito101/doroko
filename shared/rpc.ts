@@ -3,6 +3,7 @@
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
 import { PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
+import { DESK } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
@@ -456,7 +457,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       }
       if (p.steer !== undefined && (typeof p.steer !== "boolean" || (p.steer && !p.thread))) return null; // steering needs the conversation it redirects
       if (p.queue !== undefined && (typeof p.queue !== "boolean" || (p.queue && (!p.thread || p.steer)))) return null; // queued behind the running reply of that conversation
-      // personalities asked to answer: in the side thread this is, or in one they share; `only`: the conversation's own agent stays out of it
+      // personalities asked to answer in this conversation; `only`: the conversation's own agent stays out of it
       const tag = ids(p.tag);
       if (!tag || tag.length > 3 || (tag.length > 0 && !p.thread) || (p.only !== undefined && (p.only !== true || !tag.length))) return null;
       // from the server's agent queue: the job to report back, where it came from, and an optional shared transcript (written to a file for the agent)
@@ -485,7 +486,19 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "persona.settings": return p.settings && typeof p.settings === "object" ? { settings: cleanSettings(p.settings) } : null;
     case "persona.put": { const persona = cleanPersona(p.persona); return persona && { persona }; }
     case "persona.delete": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
-    case "persona.choose": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && (p.id === "auto" || p.id === "none" || HEX16.test(p.id)) ? { thread: p.thread, id: p.id } : null;
+    case "desk.list": return {};
+    case "desk.start": case "desk.set": {
+      if (typeof p.persona !== "string" || !HEX16.test(p.persona) || (p.agent === undefined ? method === "desk.start" || p.model !== undefined || p.effort !== undefined : !["claude-code", "codex", "opencode"].includes(p.agent as string))) return null;
+      if (p.model !== undefined && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model))) return null;
+      if (p.effort !== undefined && (typeof p.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.effort))) return null;
+      if (p.speak !== undefined && (method === "desk.start" || ![0, 1, 2, 3].includes(p.speak as number))) return null;
+      if (p.carry !== undefined && (method === "desk.set" || typeof p.carry !== "string" || p.carry.length > DESK.carry || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.carry))) return null;
+      return { persona: p.persona, ...(p.agent ? { agent: p.agent } : {}), ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.speak !== undefined ? { speak: p.speak } : {}), ...(p.carry ? { carry: p.carry } : {}) };
+    }
+    case "desk.end": case "desk.stop": case "desk.compact": case "desk.restart": case "desk.carry": return typeof p.persona === "string" && HEX16.test(p.persona) ? { persona: p.persona } : null;
+    case "desk.drop": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
+    case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
+    case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || ![1, 0, -1].includes(p.vote as number)) return null;
       if (p.turn !== undefined && (typeof p.turn !== "string" || !/^[0-9a-f]{12,16}$/.test(p.turn))) return null;

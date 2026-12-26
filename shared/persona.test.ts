@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, matchPersona, mergePersonas, namesReal, settled, counted, mayPing, mergePersona, revised, revOf, taggedIn, voted, withPinned, type Persona } from "./persona.ts";
+import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, mergePersonas, namesReal, counted, mergePersona, revised, revOf, taggedIn, voted, withPinned, type Persona } from "./persona.ts";
 
 const make = (n: number, v: Partial<Persona> = {}) => cleanPersona({ id: String(n).padStart(16, "0"), name: "P" + n, voice: "You speak plainly.", work: ["shader", "texture", "gpu"], createdAt: 1, updatedAt: n, ...v })!;
 const SVG = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#fa5"/></svg>';
@@ -21,14 +21,6 @@ test("a portrait is one small self-contained SVG or nothing", () => {
   for (const bad of ["<script>1</script>", '<image href="https://x/y.png"/>', '<circle onload="x()"/>', "<foreignObject/>", '<use href="#a"/>', '<rect fill="url(https://x)"/>', "<style>a{}</style>"]) expect(cleanAvatar(SVG.replace("</svg>", bad + "</svg>"))).toBeUndefined();
   expect(cleanAvatar(SVG.replace("</svg>", '<rect fill="url(#g)"/></svg>'))).toBeDefined();
   expect(cleanAvatar(SVG.replace("</svg>", "<g/>".repeat(2000) + "</svg>"))).toBeUndefined();
-});
-
-test("one is matched by two of its words, never a resting, deleted or refused one", () => {
-  const a = make(1), b = make(2, { likes: 3 });
-  expect(matchPersona([a, b], "Fix the texture upload in the shader")?.id).toBe(b.id);
-  expect(matchPersona([a, b], "Fix the texture")).toBeNull();
-  expect(matchPersona([a, b], "shader texture", [b.id])?.id).toBe(a.id);
-  expect(matchPersona([{ ...a, rested: true }, { ...b, deleted: true }], "shader texture")).toBeNull();
 });
 
 test("likes make it bolder and develop it; dislikes tone it down, then send it away", () => {
@@ -72,10 +64,6 @@ test("a personality that names what inspired it is caught, a merely similar one 
   expect(namesReal(p, undefined)).toBe(false);
 });
 
-test("the look settles in slowly and stops at one", () => {
-  expect([0, 2, 6, 10, 99].map(settled)).toEqual([0, 0, 0.5, 1, 1]);
-});
-
 test("changes made on two devices add up, whichever copy comes first", () => {
   const base = make(5, { quirks: ["old habit", "loved habit"], memories: ["first"], likes: 2 });
   const laptop = cleanPersona(revised(revised(base, { voice: "You whisper.", quirks: ["new habit"] }, "learned", "x", 10), { memories: ["laptop day", "first"] }, "moment", "laptop day", 11))!;
@@ -95,20 +83,6 @@ test("a forgotten moment stays forgotten, a deleted one stays deleted, and mere 
   expect(mergePersona({ ...base, deleted: true }, cleanPersona(voted(base, 1, undefined, 50).p)!).deleted).toBe(true);
   expect(revOf(counted(base, "aa", 2))).toBe(revOf(counted(counted(base, "aa", 2), "aa", 2)));
   expect(revOf(counted(base, "aa", 0))).not.toBe(revOf(base));
-});
-
-test("one writes first only when allowed, by day, in a quiet chat, and within its limits", () => {
-  const noon = new Date(2026, 5, 10, 12).getTime(), min = 60_000, h = 60 * min, ran = (ping: string, ago: number) => ({ at: noon - ago, what: "", tokens: 0, cost: 0, ok: true, ping });
-  const rare = make(1, { reach: 1 }), more = make(2, { reach: 2 });
-  expect(mayPing(make(1), [], noon - h, noon)).toBe(false);
-  expect(mayPing(rare, [], noon - h, noon)).toBe(true);
-  expect(mayPing({ ...rare, rested: true }, [], noon - h, noon)).toBe(false);
-  expect(mayPing(rare, [], noon - 5 * min, noon)).toBe(false); expect(mayPing(rare, [], noon - 72 * h, noon)).toBe(false);
-  expect(mayPing(rare, [], noon + 11 * h - h, noon + 11 * h)).toBe(false); // 23:00
-  expect(mayPing(rare, [ran(rare.id, 5 * h)], noon - h, noon)).toBe(false);
-  expect(mayPing(more, [ran(more.id, 5 * h), ran(more.id, 3 * h)], noon - h, noon)).toBe(true);
-  expect(mayPing(more, [ran(rare.id, h)], noon - h, noon)).toBe(false); // two hours apart, whoever it was
-  expect(mayPing(more, [3, 5, 7, 9].map((x) => ran("x", x * h)), noon - h, noon)).toBe(false);
 });
 
 test("personalities are tagged by name, never by a file or an address", () => {

@@ -1,5 +1,5 @@
 import { handleOf, taggedIn } from "../../shared/persona.ts";
-import { usePeople, PersonaChip, textingLook } from "../persona.tsx";
+import { usePeople } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -192,13 +192,12 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (finished && !meta?.limitWait && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
   }, [running]);
 
-  const people = usePeople(devId, !!meta?.voice);
+  const people = usePeople(devId, !!meta?.agents && !meta.agentsOut);
   const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
     const who = taggedIn(o.text, people, new Set(o.mentions));
     const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(queue ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
     if (!t) return false;
-    if (t.sides?.[0]) { setPeek(null); setSide(t.sides[0]); }
     void refresh(); onChanged();
     return true;
   };
@@ -241,8 +240,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
-  const texting = meta?.voice?.close ?? 0, speaker = running ? turns.findLast((t) => t.state === "running") : undefined;
-  const typing = speaker?.guest && speaker.persona ? `${speaker.persona.name} is typing…` : texting >= .5 ? `${meta!.voice!.persona!.name} is typing…` : "Working…";
+  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = speaker?.persona ? `${speaker.persona.name} is typing…` : "Working…";
+  const agentsItem: MenuItem | false = !!meta?.agents && { icon: "smile", label: meta.agentsOut ? "Let agents in" : "Keep agents out", hint: meta.agentsOut ? undefined : "they cannot read it", onClick: () => { rpc(devId, "chat.agentsOut", { thread: threadId, out: !meta.agentsOut }).then(() => refresh(), (e) => toast((e as Error).message, true)); } };
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
@@ -255,7 +254,6 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (to && onClose) leave();
   };
   const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} mainId={mainId} />;
-  const personaChip = meta?.voice && !moved && <PersonaChip dev={devId} meta={meta} onChange={() => { void refresh(); onChanged(); }} />;
   const mapButton = !!meta?.family && <button type="button" class="ctx-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
     <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
   </button>;
@@ -268,7 +266,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
 
   // "/name" in the message box: the conversation's actions without leaving the keyboard
-  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona" && t.via !== "call");
+  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona" && t.via !== "call" && !t.guest);
   const commands: SlashCommand[] = !meta || moved ? [] : [
     ...(meta.family ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
     { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
@@ -305,10 +303,9 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         <span class="thread-head-mark" aria-hidden="true"><Icon name="thread" size={16} /></span>
         <div class="chat-title">
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
-          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
+          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
         </div>
         {mentorChip}
-        {personaChip}
         {mapButton}
         {resolveButton}
         {meta && <Menu label="Thread options" title="Thread" items={[
@@ -316,6 +313,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
+          agentsItem,
           resolveItem,
           { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
         ]} />}
@@ -326,11 +324,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {meta && <AgentMark agent={meta.agent} name={name} />}
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
-          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">{typing}</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
+          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
         <GitChip g={git} at={at} />
         {mentorChip}
-        {personaChip}
         {mapButton}
         {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
@@ -354,11 +351,12 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
+          agentsItem,
           resolveItem,
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
       </BarHeader>}
-      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring + (texting ? " texting" : "")} style={textingLook(meta)}>
+      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
@@ -368,7 +366,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          people={people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: `answers ${meta?.branch ? "here" : "in a side thread"}${p.field ? ` · ${p.field}` : ""}`, icon: "smile" as const }))} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          people={people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `answers here · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}

@@ -257,7 +257,7 @@ test("deleting a conversation deletes the pictures its tools returned", () => {
   expect(() => chat.media(STEP_IMG)).toThrow("unknown");
 });
 
-test("a personality that writes first reads queued and mid-reply messages, and what it wrote by itself before", () => {
+test("an agent reads queued and mid-reply messages, not what agents wrote by themselves", () => {
   const turn = (n: number, prompt: string, text: string, over: any = {}) => ({ id: "ccccccccccc" + n, prompt, attachments: [], startedAt: n, endedAt: n, state: "done", blocks: [{ k: "text", text }], rev: n, ...over });
   const aside = (n: number, text: string, persona = "p1") => turn(n, "", text, { via: "persona", persona: { id: persona, name: "Zib" } });
   const t = thread("5e5e5e5e5e5e5e5e", { turnList: [turn(1, "plain ask", "a1"), turn(2, "queued ask", "a2", { via: "queue" }), turn(3, "steered ask", "a3", { via: "steer" }), turn(4, "summarise", "a4", { via: "compact" }),
@@ -265,8 +265,6 @@ test("a personality that writes first reads queued and mid-reply messages, and w
   const text = chat.chatText(t);
   for (const s of ["plain ask", "queued ask", "a2", "steered ask", "a3"]) expect(text).toContain(s);
   for (const s of ["summarise", "beige header"]) expect(text).not.toContain(s);
-  expect(chat.asidesOf(t, "p1")).toEqual(["note 7", "note 8", "note 9", "note 10", "note 11"]);
-  expect(chat.asidesOf(t, "p2")).toEqual(["someone else"]);
 });
 
 test("a round: those waiting go first, a reply can call on someone who takes part, and nobody calls on themselves", () => {

@@ -149,7 +149,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <a class="nav-link" href={href(["calendar"])} {...tip("Calendar")} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
         <a class="nav-link" href={href(["terminal"])} {...tip("Remote shell")} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
         <a class="nav-link nav-wide" href={href(["learn"])} {...tip("Learning")} aria-current={onLearn ? "page" : undefined}><Icon name="mentor" size={20} /><span>Learning</span></a>
-        <a class="nav-link nav-wide" href={href(["personalities"])} {...tip("Personalities")} aria-current={onPersonas ? "page" : undefined}><Icon name="smile" size={20} /><span>Personalities</span></a>
+        <a class="nav-link nav-wide" href={href(["personalities"])} {...tip("Agents")} aria-current={onPersonas ? "page" : undefined}><Icon name="smile" size={20} /><span>Agents</span></a>
         <a class="nav-link nav-wide" href={href(["browser"])} {...tip("Browser")} aria-current={onBrowser ? "page" : undefined}><Icon name="globe" size={20} /><span>Browser</span></a>
         <a class="nav-link nav-wide" href={href(["desktop"])} {...tip("Desktop")} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
         <a class="nav-link nav-wide" href={href(["shares"])} {...tip("Shared assets")} aria-current={onShares ? "page" : undefined}><Icon name="image" size={20} /><span><span class="nav-label-short">Shares</span><span class="nav-label-long">Shared assets</span></span></a>
@@ -162,7 +162,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
           <a class="menu-item" href={href(["learn"])}><Icon name="mentor" size={18} /><span>Learning</span></a>
-          <a class="menu-item" href={href(["personalities"])}><Icon name="smile" size={18} /><span>Personalities</span></a>
+          <a class="menu-item" href={href(["personalities"])}><Icon name="smile" size={18} /><span>Agents</span></a>
           <a class="menu-item" href={href(["browser"])}><Icon name="globe" size={18} /><span>Remote browser</span></a>
           <a class="menu-item" href={href(["desktop"])}><Icon name="desktop" size={18} /><span>Remote desktop</span></a>
           <a class="menu-item" href={href(["shares"])}><Icon name="image" size={18} /><span>Shared assets</span></a>

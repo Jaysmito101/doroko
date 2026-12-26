@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { acceptKeyExchange, initiateKeyExchange, isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer, type PqSession } from "../shared/pqc.ts";
-import { validPeerOp, type PeerOp, type QueryOp, type ScheduleOp, type SendOp, type ShellOp, type StopOp, type ModelOp, type FetchOp } from "../shared/peerops.ts";
+import { validPeerOp, type PeerOp, type QueryOp, type ScheduleOp, type SendOp, type ShellOp, type StopOp, type ModelOp, type DeskOp, type FetchOp } from "../shared/peerops.ts";
 import { fingerprint, verifySignature, type Identity } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import { credValid, type AccountCred, type Revocations } from "../shared/account.ts";
@@ -93,6 +93,7 @@ export type PeerHandlers = {
   stop(peer: { id: string; name: string }, op: StopOp): Promise<unknown>;
   model(peer: { id: string; name: string }, op: ModelOp): Promise<unknown>;
   fetch(peer: { id: string; name: string }, op: FetchOp): Promise<unknown>;
+  desk(peer: { id: string; name: string }, op: DeskOp): Promise<unknown>;
 };
 
 export type Contact = { id: string; name: string; fingerprint: string; firstContact: boolean };
@@ -426,10 +427,10 @@ export class PeerNode {
   private async execute(entry: Entry, op: Exclude<PeerOp, { op: "rtc" }>): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
     const reply = (r: { ok: true; result: unknown } | { ok: false; error: string }) => r;
     const peer = { id: entry.peerId, name: entry.name };
-    const perHour = op.op === "shell" ? 300 : op.op === "query" ? 3000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
+    const perHour = op.op === "shell" ? 300 : op.op === "query" ? 3000 : op.op === "desk" ? 20_000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
     if (!op.dry && !this.allow(`${entry.peerId}:${op.op}`, perHour)) return reply({ ok: false, error: `too many ${op.op === "shell" ? "commands" : op.op === "query" ? "requests" : op.op === "schedule" ? "tasks" : op.op === "stop" ? "stops" : op.op === "model" ? "model changes" : op.op === "fetch" ? "files" : "messages"} from "${entry.name}" in the last hour` });
     const h = this.opts.handlers;
-    try { return reply({ ok: true, result: op.op === "shell" ? await h.shell(peer, op) : op.op === "send" ? await h.send(peer, op) : op.op === "query" ? await h.query(peer, op) : op.op === "stop" ? await h.stop(peer, op) : op.op === "model" ? await h.model(peer, op) : op.op === "fetch" ? await h.fetch(peer, op) : await h.schedule(peer, op) }); }
+    try { return reply({ ok: true, result: op.op === "shell" ? await h.shell(peer, op) : op.op === "send" ? await h.send(peer, op) : op.op === "query" ? await h.query(peer, op) : op.op === "stop" ? await h.stop(peer, op) : op.op === "model" ? await h.model(peer, op) : op.op === "fetch" ? await h.fetch(peer, op) : op.op === "desk" ? await h.desk(peer, op) : await h.schedule(peer, op) }); }
     catch (e) { return reply({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 400) }); }
   }
 

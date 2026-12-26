@@ -55,7 +55,7 @@ export function open(o: { logger?: Logger; mode: BridgeMode; ws: string; cwd: st
   const s: Session = { id: randomBytes(6).toString("hex"), hash: sha(token), ...o, hooks: o.hooks ?? {}, env, createdAt: Date.now(), window: Date.now(), calls: 0, used: new Map() };
   sessions.set(s.hash, s);
   return {
-    token, url: base,
+    token, url: base, session: s,
     env: env as Record<string, string>,
     /** A few lines for the agent's instructions: what exists and where the skills are. */
     preamble: () => docs.preamble(s),

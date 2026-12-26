@@ -1,15 +1,9 @@
 /* Personalities: portraits, the line in a chat, the picker and the page. */
 .persona-av { display: inline-flex; flex: none; align-items: center; justify-content: center; overflow: hidden; border-radius: 28%; line-height: 1; background: hsl(var(--hue, 220) 45% 32%); }
 .persona-av img { display: block; width: 100%; height: 100%; }
-.persona-av-icon { width: 28px; height: 28px; background: var(--surface-3); color: var(--text-2); }
 .persona-by { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: var(--fs-xs); color: var(--text-3); }
 .persona-ask { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-height: 32px; }
 .persona-ask > span { margin-right: 4px; }
-.persona-now { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; } .persona-now > span { margin-right: auto; }
-.persona-rows { display: grid; gap: 2px; margin-bottom: 12px; }
-.persona-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 5px 8px; border-radius: var(--r-3); text-align: left; }
-.persona-row:hover, .persona-row.on { background: var(--surface-2); } .persona-row.on { color: var(--accent); }
-.persona-row-text { display: grid; flex: 1; min-width: 0; }
 .persona-bar { display: grid; gap: 10px; } .persona-bar-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .persona-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
 .persona-new { display: flex; justify-content: flex-end; margin: 10px 0; }
@@ -19,25 +13,20 @@
 .persona-card-text { display: grid; flex: 1; min-width: 0; }
 .persona-meta { display: flex; align-items: center; gap: 8px; min-width: 0; } .persona-meta > :not(:first-child) { flex: none; display: inline-flex; align-items: center; gap: 3px; }
 .persona-hero { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
-.persona-list { display: grid; gap: 4px; margin: 8px 0; padding-left: 18px; color: var(--text-2); } .persona-list li:has(button) { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .persona-skill { margin: 10px 0; border: 1px solid var(--border); border-radius: var(--r-3); } .persona-skill > button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 10px; text-align: left; }
 .persona-skill b { flex: none; } .persona-skill pre { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--border); white-space: pre-wrap; font-family: var(--font-sans); font-size: var(--fs-sm); color: var(--text-2); }
 .persona-history { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; font-size: var(--fs-sm); } .persona-history li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-/* As a voice settles into a chat (--close, 0 to 1) it slowly starts to look like texting someone: bubbles with a tail, their colour, a face.
+/* What an agent says looks like texting someone (--close: how much, 1 in full): bubbles with a tail, their colour, a face.
    Only what was said changes. Steps, code, diffs and cards keep their look, and the tints stay faint enough for the normal text colours. */
-@property --close { syntax: "<number>"; inherits: true; initial-value: 0; }
-.chat-body.texting { transition: --close 1.5s ease; }
 /* --in: room for the bubble, there in full from the first reply that has one: its background must never touch the text. */
 .texting { --in: min(1, var(--close) * 8); --them: hsl(var(--hue, 220) 60% 50%); --round: calc(4px + 10px * var(--close)); }
 .texting .bubble { border-radius: var(--round) var(--round) 4px var(--round); }
-.texting:not(.mentoring) .bubble { background: color-mix(in srgb, var(--them) calc(16% * var(--close)), var(--surface-2)); border-color: color-mix(in srgb, var(--them) calc(30% * var(--close)), var(--border)); }
+.chat-body:not(.mentoring) .turn.texting .bubble { background: color-mix(in srgb, var(--them) calc(16% * var(--close)), var(--surface-2)); border-color: color-mix(in srgb, var(--them) calc(30% * var(--close)), var(--border)); }
 .texting .reply:has(> .persona-by) > .said { width: fit-content; max-width: 100%; min-width: 0; padding: calc(12px * var(--in)) calc(16px * var(--in)); border-radius: 4px var(--round) var(--round) var(--round); background: color-mix(in srgb, var(--surface-3) calc(75% * var(--close)), transparent); }
 .texting .reply:has(> .persona-by) > .reply-actions { margin-top: 0; }
 .texting .bubble { padding: calc(8px + 2px * var(--in)) calc(12px + 3px * var(--in)); }
 .texting .persona-by { font-weight: 550; color: color-mix(in srgb, var(--them) calc(35% * var(--close)), var(--text-2)); }
 .texting .persona-by .persona-av { zoom: calc(1 + .45 * var(--close)); border-radius: calc(28% + 22% * var(--close)); }
-.texting .composer-box { border-radius: calc(6px + 10px * var(--close)); }
-@media (prefers-reduced-motion: reduce) { .chat-body.texting { transition: none; } }
 .persona-set { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--border); }
 .persona-set > div:first-child { display: grid; gap: 3px; flex: 1 1 240px; min-width: 0; }
 .persona-swatch { justify-self: start; margin-top: 3px; padding: 6px 12px; border-radius: 12px 12px 4px 12px; border: 1px solid color-mix(in srgb, hsl(var(--hue) 60% 50%) 30%, var(--border)); background: color-mix(in srgb, hsl(var(--hue) 60% 50%) 16%, var(--surface-2)); }
@@ -46,6 +35,29 @@ input[type=range].hue { flex: 1 1 200px; max-width: 280px; height: 28px; margin:
 .hue::-moz-range-track { height: 10px; border-radius: 5px; background: linear-gradient(to right, hsl(0 60% 50%), hsl(60 60% 50%), hsl(120 60% 50%), hsl(180 60% 50%), hsl(240 60% 50%), hsl(300 60% 50%), hsl(359 60% 50%)); }
 .hue::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; margin-top: -6px; border: 3px solid var(--text); border-radius: 50%; background: hsl(var(--hue) 60% 50%); }
 .hue::-moz-range-thumb { width: 16px; height: 16px; border: 3px solid var(--text); border-radius: 50%; background: hsl(var(--hue) 60% 50%); }
-.persona-rank { display: flex; align-items: center; gap: 10px; } .persona-rank h3 { margin-right: auto; } .persona-rank progress { width: 90px; height: 6px; accent-color: var(--accent); }
-.persona-notes { list-style: none; margin: 4px 0 8px; padding: 0; } .persona-notes li { display: flex; align-items: center; gap: 4px; padding: 6px 0; border-top: 1px solid var(--border); }
-.persona-notes li > div { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: var(--fs-sm); }
+.persona-who { flex: 1; min-width: 0; } .persona-tabs { margin-bottom: 12px; } .persona-tabs .seg { display: flex; } .persona-tabs .seg button { flex: 1; }
+.persona-tabs .seg-n { background: var(--surface-3); color: var(--text-2); }
+.memory h3, .persona-voice ~ h3 { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-2); }
+.persona-voice { margin: 0 0 12px; color: var(--text-2); }
+.memory { display: grid; gap: 10px; } .memory-top { display: flex; align-items: center; gap: 10px; } .memory-top progress { width: 64px; height: 5px; accent-color: var(--accent); } .memory-top button { margin-left: auto; }
+.notes { margin: 0; padding: 0; list-style: none; } .notes li { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--border); } .notes li:first-child { border-top: 0; }
+.note { display: grid; gap: 2px; flex: 1; min-width: 0; padding: 8px 4px; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; } button.note:hover { background: var(--surface-2); }
+.note-form { display: grid; gap: 8px; flex: 1; min-width: 0; padding: 8px 0; } .note-row { display: flex; align-items: center; gap: 8px; } .note-row input { flex: 1; min-width: 0; } .note-row .btn-danger { margin-left: auto; }
+/* An agent's own page, and what shows of agents in a chat. */
+.desk { display: flex; flex-direction: column; height: calc(100dvh - var(--nav-h) - var(--sat) - var(--sab)); min-height: 360px; }
+@media (min-width: 900px) { .desk { height: calc(100dvh - var(--topbar-h)); } }
+.desk-head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 6px 12px; border-bottom: 1px solid var(--border); }
+.desk-title { display: grid; flex: 1; min-width: 0; }
+.desk-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; padding: 3px 14px; border-bottom: 1px solid var(--border); font-size: var(--fs-xs); color: var(--text-2); }
+.desk-fact { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; white-space: nowrap; }
+.desk-strip progress { width: 44px; height: 5px; accent-color: var(--accent); }
+.desk-strip .sel, .desk-strip .sel-btn { width: auto; min-width: 0; } .desk-strip .sel-btn { min-height: 26px; height: 26px; padding: 0 4px; gap: 2px; border-color: transparent; background: none; font-size: var(--fs-xs); font-weight: 600; } .desk-strip .sel-btn .sel-hint { display: none; }
+.desk-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 26px; padding-left: 8px; border: 1px solid var(--border); border-radius: var(--r-2); white-space: nowrap; }
+.desk-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); } .desk-pill i.on { background: var(--ok); }
+.desk-pill button { width: 26px; min-width: 26px; height: 24px; min-height: 24px; padding: 0; }
+.desk-chat { flex: 1; min-height: 0; }
+.place-line { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: var(--fs-xs); color: var(--text-2); }
+.agent-wait { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+.helper-card { margin: 6px 0; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); }
+.helper-card > button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 36px; padding: 0 10px; text-align: left; } .helper-card > button b { flex: none; font-size: var(--fs-sm); }
+.helper-body { padding: 8px 12px 10px; border-top: 1px solid var(--border); } .helper-body > p { white-space: pre-wrap; color: var(--text-2); }

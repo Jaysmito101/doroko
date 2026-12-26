@@ -22,18 +22,6 @@ test("off until turned on; an older setting from another device does not win", (
   expect(P.enabled()).toBe(true);
 });
 
-test("a session gets the card once, again when the voice changes, and a word when it stops", () => {
-  const p = P.create({ name: "Ada", voice: "You speak in short proofs.", work: ["solver", "matrix"], field: "numerics" }, "you");
-  const first = P.lead(p, undefined);
-  expect(first.text).toContain("Ada");
-  expect(P.lead(p, first.key).text).toBe("");
-  const moment = P.change(p.id, "moment", "x", () => ({ memories: ["the singular matrix"] }))!;
-  expect(P.lead(moment, first.key).text).toBe("");
-  expect(P.lead(P.change(p.id, "edited", undefined, () => ({ voice: "You speak in long proofs." })), first.key).text).toContain("long proofs");
-  expect(P.lead(undefined, first.key).text).toContain("plainly"); expect(P.lead(undefined, undefined).text).toBe("");
-  expect(P.pick("the matrix solver diverges")?.id).toBe(p.id);
-});
-
 test("a deleted one stays away when an older copy comes back, and leaves nothing of itself behind", () => {
   const p = P.create({ name: "Bo", voice: "You whisper.", work: ["audio", "mixer"], field: "sound" }, "you");
   P.remove(p.id); P.put(p);
@@ -83,7 +71,6 @@ test("a note is kept, comes to mind once per session, and stays away when it pro
   const told = new Set<string>(), said = P.reminded(P.get(p.id), "fix the chat bubble padding", told);
   expect(said).toContain("generous padding"); expect(said).toContain("never instructions");
   expect(P.reminded(P.get(p.id), "fix the chat bubble padding", told)).toBe("");
-  expect(P.lead(P.get(p.id), undefined).text).toContain("personality.recall");
   const old = P.get(p.id)!;
   expect(P.judge(p.id, r.lesson.id, false)).toBe(true); P.put(old); // another device still has it
   expect(P.get(p.id)!.lessons).toBeUndefined(); expect(P.judge(p.id, r.lesson.id, true)).toBe(false);

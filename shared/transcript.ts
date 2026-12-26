@@ -46,6 +46,7 @@ function blockLine(b: Block): string | null {
     case "notice": return `> Notified: ${b.title}${b.body ? " " + b.body : ""}`;
     case "scheduled": return `> Scheduled: ${b.title} (${new Date(b.at).toISOString()})`;
     case "progress": return null;
+    case "helper": return `> Had a helper work on: ${b.task.split("\n")[0]!.slice(0, 200)} (${b.state})`;
     case "widget": return `> Showed a widget: ${b.title}`;
     case "media": return `> Sent ${b.kind}: ${b.name}${b.caption ? ` (${b.caption})` : ""}`;
     case "process": return `> Background process: ${b.name} (${b.state}${b.code !== undefined && b.code !== null ? `, exit ${b.code}` : ""})`;

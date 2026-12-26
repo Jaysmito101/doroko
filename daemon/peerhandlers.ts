@@ -1,5 +1,6 @@
 import { hostname } from "node:os";
 import * as chat from "./agentchat.ts";
+import * as desks from "./desks.ts";
 import { agentPolicy, ownerPolicy } from "./policy.ts";
 import { notAllowed } from "./peerpolicy.ts";
 import { startOrQueue } from "./peerinbox.ts";
@@ -36,11 +37,11 @@ export function makeHandlers(logger: () => Logger): PeerHandlers {
       if (op.dry) return { ok: true };
       switch (op.q) {
         case "workspaces": return (await workspaces.list()).map((w) => ({ id: w.id, name: w.name }));
-        case "conversations": return chat.list().filter((t) => t.turns > 0 && !t.handedOver).slice(0, op.limit).map((t) => {
+        case "conversations": return chat.list().filter((t) => t.turns > 0 && !t.handedOver && (!op.agents || desks.listedForAgents(t.id))).slice(0, op.limit).map((t) => {
           let ws = t.ws; try { ws = workspaces.get(t.ws).name; } catch { /* the id stays */ }
           return { id: t.id, title: t.title, agent: t.agent, ws, turns: t.turns, updatedAt: t.updatedAt, running: t.running, ...(t.waiting ? { waiting: true } : {}), ...(t.last ? { last: t.last } : {}), ...(t.model ? { model: t.model } : {}), ...(t.queued?.length ? { queued: t.queued.length } : {}) };
         });
-        case "transcript": logger().info(`conversation ${op.thread} read by an agent on "${clean(peer.name)}"`); return { text: chat.transcript(op.thread, op.max).text.slice(0, op.max) };
+        case "transcript": logger().info(`conversation ${op.thread} read by an agent on "${clean(peer.name)}"`); if (op.agents) return { text: desks.readable(op.thread, op.max) }; return { text: chat.transcript(op.thread, op.max).text.slice(0, op.max) };
         case "status": { // how one conversation stands, for an agent there waiting on it (no transcript: that is a separate, logged read)
           const t = chat.list().find((x) => x.id === op.thread);
           if (!t) throw new Error("no such conversation on this device");
@@ -94,6 +95,7 @@ export function makeHandlers(logger: () => Logger): PeerHandlers {
       const r = startOrQueue(() => { id = chat.send(logger(), { ws, agent, prompt: header + op.message, via: "agent", ...(op.thread ? { thread: op.thread } : {}), ...(op.model ? { model: op.model } : {}), ...(op.effort ? { effort: op.effort } : {}) }).id; }, `message from ${clean(peer.name)}`);
       return { ...described, queued: !r.started, started: r.started, ...(id ? { id } : {}) };
     },
+    async desk(peer, op) { return desks.serve(logger(), clean(peer.name), op); },
     // stopping a reply here: the same switch as messages (an agent there acting on conversations here), and never on a read-only device
     async stop(peer, op) {
       if (!agentPolicy().remoteMessages) throw new Error(notAllowed("stop agents' replies", "agents.remoteMessages"));

@@ -22,8 +22,8 @@ export type SendOp = { op: "send"; message: string; thread?: string; ws?: string
  */
 export type QueryOp = { op: "query"; dry?: boolean } & (
   | { q: "workspaces" }
-  | { q: "conversations"; limit: number }
-  | { q: "transcript"; thread: string; max: number }
+  | { q: "conversations"; limit: number; /** Read by an agent on its own: without what the person keeps from agents, and stripped of anything like a key. */ agents?: true }
+  | { q: "transcript"; thread: string; max: number; agents?: true }
   | { q: "status"; thread: string }
   | { q: "agents" }
   | { q: "models"; agent: string }
@@ -41,9 +41,14 @@ export type ModelOp = { op: "model"; thread: string; model?: string; effort?: st
  * usual read-only transfer, so the sender's own rules (no secrets, no .git, workspaces only) apply to what leaves it.
  */
 export type FetchOp = { op: "fetch"; ws: string; path: string; fromWs: string; fromPath: string; dry?: boolean };
+/** An agent whose session is on the receiving device is called from a chat on the sending one, which follows the reply and runs its helpers itself (daemon/desks.ts). */
+export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
+  | { q: "call"; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true }
+  | { q: "poll" | "stop"; job: string }
+  | { q: "report"; job: string; id: string; state: "done" | "error" | "stopped"; report: string });
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
-export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | FetchOp | RtcOp;
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | FetchOp | RtcOp | DeskOp;
 /** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
 export const PEER_FS_CHUNK = 192 * 1024;
 
@@ -71,10 +76,10 @@ export function validPeerOp(v: unknown): PeerOp | null {
   if (v.op === "query") {
     switch (v.q) {
       case "workspaces": return { op: "query", q: "workspaces", ...dry };
-      case "conversations": { const limit = v.limit === undefined ? 20 : typeof v.limit === "number" && Number.isInteger(v.limit) && v.limit >= 1 && v.limit <= 50 ? v.limit : null; return limit === null ? null : { op: "query", q: "conversations", limit, ...dry }; }
+      case "conversations": { const limit = v.limit === undefined ? 20 : typeof v.limit === "number" && Number.isInteger(v.limit) && v.limit >= 1 && v.limit <= 50 ? v.limit : null; return limit === null ? null : { op: "query", q: "conversations", limit, ...(v.agents === true ? { agents: true as const } : {}), ...dry }; }
       case "transcript": {
         const max = typeof v.max === "number" && Number.isInteger(v.max) && v.max >= 1000 && v.max <= CAL_LIMITS.context ? v.max : null;
-        return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...dry } : null;
+        return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...(v.agents === true ? { agents: true as const } : {}), ...dry } : null;
       }
       case "status": return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "query", q: "status", thread: v.thread, ...dry } : null;
       case "agents": return { op: "query", q: "agents", ...dry };
@@ -84,6 +89,16 @@ export function validPeerOp(v: unknown): PeerOp | null {
       case "p2p": { const p = validateRpc("remote.p2p", { sdp: v.sdp }); return p && typeof p.sdp === "string" ? { op: "query", q: "p2p", sdp: p.sdp, ...dry } : null; }
       default: return null;
     }
+  }
+  if (v.op === "desk") {
+    const text = (x: unknown, max: number, empty = true) => typeof x === "string" && x.length <= max && (empty || !!x.trim()) && !CTRL_NOT_TEXT.test(x) ? x : null, id = (x: unknown) => typeof x === "string" && HEX16.test(x) ? x : null;
+    const persona = id(v.persona), job = id(v.job);
+    if (!persona) return null;
+    if (v.q === "poll" || v.q === "stop") return job ? { op: "desk", q: v.q, persona, job } : null;
+    if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
+    if (v.q !== "call") return null;
+    const prompt = text(v.prompt, 8000), said = text(v.said, 8000), heard = text(v.heard, 20_000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread);
+    return prompt !== null && said !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "call", persona, prompt, said, heard, title, thread, wsName, ...(v.hints === true ? { hints: true as const } : {}) } : null;
   }
   if (v.op === "fetch") {
     const ws = typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;

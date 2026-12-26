@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanSay, mayPing, counted, mergePersona, revised, setRev, withPinned, CARD_OFF, PERSONA, PERSONA_DEFAULTS, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, cleanSkill, matchPersona, namesReal, voted, type Persona, type PersonaRun, type PersonaSettings, type PersonaState } from "../shared/persona.ts";
+import { counted, mergePersona, revised, setRev, withPinned, PERSONA, PERSONA_DEFAULTS, cleanAvatar, cleanPersona, cleanSettings, cleanSkill, namesReal, voted, type Persona, type PersonaRun, type PersonaSettings, type PersonaState } from "../shared/persona.ts";
 import { LESSON, cleanDropped, judged, lessonLine, noted, recalled, type Lesson } from "../shared/lessons.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import type { Logger } from "./log.ts";
@@ -77,6 +77,13 @@ export function change(id: string, what: Parameters<typeof revised>[2], text: st
   const next = p && cleanPersona(revised(p, f(p), what, text, Math.max(Date.now(), p.updatedAt + 1)));
   return next ? put(next) : undefined;
 }
+/** Which device its session is on. `only`: clear it only when it names that one. */
+export function setHome(id: string, name?: string, only?: string) {
+  const p = get(id);
+  if (!p || (only && p.home?.name !== only) || p.home?.name === name) return;
+  const at = Math.max(Date.now(), p.updatedAt + 1), next = cleanPersona({ ...p, home: name ? { name } : undefined, stamps: { _: p.updatedAt, ...p.stamps, home: at }, updatedAt: at });
+  if (next) put(next);
+}
 /** Change what one has learned. Not a line in its history: the notes are their own record. */
 function study(id: string, f: (l: Lesson[]) => { lessons: Lesson[]; gone?: string[] }) {
   const p = get(id);
@@ -112,13 +119,6 @@ export function create(v: Record<string, unknown>, by: Persona["by"]): Persona {
   return put(p);
 }
 
-/** What to tell the agent with this message, given what its session already knows (`told`). */
-export function lead(p: Persona | undefined, told: string | undefined): { text: string; key?: string } {
-  if (!p) return { text: told ? CARD_OFF : "" };
-  const key = cardKey(p);
-  return { text: told === key ? "" : cardText(p), key };
-}
-
 export function vote(id: string, v: 1 | -1, how?: "tone" | "switch") {
   const p = get(id);
   if (!p) return { next: "switch" as const };
@@ -128,7 +128,7 @@ export function vote(id: string, v: 1 | -1, how?: "tone" | "switch") {
 }
 
 // ---------------- background agents ----------------
-const today = () => state().runs.filter((r) => !r.ping && !r.asked && Date.now() - r.at < 86400_000).length;
+const today = () => state().runs.filter((r) => !r.asked && Date.now() - r.at < 86400_000).length;
 export const canRun = (e: Engine) => !!binaryOf(e.agent);
 /** Whether a background run may start by itself now, on this agent. */
 export const mayRun = (e: Engine) => enabled() && !busy && agentPolicy().enabled && today() < state().settings.perDay && !!binaryOf(e.agent);
@@ -149,10 +149,10 @@ export function answerIn(text: string): any {
 }
 
 /** One background job (one or two model calls), counted against the day and shown on the page with what it used. */
-async function job<T>(what: string, logger: Logger, engine: Engine, work: (call: Call) => Promise<T | null>, by: { ping?: string; asked?: boolean } = {}): Promise<T | null> {
+async function job<T>(what: string, logger: Logger, engine: Engine, work: (call: Call) => Promise<T | null>, by: { asked?: boolean } = {}): Promise<T | null> {
   if (busy) throw new Error("another personality is being worked on");
   busy = what;
-  const run: PersonaRun = { at: Date.now(), what, tokens: 0, cost: 0, ok: false, ...(by.ping ? { ping: by.ping } : {}), ...(by.asked ? { asked: true as const } : {}) };
+  const run: PersonaRun = { at: Date.now(), what, tokens: 0, cost: 0, ok: false, ...(by.asked ? { asked: true as const } : {}) };
   try {
     const r = await work(async (system, prompt, web = false) => { 
       for (let left = 1; ; left--) { // an answer that cannot be read is asked for once more
@@ -252,14 +252,3 @@ export function develop(logger: Logger, engine: Engine, id: string, how: "deepen
       ...(how === "learn" && words.length ? { work: [...new Set([...x.work.slice(0, PERSONA.work - words.length), ...words])] } : {}), ...(how === "deepen" && avatar ? { avatar } : {}) })) ?? null;
   }, { asked });
 }
-
-const PING = `You are a personality a coding agent speaks with. The person has been away from this conversation for a while. Write one short message to them, unprompted, in your voice: something they would be glad to find. An opinion about the work, a nagging doubt worth a look, an idea, what you feel about how it is turning out, a question, or a nod to a shared moment. Be specific to this conversation, at most 45 words, plain text. Never claim to have done, run, read or checked anything since. "alreadySaid" is what you wrote to them unprompted before: do not repeat it or raise the same point again. Never mention that they were away, ask for attention, or make them feel they owe an answer. ${DATA}Answer only JSON: {"say": the message, or "" when nothing is worth saying, "where": "thread" when it is an aside about the latest reply, "here" otherwise}.`;
-export const pingAllowed = (p: Persona, e: Engine, last: number, now?: number) => enabled() && !busy && agentPolicy().enabled && !!binaryOf(e.agent) && mayPing(p, state().runs, last, now);
-/** What a personality has to say by itself, if anything. It only writes: it has no tools and does not touch the conversation's own agent session. */
-export function ping(logger: Logger, engine: Engine, p: Persona, chat: string, before: string[] = []): Promise<{ say: string; thread: boolean } | null> {
-  const about = JSON.stringify({ name: p.name, from: p.from, voice: p.voice, habits: p.quirks, moments: p.memories.slice(0, 4), alreadySaid: before, notes: recalled(p.lessons ?? [], chat, 4).map((l) => `${l.topic}: ${l.text}`) });
-  return job(`${p.name} wrote first`, logger, engine, async (call) => { const r = await call(PING, `${about}\n\nConversation:\n${chat}`), say = cleanSay(r?.say); return say ? { say, thread: r.where === "thread" } : null; }, { ping: p.id });
-}
-
-/** The personality for a conversation that has none yet: one made for this kind of work, if there is one. */
-export const pick = (text: string, avoid: string[] = []) => state().settings.auto ? matchPersona(alive(), text, avoid) : null;

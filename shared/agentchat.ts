@@ -1,5 +1,6 @@
 import type { AskKind, FormField } from "./asks.ts";
 import type { PersonaPick, PersonaRef } from "./persona.ts";
+import type { Desk, DeskPlace } from "./desk.ts";
 
 // Agent chat: the normalised shape of a conversation with a coding agent, shared by the daemon (which produces it from each
 // CLI's own output format) and the dashboard (which renders it). Every agent, however different its CLI, ends up as these blocks.
@@ -27,7 +28,9 @@ export type Block =
   /** A named point the agent saved before a risky step; the workspace can be put back to it. */
   | { k: "checkpoint"; id: string; name: string; tree: string; at: number; files: number; restoredAt?: number }
   /** Something the agent is waiting for (a process ending, a port opening, a file changing, a delay); updated when it happens. */
-  | { k: "wait"; id: string; what: string; state: "waiting" | "happened" | "timeout" | "cancelled"; resume: boolean; at: number; until: number; detail?: string };
+  | { k: "wait"; id: string; what: string; state: "waiting" | "happened" | "timeout" | "cancelled"; resume: boolean; at: number; until: number; detail?: string }
+  /** Work an agent had a helper do (daemon/desks.ts): a hidden conversation, whose steps are fetched when it is opened. */
+  | { k: "helper"; id: string; /** On this device ("": not started yet). */ thread: string; task: string; state: "waiting" | "running" | "done" | "error" | "stopped"; at: number; endedAt?: number };
 
 /**
  * How a question stands. "open": the reply that asked has ended, but the card can still be answered (a plan, review or form): the answer
@@ -68,8 +71,12 @@ export type Turn = {
   /** File references to include again if this message is interrupted by a usage limit. */
   mentions?: string[];
   /** How it started, including an automatic continuation after a usage limit. */
-  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer" | /** Its personality wrote first: no prompt, and the agent did not run. */ "persona" | /** Its turn in a round: it answers the message above, after the others. No prompt of its own. */ "round" | /** A message only for the personalities it tags: they answer in the side thread below it, and nothing ran here. */ "call";
-  /** Written by a personality called into this side thread, in a session of its own: the thread's own agent did not see it happen. */
+  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer" | /** Its personality wrote first: no prompt, and the agent did not run. */ "persona" | /** Its turn in a round: it answers the message above, after the others. No prompt of its own. */ "round" | /** From 0.4.31 only: a message whose tagged personalities answered in the side thread below it. Nothing ran here. */ "call";
+  /** An agent's reply that has not started: what it waits for. */
+  held?: string;
+  /** On an agent's desk: the chat this reply went to. */
+  place?: DeskPlace;
+  /** Written by an agent called into this conversation, in a session of its own: the conversation's own agent did not see it happen. */
   guest?: true;
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
@@ -151,8 +158,12 @@ export type ThreadSummary = {
   mentor?: true;
   learning?: MentorState;
   mentorPending?: boolean;
-  /** Only while personalities are on: the one in use, if any, and who picked it (or picked none). */
-  voice?: { by: PersonaPick["by"]; persona?: PersonaRef; /** How far the chat looks like texting them, up to 1. */ close?: number };
+  /** Agents can be called into this conversation (personalities are on). */
+  agents?: true;
+  /** The person keeps agents out of it: they cannot read it or write here. */
+  agentsOut?: true;
+  /** An agent's own desk: whose. */
+  deskOf?: string;
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string; effort?: string;
   /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */
@@ -195,17 +206,19 @@ export type BranchOf = { parent: string; turn: string; n: number; title: string;
 export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
 export type QueuedView = { id: string; prompt: string; /** Pictures and files. */ images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
-export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer"; /** The id its reply will have, when a side thread already hangs from it. */ turnId?: string } & RoundArgs;
-/** Who answers a message in a side thread several personalities take part in. A seat is a personality's id, or "" for the thread's own agent. */
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" } & RoundArgs;
+/** Who answers a message in a conversation several personalities take part in. A seat is a personality's id, or "" for the conversation's own agent. */
 export type RoundArgs = { seat?: string; /** Who answers after this one, in order. */ next?: string[]; /** How many more replies this message may lead to. */ left?: number };
 /** The last one an agent answered (or is answering): messages only for tagged personalities do not count. */
-export const lastReplied = (turns: Turn[]) => turns.findLast((t) => t.via !== "call");
+export const lastReplied = (turns: Turn[]) => turns.findLast((t) => t.via !== "call" && !t.guest);
 /** A reply without a message of the person's right above it. */
 export const unprompted = (t: Pick<Turn, "via">) => t.via === "persona" || t.via === "round";
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string; fork?: true };
 export type Thread = ThreadSummary & {
   effort?: string; session?: string; rev: number; turnList: Turn[];
+  /** This is an agent's desk, or a helper of one: never listed with the person's conversations. */
+  desk?: Desk; helper?: { persona: string; for: string };
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
   /** A side thread's starting context: the parent conversation up to the reply it was opened from (a private file on this device). */
@@ -285,5 +298,6 @@ export function blockBytes(b: Block): number {
     case "process": return b.name.length + b.command.length + (b.urls?.join("").length ?? 0) + 64;
     case "checkpoint": return b.name.length + 96;
     case "wait": return b.what.length + (b.detail?.length ?? 0) + 64;
+    case "helper": return b.task.length + 64;
   }
 }
