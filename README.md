@@ -1,359 +1,201 @@
-# Doroko
+<div align="center">
+  <img src="web/icon.svg" width="72" alt="">
+  <h1>Doroko</h1>
+  <p><b>All your machines and coding agents, in one place, from any browser.</b></p>
+  <p>Self-hosted. Works with Claude Code, Codex, opencode and Antigravity CLI.</p>
+  <p><a href="#how-it-works">How it works</a> · <a href="#set-it-up">Set it up</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
+</div>
 
-Self-hosted agent organizer: a small Bun + TypeScript server with a mobile-first dashboard, and a daemon that runs on each of your machines and keeps a live connection to the server.
+![A chat where a coding agent fixed a bug and two lasting agents reviewed it](docs/images/chat.webp)
 
-From the dashboard you can browse devices, detect installed coding agents (Claude Code, Codex, opencode, Antigravity CLI), view CLI usage/quota, add folders/clone repos, manage git (status, stage, commit, branches, merge, stash, tags, conflict resolution, fetch/pull/push), view diffs, code and images, chat with a full-access agent, and run continuous development that produces reviewable patches.
+Your agents run on your own machines, in your own repos. Doroko lets you start them, answer them and review their work from wherever you are.
 
-## Run
+## Why Doroko
+
+- **Many devices, one app.** Chats from your desktop, laptop and home server share one list. Hand work from one device or agent to another.
+- **Made for your phone.** Approve a plan, answer a question, read a diff or commit, without opening a laptop.
+- **Agents that remember you.** Create characters with a lasting memory and call them into any chat with `@Name`.
+- **Private by design.** Your browser talks to your devices directly, with post-quantum end-to-end encryption. There are no passwords to leak.
+
+<p align="center">
+  <img src="docs/images/phone-chats.webp" width="31%" alt="Chats from three devices in one list on a phone">
+  <img src="docs/images/phone-plan.webp" width="31%" alt="A plan waiting for approval on a phone">
+  <img src="docs/images/phone-diff.webp" width="31%" alt="A code change on a phone">
+</p>
+
+## What you get
+
+### A team, not just a chat box
+
+Give each agent a character and a speciality. They answer when tagged, call on each other, and can chime in when a chat is about their work. They never touch files themselves: helpers do that.
+
+![Four agents, each with their own speciality](docs/images/agents.webp)
+
+### The whole job, not just the prompt
+
+Review, stage, commit, branch, merge and push, next to the chat that made the change.
+
+![Reviewing a code change in the Git tab](docs/images/git.webp)
+
+### Work that continues without you
+
+- **Continuous development:** give an agent a list of work and it proposes patches, one after another, each in its own disposable worktree. Nothing reaches your branches until you approve it, and it never pushes.
+- **Calendar:** schedule agent tasks once or on repeat. If a device is offline or busy, the task waits in line.
+- **Usage limits:** see what's left for each agent. A chat can continue by itself once a limit resets, if you turn that on.
+
+### Everything else
+
+| | |
+|---|---|
+| **Chat** | Queue messages or redirect an agent mid-reply, attach images and files, and open side threads |
+| **Handover** | Move a conversation to another agent, workspace or device, with its history |
+| **Files** | Browse and search code, preview images and Markdown, and see what changed |
+| **Git** | History, branches, tags, stashes, remotes, submodules, pull requests and a conflict resolver |
+| **Remote access** | Shell and browser, plus screen sharing (off by default) with mouse and keyboard control on Windows |
+| **Tunnels** | Open a local port from one of your devices on another |
+| **Tools and skills** | Give agents your own scripts, web requests and instructions |
+| **Mentor Mode** | Learn as you build: the agent guides you, checks your understanding and tracks your progress |
+
+## How it works
+
+```mermaid
+flowchart LR
+  B["Your browser<br>phone or desktop"]
+  S["Your Doroko server"]
+  D1["Desktop<br>daemon + agents"]
+  D2["Laptop<br>daemon + agents"]
+  B -. "sign-in and connection setup" .-> S
+  S -.-> D1
+  S -.-> D2
+  B == "chats, code, shell (encrypted)" ==> D1
+  B == "chats, code, shell (encrypted)" ==> D2
+```
+
+- **The server** hosts the dashboard, keeps your list of devices and introduces your browser to them.
+- **The daemon** is a small background program on each machine. It runs the agent CLIs you already use, with their own sign-ins.
+- **Your browser** then connects straight to each device. If a network blocks that, you can add your own TURN relay under **Account → Relay**. It can't read what passes through.
+
+Your code and chats stay on the device they belong to, so that device must be online to use them. Agents still send what they read to their own AI provider, as they do in a terminal.
+
+## Set it up
+
+**You need**
+
+- [Bun](https://bun.sh) on the machine that builds and runs the server
+- Git, plus at least one supported agent CLI, installed and signed in on each machine you want to use
+- A domain with HTTPS, if you want to use Doroko from your phone or other machines
+
+The daemon runs on Windows (x64), Linux (x64 and ARM64) and macOS (Intel and Apple silicon).
+
+> **Don't skip the signing key.** Without it the server still starts, but device downloads are turned off and **Add device** won't work.
+
+**1. Make a signing key, once.** Devices only install builds signed by you.
 
 ```sh
 bun install
-bun run build                       # dashboard + daemon for all platforms (works from any host OS)
-export DOROKO_PUBLIC_URL=https://doroko.example.com   # https required unless localhost
-export DOROKO_TRUST_PROXY=1         # when behind a TLS reverse proxy
+bun scripts/release.ts keygen --id doroko-prod-1
+```
+
+It prints a private key. Back it up offline and never commit it.
+
+**2. Build and start the server** in the same terminal:
+
+```sh
+export DOROKO_RELEASE_PRIVATE_KEY=...    # the key from step 1
+export DOROKO_DATA=/srv/doroko           # keep your data outside the repo
+bun run build
 bun run start
 ```
 
-Choose **Create new account** to generate a cryptographic identity. Expand **Save recovery code** before reloading to back it up. Anyone who can reach the server can create an independent identity. Restrict network access for a private installation.
+Open `http://localhost:8787`. To reach it from your phone or other machines, put it behind an HTTPS reverse proxy and set these before starting:
 
-To add a browser, open **Account → Account key → Show QR code** on an owner browser. On the new browser’s sign-in page at the same Doroko site, select **Scan QR code** and allow camera access. You can also use **Copy browser pairing link** and open that link in the new browser. Select **Pair this browser**, then **Review request** on the owner browser and enter the six-digit code shown on the new browser.
+```sh
+export DOROKO_PUBLIC_URL=https://doroko.example.com
+export DOROKO_TRUST_PROXY=1              # only if the proxy is the only way in
+```
 
-Recovery grants full owner authority. Signing out clears local identity keys and disconnects tabs in that browser. Save your recovery code first. To deny a browser future access, revoke its key under Account.
+For a safer setup, [sign builds on another machine](SECURITY.md) so the key never sits on the server.
 
-### Starting fresh
+**3. Create your account.** Choose **Create new account** and save the recovery code somewhere safe.
 
-Password accounts cannot be migrated. A new identity has separate devices and history. To restore a current identity in a fresh browser, open /#recover with your recovery code. To replace a saved identity, sign out and choose **Create new account**.
+> Anyone who can reach the server can create their own separate account. Limit network access if you want it to yourself.
 
-For each previously paired machine, stop the daemon with `doroko stop`, run `doroko account reset` locally, then run the new dashboard's **Add device** install command and complete pairing. The server starts with a fresh `doroko-keys.db` and leaves `doroko.db` untouched. Sessions and devices reference the full SHA-256 fingerprint of the lowercase hex root public key. There is no separate users table.
+**4. Add your machines.** Choose **Add device** and run the command it gives you on each one (Windows, Linux or macOS). Then allow agents there:
 
-| Env | Default | Notes |
+```sh
+doroko agents on
+```
+
+**5. Add your phone.** In a signed-in browser, open **Account → Account key → Show QR code** and scan it from the phone's sign-in page. You can then add Doroko to the home screen like an app.
+
+### Server settings
+
+| Setting | Default | What it does |
 |---|---|---|
-| `DOROKO_PUBLIC_URL` | `http://localhost:8787` | Must be `https://` unless localhost; also the allowed `Origin`/`Host` |
-| `DOROKO_PORT` / `PORT` | `8787` | |
-| `DOROKO_HOST` | `127.0.0.1` | Binds loopback; put a TLS proxy in front |
-| `DOROKO_DATA` | `./data` | SQLite DB + `secret.key` (0600). Keep **outside** the repo/deploy dir |
-| `DOROKO_TRUST_PROXY` | off | Trust visitor IP headers from the reverse proxy (`CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, or rightmost `X-Forwarded-For`). Enable only when the app can only be reached through your trusted proxy; otherwise clients can spoof these headers. |
-| `DOROKO_IP_GEOLOCATION` | on | Look up approximate locations for public IPs in shared asset history using ipwho.is; set to `0` to disable. Visitor IPs are sent to that provider, and lookups are capped at 900 per UTC day. GitHub image proxy requests may show GitHub's IP; exported reports also include an explicit direct tracking link. |
-| `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
-| `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already requires older daemons to update; this can only raise it further). Raise it to keep every older daemon out until its update is approved |
-| `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |
-| `DOROKO_LOG_DAYS` | `30` | Drop synced log entries older than this many days (`0` = no age limit); pruned hourly |
+| `DOROKO_PUBLIC_URL` | `http://localhost:8787` | The address you open. Must be `https://` unless it's localhost |
+| `DOROKO_PORT` | `8787` | Port to listen on |
+| `DOROKO_HOST` | `127.0.0.1` | Address to listen on. Keep it local and put the proxy in front |
+| `DOROKO_DATA` | `./data` | Database and server secret. Back this up |
+| `DOROKO_TRUST_PROXY` | off | Set to `1` to read visitor addresses from your proxy |
 
-Variables the device side reads (you rarely need these):
+The [reference](docs/reference.md#run) lists the rest.
 
-| Variable | Meaning |
+### Updating
+
+Get the new code, then build and restart the server with the same signing key. Each device shows **Update available**, and installs it only after you approve it in a trusted browser.
+
+### If something doesn't work
+
+- **A device won't connect:** run `doroko doctor` on it, then `doroko logs -f`.
+- **Add device fails:** check the server's output for a warning about `manifest.sig.json`. It means the build wasn't signed.
+- **Agents won't start:** run `doroko agents on` on that device, and check that the agent CLI works in a normal terminal there.
+- **The device is online but the page can't reach it:** a network is probably blocking direct connections. Add a relay.
+
+## Use it
+
+1. **Add a workspace:** pick a folder on a device, or clone a repo.
+2. **Start a chat:** choose the agent and say what you want.
+3. **Stay in the loop:** answer questions and approve plans as they come in.
+4. **Review:** open the **Git** tab, check the changes and commit.
+5. **Call in a specialist:** create one under **Agents → New agent**, start its session, then tag it in any chat.
+
+On each machine, the `doroko` command keeps you in control:
+
+| Command | What it does |
 |---|---|
-| `DOROKO_TOKEN` | The one-time enrolment token. The install command sets it for you; it is passed in the environment, never on a command line (other local users can see those) |
-| `DOROKO_UNSUPERVISED` | Set by the daemon on a copy it started itself (no system service): that copy then restarts itself after an update instead of relying on a supervisor |
-| `DOROKO_TASK` | Name of the Windows scheduled task (default `DorokoDaemon`); an override exists so tests never touch the real one |
-| `DOROKO_BUILD_VERSION` | Build-time version pin for a daemon binary (`bun build --define`), used by tests to make an "old" daemon |
+| `doroko` | Start it if needed and show its status |
+| `doroko doctor` | Find out why something isn't working |
+| `doroko allow <folder>` / `deny <folder>` | Choose what the dashboard can browse |
+| `doroko readonly on` | Look, but change nothing |
+| `doroko network off` | Block fetch, pull, push and clone from the dashboard |
+| `doroko desktop on` | Allow screen sharing (off by default) |
+| `doroko desktop control on` | Also allow mouse and keyboard control (off by default) |
+| `doroko logs -f` | Follow the log |
+| `doroko uninstall` | Remove it from this machine |
 
+## Security in short
 
-Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). On an enrolled device the installer leaves the binary in place. Use the device page to approve updates.
+- Your account is a cryptographic key, and each browser and device needs its own approval.
+- The server helps your browser and devices find each other. Your chats, files and shell go directly between them, or through a relay you chose that can't read them.
+- Each machine decides locally what the dashboard may browse or change. Credential folders and files that look like secrets stay hidden in its file browser.
+- Updates need both your release signature and your approval.
 
-See [SECURITY.md](SECURITY.md) for Ed25519 release signing keys, out-of-band fingerprints, key rotation/revocation, and hardening details.
+**Know before you start:** coding agents run with full access to the machine, without permission prompts, so enable them only where you accept that. Device logs are synced to your server. The device app isn't code-signed by Windows or macOS yet.
 
-## The device daemon and the `doroko` command
+Read [SECURITY.md](SECURITY.md) for signing keys and hardening, and the [security model](docs/reference.md#security-model) for the details.
 
-The install command shows each step as it runs, installs a single `doroko` binary, puts it on your PATH, registers a
-background service, then **waits for the daemon to connect and tells you the result** (with the reason if it can't).
-
-| Platform | Where it lives | Background service |
-|---|---|---|
-| Windows | `%LOCALAPPDATA%\Doroko\doroko.exe` (added to your user PATH) | Scheduled task `DorokoDaemon` at logon, run hidden by a small supervisor script that restarts the daemon after a crash |
-| Linux | `~/.config/doroko/doroko`, linked as `~/.local/bin/doroko` | systemd user unit `doroko.service` (`Restart=on-failure`) |
-| macOS | `~/Library/Application Support/Doroko/doroko`, linked as `~/.local/bin/doroko` | LaunchAgent `dev.doroko.daemon` (`KeepAlive`) |
-
-```sh
-doroko                   # make sure the daemon runs in the background, then show its status
-doroko status [--wait S] # connection state, last error, whether the server is reachable (--json for scripts)
-doroko start | stop | restart
-doroko logs [-f] [-n N]  # the daemon's master log (the same log the dashboard shows)
-doroko uninstall [--yes] # stop it and remove it from this machine (also removes the device from the dashboard)
-doroko doctor             # checks everything that can stop a device working: config, daemon, server, credentials, version, service, PATH, git, agents, policy
-```
-
-If the daemon can't reach the server five times in a row it restarts itself with a clean network state, and `doroko status`
-shows the last error. **Uninstall from the dashboard**: device page, *Uninstall from device* (the device must be online);
-it removes the service, the PATH entry and all of Doroko's files and secrets on that machine. *Revoke only* just disconnects it.
-Cloned repos under `~/Doroko` are never deleted.
-
-### Versions and updates
-
-Both ends know each other's version. The daemon says its software version and **protocol** when it connects; the server answers
-with its own, plus the newest daemon it serves. Either side can be the outdated one:
-
-- **Daemon behind the server**: the dashboard shows *Update available*, `doroko status` shows `UPDATE AVAILABLE`.
-- **Daemon ahead of the server** (e.g. you updated a device but not the server): the dashboard says to update the server, and
-  the daemon logs that the server is older than it.
-- **The protocol is part of the version.** A device on an older protocol than the server counts as outdated even when the version numbers match, and a protocol bump keeps it out until it is updated (developers: add the new protocol to `PROTOCOL_FIRST_VERSION` in `shared/version.ts` and bump `package.json`; a test checks).
-- **Too old to talk** (`DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a future protocol break): the server refuses the connection
-  with a clear reason. The dashboard shows *Approve update* for it; once you approve, the daemon updates itself and reconnects.
-
-Approve updates on the device page in a trusted browser. An offline device installs the approved release when it reconnects.
-The daemon verifies both signatures before downloading, checks the binary's SHA-256 and size, runs a self-check, then swaps it in and restarts.
-
-- `doroko update` prints a link and request ID. Open the link in a trusted browser, match the ID, and approve within 10 minutes.
-  Ctrl+C cancels the wait. Each run needs a fresh approval, including `doroko update --force` for a reinstall.
-- `doroko update --check` only reports availability (exit code 10 when an update is available).
-- `doroko updates --remote off` blocks dashboard-initiated installs. You can still start a request from the CLI and approve it in the browser.
-- Pair the device with your account key before updating. Legacy settings for unattended or unsigned updates have no effect.
-- For clients before protocol 28, approve the upgrade on the device page first. The server withholds release details from those clients until approval, including for their old `--check` command.
-
-Every daemon update needs **both** a valid Ed25519 release signature **and** an approval of exactly that release for that
-device, signed by one of the account's trusted browsers (`shared/updateapproval.ts`). The server only carries the approval, so a
-compromised server cannot push a build, even with the signing key. It also serves the dashboard's code, though, so tampered dashboard code
-in a trusted browser could sign an approval: keep the release signing key off the server to close that (see SECURITY.md). Check with
-`bun scripts/update-check.ts`.
-
-## Security model
-
-- **Browser authentication** uses a registered Ed25519 browser key. The dashboard signs a fresh socket challenge and its key exchange offer. Direct authenticated HTTP requests sign a single-use challenge, origin, method, path, query and body digest. The server checks browser revocation on every request.
-- **Headers:** strict CSP (no inline script/style), HSTS on https, no framing, no referrer.
-- **Enrollment:** one-time, 15-minute tokens (hashed in DB, atomically consumed). Device secrets are 256-bit and stored hashed. The token is passed to the daemon via environment, never argv. The installer verifies the binary's SHA-256.
-- **Dashboard transport:** account APIs, live change hints and connection setup use one same-origin WebSocket that requires a post-quantum encrypted session. Device requests do not go through the server: the tab opens a direct WebRTC DataChannel to each device, set up inside a second, device-authenticated post-quantum E2E session (the server relays that setup as ciphertext and never sees the SDP or ICE candidates), and every request and reply is encrypted again with the channel's own key on top of DTLS. Current daemons refuse requests over the relayed session other than that setup. When no direct path exists, a TURN relay the account owner set up (Account → Relay) carries the encrypted packets; there is no server-wide relay. Channels keep themselves alive, reconnect with backoff, and request ids let a request cut off by a dropped connection be sent again without running twice.
-- **Account key:** a required Ed25519 root per identity (Account → Account key) makes access cryptographic instead of database-based. The root's private half lives only in browsers the owner trusted (as a non-extractable key) and, encrypted with a recovery code the server never sees, on the server. The root signs a credential for each trusted browser and each authorized device. A device that pinned its account's root accepts a session (requests, shell, remote browser, desktop) only from a browser presenting a credential under that root and signing that session's key offer; another account's browser, or the server, is refused. Once pinned, the server itself may only call what its own features need (session setup, device-to-device relays, the agent queue and handovers). A browser of an account with a root accepts only devices that present a credential under it. Revocations are signed by the root and reach devices immediately (online) or with the next trusted browser's session. The root of a device can only be changed on the device: `doroko account reset`. Offline chat-list summaries are AES-GCM encrypted in browser storage and replaced by fresh device results when the device is online.
-- **Post-quantum signatures:** beside its Ed25519 root the account has an independent ML-DSA-65 root. Browser and device credentials name an ML-DSA key, and the browser-device handshake, device-to-device channels, revocations, the inbox key and update approvals are signed with both kinds of key. Once a browser or device knows the account's post-quantum root it refuses Ed25519 alone. New accounts have this from the start; older ones turn it on in *Account → Account key* with the recovery code, after which other browsers need approving again and devices are upgraded from that browser. Browsers cannot hold ML-DSA keys as non-extractable, so those are stored encrypted and are in page memory while signing; the Ed25519 half stays non-extractable. Still Ed25519 only: signing in to the server (which gives no access to devices), release signatures (installing also needs a browser's approval, which is signed with both), and LAN discovery beacons.
-- **Daemon transport:** refuses non-https servers except loopback. Revoking a device disconnects it immediately and stops its daemon.
-- **Remote desktop:** view-only screen capture is off by default and can only be enabled locally with `doroko desktop on`. An authenticated owner starts one time-limited session; it stops on disconnect, after 15 minutes, or when local access is switched off. The dashboard server relays the short SDP setup exchange, while screen frames use a DTLS-encrypted WebRTC data channel directly between the browser and device. Only STUN address discovery is used for the desktop: no relay or server-side screen stream exists. STUN and the other peer can see network candidate addresses. No keyboard, mouse, clipboard, audio or recording is supported. Linux capture requires an active supported desktop session and ImageMagick.
-- **Remote control is an allowlist, not a shell.** The server can only call the verbs in `shared/rpc.ts`. **Both** the server and the daemon validate every parameter; the daemon never trusts the server. There is no generic command execution.
-- **File access is confined by the device owner's local policy** (`daemon/policy.ts`):
-  - Workspaces must be inside the user's home (extra folders only via `doroko allow` on the device), never the home itself, never credential dirs (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...).
-  - Paths are validated (no `..`, no absolute, no `.git`) and re-checked with `realpath` (symlink escapes blocked).
-  - Secret-looking files (`.env*`, `*.pem`, `*.key`, `id_*`, `.npmrc`, ...) are hidden from trees/status and excluded from diffs; reads are refused.
-- **Git is hardened:** hooks disabled, `core.fsmonitor` off, no external diff/textconv, no prompts. Repos whose *local* config could execute programs (`core.sshCommand`, `credential.helper`, filters, ...) are refused.
-- **Audit trail:** every mutating call is written to the device's `daemon.log`, which syncs to the server.
-- **Shared image links are the only public content.** Doroko itself is private: exports never link into the dashboard. When you export a patch report with *Link images* (the default), each image gets a link at `/s/<token>/<name>` that anyone holding it can open. To make one, the server copies the image from your device, so the link keeps working while the device is offline. The token is 192-bit and stored hashed for lookup and encrypted for display, never in plain form. Links expire after 1 day to 1 year (you choose), can be revoked one at a time or all at once, and revoking also deletes the server's copy. Only PNG, JPEG, GIF, WebP and SVG images up to 2 MiB can be shared, and an SVG with active content is refused. Responses are sent with a sandboxing CSP, `nosniff`, `no-store` and `noindex`. Every public view is logged with its time, IP address, user agent and referrer, and only you can see the log under *Shared assets*. The dashboard preview does not count as a public view. IP location estimates use ipwho.is, may be inaccurate, and are not GPS; disable them with `DOROKO_IP_GEOLOCATION=0`. Viewing is rate-limited per IP.
-- **Account audit trail:** the server records, per user, signed sign-ins, key changes, and device enrolment, rename, removal and uninstall. Device RPCs are E2E encrypted, so their individual methods are not added to the server audit trail. Visible only to that user under *Account → Security activity*; it is capped at 1000 events per user.
-
-Not yet done: operating-system code signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
-
-## Workspaces: Files, Git and Agent
-
-A workspace has three tabs (more can be added later).
-
-- **Files** (the default): the project as it is now. Changed files carry their git state (M / A / ? / !) and folders that contain changes get a dot; images
-  preview inline (fit or actual size, download), and a changed image shows its before and after side by side in the diff view, in a commit as well as in working changes; diff lines carry syntax colours (skipped for very large diffs); Markdown files open as a rendered preview (with the images they reference, resolved against the file's folder, and links to other files in the workspace open them) and a Source toggle that is remembered; files can be searched by name or contents; each file links to its diff and its history.
-- **Git**: Fetch / Pull / Push (Publish for a new branch) with a fast-forward-only or merge pull; manage multiple remotes; add, initialize, sync, remove, restore pinned
-  commits or update to the configured branch tip for submodules; changes (stage, unstage, discard, commit, commit & push when the branch tracks a remote, amend, undo last
-  commit); history (whole repo or one file) with Revert, Cherry-pick, Check out, Branch here and Tag on each commit; branches (switch, merge, delete, check out remote
-  branches) and tags; stashes (push with a message, apply, pop, drop). A merge, revert or cherry-pick that hits conflicts shows a banner (Resolve, Commit,
-  Abort), and the **conflict resolver** shows each conflict block with *Keep current / incoming / both* or takes a whole side. The browser only ever sends
-  which side to keep, never file content, so it cannot write arbitrary text into a repository. Nothing here can silently destroy work: no `reset --hard`,
-  no force push, no `branch -D`.
-- **Agent**: see below.
-
-A banner across the top says so while the browser has no connection (the screen stays, and refreshes by itself when the connection is back).
-
-The browser tab's title says where you are (`demo-app · Git · Doroko`), so several open tabs can be told apart.
-
-Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or commit (neither fires while you are typing). In the agent message box the up and down arrows recall earlier messages (only from an empty box, so they never steal the arrow while you are editing); `Enter` sends on desktop, `Shift+Enter` adds a line, and `@` completes file names.
-
-### Live updates
-
-The dashboard keeps one websocket open to the server. It carries only hints (a device went online or offline, something changed in the workspace you are
-looking at, a chat reply grew); the page reacts by reloading what it shows through the normal API. The device watches a workspace only while a dashboard
-has it open, and the hints carry ids, never file names or content. The socket requires a signed handshake and a same-origin check, and slow timers remain as a fallback.
-
-## Agent modes (opt-in)
-
-The workspace **Agent** tab has two modes: full-access **Chat** and **Continuous development**. Both use Claude Code, Codex, opencode or Antigravity CLI on the
-device. Agent sessions are off by default and can only be enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
-**Quick switcher:** press Ctrl+K (Cmd+K on a Mac), or tap Search in the navigation (phones included), and type to jump to a page, a device, a workspace, its Git or Agent tab, or the daemon log; inside a workspace it also finds files and folders by name. On a keyboard, `/` opens it too, and `g` then `f`, `g` or `a` jumps to a workspace's Files, Git or Agent tab (`g` then `d` goes to Devices, `g` then `c` to the Calendar). These single keys are ignored while you are typing in a field.
-
-Only one agent activity can run on a device at a time. Chat and continuous development share the provider's on-demand model and effort picker.
-
-- Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
-  conversation and its attached images from the device). Claude Code, Codex and opencode continue their own sessions; Antigravity gets the earlier turns
-  replayed as context.
-- **Auto-continue when usage limits reset** is off by default. Turn it on above the message box or in the **+** menu on phones. You can opt in before sending, while the agent works, or after a limit stops a reply.
-  The device waits for the reported reset or checks the agent's usage, then continues in the same conversation with the usual permissions. You can close the browser.
-  Uncheck it to cancel. Sending a new message replaces the pending continuation. If the agent reports neither a reset time nor usable quota information, Doroko leaves the conversation paused.
-- *Account → Notifications* can notify this browser when an agent finishes while Doroko is in the background (the tab title also gets a marker). It only works while Doroko is open in some tab or window, since there is no push service, and the notification never contains anything that was said.
-- The conversation's menu copies the whole thread as Markdown (your messages, the agent's text, and a one-line note per tool call; tool output is never included).
-- Each finished reply ends with a small usage line (time taken, tokens in and out, and cost where the agent reports it).
-- Replies stream live as text. What the agent does is told in words ("Read src/auth.ts", "Ran bun test"), whatever its CLI calls its tools; each step opens
-  to its input and output, and an edit to its before and after. Several steps in a row fold into a count ("Read 5 files, edited 2 files"). Once a reply is
-  done, its working-out folds into one line ("Worked for 3m 12s, 10 steps") above the answer; questions, notices and errors are never folded, and the files
-  it changed are listed as links. Markdown is rendered as real elements (never as HTML) with code blocks, tables and lists; links open only for http(s) and mail.
-- The conversation follows new text while you are at the end and lets go as soon as you scroll up; a button brings you back. Conversations are grouped by what
-  is running or waiting for you, then by day, and can be searched. On wide screens the list can be hidden.
-- **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the
-  existing image preview (policy checked, image types only) and shows it inline. Web images in a reply are never fetched.
-- **Files in:** paste, drop or attach any number of images and other files (up to 200 MB each). A file is saved in a private folder in the device's temporary
-  directory, the agent is told where, and it is removed after a week or with the conversation. Files do not travel with a handover to another device.
-- **Images in:** images are shrunk in the browser (Antigravity gets them as files), sent to the device in small pieces,
-  and checked there as real png/jpeg/gif/webp by their bytes. An image that is uploaded but never sent is removed from the device after an hour.
-- **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
-  cannot be tagged.
-- Model and effort come from the agent's own CLI on demand (*Load models*); the model chip in the message box (behind **+** on phones) changes it for the next message.
-- **Stop or steer:** while the agent is answering, the send button stops it; type something and it steers instead, with *Stop* beside it. Steer interrupts the reply and sends your message at once as the
-  next one: the interrupted reply is kept (marked as redirected), the agent continues its own session (Claude Code, opencode; the others get the
-  conversation replayed) and is told it was redirected and that its earlier work is still in place. Steering a conversation that is not answering is
-  an ordinary message.
-
-Continuous development runs until you stop it or it reaches the configured maximum number of open patches. A run has one unified list of rich work prompts, with no separate goal field.
-Each prompt can include instructions, workspace files and images; the agent randomly selects one for each iteration.
-Runs also have a selected local base branch, model and effort, and a configurable maximum number of changed source-code
-lines (additions plus deletions). Configuration, documentation and other non-code files do not count toward that limit.
-You can cap the number of open patches; the run pauses for review at that count and resumes after you approve a patch into
-a local branch or reject it. Patch comments are reworked before the agent starts another independent proposal. Rejected
-patch history can be deleted. Each iteration starts from the selected branch in a disposable Git worktree and saves its
-patch locally for review while the next iteration continues. The dashboard shows current work and per-session history,
-including agent messages, tool calls, steps and CLI output. Every proposal must include an
-explanation document. Useful diagrams, screenshots, and text or CLI output can be attached when relevant; these review
-artifacts are stored separately from the source patch. A patch above the code limit cannot be approved; send it back with
-a comment to request a smaller revision.
-Later sessions on a patch continue from earlier ones instead of redoing them. A retry or rework continues the agent's own provider session, so the agent keeps everything it knew: Claude Code uses `--resume`, Codex `exec resume`, opencode `--session` and Antigravity `--conversation`. Codex sessions are saved, as when you run it yourself. If the CLI can no longer continue that session, a new session starts right away and the patch does not fail. Doroko also keeps the complete CLI output of every agent session on a patch, with no size limit, plus a readable log of it. It keeps every delivered revision with its explanation and the review feedback it was sent back with, and all changes a session left without delivering them (it failed, hit a limit or was paused), however large. Before the next session starts, those unfinished changes are restored in the new worktree, and the rest is copied into it as `.doroko-history-<patch>/`, with a README. The agent is told to read that folder first, reuse what was found, and not repeat work. The folder is removed before the patch is captured and is never part of it. A patch's history is stored only on the device, in the run's private folder, and is deleted when the patch is approved, rejected or deleted.
-Each patch is named after what it does, taken from the title heading (`# Title`) of its `explanation.md` (not from the prompt that started it). Images the agent saves are shown inline where `explanation.md` embeds them with `![caption](file.svg)`. The launch page leads with the review queue, then the runs, then a guided three-step setup; the review page has Overview, Changes and Activity tabs, a unified diff on phones (split on wide screens), and a bottom action bar on phones. On a phone, an open patch or conversation takes the whole screen: the app and workspace bars step aside, and its own Back link returns to the list.
-- **Overview:** its sections fold away (the explanation, changed files, images, notes, line comments, earlier feedback), and the page remembers which ones you closed.
-- **Changes:** every file is on one page in its own folding section with a sticky header. A *Viewed* checkbox folds a file and counts it toward "*n* of *m* viewed"; the mark clears by itself if that file's changes are different in a later revision. Files are marked *new* or *changed* since the previous revision, and *Since rev N* hides the rest. Large files start folded. *Expand all* and *Collapse all* are in the toolbar. Each file's ⋯ menu can copy its path or its diff, open the workspace's current file in Files, edit the file, or drop the patch's changes to it.
-- **Revisions:** *Rev N of M* switches between revisions; an older one is read-only.
-- **Editing by hand:** a file opens as the patch leaves it, in a full-screen editor (Tab indents like the file does, Ctrl/Cmd+S saves). Saving, or dropping a file's changes, makes a new revision marked *Edited by you*, ready to review, approve or send back. The device builds it in a private git index from the base commit plus the patch, so your working tree and staging area are never touched. Explanation, attachments and line comments carry over. Files up to 2 MiB, text only. The next rework starts from your revision.
-- **Export:** copy as Markdown, or as formatted text for docs, wikis, chat and email; download a .zip (Markdown, image files and the .patch), a single .md or the .patch; print or save as PDF; share to another app. Images go out as public links (see *Security model*) unless you choose to embed them.
-
-Approved patches are committed as *Doroko Agent <jaysmito101@gmail.com>*, with `Co-authored-by` trailers for the workspace's active git user (its `user.name` and `user.email`) and for Doroko.
-Approval creates a local branch and commit from the patch's base snapshot; it never pushes. If an iteration fails in a way that usually passes by itself (the provider is overloaded or returns a server error, or the network drops), it is started again automatically after 30 seconds, 2 minutes and then 5 minutes before the run stops with an error. If the provider reports exhausted quota, the task waits, checks its
-usage at the reported reset time when available (otherwise every five minutes), and continues when capacity returns. Runs can be paused, resumed or stopped from the dashboard.
-
-*Workspace notes* stores multiple project-specific notes on the device. Chat, continuous development and single agent runs include them in every prompt for
-that workspace. Notes can be edited or removed from the Agent tab.
-
-### The Doroko bridge (agents talking back)
-
-Every agent Doroko starts (chat, single runs, continuous development) gets a private connection back to Doroko: a small HTTP API the daemon serves on
-`127.0.0.1` at a random port. Its address and a per-reply token are in the agent's environment (`DOROKO_BRIDGE_URL`, `DOROKO_BRIDGE_TOKEN`), and a few
-lines are added to the agent's instructions naming what is available. Claude Code (`--mcp-config`) and opencode (`mcp` config) also get it as an MCP server
-named `doroko` (streamable HTTP, JSON responses), so the same functions appear as native tools.
-
-**A tree, not a list.** Everything is exposed hierarchically so a device with many tools does not flood the agent's context; the agent opens only
-what it needs:
-
-```
-/skill                          index: how to call it; one line per capability, grouped in sections, with counts ("tools: 37 in 5 groups")
-/skill/<capability>             when to use it, its actions with inputs and answers, the enforced rules, an example, and its tools (or groups)
-/skill/<capability>?group=<g>   one group of the person's tools or skills
-/skill/<capability>/<name>      one tool or skill
-/skill.json                     the same tree for programs
-```
-
-Every action has an address: `<capability>.<action>` (`calendar.create`, `progress.set`) or `<capability>/<name>` for the person's tools and skills
-(`tools/deploy`). Over MCP an agent uses the `doroko` tool with no arguments for the index, `{"path":"code"}` for a capability's rules
-or `{"action":"code.flow","input":{...}}` to run an action. The bridge lists the available capabilities during MCP initialization.
-
-In chat, try “Walk me through this patch”, “What does each field in ImageView do?” or “Show how gamma changes the pixels”.
-Doroko looks for explanation requests locally, tolerates common typos and suggests a matching guide to the agent, including on messages
-with images. Add “text only” to skip the suggestion. A function trace shows the source and example values supplied by the agent.
-
-| Capability | HTTP | What it does |
-|---|---|---|
-| `ask` (chat only) | `POST /ask`, `GET /ask/<id>` | A question card with buttons and/or a text box in the conversation (and the inbox). Long-polls ~100 s per call until answered, expired or cancelled. |
-| `notify` | `POST /notify` | A notice in the reply, the inbox, and a browser notification |
-| `progress` | `POST /progress` | One live progress bar per reply |
-| `visual` (chat only) | `POST /visual` | Interactive explanations with D3, including array traces, graphs, pixel comparisons, sliders and playback. |
-| `code` (chat only) | `POST /code/patch`, `/code/struct`, `/code/function`, `/code/flow` | Explore an annotated git diff, inspect typed fields, step through a source excerpt with example values, or follow a branching flowchart. Read `GET /skill/code` for examples. The agent supplies the source and annotations. Navigation stays inside the widget. |
-| `widget` (chat only) | `POST /widget`, `POST /widget/<id>`, `GET /widget/<id>/events` | An interactive page the agent writes (HTML, CSS, JS: charts, tables, forms, previews) shown in its reply. It runs in a sandboxed frame (`/widget-frame`: opaque origin, no network, no access to Doroko); `doroko.send()` sends events back, which the agent reads while it runs or which start the next message after, and the agent can push new data (`doroko.onData`). |
-| `calendar` | `POST/GET /calendar`, `GET /calendar/queue`, `DELETE /calendar/<id>` | Plans a follow-up for itself, or work for another agent or workspace on the same device (see *The calendar and agent queues*) |
-| `tools` | `GET /tools[?group=]`, `POST /tools/<name>` | The person's scripts and web requests |
-| `skills` | `GET /skills[?group=]`, `GET /skills/<name>` | The person's markdown skills |
-| `context` | `GET /context` | Device, workspace, working folder, conversation, notes, counts |
-
-**Code layout** (`daemon/bridge/`): `index.ts` (sessions, tokens, MCP config), `types.ts` (the `Capability`, `Action`, `Child` and `Field` declarations),
-`capabilities/` (one module per capability, listed in `capabilities/index.ts`), `registry.ts` (addresses, routes, invocation), `input.ts` (validation, MCP
-schemas and input docs from the same `Field` list), `docs.ts` (the skill tree, catalog and preamble), `server.ts` and `mcp.ts` (the two ways in, both through
-the registry), `toolstore.ts` (the tools and skills). **To add a capability**, write a module exporting a `Capability` (its actions, their inputs,
-`run`, its docs and rules) and add it to `capabilities/index.ts`: its routes, address, MCP access, skill page, catalog entry and preamble mention follow, and
-the contract test in `bridge.test.ts` checks it (unique routes and names, documented inputs, path parameters declared, at most six pinned MCP tools).
-
-**Tools and skills** are managed per device on *Device → Agent tools* (`#/d/<id>/tools`). Browser-to-device RPCs require authenticated E2E encryption; there is no plaintext HTTP RPC endpoint. A tool is a **script** (an argv with `{{input}}` placeholders, run
-without a shell in the workspace folder, inputs also as JSON on stdin), a **web request** (https, or http on loopback; saved header values such as API keys
-are added by the device and never returned to the dashboard or shown to the agent), or a **skill** (markdown instructions). Each has a **group** (where
-agents find it) and can be **pinned** (offered directly); tools can be limited to one workspace. **Inbox** (in the navigation) collects questions,
-notifications and failed calendar tasks from every device (kept on the server for 30 days, newest 200 per user); browser notifications for them are generic
-and never contain what the agent wrote.
-
-Security: the bridge listens on loopback only, refuses requests carrying an `Origin`/`Sec-Fetch-Site` header (browsers) or a foreign `Host` (DNS rebinding),
-caps bodies at 64 KB, rate limits each session, and caps questions, notices and calendar tasks per reply. A token works only while the reply that received it
-runs; it is never on a command line or in the prompt (the Claude MCP config holding it is a 0600 file removed when the reply ends). An agent already has
-full CLI access, so the bridge gives it nothing new on the device; secret tool headers hide a key from the conversation, not from a determined agent that
-reads the daemon's config folder. Inbox notices need protocol 17 on both ends.
-
-### The calendar and agent queues
-
-**Calendar** (`#/calendar`) is one calendar per account for agent tasks on all of its devices. A task has a prompt, a time (once, or every N minutes), and a
-target: device, workspace, agent and model. It either continues a conversation or starts a new one, and can **share another conversation as context**: its
-transcript (up to 40,000 characters, newest messages first to be kept) is copied when the task is saved and given to the agent as a private file. *Agenda*
-shows what runs now and the week ahead, *Month* also shows what already ran, and *Queue* shows each agent's queue. In a conversation, *Schedule a follow-up*
-plans the next step there. Agents plan work through the bridge (`calendar` above), only for the device they run on, at most 30 tasks an hour.
-
-When a task comes due, the server puts it in its agent's queue and delivers it when the device is online and its agent is free, one at a time per device, in
-order (*Run next* moves one to the front). A busy agent or an offline device makes it wait, for up to 24 hours. A failed delivery is retried after 30 seconds,
-2, 10, 30 and 60 minutes; after six attempts the job fails and tells you in the inbox. If the conversation it should continue was deleted, it starts a new one.
-Each job has an id that the device remembers, so a delivery repeated after a lost answer or a server restart does not run twice. A repeating task whose last
-run is still waiting is not queued again. Repeats count elapsed minutes, so a daily task moves by an hour when daylight saving time changes. Nothing runs
-while agent sessions are off or the device is read-only.
-
-**Hand over** (in a conversation) moves it to another agent, workspace or device. The agent is stopped, the history is sent to the target in pieces and becomes a
-conversation there, and the new agent is told to read the full transcript (a 0600 file in the daemon's config folder) before it continues with your
-instructions. Planned tasks for that conversation follow it. The old one stays, read-only, with a link to the new one, or is deleted if you ask. Files are not
-copied (push them first when changing device), attached images stay behind, and tool output is shortened. Both devices must be online.
-
-The API: `GET|POST /api/calendar`, `PATCH|DELETE /api/calendar/<id>`, `POST /api/calendar/<id>/run`, `GET /api/queue`, `POST /api/queue/<job>/cancel|retry|top`,
-`POST /api/handover`. Task prompts and shared transcripts are stored in the server's database: a transcript goes when its task does, and is dropped from
-finished jobs after a day; finished jobs are kept for 30 days. All of this needs protocol 19; schedules kept on a device by an older daemon move to the calendar
-the first time it connects. Code: `server/calendar.ts`, `shared/calendar.ts`, `web/calendar/`, and the last part of `daemon/agentchat.ts`.
-
-## Device-owner controls (the `doroko` CLI)
-
-What the dashboard can browse and change directly is decided on that machine, never from the dashboard. Agent CLI sessions use full provider permissions after being enabled. These commands edit the local
-`policy.json` (atomic write, owner-only; the daemon re-reads it on every request, so changes apply immediately, no restart):
+## Develop
 
 ```sh
-doroko allow D:\code          # let the dashboard browse/add workspaces in a folder or drive outside your home
-doroko allow --list          # what is allowed (home is always allowed)
-doroko disallow D:\code       # take it back
-doroko deny ~/private        # hide a folder even though it is inside an allowed one (undeny to undo)
-doroko readonly on|off       # the dashboard can look but not change anything on this device
-doroko network on|off        # block/allow git fetch, pull, push, clone and network-backed submodules from the dashboard
-doroko agents on|off         # agent sessions with full CLI permissions
-doroko terminal on|off       # the dashboard's remote shell on this device (default on)
-doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
-doroko updates --remote on|off
-doroko policy                # everything above in one view
-doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset
+bun run dev          # build the dashboard and restart the server on changes
+bun run typecheck
+bun test shared daemon web server
 ```
 
-`readonly on` blocks every call that changes something (stage, commit, checkout, merge, stash, workspaces, agent runs, continuous development, workspace notes, uninstall); reading
-code, diffs and history keeps working. `network off` blocks anything that talks to a remote while local git keeps working.
-`policy set` only accepts known keys and values, so a typo can never silently do nothing.
+Every setting, command and feature is in the [reference](docs/reference.md).
 
-Credential and system folders (`.ssh`, `.aws`, `.gnupg`, agent config dirs, `AppData`, ...) can never be browsed directly through
-the dashboard, and secret-looking files stay hidden in its file browser. Full-access agent CLIs are not limited by those dashboard
-file-browser rules. Allowing a whole drive works but prints a warning.
+## License
 
-- Chat and single agent runs use each CLI's full-access mode, without permission prompts or command sandboxes. Chat runs in the selected workspace and can edit its files directly.
-- Continuous development also uses full CLI permissions, but each proposal runs in a disposable worktree. Its changes stay in the review patch until you approve them into a local branch; the CLI does not create branches, commit or push as part of proposal work.
-- Prompts are sent on stdin, never on a command line. The agent gets the same environment as a terminal you open yourself (the daemon's environment refreshed with your current user and system variables on Windows, or your login shell's variables on macOS and Linux, so tools installed after the daemon started are found); only Doroko's own `DOROKO_*` settings are removed. There is no turn limit and no output limit (an agent may print as much as it needs; only the newest part is kept for display), a provider run has no time limit (it works as long as it needs; stop it from the dashboard), and only one agent activity runs on the device at a time.
-- Repository agent configuration, hooks, plugins and MCP servers are loaded by the provider CLI with its full permissions.
-- Starting and stopping runs is written to the device log (the prompt text is not).
-Antigravity CLI sessions use its `--dangerously-skip-permissions` mode and disable the terminal sandbox. Its credential and browser-profile
-folders (`~/.gemini`, `~/.antigravity`) remain protected from dashboard file access. The device page can refresh usage/quota from each installed
-CLI; Antigravity, Claude Code and Codex show model/account quota windows when available, while opencode reports local usage for the last seven days.
+Copyright (C) 2026 Jaysmito101 ([jaysmito101@gmail.com](mailto:jaysmito101@gmail.com))
 
-## Log viewer
-
-Each device's daemon log is synced to the server, so it can be read while the device is offline. Open it from the device page (*Open full
-log*): filter by level (with counts), search with highlighting, live tail that pins to the newest entry and pauses when you scroll up, load
-older entries, wrap or one-line view, copy and download. The same log is on the device: `doroko logs [-f] [-n N]`.
-
-The log is shown one bounded page at a time (Older / Newer / Back to live, with a "201-400 of 4,980" readout), so it stays light however large it
-gets; the server keeps only the newest entries (`DOROKO_LOG_KEEP`) and drops very old ones (`DOROKO_LOG_DAYS`). **Clear** (trash icon) deletes the
-server's copy, everything or only entries older than N days, and the server remembers how far the log went so a reconnecting device does not send
-cleared entries again. The device's own file is cleared with `doroko logs --clear`.
-
-## Dev
-
-`bun run dev` (build web + watch server), `bun run typecheck`, `bun scripts/e2e.ts` (hermetic end-to-end test: real server + daemon + throwaway repo).
-`bun scripts/make-icons.ts` regenerates the PNG app icons (`web/icon-*.png`, `apple-touch-icon.png`) from `web/icon.svg`; it needs the same optional `puppeteer-core` and a Chrome/Edge. The icons are committed, so you only run it if you change the SVG.
-`bun run ui-check` drives the dashboard in a real browser at phone and desktop sizes (chat, git buttons, code viewer, keyboard, accessibility) against a throwaway server, device and fake agent. It is optional: it needs `bun add -d puppeteer-core` and Chrome, Edge or Chromium (or `CHROME_PATH`), and otherwise prints that it was skipped.
-`bun scripts/visual-check.ts` uses `puppeteer-core` and `CHROME_PATH` to exercise the visual player and all four code guides at phone and desktop widths. Set `SHOTS` to an existing folder to save screenshots.
+Doroko is free software under the [GNU General Public License, version 3](LICENSE). It comes with no warranty.
