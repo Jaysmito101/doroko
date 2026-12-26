@@ -1,3 +1,4 @@
+import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Block, Turn } from "../shared/agentchat.ts";
 import { DESK_WS, type DeskPlace, type DeskView, type Speak } from "../shared/desk.ts";
@@ -53,39 +54,62 @@ function EngineSheet({ title, action, devices, hint, onClose, onGo }: { title: s
   </form></Sheet>;
 }
 
-export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: { p: Persona; desk?: DeskOn; devices: { id: string; name: string }[]; nameOf: (id: string) => string; onChange: () => void; onProfile: () => void }) {
-  const [sheet, setSheet] = useState<"start" | "engine" | "move" | null>(null);
-  const call = async (method: string, more: Record<string, unknown> = {}, done = "") => { if (!desk) return; try { await rpc(desk.dev, method, { persona: p.id, ...more }); if (done) toast(done); } catch (e) { toast((e as Error).message, true); } onChange(); };
-  const now = stateOf(desk), home = !desk && p.home ? p.home.name : "";
-  const move = async (dev: string, e: { agent: string; model?: string; effort?: string }) => {
-    const { carry } = await rpc<{ carry: string }>(desk!.dev, "desk.carry", { persona: p.id });
-    await rpc(dev, "persona.put", { persona: p }); // it may not have reached that device yet
-    await rpc(dev, "desk.start", { persona: p.id, ...e, ...(carry ? { carry } : {}) });
-    await rpc(desk!.dev, "desk.end", { persona: p.id }); // only once the other one has it
-    toast(`${p.name} moved to ${nameOf(dev)}`); onChange();
+type SessionProps = { p: Persona; devices: { id: string; name: string }[]; nameOf: (id: string) => string; onChange: () => void };
+
+function sessionCall(desk: DeskOn, onChange: () => void, onEnd?: () => void) {
+  return async (method: string, more: Record<string, unknown> = {}, done = "") => {
+    try {
+      await rpc(desk.dev, method, { persona: desk.id, ...more });
+      if (done) toast(done);
+      if (method === "desk.end") onEnd?.();
+    } catch (e) { toast((e as Error).message, true); }
+    onChange();
   };
+}
+
+export function SessionOptions({ p, desk, devices, nameOf, onChange, onNavigate }: SessionProps & { desk: DeskOn; onNavigate?: (thread?: string) => void }) {
+  const [sheet, setSheet] = useState<"engine" | "move" | null>(null);
+  const call = sessionCall(desk, onChange, () => onNavigate?.());
+  const move = async (dev: string, e: { agent: string; model?: string; effort?: string }) => {
+    const { carry } = await rpc<{ carry: string }>(desk.dev, "desk.carry", { persona: p.id });
+    await rpc(dev, "persona.put", { persona: p }); // it may not have reached that device yet
+    const next = await rpc<DeskView>(dev, "desk.start", { persona: p.id, ...e, ...(carry ? { carry } : {}) });
+    await rpc(desk.dev, "desk.end", { persona: p.id }); // only once the other one has it
+    toast(`${p.name} moved to ${nameOf(dev)}`); onChange(); onNavigate?.(next.thread);
+  };
+  return <>
+    <Menu label="Session options" title={p.name} items={[
+      { icon: "settings", label: "Change agent or model", hint: desk.model, onClick: () => setSheet("engine") },
+      devices.some((d) => d.id !== desk.dev) && { icon: "share", label: "Hand over to another device", onClick: () => setSheet("move") },
+      { icon: "minimize", label: "Compact its memory", hint: desk.context ? `${tokens(desk.context)} of ${tokens(desk.compactAt)}` : undefined, onClick: () => void call("desk.compact", {}, "It is summing up what it knows") },
+      { icon: "refresh", label: "Start fresh", hint: "forgets its chats", onClick: () => { if (confirm(`Let ${p.name} forget every conversation so far? Its notes and habits stay.`)) void call("desk.restart", {}, "It starts fresh with the next message"); } },
+      { icon: "trash", label: "End its session", danger: true, onClick: () => { if (confirm(`End ${p.name}'s session? Its history here is removed. What it wrote in your chats stays.`)) void call("desk.end"); } },
+    ]} />
+    {sheet && createPortal(<>
+      {sheet === "engine" && <EngineSheet title="Change agent or model" action="Change" devices={devices.filter((d) => d.id === desk.dev)} hint="Another model keeps the session. Another coding agent starts a new one from its summary and recent history." onClose={() => setSheet(null)} onGo={async (dev, e) => { await rpc(dev, "desk.set", { persona: p.id, ...e }); onChange(); }} />}
+      {sheet === "move" && <EngineSheet title={`Hand ${p.name} over`} action="Hand over" devices={devices.filter((d) => d.id !== desk.dev)} hint="It takes its summary and recent history along. Messages still waiting here are dropped." onClose={() => setSheet(null)} onGo={move} />}
+    </>, document.body)}
+  </>;
+}
+
+export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: SessionProps & { desk?: DeskOn; onProfile: () => void }) {
+  const [starting, setStarting] = useState(false);
+  const call = desk && sessionCall(desk, onChange);
+  const now = stateOf(desk), home = !desk && p.home ? p.home.name : "";
   return <main class="desk">
     <header class="desk-head">
       <IconButton icon="chevron-left" label="All agents" onClick={() => go(["personalities"])} />
       <Avatar p={p} svg={p.avatar} size={36} />
       <div class="desk-title"><b class="truncate">{p.name}</b><span class={"small truncate " + (now.tone === "ok" ? "live-text" : now.tone === "warn" ? "warn-text" : "faint")}>{now.text}</span></div>
-      {desk && desk.state !== "idle" && desk.state !== "limit" && <Button sm icon="stop" onClick={() => void call("desk.stop")}>Stop</Button>}
+      {desk && call && desk.state !== "idle" && desk.state !== "limit" && <Button sm icon="stop" onClick={() => void call("desk.stop")}>Stop</Button>}
       <Button sm onClick={onProfile}>Profile</Button>
-      {desk && <Menu label="Session options" title={p.name} items={[
-        { icon: "settings", label: "Change agent or model", hint: desk.model, onClick: () => setSheet("engine") },
-        devices.some((d) => d.id !== desk.dev) && { icon: "share", label: "Hand over to another device", onClick: () => setSheet("move") },
-        { icon: "minimize", label: "Compact its memory", hint: desk.context ? `${tokens(desk.context)} of ${tokens(desk.compactAt)}` : undefined, onClick: () => void call("desk.compact", {}, "It is summing up what it knows") },
-        { icon: "refresh", label: "Start fresh", hint: "forgets its chats", onClick: () => { if (confirm(`Let ${p.name} forget every conversation so far? Its notes and habits stay.`)) void call("desk.restart", {}, "It starts fresh with the next message"); } },
-        { icon: "trash", label: "End its session", danger: true, onClick: () => { if (confirm(`End ${p.name}'s session? Its history here is removed. What it wrote in your chats stays.`)) void call("desk.end"); } },
-      ]} />}
+      {desk && <SessionOptions key={desk.thread} p={p} desk={desk} devices={devices} nameOf={nameOf} onChange={onChange} />}
     </header>
-    {desk && <DeskStrip desk={desk} device={nameOf(desk.dev)} call={call} />}
+    {desk && call && <DeskStrip desk={desk} device={nameOf(desk.dev)} call={call} />}
     {desk ? <DeskChat key={desk.thread} desk={desk} name={p.name} onChange={onChange} />
       : <Empty icon="smile" title={home ? `Its session is on ${home}` : "Not started"}>{home ? "Bring that device online to see it or hand it over." : "Start its session to call it into your chats with @. It has one memory for all of them, and works through helpers: it never touches files itself."}
-        {devices.length > 0 && <Button primary onClick={() => setSheet("start")}>{home ? "Start a new session here" : "Start session"}</Button>}</Empty>}
-    {sheet === "start" && <EngineSheet title={`Start ${p.name}`} action="Start" devices={devices} hint="Fixed until you change it. Helpers use the agent and model of the chat they work for." onClose={() => setSheet(null)} onGo={async (dev, e) => { await rpc(dev, "persona.put", { persona: p }); await rpc(dev, "desk.start", { persona: p.id, ...e }); onChange(); }} />}
-    {sheet === "engine" && desk && <EngineSheet title="Change agent or model" action="Change" devices={devices.filter((d) => d.id === desk.dev)} hint="Another model keeps the session. Another coding agent starts a new one from its summary and recent history." onClose={() => setSheet(null)} onGo={async (dev, e) => { await rpc(dev, "desk.set", { persona: p.id, ...e }); onChange(); }} />}
-    {sheet === "move" && desk && <EngineSheet title={`Hand ${p.name} over`} action="Hand over" devices={devices.filter((d) => d.id !== desk.dev)} hint="It takes its summary and recent history along. Messages still waiting here are dropped." onClose={() => setSheet(null)} onGo={move} />}
+        {devices.length > 0 && <Button primary onClick={() => setStarting(true)}>{home ? "Start a new session here" : "Start session"}</Button>}</Empty>}
+    {starting && <EngineSheet title={`Start ${p.name}`} action="Start" devices={devices} hint="Fixed until you change it. Helpers use the agent and model of the chat they work for." onClose={() => setStarting(false)} onGo={async (dev, e) => { await rpc(dev, "persona.put", { persona: p }); await rpc(dev, "desk.start", { persona: p.id, ...e }); onChange(); }} />}
   </main>;
 }
 const SPEAKS = [["0", "Never", "Only answers when called"], ["1", "Rarely", "Follows your chats, and up to 3 ideas of its own a day"], ["2", "Sometimes", "Follows your chats, and up to 8 ideas of its own a day"], ["3", "Often", "Follows your chats, and up to 20 ideas of its own a day"]] as const;

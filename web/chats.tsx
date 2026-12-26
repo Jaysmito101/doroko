@@ -10,7 +10,7 @@ import { useAgentChoice } from "./chat/picker.tsx";
 import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { LocalMenu } from "./local.tsx";
-import { DeskChat, stateOf, useDesks } from "./agents.tsx";
+import { DeskChat, SessionOptions, stateOf, useDesks } from "./agents.tsx";
 import { Avatar, useAgentDirectory } from "./persona.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
@@ -151,6 +151,10 @@ export function ChatsPage({ route }: { route: Route }) {
                 <Avatar p={selected.p} svg={selected.p.avatar} size={30} />
                 <div class="grow truncate"><strong>{selected.p.name}</strong><div class="small faint truncate">{selected.status.text} · {selected.device}</div></div>
                 <Button onClick={() => go(["personalities", selected.p.id])}>Agent page</Button>
+                <SessionOptions key={selected.desk.thread} p={selected.p} desk={selected.desk}
+                  devices={people.able.map((id) => ({ id, name: people.nameOf(id) }))} nameOf={people.nameOf}
+                  onChange={() => { sessions.reload(); people.reload(); }}
+                  onNavigate={(thread) => go([], { view: "dms", dm: thread })} />
               </> : <strong>Direct messages</strong>}
             </BarHeader>
             {selected ? <DeskChat key={dm} desk={selected.desk} name={selected.p.name} onChange={sessions.reload} /> :
