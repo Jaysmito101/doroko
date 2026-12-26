@@ -64,6 +64,11 @@ test("whether a message concerns an agent is told from its words, without a mode
   expect(relevance(m, "look at the logs", "", "a regression to debug")).toBe(4); // what came before adds to it
   expect(relevance(m, "thanks, bye", "bye", "debugging a regression in the logs")).toBe(0); // but is not enough alone
   expect(relevance({ name: "C++ (x", words: [] }, "a C++ (x b", "")).toBe(100);
+  // The reply being full of its words is not enough, and everyday chat words never count.
+  expect(relevance(m, "push", "Debugging done, no regressions in the logs", "debugging logs")).toBe(0);
+  const z = { name: "Zib", words: ["chat", "agents", "commit", "release", "popup", "layout"] };
+  expect(relevance(z, "commit and push the agents chat release", "Committed the chat change")).toBe(0);
+  expect(relevance(z, "fix the popup layout", "")).toBe(RELEVANT);
 });
 
 test("speakers get the next two messages regardless of time or keyword matches", () => {
@@ -82,4 +87,8 @@ test("speakers get the next two messages regardless of time or keyword matches",
   expect(recentSpeakers([...previous, one, two, next], next).size).toBe(0);
   expect([...recentSpeakers([...previous, one, turn("c"), two, next], next).keys()]).toEqual(["c"]);
   expect(recentSpeakers([{ ...latest, state: "error" }, next], next).size).toBe(0);
+  // Reading one of them in silence ends it, until that agent speaks again.
+  const quiet = { ...one, seen: [{ id: "b" }] } as typeof one;
+  expect([...recentSpeakers([...previous, quiet, next], next).keys()]).toEqual(["a"]);
+  expect([...recentSpeakers([...previous, quiet, turn("b"), next], next).keys()]).toEqual(["b", "a"]);
 });

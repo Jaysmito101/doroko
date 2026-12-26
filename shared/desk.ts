@@ -80,22 +80,23 @@ const COMMON = new Set("the and for with that this from you your are was not but
 /**
  * How much the talk in a chat is something for an agent, by its words alone: no model is asked. Being named counts most; a word of its work
  * counts two in what the person just wrote, one in the reply, and one when it only came up a little earlier. From RELEVANT on it is worth a
- * look, but never for what came up earlier alone: that had its look then.
+ * look, but never without a word of its work in what the person wrote: the chat's own agent says "commit" and "tests" whatever the topic is.
  */
 export const RELEVANT = 4;
 export function relevance(p: { name: string; words: string[] }, asked: string, reply: string, before = ""): number {
-  const said = stems(asked), heard = stems(reply), past = stems(before); let now = 0, then = 0;
-  for (const w of stems(p.words.join(" "))) if (!DULL.has(w)) { if (has(said, w)) now += 2; else if (has(heard, w)) now += 1; else if (has(past, w)) then += 1; }
-  return (mentions(p.name, asked) ? 100 : 0) + (now >= 2 ? now + then : 0);
+  const said = stems(asked), heard = stems(reply), past = stems(before); let mine = 0, rest = 0;
+  for (const w of stems(p.words.join(" "))) if (!DULL.has(w) && !EVERYDAY.has(w)) { if (has(said, w)) mine += 2; else if (has(heard, w) || has(past, w)) rest += 1; }
+  return (mentions(p.name, asked) ? 100 : 0) + (mine ? mine + rest : 0);
 }
-/** A guest's reply carries into the next two messages from the person in this thread. */
+/** A guest's reply carries into the next two messages from the person in this thread, until it reads one and stays silent. */
 export function recentSpeakers(turns: readonly Turn[], last: Turn): Map<string, Turn> {
-  const speakers = new Map<string, Turn>();
+  const speakers = new Map<string, Turn>(), silent = new Set<string>();
   let messages = 0;
   for (let i = turns.indexOf(last) - 1; i >= 0; i--) {
     const x = turns[i]!;
     if (x.imported) break;
-    if (x.guest && x.via !== "agent" && x.state === "done" && x.persona && !speakers.has(x.persona.id) &&
+    for (const s of x.seen ?? []) if (!speakers.has(s.id)) silent.add(s.id);
+    if (x.guest && x.via !== "agent" && x.state === "done" && x.persona && !speakers.has(x.persona.id) && !silent.has(x.persona.id) &&
         x.blocks.some((b) => b.k === "text" && b.text.trim())) {
       speakers.set(x.persona.id, x);
     }
@@ -111,6 +112,8 @@ export function repeats(a: string, b: string): boolean {
   return mine.length > 0 && mine.filter((w) => has(said, w)).length / mine.length >= 0.6;
 }
 const DULL = stems("the and for with that this from work works working any code file files make new use using used good app project thing things general");
+/** Words of nearly every chat here: they do not say that one is about an agent's work. */
+const EVERYDAY = stems("chat chats message messages reply agent agents prompt prompts commit commits push release releases update updates change changes");
 /** Which chat to look in on: one in use is likelier, a quiet one still possible. `roll`: 0 to 1. */
 export function pickChat<T extends { at: number }>(chats: T[], now: number, roll: number): T | undefined {
   const w = chats.map((c) => 1 / (1 + Math.max(0, now - c.at) / 3600_000) + 0.01);
