@@ -57,6 +57,8 @@ for (const sql of [
   "ALTER TABLE devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE devices ADD COLUMN log_floor INTEGER NOT NULL DEFAULT 0", // entries up to this seq were cleared on purpose: never ask the device to re-send them
   "ALTER TABLE account_keys ADD COLUMN locator TEXT",
+  // the account's post-quantum root (shared/account.ts PqRoot): its public record, and its seed encrypted with the recovery code
+  "ALTER TABLE account_keys ADD COLUMN pq TEXT",
   // salted hash of the machine (and OS account) a device runs on: re-running the install there renews that device instead of adding one
   "ALTER TABLE devices ADD COLUMN hw TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE enroll_tokens ADD COLUMN device_id TEXT",

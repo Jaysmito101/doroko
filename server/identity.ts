@@ -1,7 +1,7 @@
 import { credValid, verifySig } from "../shared/account.ts";
 import { creationText, identityText } from "../shared/identity.ts";
 import { challenges } from "./auth.ts";
-import { isInbox, isWrapped } from "./accountkey.ts";
+import { isInbox, isPq, isWrapped } from "./accountkey.ts";
 import { audit } from "./audit.ts";
 import { config } from "./config.ts";
 import { sha256, token } from "./crypto.ts";
@@ -14,7 +14,7 @@ db.run("CREATE UNIQUE INDEX IF NOT EXISTS identity_locator ON account_keys(locat
 
 
 const hex = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
-type Key = { user_id: string; root_pk: string; wrapped: string; inbox: string | null; revoked: string | null };
+type Key = { user_id: string; root_pk: string; wrapped: string; inbox: string | null; revoked: string | null; pq: string | null };
 const byRoot = (root: string) => db.query<Key, [string]>("SELECT * FROM account_keys WHERE root_pk=?").get(root);
 
 export async function identity(req: Request, path: string, ip: string) {
@@ -37,7 +37,7 @@ export async function identity(req: Request, path: string, ip: string) {
     if (!hex(b.locator)) return err(400, "Invalid locator");
     const key = db.query<Key, [string]>("SELECT * FROM account_keys WHERE locator=?").get(b.locator);
     if (!key) return err(404, "Check your recovery code.");
-    return json({ rootPk: key.root_pk, wrapped: JSON.parse(key.wrapped), inbox: JSON.parse(key.inbox ?? "null"), revoked: JSON.parse(key.revoked ?? "null") });
+    return json({ rootPk: key.root_pk, wrapped: JSON.parse(key.wrapped), inbox: JSON.parse(key.inbox ?? "null"), revoked: JSON.parse(key.revoked ?? "null"), pq: JSON.parse(key.pq ?? "null") });
   }
   const now = Date.now();
   if (action === "challenge") {
@@ -53,19 +53,21 @@ export async function identity(req: Request, path: string, ip: string) {
   challenges.delete(nonce);
   if (!expiry || expiry <= now || !hex(rootPk)) return err(403, "Expired challenge");
   let key = byRoot(rootPk);
-  if (!credValid(cred, rootPk, "client", JSON.parse(key?.revoked ?? "null")) ||
+  // Signing in checks Ed25519 only: it reaches this mailbox, not the devices. A browser from before the account's post-quantum root must still
+  // get in to ask for its new credential; browsers and devices insist on both signatures themselves.
+  if (!credValid(cred, rootPk, "client", JSON.parse(key?.revoked ?? "null"), null) ||
       typeof sig !== "string" || !verifySig(cred.pk, identityText(config.origin, nonce, rootPk, cred.pk), sig))
     return err(403, "Browser credential invalid or revoked");
   if (create) {
-    const { locator, wrapped, inbox, signature } = create;
+    const { locator, wrapped, inbox, pq, signature } = create;
     if (!hit("create:" + ip, 10, 900_000)) return err(429, "Too many new identities");
-    if (key || !hex(locator) || !isWrapped(wrapped) || !isInbox(inbox, rootPk) ||
+    if (key || !hex(locator) || !isWrapped(wrapped) || (pq !== undefined && !isPq(pq, rootPk)) || !isInbox(inbox, rootPk, pq?.record.pk ?? null) ||
         typeof signature !== "string" || !verifySig(rootPk, creationText(config.origin, nonce, locator, wrapped, inbox), signature))
       return err(403, "Invalid identity creation");
     // Hash the canonical lowercase hex public key. A conflict never signs into another root.
-    const inserted = db.query(`INSERT INTO account_keys(user_id,root_pk,wrapped,inbox,locator,created_at)
-      VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-      .run(sha256(rootPk), rootPk, JSON.stringify(wrapped), JSON.stringify(inbox), locator, now);
+    const inserted = db.query(`INSERT INTO account_keys(user_id,root_pk,wrapped,inbox,locator,created_at,pq)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+      .run(sha256(rootPk), rootPk, JSON.stringify(wrapped), JSON.stringify(inbox), locator, now, pq ? JSON.stringify(pq) : null);
     if (!inserted.changes) return err(409, "Identity already exists");
     key = byRoot(rootPk);
   }

@@ -15,7 +15,7 @@ import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } 
 import { audit } from "./audit.ts";
 import { handleTurn, iceFor } from "./turn.ts";
 import { handlePair } from "./pair.ts";
-import { handleAccountKey } from "./accountkey.ts";
+import { handleAccountKey, pqRootOf } from "./accountkey.ts";
 import { pruneLogs } from "./logs.ts";
 import { slog } from "./slog.ts";
 import { authenticateRequest, authorized, type Session } from "./auth.ts";
@@ -218,7 +218,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
-  if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox"].includes(pathname)) return method === "POST";
+  if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox", "/api/account/key/pq"].includes(pathname)) return method === "POST";
   if (pathname === "/api/ice") return method === "GET";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   // tasks live on the devices now (daemon/schedule.ts): only the one-time move of tasks the server held before
@@ -317,9 +317,9 @@ if (hashes.size > 0 && existsSync(sigFile)) {
 /** Why `a` does not approve the release served now for this device, or null. The device decides for itself; this only drops what it would refuse. */
 function approvalRefusal(dev: string, a: unknown, cliRequest?: string): string | null {
   if (!signedRelease) return "this server has no signed release to install";
-  const k = db.query<{ root_pk: string; revoked: string | null }, [string]>("SELECT k.root_pk, k.revoked FROM account_keys k JOIN devices d ON d.owner_id = k.user_id WHERE d.id = ?").get(dev);
+  const k = db.query<{ root_pk: string; revoked: string | null; pq: string | null }, [string]>("SELECT k.root_pk, k.revoked, k.pq FROM account_keys k JOIN devices d ON d.owner_id = k.user_id WHERE d.id = ?").get(dev);
   if (!k) return "unknown device";
-  return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: k.root_pk, revoked: k.revoked ? JSON.parse(k.revoked) as Revocations : null });
+  return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: k.root_pk, revoked: k.revoked ? JSON.parse(k.revoked) as Revocations : null, pqRoot: pqRootOf(k.pq) });
 }
 // A waiting CLI polls every three seconds. Expire abandoned requests and keep their approvals
 // separate from offline approvals so a reconnecting daemon never races the CLI to install.
@@ -598,7 +598,7 @@ initCalendar({
 const server = Bun.serve<WsData>({
   hostname: config.host,
   port: config.port,
-  maxRequestBodySize: 16 * 1024,
+  maxRequestBodySize: 64 * 1024, // a new identity carries post-quantum keys and signatures
   async fetch(req, srv) {
     try {
       const url = new URL(req.url);

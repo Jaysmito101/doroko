@@ -12,8 +12,8 @@ export function newPairCode() {
 }
 
 export const deviceContext = (acct: string, dev: string, pk: string) => JSON.stringify(["doroko-device-v2", acct, dev, pk]);
-export const browserContext = (acct: string, id: string, pk: string, box: { mlkem: string; x25519: string }, label: string) =>
-  JSON.stringify(["doroko-browser-v2", acct, id, pk, box.mlkem, box.x25519, label]);
+export const browserContext = (acct: string, id: string, pk: string, pqpk: string, box: { mlkem: string; x25519: string }, label: string) =>
+  JSON.stringify(["doroko-browser-v3", acct, id, pk, pqpk, box.mlkem, box.x25519, label]);
 
 function setup(code: string, binding: string) {
   if (!validPairCode(code)) throw new Error("Enter the six-digit pairing code.");

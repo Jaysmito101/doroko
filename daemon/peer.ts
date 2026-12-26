@@ -6,7 +6,8 @@ import { acceptKeyExchange, initiateKeyExchange, isPqAnswer, isPqEnvelope, isPqO
 import { validPeerOp, type PeerOp, type QueryOp, type ScheduleOp, type SendOp, type ShellOp, type StopOp, type ModelOp, type DeskOp, type FetchOp } from "../shared/peerops.ts";
 import { fingerprint, verifySignature, type Identity } from "./identity.ts";
 import type { Logger } from "./log.ts";
-import { credValid, type AccountCred, type Revocations } from "../shared/account.ts";
+import { credValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
+import { verifyPq } from "../shared/pqsig.ts";
 import type { PeerTransport, Wire } from "./peerrtc.ts";
 import { randomBytes } from "node:crypto";
 
@@ -18,6 +19,7 @@ import { randomBytes } from "node:crypto";
  *   - Both ends SIGN their half of the handshake with their long-term Ed25519 identity (daemon/identity.ts), bound to both device ids, so the
  *     server cannot sit in the middle. Each device remembers the key of every device it has talked to (peers.json) and refuses a changed one,
  *     like SSH. The first contact is trust-on-first-use: compare the fingerprints (`doroko fingerprint` on each device) to be sure of it.
+ *   - When the account has a post-quantum root, both ends also sign with ML-DSA-65 (shared/pqsig.ts), and an Ed25519 signature alone is refused.
  *   - Requests are validated by the RECEIVING device after decrypting (shared/peerops.ts); the server cannot vouch for them.
  */
 export class PeerError extends Error {}
@@ -71,7 +73,7 @@ export type PeerInfo = { id: string; name: string; idpk: string };
 export type PeerLink = {
   /** The server's record of another of this account's devices: its id, name and public identity key (it cannot be trusted to be right: it is checked). */
   lookup(who: { name?: string; id?: string }): Promise<PeerInfo>;
-  open(to: string, body: { offer: PqOffer; sig: string; cred?: AccountCred }): Promise<{ answer: PqAnswer; sig: string; cred?: unknown }>;
+  open(to: string, body: { offer: PqOffer; sig: string; pq?: string; cred?: AccountCred }): Promise<{ answer: PqAnswer; sig: string; pq?: unknown; cred?: unknown }>;
   rpc(to: string, env: PqEnvelope): Promise<PqEnvelope>;
   /** One sealed frame of a stream, to another device (fire and forget: the stream's own flow control copes with a slow or missing peer). */
   frame(to: string, env: PqEnvelope): void;
@@ -261,7 +263,7 @@ export class PeerNode {
      * is refused, whatever this device remembers.
      */
     replica?: import("./replica.ts").Replica;
-    account?: () => { acct: string; cred: AccountCred; revoked?: Revocations } | null;
+    account?: () => { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot } | null;
     /**
      * The WebRTC wire under channels (daemon/peerrtc.ts). When given, the server relays only a channel's setup: requests, replies and stream
      * frames travel device to device (or through a TURN relay), and a request relayed through the server is refused.
@@ -278,9 +280,18 @@ export class PeerNode {
     if (!a) throw new PeerError("this device is not authorized for its owner's account key yet: authorize it in the dashboard (Account → Account key)");
     return a;
   }
-  /** The other device's credential must be for this account, this device id and the key it signs with. */
-  private peerOk(a: { acct: string; revoked?: Revocations } | null, cred: unknown, id: string, idpk: string) {
-    return !a || (credValid(cred, a.acct, "device", a.revoked ?? null) && cred.pk === idpk && cred.dev === id);
+  /**
+   * The other device's credential must be for this account, this device id and the key it signs with; under a post-quantum root it also
+   * names the key that must have signed this same message (`pq`).
+   */
+  private peerOk(a: { acct: string; revoked?: Revocations; pqRoot?: PqRoot } | null, cred: unknown, id: string, idpk: string, msg: Uint8Array, pq: unknown) {
+    return !a || (credValid(cred, a.acct, "device", a.revoked ?? null, a.pqRoot?.pk ?? null) && cred.pk === idpk && cred.dev === id
+      && (!a.pqRoot || verifyPq(cred.pq?.pk, msg, pq)));
+  }
+  /** This device's signatures over its half of a handshake, with the credential that vouches for both keys. */
+  private signed(msg: Uint8Array, acct: { cred: AccountCred } | null) {
+    const { identity } = this.opts;
+    return { sig: identity.sign(msg), ...(acct?.cred.pq ? { pq: identity.pq.sign(msg) } : {}), ...(acct ? { cred: acct.cred } : {}) };
   }
   pinIfNew(id: string, name: string, idpk: string) { if (this.opts.pins.check(id, idpk) === "new") this.opts.pins.pin(id, name, idpk); }
 
@@ -356,7 +367,7 @@ export class PeerNode {
 
   /** The signed, account-checked key exchange that every channel starts with (relayed by the server as opaque blobs). */
   private async handshake(who: { name?: string; id?: string }, link = this.link): Promise<Channel> {
-    const { id: me, identity, pins } = this.opts;
+    const { id: me, pins } = this.opts;
     const info = await link.lookup(who);
     if (who.id && info.id !== who.id) throw new PeerError("unexpected device id");
     if (!ID.test(info.id) || info.id === me) throw new PeerError("that is this device");
@@ -365,19 +376,19 @@ export class PeerNode {
     const state = pins.check(info.id, info.idpk);
     if (state === "changed" && !acct) throw new PeerError(`the encryption key of "${info.name}" is not the one this device remembers. Either it was reinstalled or reset, or someone is intercepting. Compare the fingerprints (doroko fingerprint on that device, doroko peers here); if it is expected, run: doroko peers forget "${info.name}"`);
     const hs = initiateKeyExchange();
-    const sig = identity.sign(openMsg(me, info.id, hs.offer));
-    const r = await link.open(info.id, { offer: hs.offer, sig, ...(acct ? { cred: acct.cred } : {}) });
+    const r = await link.open(info.id, { offer: hs.offer, ...this.signed(openMsg(me, info.id, hs.offer), acct) });
     if (!r || !isPqAnswer(r.answer) || typeof r.sig !== "string" || !SIG.test(r.sig)) throw new PeerError("the other device sent an invalid handshake answer");
-    if (!verifySignature(info.idpk, answerMsg(me, info.id, hs.offer, r.answer), r.sig)) throw new PeerError(`the handshake with "${info.name}" is not signed by its key: it was altered on the way, or the key is not that device's. Nothing was sent`);
-    if (!this.peerOk(acct, r.cred, info.id, info.idpk)) throw new PeerError(`"${info.name}" is not authorized for your account key (authorize it in the dashboard: Account → Account key). Nothing was sent`);
+    const answered = answerMsg(me, info.id, hs.offer, r.answer);
+    if (!verifySignature(info.idpk, answered, r.sig)) throw new PeerError(`the handshake with "${info.name}" is not signed by its key: it was altered on the way, or the key is not that device's. Nothing was sent`);
+    if (!this.peerOk(acct, r.cred, info.id, info.idpk, answered, r.pq)) throw new PeerError(`"${info.name}" is not authorized for your account key (authorize it in the dashboard: Account → Account key). Nothing was sent`);
     if (acct && state !== "same") pins.pin(info.id, info.name, info.idpk); // the account key vouches for it: a reinstalled device's new key is fine
     const session = await hs.finish(r.answer);
     return new Channel(this, session, { id: info.id, name: info.name, fingerprint: fingerprint(info.idpk), firstContact: state === "new" }, info.idpk, acct?.acct);
   }
 
   // ---------- another device started a channel to this one (called from the server's relay) ----------
-  async handleOpen(p: { from: string; offer: PqOffer; sig: string; cred?: unknown }, known?: PeerInfo): Promise<{ answer: PqAnswer; sig: string; cred?: AccountCred }> {
-    const { id: me, identity, pins, link, logger } = this.opts;
+  async handleOpen(p: { from: string; offer: PqOffer; sig: string; pq?: unknown; cred?: unknown }, known?: PeerInfo): Promise<{ answer: PqAnswer; sig: string; pq?: string; cred?: AccountCred }> {
+    const { id: me, pins, link, logger } = this.opts;
     if (!ID.test(p.from) || p.from === me || !isPqOffer(p.offer) || typeof p.sig !== "string" || !SIG.test(p.sig)) throw new PeerError("invalid channel request");
     const acct = this.myAccount();
     if (known && (!acct || !this.allow("mesh-open:" + p.from, 120))) throw new PeerError("mesh channel refused");
@@ -385,13 +396,14 @@ export class PeerNode {
     if (info.id !== p.from || !/^[0-9a-f]{64}$/.test(info.idpk)) throw new PeerError("unknown device");
     const state = pins.check(p.from, info.idpk);
     if (state === "changed" && !acct) { logger.warn(`peer channel refused: the key of "${info.name}" changed (doroko peers forget "${info.name}" if that is expected)`); throw new PeerError("your encryption key is not the one this device remembers for you"); }
-    if (!verifySignature(info.idpk, openMsg(p.from, me, p.offer), p.sig)) { logger.warn(`peer channel refused: bad signature claiming to be "${info.name}"`); throw new PeerError("bad signature"); }
-    if (!this.peerOk(acct, p.cred, p.from, info.idpk)) { logger.warn(`peer channel refused: "${info.name}" has no credential under this device's account key`); throw new PeerError("you are not authorized for this device's account key"); }
+    const opened = openMsg(p.from, me, p.offer);
+    if (!verifySignature(info.idpk, opened, p.sig)) { logger.warn(`peer channel refused: bad signature claiming to be "${info.name}"`); throw new PeerError("bad signature"); }
+    if (!this.peerOk(acct, p.cred, p.from, info.idpk, opened, p.pq)) { logger.warn(`peer channel refused: "${info.name}" has no credential under this device's account key`); throw new PeerError("you are not authorized for this device's account key"); }
     if (acct ? state !== "same" : state === "new") { pins.pin(p.from, info.name, info.idpk); if (!acct) logger.warn(`peer channel: remembered the key of "${info.name}" (${fingerprint(info.idpk)}); compare it with \`doroko fingerprint\` on that device`); }
     this.prune();
     const { answer, session } = await acceptKeyExchange(p.offer);
     this.sessions.set(answer.sid, { session, idpk: info.idpk, root: acct?.acct, peerId: p.from, name: info.name.slice(0, 64), at: Date.now() });
-    return { answer, sig: identity.sign(answerMsg(p.from, me, p.offer, answer)), ...(acct ? { cred: acct.cred } : {}) };
+    return { answer, ...this.signed(answerMsg(p.from, me, p.offer, answer), acct) };
   }
 
   /** A request on an open channel. Everything wrong BEFORE decrypting is a plain refusal; after that, answers (errors too) are encrypted. */

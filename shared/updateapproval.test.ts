@@ -14,7 +14,7 @@ const release = (seq: number, sha = "a") => signManifest({ version: "1.0.0", pro
 const cred = (r = root, kind: "client" | "device" = "client", pk = browser.pk): AccountCred => { const b = { v: 1 as const, acct: r.pk, kind, pk, ...(kind === "device" ? { dev: "devA" } : {}), label: "x", iat: now }; return { ...b, sig: r.sign(credText(b)) }; };
 const signed = release(5);
 const approve = (over: Partial<Omit<UpdateApproval, "client">> = {}, c = cred(), by = browser): UpdateApproval => { const a = { v: 1 as const, dev: "devA", version: "1.0.0", release: releaseHash(signed), iat: now, ...over }; return { ...a, client: { cred: c, sig: by.sign(updateApprovalText(a)) } }; };
-const want = { dev: "devA", signed, acct: root.pk, revoked: null, now };
+const want = { dev: "devA", signed, acct: root.pk, revoked: null, pqRoot: null, now };
 
 test("an approval covers one release on one device, for a while, from a trusted browser of that account only", () => {
   expect(approvalProblem(approve(), want)).toBeNull();

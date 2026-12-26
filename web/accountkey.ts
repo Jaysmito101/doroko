@@ -1,5 +1,6 @@
 import { identityText, creationText } from "../shared/identity.ts";
-import { accountCode, browserApprovalText, clientProofText, clientSdpText, credText, credValid, inboxText, inboxValid, revocationsText, type AccountCred, type ClientProof, type InboxRecord, type Revocations } from "../shared/account.ts";
+import { accountCode, browserApprovalText, clientProofText, clientSdpText, credPqText, credText, credValid, inboxText, inboxValid, pqRootText, pqRootValid, revocationsText, verifySig, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { isPqPublic, isPqSeed, newPqSeed, pqSigner, verifyPq, type PqSigner } from "../shared/pqsig.ts";
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
 import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
 import type { PqOffer } from "../shared/pqc.ts";
@@ -12,13 +13,21 @@ import type { PqOffer } from "../shared/pqc.ts";
  *   - The recovery code never leaves this browser: it decrypts the copy of the root the server keeps, which the server cannot read.
  *   - Every device session carries a proof: this browser's credential and its signature over that session's own key offer.
  *   - A device must present a credential under the account's root, or the session is refused (unless the owner is authorizing it).
+ *   - Post-quantum signatures (shared/pqsig.ts) go beside every Ed25519 one. Browsers have no non-extractable ML-DSA keys, so those seeds are
+ *     stored encrypted with a non-extractable AES key and are in this page's memory while signing; the Ed25519 half never is.
  */
 type Stored = { id: "me"; client?: CryptoKey; clientPk?: string; cred?: AccountCred; root?: CryptoKey; rootPk?: string;
   /** The inbox secret (shared/sealbox.ts), encrypted with a non-extractable key of this browser; and its public half. */
-  inboxWrap?: CryptoKey; inboxSealed?: { iv: ArrayBuffer; ct: ArrayBuffer }; inboxPub?: InboxPublic };
+  inboxWrap?: CryptoKey; inboxSealed?: { iv: ArrayBuffer; ct: ArrayBuffer }; inboxPub?: InboxPublic;
+  /** The account's post-quantum root as this browser knows it (from then on required), and this browser's own post-quantum seeds, encrypted. */
+  pq?: { root: PqRoot; wrap: CryptoKey; sealed: { iv: ArrayBuffer; ct: ArrayBuffer };
+    /** Devices authorized before the account had that root (id -> Ed25519 key), which only the browser that turned it on may still upgrade. */
+    pending?: Record<string, string> } };
+type PqSeeds = { client: string; root?: string };
 type Wrapped = { salt: string; iv: string; ct: string };
 export type InboxBundle = { record: InboxRecord; wrapped: Wrapped };
-export type ServerKey = { rootPk: string | null; wrapped: { salt: string; iv: string; ct: string } | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null };
+export type PqBundle = { record: PqRoot; wrapped: Wrapped };
+export type ServerKey = { pq?: PqBundle | null; rootPk: string | null; wrapped: { salt: string; iv: string; ct: string } | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null };
 
 import type { SignedRelease } from "../shared/release.ts";
 import { releaseHash, updateApprovalText, type UpdateApproval } from "../shared/updateapproval.ts";
@@ -74,9 +83,40 @@ const browserLabel = () => {
   const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
   return `${b}${os ? ` on ${os}` : ""}`;
 };
-async function signCred(root: CryptoKey, rootPk: string, body: Omit<AccountCred, "sig" | "acct" | "v">): Promise<AccountCred> {
-  const full = { v: 1 as const, acct: rootPk, ...body };
-  return { ...full, sig: await sign(root, credText(full)) };
+/** The account's root while it is being used: the Ed25519 key, and the post-quantum one when the account has it. */
+type Root = { key: CryptoKey; pk: string; pq?: PqSigner };
+/** The root's signatures over a text (a revocation list, the inbox key). */
+const rootSign = async (root: Root, text: string) => ({ sig: await sign(root.key, text), ...(root.pq ? { pq: root.pq.sign(text) } : {}) });
+/** A credential for a key, and for its holder's post-quantum key (required once the account signs that way). */
+async function signCred(root: Root, body: Omit<AccountCred, "sig" | "acct" | "v" | "pq">, pqpk: unknown): Promise<AccountCred> {
+  const full = { v: 1 as const, acct: root.pk, ...body };
+  if (root.pq && !isPqPublic(pqpk)) throw new Error("The other side has no post-quantum key: update Doroko on it.");
+  return { ...full, sig: await sign(root.key, credText(full)), ...(root.pq ? { pq: { pk: pqpk as string, sig: root.pq.sign(credPqText(full, pqpk as string)) } } : {}) };
+}
+
+// ---------- this browser's post-quantum keys ----------
+async function protectSeeds(seeds: PqSeeds, existing?: CryptoKey) {
+  const wrap = existing ?? await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return { wrap, sealed: { iv: iv.buffer, ct: await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, enc.encode(JSON.stringify(seeds))) } };
+}
+async function loadSeeds(s: Stored): Promise<PqSeeds | undefined> {
+  if (!s.pq) return;
+  const bytes = await crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(s.pq.sealed.iv) }, s.pq.wrap, s.pq.sealed.ct);
+  const v = JSON.parse(new TextDecoder().decode(bytes)) as PqSeeds;
+  return isPqSeed(v.client) ? v : undefined;
+}
+/**
+ * The account's post-quantum root key, or null while it has none. What this browser already knows wins, so the server cannot take it away
+ * again; one the server offers counts only when the account's Ed25519 root signed it.
+ */
+const pqRootFor = (s: Stored, k: Pick<ServerKey, "pq"> | null | undefined, rootPk: string): PqRootKey =>
+  s.pq && s.pq.root.acct === rootPk ? s.pq.root.pk : k?.pq && pqRootValid(k.pq.record, rootPk) ? k.pq.record.pk : null;
+/** This browser's signatures over a session or an approval. */
+async function clientProof(s: Stored, text: string): Promise<ClientProof | undefined> {
+  if (!s.cred || !s.client) return undefined;
+  const seeds = s.cred.pq ? await loadSeeds(s) : undefined;
+  return { cred: s.cred, sig: await sign(s.client, text), ...(seeds ? { pq: pqSigner(seeds.client).sign(text) } : {}) };
 }
 
 // ---------- the recovery code: 20 random bytes as 8 groups of 4 base32 characters ----------
@@ -113,22 +153,26 @@ export async function serverKey(fresh = false): Promise<ServerKey> {
   return r.data;
 }
 
-export type LocalState = { supported: boolean; trusted: boolean; hasRoot: boolean; clientPk?: string };
+export type LocalState = { supported: boolean; trusted: boolean; hasRoot: boolean; clientPk?: string;
+  /** Post-quantum signatures are on for the account; and the devices this browser still has to give a post-quantum credential. */
+  pq: boolean; pqPending: string[] };
 export async function localState(): Promise<LocalState> {
   const supported = await ed25519Supported();
-  if (!supported) return { supported, trusted: false, hasRoot: false };
+  if (!supported) return { supported, trusted: false, hasRoot: false, pq: false, pqPending: [] };
   const s = await me(), k = await serverKey().catch(() => null);
-  const trusted = !!(s.cred && k?.rootPk && credValid(s.cred, k.rootPk, "client", k.revoked));
-  return { supported, trusted, hasRoot: !!(s.root && k?.rootPk && s.rootPk === k.rootPk), clientPk: s.clientPk };
+  const trusted = !!(s.cred && k?.rootPk && credValid(s.cred, k.rootPk, "client", k.revoked, pqRootFor(s, k, k.rootPk)));
+  const pq = !!(k?.rootPk && pqRootFor(s, k, k.rootPk));
+  const hasRoot = !!(s.root && k?.rootPk && s.rootPk === k.rootPk && (!pq || (await loadSeeds(s).catch(() => undefined))?.root));
+  return { supported, trusted, hasRoot, clientPk: s.clientPk, pq, pqPending: Object.keys(s.pq?.pending ?? {}) };
 }
 
 /** Create the account key. Returns the recovery code: shown once, never stored or sent anywhere. */
 // ---------- the inbox key: notices are sealed to it on the devices (daemon/uplink.ts) ----------
 /** A new inbox key for the account: its public half signed by the root, its secret encrypted with the recovery code (for other browsers). */
-async function newInbox(root: CryptoKey, rootPk: string, codeBytes: Uint8Array<ArrayBuffer>): Promise<{ bundle: InboxBundle; secret: InboxSecret; pub: InboxPublic }> {
-  const k = generateInboxKey();
+async function newInbox(root: Root, codeBytes: Uint8Array<ArrayBuffer>): Promise<{ bundle: InboxBundle; secret: InboxSecret; pub: InboxPublic }> {
+  const k = generateInboxKey(), rootPk = root.pk;
   const body = { v: 1 as const, acct: rootPk, pub: k.pub };
-  const record: InboxRecord = { ...body, sig: await sign(root, inboxText(body)) };
+  const record: InboxRecord = { ...body, ...await rootSign(root, inboxText(body)) };
   const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(`inbox:${rootPk}`) }, await wrapKeyFor(codeBytes, salt), enc.encode(JSON.stringify(k.secret))));
   return { bundle: { record, wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) } }, secret: k.secret, pub: k.pub };
@@ -166,7 +210,22 @@ export async function openNotice(sealed: string) {
 /** The account's inbox key record, carried to devices with sessions and authorization. */
 export async function currentInbox(): Promise<InboxRecord | undefined> {
   const k = await serverKey().catch(() => null);
-  return k?.rootPk && k.inbox && inboxValid(k.inbox.record, k.rootPk) ? k.inbox.record : undefined;
+  return k?.rootPk && k.inbox && inboxValid(k.inbox.record, k.rootPk, pqRootFor(await me(), k, k.rootPk)) ? k.inbox.record : undefined;
+}
+/** The account's post-quantum root record, carried to devices the same way. */
+export const currentPqRoot = async (): Promise<PqRoot | undefined> => (await me().catch(() => undefined))?.pq?.root;
+
+/** The post-quantum root's seed encrypted with the recovery code, like the root itself. */
+async function wrapPqSeed(seed: string, rootPk: string, codeBytes: Uint8Array<ArrayBuffer>): Promise<Wrapped> {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(`pqroot:${rootPk}`) }, await wrapKeyFor(codeBytes, salt), enc.encode(seed)));
+  return { salt: b64(salt), iv: b64(iv), ct: b64(ct) };
+}
+/** A new post-quantum root for the account: independent of the Ed25519 one (nothing about it can be worked out from that key), which introduces it. */
+async function newPqRoot(key: CryptoKey, rootPk: string, codeBytes: Uint8Array<ArrayBuffer>) {
+  const seed = newPqSeed(), signer = pqSigner(seed), body = { v: 1 as const, acct: rootPk, pk: signer.pk };
+  const bundle: PqBundle = { record: { ...body, sig: await sign(key, pqRootText(body)) }, wrapped: await wrapPqSeed(seed, rootPk, codeBytes) };
+  return { seed, bundle, root: { key, pk: rootPk, pq: signer } satisfies Root };
 }
 
 async function identity<T>(action: string, body: unknown = {}) {
@@ -180,7 +239,7 @@ export async function savedIdentity() {
 }
 
 async function authenticate(client: CryptoKey, cred: AccountCred, setup?: {
-  root: CryptoKey; locator: string; wrapped: Wrapped; inbox: InboxBundle;
+  root: CryptoKey; locator: string; wrapped: Wrapped; inbox: InboxBundle; pq: PqBundle;
 }) {
   const { nonce } = await identity<{ nonce: string }>("challenge");
   const rootPk = cred.acct;
@@ -209,22 +268,24 @@ export async function prepareIdentity(label: string) {
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(k.pk) }, await wrapKeyFor(codeBytes, salt), pkcs8));
   const root = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" } as any, false, ["sign"]);
   pkcs8.fill(0);
-  const inbox = await newInbox(root, k.pk, codeBytes);
-  const client = await newKey(false);
-  const cred = await signCred(root, k.pk, { kind: "client", pk: client.pk, label, iat: Date.now() });
+  const pq = await newPqRoot(root, k.pk, codeBytes);
+  const inbox = await newInbox(pq.root, codeBytes);
+  const client = await newKey(false), seeds: PqSeeds = { client: newPqSeed(), root: pq.seed };
+  const cred = await signCred(pq.root, { kind: "client", pk: client.pk, label, iat: Date.now() }, pqSigner(seeds.client).pk);
   const setup = { root, locator: await locatorFor(codeBytes),
-    wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) }, inbox: inbox.bundle };
+    wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) }, inbox: inbox.bundle, pq: pq.bundle };
   const code = codeFromBytes(codeBytes);
   codeBytes.fill(0);
-  return { client, cred, setup, code, inbox };
+  return { client, cred, setup, code, inbox, seeds };
 }
 
 export async function createAccountKey() {
-  const { client, cred, setup, code, inbox } = await prepareIdentity(browserLabel());
+  const { client, cred, setup, code, inbox, seeds } = await prepareIdentity(browserLabel());
+  const pq = { root: setup.pq.record, ...await protectSeeds(seeds) };
   const protectedInbox = await protectInbox(inbox.secret, inbox.pub);
   await authenticate(client.priv, cred, setup);
   try {
-    await store({ id: "me", root: setup.root, rootPk: cred.acct, client: client.priv, clientPk: client.pk, cred, ...protectedInbox });
+    await store({ id: "me", root: setup.root, rootPk: cred.acct, client: client.priv, clientPk: client.pk, cred, pq, ...protectedInbox });
     return { code, saved: true };
   } catch {
     return { code, saved: false };
@@ -237,42 +298,132 @@ export async function trustWithRecoveryCode(code: string, signedOut = false): Pr
     await identity<ServerKey>("recover", { locator: await locatorFor(bytesFromCode(code)) });
   if (!k.rootPk || !k.wrapped) throw new Error("This account has no account key yet.");
   const codeBytes = bytesFromCode(code);
-  let pkcs8: Uint8Array<ArrayBuffer>;
+  const rootPk = k.rootPk;
+  let root: Root, pqSeed: string | undefined;
   try {
-    pkcs8 = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(k.wrapped.iv), additionalData: enc.encode(k.rootPk) }, await wrapKeyFor(codeBytes, unb64(k.wrapped.salt)), unb64(k.wrapped.ct)));
-  } catch { codeBytes.fill(0); throw new Error("That recovery code does not open this account's key."); }
-  const root = await crypto.subtle.importKey("pkcs8", pkcs8 as Uint8Array<ArrayBuffer>, { name: "Ed25519" } as any, false, ["sign"]);
-  pkcs8.fill(0);
-  const probe = await sign(root, "doroko-probe"); // the decrypted key must be the account's root, not something the server swapped in
-  const { verifySig } = await import("../shared/account.ts");
-  if (!verifySig(k.rootPk, "doroko-probe", probe)) { codeBytes.fill(0); throw new Error("The stored key does not match the account's public key; it was not used."); }
-  await trustHere(root, k.rootPk, k.revoked, signedOut);
+    const key = await openRoot(k, codeBytes);
+    if (k.pq || (await me()).pq?.root.acct === rootPk) {
+      pqSeed = await openPqSeed(k, rootPk, pqRootFor(await me(), k, rootPk), codeBytes);
+      root = { key, pk: rootPk, pq: pqSigner(pqSeed) };
+    } else root = { key, pk: rootPk };
+  } catch (e) { codeBytes.fill(0); throw e; }
+  await trustHere(root, k.pq && pqSeed ? { record: k.pq.record, seed: pqSeed } : undefined, k.revoked, signedOut);
+  const pqRoot = root.pq?.pk ?? null;
   try { // the inbox key: this browser can read notices too (an account made before inbox keys gets one now)
-    if (k.inbox && inboxValid(k.inbox.record, k.rootPk)) await keepInbox(await unwrapInbox(k.inbox, k.rootPk, codeBytes), k.inbox.record.pub);
+    if (k.inbox && inboxValid(k.inbox.record, rootPk, pqRoot)) await keepInbox(await unwrapInbox(k.inbox, rootPk, codeBytes), k.inbox.record.pub);
     else if (!k.inbox && !signedOut) {
-      const inbox = await newInbox(root, k.rootPk, codeBytes);
+      const inbox = await newInbox(root, codeBytes);
       const r = await api!("/api/account/key/inbox", "POST", { inbox: inbox.bundle });
       if (r.ok) await keepInbox(inbox.secret, inbox.pub);
     }
   } finally { codeBytes.fill(0); server = undefined; }
 }
 
-async function trustHere(root: CryptoKey, rootPk: string, revoked?: Revocations | null, login = false) {
-  const c = await clientKey(revoked);
-  const cred = await signCred(root, rootPk, { kind: "client", pk: c.pk, label: browserLabel().slice(0, 64), iat: Date.now() });
+/** The account's Ed25519 root, decrypted with the recovery code and kept non-extractable. */
+async function openRoot(k: ServerKey, codeBytes: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  if (!k.rootPk || !k.wrapped) throw new Error("This account has no account key yet.");
+  let pkcs8: Uint8Array<ArrayBuffer>;
+  try {
+    pkcs8 = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(k.wrapped.iv), additionalData: enc.encode(k.rootPk) }, await wrapKeyFor(codeBytes, unb64(k.wrapped.salt)), unb64(k.wrapped.ct)));
+  } catch { throw new Error("That recovery code does not open this account's key."); }
+  const root = await crypto.subtle.importKey("pkcs8", pkcs8 as Uint8Array<ArrayBuffer>, { name: "Ed25519" } as any, false, ["sign"]);
+  pkcs8.fill(0);
+  const probe = await sign(root, "doroko-probe"); // the decrypted key must be the account's root, not something the server swapped in
+  if (!verifySig(k.rootPk, "doroko-probe", probe)) throw new Error("The stored key does not match the account's public key; it was not used.");
+  return root;
+}
+/** The post-quantum root's seed, the same way. It must be the seed of the root this account is known to have. */
+async function openPqSeed(k: ServerKey, rootPk: string, expected: PqRootKey, codeBytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  if (!k.pq || !expected || k.pq.record.pk !== expected || !pqRootValid(k.pq.record, rootPk)) throw new Error("The account's post-quantum key is missing or not signed by the account key; nothing was changed.");
+  let seed: string;
+  try {
+    const { salt, iv, ct } = k.pq.wrapped;
+    seed = new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv), additionalData: enc.encode(`pqroot:${rootPk}`) }, await wrapKeyFor(codeBytes, unb64(salt)), unb64(ct)));
+  } catch { throw new Error("That recovery code does not open this account's post-quantum key."); }
+  if (!isPqSeed(seed) || pqSigner(seed).pk !== expected) throw new Error("The stored post-quantum key does not match the account; it was not used.");
+  return seed;
+}
+
+async function trustHere(root: Root, pq: { record: PqRoot; seed: string } | undefined, revoked?: Revocations | null, login = false) {
+  const c = await clientKey(revoked), client = newPqSeed(), pending = (await me()).pq?.pending;
+  const cred = await signCred(root, { kind: "client", pk: c.pk, label: browserLabel().slice(0, 64), iat: Date.now() }, pqSigner(client).pk);
+  const kept = pq ? { pq: { root: pq.record, ...await protectSeeds({ client, root: pq.seed }), ...(pending ? { pending } : {}) } } : {};
   if (login) await authenticate(c.priv, cred);
   else await publishCredential(cred);
-  await store({ id: "me", client: c.priv, clientPk: c.pk, root, rootPk, cred });
+  await store({ id: "me", client: c.priv, clientPk: c.pk, root: root.key, rootPk: root.pk, cred, ...kept });
   server = undefined;
+}
+
+// ---------- turning on post-quantum signatures for an account from before them ----------
+/**
+ * Give the account a post-quantum root. It takes the recovery code because the new key has to be recoverable with it too. Everything the
+ * account's root signed that still counts is signed again. Afterwards other browsers have to be approved again (their credentials name no
+ * post-quantum key), and the devices listed now get their new credential from this browser: see `upgradeDevice`.
+ */
+export async function enablePostQuantum(code: string): Promise<void> {
+  const codeBytes = bytesFromCode(code);
+  try {
+    const k = await serverKey(true), before = await me(), rootPk = k.rootPk;
+    if (!rootPk || k.pq || before.pq) throw new Error("This account already has post-quantum signatures.");
+    if (!before.client || !before.cred || !credValid(before.cred, rootPk, "client", k.revoked, null)) throw new Error("Trust this browser first.");
+    const key = await openRoot(k, codeBytes);
+    const { seed, bundle, root } = await newPqRoot(key, rootPk, codeBytes);
+    const seeds: PqSeeds = { client: newPqSeed(), root: seed };
+    const cred = await signCred(root, { kind: "client", pk: before.cred.pk, label: before.cred.label, iat: Date.now() }, pqSigner(seeds.client).pk);
+    let inbox: InboxRecord | undefined, revoked: Revocations | undefined;
+    if (k.inbox) {
+      if (!inboxValid(k.inbox.record, rootPk, null)) throw new Error("The stored inbox key is not signed by the account key; nothing was changed.");
+      const body = { v: 1 as const, acct: rootPk, pub: k.inbox.record.pub };
+      inbox = { ...body, ...await rootSign(root, inboxText(body)) };
+    }
+    if (k.revoked) {
+      const body = { v: 1 as const, acct: rootPk, seq: k.revoked.seq + 1, revoked: k.revoked.revoked };
+      revoked = { ...body, ...await rootSign(root, revocationsText(body)) };
+    }
+    const gone = new Set(k.revoked?.revoked ?? []);
+    const pending = Object.fromEntries(k.creds.filter((c) => !gone.has(c.pk) && credValid(c, rootPk, "device", k.revoked, null)).map((c) => [c.dev!, c.pk]));
+    // Kept here before the server switches over: the other way round, a failed save would leave no browser able to upgrade the devices.
+    await store({ ...before, root: key, rootPk, cred, pq: { root: bundle.record, ...await protectSeeds(seeds), pending } });
+    const r = await api!("/api/account/key/pq", "POST", { pq: bundle, cred, inbox, revoked });
+    if (!r.ok) { await store(before); throw new Error((r.data as any)?.error ?? "Could not turn on post-quantum signatures."); }
+  } finally { codeBytes.fill(0); server = undefined; }
+}
+
+const upgrading = new Map<string, Promise<boolean>>();
+/**
+ * Replace a device's Ed25519-only credential with one that also names its post-quantum key. Only for a device that was authorized when this
+ * browser turned them on, presenting the same key: anything else must be authorized again on the device itself. False when there is nothing to do.
+ */
+export function upgradeDevice(deviceId: string): Promise<boolean> {
+  const running = upgrading.get(deviceId);
+  if (running) return running;
+  const p = (async () => {
+    const known = (await me()).pq?.pending?.[deviceId];
+    if (!known) return false;
+    const { root, k } = await rootHere();
+    const { result: st } = await pairRpc<{ acct: string | null; cred?: unknown; pqpk?: unknown }>(deviceId, "account.status", {}, known);
+    if (st.acct !== root.pk || !credValid(st.cred, root.pk, "device", k.revoked, null) || st.cred.pk !== known || st.cred.dev !== deviceId) throw new Error("The device credential is invalid or revoked.");
+    const cred = await signCred(root, { kind: "device", pk: known, dev: deviceId, label: st.cred.label, iat: Date.now() }, st.pqpk);
+    await pairRpc(deviceId, "account.pin", { cred, revoked: k.revoked ?? undefined, inbox: await currentInbox(), pqRoot: await currentPqRoot() }, known);
+    await publishCredential(cred);
+    const s = await me();
+    if (s.pq?.pending) { const { [deviceId]: _done, ...pending } = s.pq.pending; await store({ ...s, pq: { ...s.pq, pending } }); }
+    return true;
+  })().finally(() => upgrading.delete(deviceId));
+  upgrading.set(deviceId, p);
+  return p;
 }
 
 /** Forget the account key in this browser (the account keeps it; this browser can be trusted again with the recovery code). */
 export async function forgetHere() { const s = await me(); await store({ id: "me", client: s.client, clientPk: s.clientPk }); } // the inbox key goes too
 
-async function rootHere(): Promise<{ root: CryptoKey; rootPk: string; k: ServerKey }> {
+async function rootHere(): Promise<{ root: Root; rootPk: string; k: ServerKey }> {
   const s = await me(), k = await serverKey(true);
   if (!s.root || !s.rootPk || s.rootPk !== k.rootPk) throw new Error("This browser does not hold the account key. Trust it with your recovery code first.");
-  return { root: s.root, rootPk: s.rootPk, k };
+  if (!pqRootFor(s, k, s.rootPk)) return { root: { key: s.root, pk: s.rootPk }, rootPk: s.rootPk, k };
+  const seed = (await loadSeeds(s))?.root;
+  if (!seed) throw new Error("This browser does not hold the account's post-quantum key. Enter your recovery code first.");
+  return { root: { key: s.root, pk: s.rootPk, pq: pqSigner(seed) }, rootPk: s.rootPk, k };
 }
 
 async function publishCredential(cred: AccountCred) {
@@ -285,7 +436,7 @@ async function publishCredential(cred: AccountCred) {
 export async function revoke(pks: string[]): Promise<Revocations> {
   const { root, rootPk, k } = await rootHere();
   const body = { v: 1 as const, acct: rootPk, seq: (k.revoked?.seq ?? 0) + 1, revoked: [...new Set([...(k.revoked?.revoked ?? []), ...pks])] };
-  const revoked: Revocations = { ...body, sig: await sign(root, revocationsText(body)) };
+  const revoked: Revocations = { ...body, ...await rootSign(root, revocationsText(body)) };
   const r = await api!("/api/account/key/revocations", "POST", { revoked });
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save the revocation");
   server = undefined;
@@ -296,7 +447,7 @@ export async function revoke(pks: string[]): Promise<Revocations> {
 export async function myAccountCode(): Promise<string | null> {
   const s = await me().catch(() => undefined);
   const root = s?.rootPk ?? s?.cred?.acct;
-  return root ? accountCode(root) : null;
+  return root ? accountCode(root, s?.pq?.root.pk ?? null) : null;
 }
 
 export type PairStep =
@@ -309,18 +460,22 @@ export type PairStep =
  * `doroko account trust`), and the person enters the pairing code shown on that device before the browser signs its credential.
  */
 export async function pairDevice(deviceId: string, name: string): Promise<PairStep> {
-  const { rootPk, k } = await rootHere();
-  const { result: st, idpk } = await pairRpc<{ acct: string | null; expect?: string | null; cred?: unknown }>(deviceId, "account.status", {});
+  const { root, rootPk, k } = await rootHere(), pqRoot = root.pq?.pk ?? null;
+  const { result: st, idpk } = await pairRpc<{ acct: string | null; expect?: string | null; cred?: unknown; pqpk?: unknown }>(deviceId, "account.status", {});
   if (st.acct && st.acct !== rootPk) throw new Error(`${name} belongs to another account key. To move it, run doroko account reset on that device.`);
   if (st.acct === rootPk) {
-    if (!credValid(st.cred, rootPk, "device", k.revoked) || st.cred.pk !== idpk || st.cred.dev !== deviceId) {
+    if ((await me()).pq?.pending?.[deviceId] === idpk && await upgradeDevice(deviceId)) return { step: "authorized", idpk };
+    if (pqRoot && credValid(st.cred, rootPk, "device", k.revoked, null) && !credValid(st.cred, rootPk, "device", k.revoked, pqRoot)) {
+      throw new Error(`${name} was authorized before post-quantum signatures were turned on. Open Doroko in the browser that turned them on, or run doroko account reset on that device and authorize it again.`);
+    }
+    if (!credValid(st.cred, rootPk, "device", k.revoked, pqRoot) || st.cred.pk !== idpk || st.cred.dev !== deviceId) {
       throw new Error("The device credential is invalid or revoked.");
     }
     const cred = st.cred;
-    if (!k.creds.some((c) => c.sig === cred.sig)) await publishCredential(cred);
+    if (!k.creds.some((c) => c.sig === cred.sig && c.pq?.sig === cred.pq?.sig)) await publishCredential(cred);
     return { step: "authorized", idpk };
   }
-  if (st.expect !== rootPk) return { step: "trust", code: accountCode(rootPk) };
+  if (st.expect !== rootPk) return { step: "trust", code: accountCode(rootPk, pqRoot) };
   return {
     step: "confirm",
     finish: async (code) => {
@@ -330,9 +485,9 @@ export async function pairDevice(deviceId: string, name: string): Promise<PairSt
       const current = await rootHere();
       if (current.rootPk !== rootPk) throw new Error("The account key changed. Start pairing again.");
       if (current.k.revoked?.revoked.includes(idpk)) throw new Error("This device key was revoked.");
-      const cred = await signCred(current.root, rootPk, { kind: "device", pk: idpk, dev: deviceId, label: name.slice(0, 64).replace(/[\x00-\x1f\x7f|]/g, " "), iat: Date.now() });
-      const inbox = await currentInbox();
-      await pairRpc(deviceId, "account.pin", { cred, revoked: current.k.revoked ?? undefined, inbox }, idpk);
+      const cred = await signCred(current.root, { kind: "device", pk: idpk, dev: deviceId, label: name.slice(0, 64).replace(/[\x00-\x1f\x7f|]/g, " "), iat: Date.now() }, st.pqpk);
+      const inbox = await currentInbox(), pqRecord = await currentPqRoot();
+      await pairRpc(deviceId, "account.pin", { cred, revoked: current.k.revoked ?? undefined, inbox, pqRoot: pqRecord }, idpk);
       await publishCredential(cred);
       return idpk;
     },
@@ -353,42 +508,52 @@ export async function currentRevocations(): Promise<Revocations | undefined> {
 /** This browser's proof for one device session (none until it is trusted). */
 export async function proofFor(deviceId: string, scope: string, offer: Pick<PqOffer, "mlkemPk" | "x25519Pk" | "nonce">): Promise<ClientProof | undefined> {
   const s = await me().catch(() => undefined);
-  if (!s?.cred || !s.client) return undefined;
-  return { cred: s.cred, sig: await sign(s.client, clientProofText(deviceId, scope, offer)) };
+  return s && clientProof(s, clientProofText(deviceId, scope, offer));
 }
 export async function proofForSdp(deviceId: string, scope: string, sdp: string): Promise<ClientProof | undefined> {
   const s = await me().catch(() => undefined);
   if (!s?.cred || !s.client) return undefined;
   const h = hex(await crypto.subtle.digest("SHA-256", enc.encode(sdp)));
-  return { cred: s.cred, sig: await sign(s.client, clientSdpText(deviceId, scope, h)) };
+  return clientProof(s, clientSdpText(deviceId, scope, h));
 }
 
 /** This browser's signed yes to installing exactly this release on this device (shared/updateapproval.ts). */
 export async function approveUpdate(deviceId: string, signed: SignedRelease, cliRequest?: string): Promise<UpdateApproval> {
   const s = await me().catch(() => undefined);
-  if (!s?.cred || !s.client) throw new Error("Trust this browser in Account first: updates need approval from a trusted browser.");
   const a = { v: 1 as const, dev: deviceId, version: signed.manifest.version, release: releaseHash(signed), iat: Date.now() };
-  return { ...a, client: { cred: s.cred, sig: await sign(s.client, updateApprovalText(a, cliRequest)) } };
+  const client = s && await clientProof(s, updateApprovalText(a, cliRequest));
+  if (!client) throw new Error("Trust this browser in Account first: updates need approval from a trusted browser.");
+  return { ...a, client };
 }
 
-/** After the device proved its identity key: is it one of this account's devices? Throws when not. The account key is required. */
-export async function checkDeviceAccount(deviceId: string, idpk: string | undefined, cred: unknown) {
+/**
+ * After the device proved its identity key: is it one of this account's devices? Throws when not. The account key is required. When the account
+ * has a post-quantum root, the device must also have signed the handshake (`text`) with the post-quantum key its credential names (`pq`).
+ */
+export async function checkDeviceAccount(deviceId: string, idpk: string | undefined, cred: unknown, text: string, pq: unknown) {
   if (!api) return false; // unit tests of the handshake alone
   const s = await me();
   const k = await serverKey().catch(() => null);
   const rootPk = s.cred?.acct;
-  if (!rootPk || !k || rootPk !== k.rootPk || !credValid(s.cred, rootPk, "client", k.revoked)) throw new Error("Trust this browser for your account key to reach devices.");
-  if (!idpk || !credValid(cred, rootPk, "device", k.revoked) || cred.pk !== idpk || cred.dev !== deviceId)
+  if (!rootPk || !k || rootPk !== k.rootPk || !credValid(s.cred, rootPk, "client", k.revoked, pqRootFor(s, k, rootPk))) throw new Error("Trust this browser for your account key to reach devices.");
+  const pqRoot = pqRootFor(s, k, rootPk);
+  if (pqRoot && idpk && s.pq?.pending?.[deviceId] === idpk && credValid(cred, rootPk, "device", k.revoked, null) && cred.pk === idpk && cred.dev === deviceId) {
+    // authorized before this browser turned post-quantum signatures on: still used, and upgraded now
+    if (!cred.pq) { void upgradeDevice(deviceId).catch(() => { /* tried again at the next session, or from Account */ }); return true; }
+  }
+  if (pqRoot && credValid(cred, rootPk, "device", k.revoked, null) && !cred.pq)
+    throw new Error("This device has no post-quantum signature yet, so it was not used. Open Doroko once in the browser that turned them on; or run `doroko account reset` on the device and authorize it again.");
+  if (!idpk || !credValid(cred, rootPk, "device", k.revoked, pqRoot) || (pqRoot && !verifyPq(cred.pq?.pk, text, pq)) || cred.pk !== idpk || cred.dev !== deviceId)
     throw new Error("This device is not authorized for your account key (or belongs to another account), so it was not used. Authorize it in Account → Account key; if it was authorized before, check it with `doroko account` on the device.");
   return true;
 }
 
 // ---------- trusting a new browser from one already trusted (server/pair.ts is only the mailbox) ----------
-export type ApprovalRequest = { id: string; pk: string; box: InboxPublic; label: string; at: number };
+export type ApprovalRequest = { id: string; pk: string; pqpk: string; box: InboxPublic; label: string; at: number };
 const isApprovalRequest = (v: unknown): v is ApprovalRequest => {
   const p = v as Partial<ApprovalRequest> | null;
   return !!p && typeof p.id === "string" && /^[0-9a-f]{32}$/.test(p.id) &&
-    typeof p.pk === "string" && /^[0-9a-f]{64}$/.test(p.pk) && isInboxPublic(p.box) &&
+    typeof p.pk === "string" && /^[0-9a-f]{64}$/.test(p.pk) && isPqPublic(p.pqpk) && isInboxPublic(p.box) &&
     typeof p.label === "string" && p.label.length <= 64 && Number.isSafeInteger(p.at);
 };
 
@@ -401,12 +566,13 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
   if (!k.rootPk) throw new Error("Missing identity.");
   const rootPk = k.rootPk, client = invitedRoot ? await newKey(false) : await clientKey(k.revoked), box = generateInboxKey();
   const secret = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const pqSeed = newPqSeed(), pqpk = pqSigner(pqSeed).pk;
   const pair: Api = (path, method, body) => invitedRoot
     ? api!(path.replace("/account/pair/", "/identity/"), method, { ...body as object, rootPk, secret })
     : api!(path, method, body);
   signal.throwIfAborted();
   const label = browserLabel().slice(0, 64);
-  const r = await pair<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, box: box.pub, label });
+  const r = await pair<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, pqpk, box: box.pub, label });
   if (!r.ok || !r.data.id || !/^[0-9a-f]{32}$/.test(r.data.id)) throw new Error(r.data?.error ?? "Could not ask for approval.");
   const id = r.data.id, code = newPairCode();
   let responded = false;
@@ -422,22 +588,25 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         if (!st.ok) throw new Error(st.data?.error ?? "The request expired.");
         if (!responded && st.data.challenge) {
           responded = true;
-          const proof = respondPair(code, browserContext(rootPk, id, client.pk, box.pub, label), st.data.challenge);
+          const proof = respondPair(code, browserContext(rootPk, id, client.pk, pqpk, box.pub, label), st.data.challenge);
           const sent = await pair("/api/account/pair/proof", "POST", { id, proof });
           if (!sent.ok) throw new Error("Could not verify pairing. Start a new request.");
         }
         if (!st.data.answer) continue;
         const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
-          id?: string; cred?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
+          id?: string; cred?: unknown; pqRoot?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
         };
         const fresh = invitedRoot ? null : await serverKey(true);
-        if (v.id !== id || (fresh && rootPk !== fresh.rootPk) || !credValid(v.cred, rootPk, "client", fresh?.revoked) || v.cred.pk !== client.pk) {
+        // the post-quantum root the approving browser holds, which must be the one this browser already knows of
+        const pqRecord = pqRootValid(v.pqRoot, rootPk) ? v.pqRoot : undefined, pqRoot = pqRecord?.pk ?? null;
+        if (v.id !== id || (fresh && rootPk !== fresh.rootPk) || pqRoot !== (pqRootFor(await me(), fresh, rootPk) ?? pqRoot)
+          || !credValid(v.cred, rootPk, "client", fresh?.revoked, pqRoot) || v.cred.pk !== client.pk || (pqRoot && v.cred.pq?.pk !== pqpk)) {
           throw new Error("The approval does not match this browser or account.");
         }
         let inbox = {};
         if (v.inbox) {
           const { record, secret } = v.inbox;
-          if (!inboxValid(record, rootPk) || (fresh && fresh.inbox?.record.sig !== record.sig)) throw new Error("The approval contains an invalid inbox key.");
+          if (!inboxValid(record, rootPk, pqRoot) || (fresh && fresh.inbox?.record.sig !== record.sig)) throw new Error("The approval contains an invalid inbox key.");
           // Check that the transferred secret opens messages for the signed public key before saving it.
           const probe = "doroko-browser-inbox-check";
           if (await openSealed(record.pub, secret, await seal(record.pub, probe)) !== probe) throw new Error("The inbox key could not be verified.");
@@ -449,8 +618,9 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         if (invitedRoot) await authenticate(client.priv, v.cred);
         else await publishCredential(v.cred);
         signal.throwIfAborted();
-        if (s.root && s.rootPk === rootPk) await store({ ...s, client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
-        else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
+        const pq = pqRecord ? { pq: { root: pqRecord, ...await protectSeeds({ client: pqSeed }) } } : {};
+        if (s.root && s.rootPk === rootPk && !pqRecord) await store({ ...s, client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
+        else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...pq, ...inbox });
         return;
       }
       throw new Error("The request expired. Start a new one.");
@@ -478,12 +648,12 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
   if (k.inbox) {
     const record = k.inbox.record;
     const secret = await loadInboxSecret(s);
-    if (!secret || !inboxValid(record, rootPk) || s.inboxPub?.mlkem !== record.pub.mlkem || s.inboxPub?.x25519 !== record.pub.x25519) {
+    if (!secret || !inboxValid(record, rootPk, root.pq?.pk ?? null) || s.inboxPub?.mlkem !== record.pub.mlkem || s.inboxPub?.x25519 !== record.pub.x25519) {
       throw new Error("Enter your recovery code in Account to load the inbox key, then approve this browser.");
     }
     inbox = { secret, record };
   }
-  const check = startPair(code, browserContext(rootPk, req.id, req.pk, req.box, req.label));
+  const check = startPair(code, browserContext(rootPk, req.id, req.pk, req.pqpk, req.box, req.label));
   for (const until = Date.now() + 30000; ; ) {
     signal.throwIfAborted();
     const reply = await api!<{ proof?: string; error?: string }>("/api/account/pair/challenge", "POST", { id: req.id, challenge: check.challenge });
@@ -496,9 +666,9 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
     await new Promise((resolve) => setTimeout(resolve, 750));
   }
   signal.throwIfAborted();
-  const cred = await signCred(root, rootPk, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() });
-  const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox }));
-  const sig = await sign(root, browserApprovalText(req.id, sealed));
+  const cred = await signCred(root, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() }, req.pqpk);
+  const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined }));
+  const sig = await sign(root.key, browserApprovalText(req.id, sealed));
   signal.throwIfAborted();
   const r = await api!("/api/account/pair/answer", "POST", { id: req.id, sealed, sig });
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not send the approval");

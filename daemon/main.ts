@@ -533,6 +533,7 @@ async function main() {
       console.log(s.acct
         ? `This device belongs to the account key:
   ${s.fingerprint}
+Post-quantum signatures: ${"pq" in s && s.pq ? "on" : "off (turn them on in the dashboard: Account → Account key)"}
 In the dashboard, Account shows your account key's fingerprint: the two must match. Only browsers trusted for it can reach this device.`
         : "This device has no account key yet: any signed-in dashboard of its owner can reach it. Set one up in the dashboard (Account → Account key), then authorize this device.");
       return;

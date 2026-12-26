@@ -43,9 +43,9 @@ test("an unauthorized device only gets authorized; once pinned, only its account
   expect(() => account.pin(cred(root, "device", stranger.pk, "devA"))).toThrow(/another device/);
   const ownCredential = cred(root, "device", identity().publicHex, "devA");
   expect(() => account.pin(ownCredential)).toThrow(/account trust/);
-  account.trust(accountCode(otherRoot.pk));
+  account.trust(accountCode(otherRoot.pk, null));
   expect(() => account.pin(ownCredential)).toThrow(/account trust/);
-  expect(account.trust(accountCode(root.pk)).pairing).toMatch(/^\d{6}$/);
+  expect(account.trust(accountCode(root.pk, null)).pairing).toMatch(/^\d{6}$/);
   expect(account.requireClient(undefined, "rpc", kx.offer, true)).toBe(false);
   account.pin(ownCredential);
   expect(await handleRpc(log, "ws.list", {}, "rtc", true)).toMatchObject({ ok: false });

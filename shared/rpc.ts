@@ -13,7 +13,8 @@ import { validDataChannelSdp, validDesktopSdp, validDesktopSession } from "./pro
 import { validWidgetEvent } from "./widget.ts";
 import { RTC_ID, validIceServers } from "./rtcrpc.ts";
 import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
-import { isAccountCred, isClientProof, isInboxRecordShape, isRevocations } from "./account.ts";
+import { isAccountCred, isClientProof, isInboxRecordShape, isPqRootShape, isRevocations } from "./account.ts";
+import { isPqSignature } from "./pqsig.ts";
 
 export type RpcParams = Record<string, unknown>;
 
@@ -102,7 +103,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
   switch (method) {
     case "peer.open": { // end-to-end encrypted peer channel (daemon/peer.ts): the server only relays these; the device checks everything
       const from = typeof p.from === "string" && ID.test(p.from) ? p.from : null;
-      return from && isPqOffer(p.offer) && typeof p.sig === "string" && /^[0-9a-f]{128}$/.test(p.sig) ? { from, offer: p.offer, sig: p.sig, ...(isAccountCred(p.cred) ? { cred: p.cred } : {}) } : null;
+      return from && isPqOffer(p.offer) && typeof p.sig === "string" && /^[0-9a-f]{128}$/.test(p.sig) ? { from, offer: p.offer, sig: p.sig, ...(isPqSignature(p.pq) ? { pq: p.pq } : {}), ...(isAccountCred(p.cred) ? { cred: p.cred } : {}) } : null;
     }
     case "peer.rpc": {
       const from = typeof p.from === "string" && ID.test(p.from) ? p.from : null;
@@ -789,8 +790,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "workspace.notes.delete":
       return typeof p.ws === "string" && ID.test(p.ws) && typeof p.id === "string" && HEX16.test(p.id) ? { ws: p.ws, id: p.id } : null;
     case "e2e.open": {
-      const x = p as { client?: unknown; revoked?: unknown; inbox?: unknown };
-      return isPqOffer(p) ? { mlkemPk: p.mlkemPk, x25519Pk: p.x25519Pk, nonce: p.nonce, ...(isClientProof(x.client) ? { client: x.client } : {}), ...(isRevocations(x.revoked) ? { revoked: x.revoked } : {}), ...(isInboxRecordShape(x.inbox) ? { inbox: x.inbox } : {}) } : null;
+      const x = p as { client?: unknown; revoked?: unknown; inbox?: unknown; pqRoot?: unknown };
+      return isPqOffer(p) ? { mlkemPk: p.mlkemPk, x25519Pk: p.x25519Pk, nonce: p.nonce, ...(isClientProof(x.client) ? { client: x.client } : {}), ...(isRevocations(x.revoked) ? { revoked: x.revoked } : {}), ...(isInboxRecordShape(x.inbox) ? { inbox: x.inbox } : {}), ...(isPqRootShape(x.pqRoot) ? { pqRoot: x.pqRoot } : {}) } : null;
     }
     // ---- this device's calendar and agent queue (daemon/schedule.ts) ----
     case "schedule.list": return {};
@@ -823,8 +824,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.session === "string" && validDesktopSession(p.session) && typeof p.monitor === "string" && p.monitor.length > 0 && p.monitor.length <= 128 && validDesktopSdp(p.sdp)
         ? { session: p.session, monitor: p.monitor, sdp: p.sdp } : null;
     case "desktop.stop": return typeof p.session === "string" && validDesktopSession(p.session) ? { session: p.session } : null;
-    case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) && (p.inbox === undefined || isInboxRecordShape(p.inbox))
-      ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}), ...(p.inbox ? { inbox: p.inbox } : {}) } : null;
+    case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) && (p.inbox === undefined || isInboxRecordShape(p.inbox)) && (p.pqRoot === undefined || isPqRootShape(p.pqRoot))
+      ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}), ...(p.inbox ? { inbox: p.inbox } : {}), ...(p.pqRoot ? { pqRoot: p.pqRoot } : {}) } : null;
     case "account.revoke": return isRevocations(p.revoked) ? { revoked: p.revoked } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;
     case "rtc.open": { // the tab's direct channel (shared/rtcrpc.ts); only ever accepted inside an authenticated E2E session

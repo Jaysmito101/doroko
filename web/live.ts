@@ -6,7 +6,7 @@ import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { browserRoutes, onRtcChange, closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, rtcWake, setWatch } from "./rtcrpc.ts";
-import { currentInbox, currentRevocations, proofFor } from "./accountkey.ts";
+import { currentInbox, currentPqRoot, currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
 /** Events pages use to reload device and workspace data. */
@@ -322,8 +322,9 @@ async function offerDeviceE2e(deviceId: string) {
     const client = await proofFor(deviceId, "rpc", kx.offer);
     const revoked = client ? await currentRevocations() : undefined;
     const inbox = client ? await currentInbox() : undefined;
+    const pqRoot = client ? await currentPqRoot() : undefined;
     const ans = await rawDashRpc<Parameters<typeof kx.finish>[0] & { auth?: unknown }>(
-      deviceId, "e2e.open", { ...kx.offer, ...(client ? { client } : {}), ...(revoked ? { revoked } : {}), ...(inbox ? { inbox } : {}) }, 20_000);
+      deviceId, "e2e.open", { ...kx.offer, ...(client ? { client } : {}), ...(revoked ? { revoked } : {}), ...(inbox ? { inbox } : {}), ...(pqRoot ? { pqRoot } : {}) }, 20_000);
     return { kx, ans };
   } catch (e) {
     if (e instanceof Error && /invalid rpc|unknown method|invalid request/i.test(e.message)) {

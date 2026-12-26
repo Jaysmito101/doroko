@@ -180,6 +180,24 @@ describe("account keys between devices", () => {
   const cred = (r: any, pk: string, dev: string) => { const b = { v: 1, acct: r.pk, kind: "device", pk, dev, label: dev, iat: 1 } as const; return { ...b, sig: r.sign(credText(b)) }; };
   const state = (r: any, w: () => any, who: "A" | "B") => () => { const d = w()[who]; return { acct: r.pk, cred: cred(r, d.identity.publicHex, d.id) }; };
 
+  test("under a post-quantum root both devices must also sign with the post-quantum key their credential names", async () => {
+    const { newPqSeed, pqSigner } = require("../shared/pqsig.ts");
+    const { credPqText, pqRootText } = require("../shared/account.ts");
+    const root = rootKey(), pq = pqSigner(newPqSeed());
+    const pqRoot = { v: 1, acct: root.pk, pk: pq.pk, sig: root.sign(pqRootText({ acct: root.pk, pk: pq.pk })) };
+    let w: ReturnType<typeof world>;
+    const full = (who: "A" | "B") => () => { const s = state(root, () => w, who)(), pk = w[who].identity.pq.pk; return { ...s, pqRoot, cred: { ...s.cred, pq: { pk, sig: pq.sign(credPqText(s.cred, pk)) } } }; };
+    w = world({ a: full("A"), b: full("B") });
+    expect((await (await w.nodeA.connect({ name: "work001" })).call<any>({ op: "shell", command: "x", timeout: 5 })).exitCode).toBe(0);
+    for (const spoil of [(b: any) => ({ ...b, pq: undefined }), (b: any) => ({ ...b, pq: w.B.identity.pq.sign("other") }), (b: any) => ({ ...b, cred: { ...b.cred, pq: undefined } })]) {
+      w = world({ a: full("A"), b: full("B") });
+      w.hooks.open = spoil;
+      await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not authorized/);
+    }
+    w = world({ a: full("A"), b: () => state(root, () => w, "B")() }); // B answers with Ed25519 alone
+    await expect(w.nodeA.connect({ name: "work001" })).rejects.toThrow(/not authorized/);
+  });
+
   test("a warm WebRTC channel carries RPCs without discovery and closes on revocation", async () => {
     const { webrtcTransport } = await import("./peerrtc.ts");
     const root = rootKey();

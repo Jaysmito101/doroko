@@ -68,7 +68,8 @@ export async function authenticate(a: { deviceId: string; deviceName: string; ki
   if (!v.ok) return { ok: false, message: v.message, changed: v.reason === "changed" };
   if (v.state === "unsigned") return { ok: true, verified: false };
   let accountVerified: boolean;
-  try { accountVerified = await checkDeviceAccount(a.deviceId, v.idpk, (a.auth as { cred?: unknown }).cred); }
+  try { accountVerified = await checkDeviceAccount(a.deviceId, v.idpk, (a.auth as { cred?: unknown }).cred,
+    handshakeText(a.kind, a.deviceId, a.scope, a.offer, a.answer), (a.auth as { pq?: unknown }).pq); }
   catch (e) { return { ok: false, message: (e as Error).message }; }
   if (v.state === "new") {
     const ask = a.confirm ?? ((t: string) => (typeof confirm === "function" ? confirm(t) : false));

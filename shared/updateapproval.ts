@@ -1,5 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
-import { clientAllowed, isClientProof, type ClientProof, type Revocations } from "./account.ts";
+import { clientAllowed, isClientProof, type ClientProof, type PqRootKey, type Revocations } from "./account.ts";
 import { canonicalManifest, type SignedRelease } from "./release.ts";
 
 /**
@@ -33,17 +33,17 @@ export function isUpdateApproval(v: unknown): v is UpdateApproval {
 export const cleanApproval = (a: UpdateApproval): UpdateApproval => {
   const c = a.client.cred;
   return { v: 1, dev: a.dev, version: a.version, release: a.release, iat: a.iat,
-    client: { cred: { v: 1, acct: c.acct, kind: c.kind, pk: c.pk, ...(c.dev !== undefined ? { dev: c.dev } : {}), label: c.label, iat: c.iat, sig: c.sig }, sig: a.client.sig } };
+    client: { cred: { v: 1, acct: c.acct, kind: c.kind, pk: c.pk, ...(c.dev !== undefined ? { dev: c.dev } : {}), label: c.label, iat: c.iat, sig: c.sig, ...(c.pq ? { pq: { pk: c.pq.pk, sig: c.pq.sig } } : {}) }, sig: a.client.sig, ...(a.client.pq ? { pq: a.client.pq } : {}) } };
 };
 
 /** Why this approval does not cover installing `signed` on device `dev` of account `acct`, or null when it does. */
-export function approvalProblem(a: unknown, want: { dev: string; signed: SignedRelease; acct: string; revoked: Revocations | null; now?: number; cliRequest?: string }): string | null {
+export function approvalProblem(a: unknown, want: { dev: string; signed: SignedRelease; acct: string; revoked: Revocations | null; pqRoot: PqRootKey; now?: number; cliRequest?: string }): string | null {
   if (!isUpdateApproval(a)) return "updates need approval from one of your trusted browsers";
   const now = want.now ?? Date.now();
   if (a.dev !== want.dev) return "that update approval is for another device";
   if (a.version !== want.signed.manifest.version || a.release !== releaseHash(want.signed)) return "that update approval is for a different release; approve this one in the dashboard";
   if (a.iat > now + SKEW_MS) return "that update approval is dated in the future (check this device's clock)";
   if (now - a.iat > APPROVAL_TTL_MS) return "that update approval expired; approve the update again in the dashboard";
-  if (!clientAllowed(a.client, want.acct, want.revoked, updateApprovalText(a, want.cliRequest))) return "that update approval was not signed by a trusted browser of this device's account";
+  if (!clientAllowed(a.client, want.acct, want.revoked, updateApprovalText(a, want.cliRequest), want.pqRoot)) return "that update approval was not signed by a trusted browser of this device's account";
   return null;
 }

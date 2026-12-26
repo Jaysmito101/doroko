@@ -2,7 +2,7 @@ import { acceptKeyExchange, type PqAnswer, type PqEnvelope, type PqOffer, type P
 import type { RpcResponse } from "../shared/rpc.ts";
 import type { DeviceAuth } from "../shared/dashauth.ts";
 import { authFor } from "./dashauth.ts";
-import { requireClient, revoke, setInbox } from "./account.ts";
+import { requireClient, revoke, setInbox, setPqRoot } from "./account.ts";
 
 /**
  * Per-daemon ephemeral post-quantum E2E sessions (ML-KEM-768 + X25519 + AES-256-GCM).
@@ -26,7 +26,8 @@ function prune(now = Date.now()) {
   }
 }
 
-export async function openSession(offer: PqOffer, client?: unknown, revoked?: unknown, inbox?: unknown): Promise<PqAnswer & { auth?: DeviceAuth }> {
+export async function openSession(offer: PqOffer, client?: unknown, revoked?: unknown, inbox?: unknown, pqRoot?: unknown): Promise<PqAnswer & { auth?: DeviceAuth }> {
+  if (pqRoot) setPqRoot(pqRoot); // first: once known, everything after it must carry a post-quantum signature too
   if (revoked) try { revoke(revoked); } catch { /* not for this device's account, or not newer: ignored */ }
   if (inbox) setInbox(inbox); // the account's inbox key, carried along by its browsers (checked against the root)
   const pairingOnly = !requireClient(client, "rpc", offer, true);

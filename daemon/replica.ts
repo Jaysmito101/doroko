@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as Y from "yjs";
-import { credValid, revocationsValid, type AccountCred, type Revocations } from "../shared/account.ts";
+import { credValid, revocationsValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
 
-type Account = { acct: string; cred: AccountCred; revoked?: Revocations };
+type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot };
 type Snapshot = { members: AccountCred[]; update: string };
 const label = (v: unknown) => typeof v === "string" && /^[^\x00-\x1f\x7f]{1,64}$/u.test(v);
 const key = /^(name|group|favorite):[a-f0-9]{64}$/;
@@ -13,7 +13,7 @@ const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 export function summarize(s: Snapshot): Summary {
   return {
     vector: Buffer.from(Y.encodeStateVectorFromUpdate(Buffer.from(s.update, "base64"))).toString("base64"),
-    members: digest(JSON.stringify(s.members.map(c => c.sig))),
+    members: digest(JSON.stringify(s.members.map(c => c.sig + (c.pq?.pk ?? "")))),
     // State vectors alone cannot detect deletions.
     history: digest(s.update),
   };
@@ -40,9 +40,9 @@ export class Replica {
 
   acceptRevocations(r: unknown) {
     const a = this.current();
-    if (!revocationsValid(r, a.acct) || r.seq <= (a.revoked?.seq ?? -1)) return;
+    if (!revocationsValid(r, a.acct, a.pqRoot?.pk ?? null) || r.seq <= (a.revoked?.seq ?? -1)) return;
     if (a.revoked?.revoked.some(pk => !r.revoked.includes(pk))) return;
-    this.revoke({ v: 1, acct: a.acct, seq: r.seq, revoked: r.revoked, sig: r.sig });
+    this.revoke({ v: 1, acct: a.acct, seq: r.seq, revoked: r.revoked, sig: r.sig, ...(r.pq ? { pq: r.pq } : {}) });
   }
 
   private transaction(incoming?: Snapshot, edit?: (prefs: Y.Map<string>, members: AccountCred[]) => void) {
@@ -61,10 +61,10 @@ export class Replica {
           if (!source) continue;
           if (!Array.isArray(source.members) || source.members.length > 400 || typeof source.update !== "string" || source.update.length > 262144) throw new Error("Invalid replica");
           for (const c of source.members) {
-            if (!credValid(c, a.acct, "device", a.revoked)) continue;
+            if (!credValid(c, a.acct, "device", a.revoked, a.pqRoot?.pk ?? null)) continue;
             const old = devices.get(c.pk);
             if (!old || c.iat > old.iat || (c.iat === old.iat && c.sig > old.sig)) {
-              devices.set(c.pk, { v: 1, acct: a.acct, kind: "device", dev: c.dev, pk: c.pk, label: c.label, iat: c.iat, sig: c.sig });
+              devices.set(c.pk, { v: 1, acct: a.acct, kind: "device", dev: c.dev, pk: c.pk, label: c.label, iat: c.iat, sig: c.sig, ...(c.pq ? { pq: { pk: c.pq.pk, sig: c.pq.sig } } : {}) });
             }
           }
           Y.applyUpdate(doc, Buffer.from(source.update, "base64"));

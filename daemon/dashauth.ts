@@ -9,6 +9,7 @@ export function authFor(kind: HandshakeKind, scope: string, offer: PqOffer, answ
   try {
     const id = identity();
     const acct = state(); // the device's credential under its account's root, so the tab can check it belongs to its own account
-    return { idpk: id.publicHex, sig: id.sign(new TextEncoder().encode(handshakeText(kind, loadConfig().deviceId, scope, offer, answer))), ...(acct ? { cred: acct.cred } : {}) };
+    const text = new TextEncoder().encode(handshakeText(kind, loadConfig().deviceId, scope, offer, answer));
+    return { idpk: id.publicHex, sig: id.sign(text), ...(acct?.cred.pq ? { pq: id.pq.sign(text) } : {}), ...(acct ? { cred: acct.cred } : {}) };
   } catch { return undefined; } // not enrolled (tests, a half-set-up device): the exchange still works, unsigned
 }

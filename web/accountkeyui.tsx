@@ -1,7 +1,8 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { AccountCred } from "../shared/account.ts";
 import { api, toast } from "./api.ts";
-import { forgetHere, localState, pushRevocations, revoke, serverKey, trustWithRecoveryCode, type ApprovalRequest, type LocalState, type ServerKey } from "./accountkey.ts";
+import { enablePostQuantum, forgetHere, localState, pushRevocations, revoke, serverKey, trustWithRecoveryCode, upgradeDevice, type ApprovalRequest, type LocalState, type ServerKey } from "./accountkey.ts";
 import { ApproveBrowserSheet, RequestBrowserSheet } from "./browserpairui.tsx";
 import { fingerprintOf } from "./devicekeys.ts";
 import { PairDevice } from "./pairui.tsx";
@@ -18,7 +19,7 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
   const [devices, setDevices] = useState<Device[]>([]);
   const [fp, setFp] = useState("");
   const [busy, setBusy] = useState("");
-  const [sheet, setSheet] = useState<"" | "trust" | "link">("");
+  const [sheet, setSheet] = useState<"" | "trust" | "link" | "pq">("");
   const [pairingDev, setPairing] = useState<Device | null>(null);
   const [reviewing, setReviewing] = useState<ApprovalRequest | null>(null);
   const [approved, setApproved] = useState<string[]>([]);
@@ -51,6 +52,16 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
     });
   };
 
+  /** Post-quantum signatures just went on: the devices that are online get their new credential now, the others when they next connect. */
+  const upgradeAll = async () => {
+    const { pqPending } = await localState();
+    const online = devices.filter((d) => d.online && pqPending.includes(d.id));
+    const done = (await Promise.allSettled(online.map((d) => upgradeDevice(d.id)))).filter((r) => r.status === "fulfilled").length;
+    await reload();
+    if (done) toast(`${done} device${done === 1 ? "" : "s"} now sign${done === 1 ? "s" : ""} post-quantum too`);
+    if (done < online.length) toast(`${online.length - done} online device${online.length - done === 1 ? "" : "s"} could not be upgraded yet. Try Finish in Account key.`, true);
+  };
+
   return (
     <Section title="Account key" action={key?.rootPk ? <Badge tone={local.trusted ? "ok" : "warn"}>{local.trusted ? "This browser is trusted" : "Not trusted here"}</Badge> : <Badge tone="warn">Not set up</Badge>}>
       <Card class="stack">
@@ -64,6 +75,11 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
           ))}
           {local.hasRoot && <BrowserInvite root={key.rootPk} />}
           <div class="faint small">Fingerprint <span class="mono">{fp}</span>. On a device, <code>doroko account</code> shows the key it belongs to: the two must match.</div>
+          {local.trusted && !local.pq && <Notice tone="accent" action={<Button sm onClick={() => setSheet("pq")}>Turn on</Button>}>Post-quantum signatures are off for this account.</Notice>}
+          {local.trusted && local.pqPending.length > 0 && <Notice tone="warn" action={<Button sm disabled={!!busy} onClick={() => void run("pq", upgradeAll)}>Finish</Button>}>
+            {local.pqPending.length} device{local.pqPending.length === 1 ? "" : "s"} still need{local.pqPending.length === 1 ? "s" : ""} a post-quantum key. Offline ones get it when they connect to this browser.
+          </Notice>}
+          {local.trusted && local.pq && !local.pqPending.length && <div class="faint small">Post-quantum signatures are on (ML-DSA-65 beside Ed25519).</div>}
           {!local.trusted && <div class="stack">
             <Button primary block onClick={() => setSheet("link")}>Approve from another browser</Button>
             <Button block onClick={() => setSheet("trust")}>Use recovery code</Button>
@@ -97,6 +113,9 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
       </Card>
       {pairingDev && <Sheet title={`Authorize ${pairingDev.name}`} onClose={() => setPairing(null)}><PairDevice deviceId={pairingDev.id} name={pairingDev.name} onDone={() => { setPairing(null); void reload(); }} /></Sheet>}
       {sheet === "trust" && <TrustSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
+      {sheet === "pq" && <TrustSheet title="Post-quantum signatures" action="Turn on" submit={enablePostQuantum} onClose={() => setSheet("")}
+        note={<>Adds a second signature that a quantum computer can’t forge. The new key is backed up under your recovery code. <b>Your other browsers will need approving again</b>, and your devices are upgraded from this browser, so keep it until they are done.</>}
+        onDone={() => { setSheet(""); toast("Post-quantum signatures are on"); void upgradeAll(); }} />}
       {sheet === "link" && <RequestBrowserSheet onClose={() => setSheet("")} onDone={() => { setSheet(""); void reload(); toast("This browser is trusted"); onReady?.(); }} />}
       {reviewing && <ApproveBrowserSheet request={reviewing} onClose={() => setReviewing(null)} onDone={() => {
         setApproved((ids) => [...ids, reviewing.id]); setReviewing(null); toast("Browser approved"); void reload();
@@ -105,18 +124,20 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
   );
 }
 
-function TrustSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function TrustSheet({ onClose, onDone, title = "Trust this browser", action = title, submit = trustWithRecoveryCode, note = "The recovery code decrypts your account key in this browser only; it is never sent anywhere." }: {
+  onClose: () => void; onDone: () => void; title?: string; action?: string; submit?: (code: string) => Promise<void>; note?: ComponentChildren;
+}) {
   const [code, setCode] = useState(""), [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);
-    try { await trustWithRecoveryCode(code); onDone(); } catch (e) { toast((e as Error).message, true); setBusy(false); }
+    try { await submit(code); onDone(); } catch (e) { toast((e as Error).message, true); setBusy(false); }
   };
   return (
-    <Sheet title="Trust this browser" onClose={onClose}>
+    <Sheet title={title} onClose={onClose}>
       <div class="stack">
-        <p class="small faint">The recovery code decrypts your account key in this browser only; it is never sent anywhere.</p>
+        <p class="small faint">{note}</p>
         <Field label="Recovery code" id="ak-code"><input id="ak-code" class="mono" autocomplete="off" spellcheck={false} value={code} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" onInput={(e) => setCode(e.currentTarget.value)} /></Field>
-        <Button primary block disabled={busy || code.replace(/[^A-Za-z0-9]/g, "").length < 32} onClick={() => void go()}>{busy ? "Checking…" : "Trust this browser"}</Button>
+        <Button primary block disabled={busy || code.replace(/[^A-Za-z0-9]/g, "").length < 32} onClick={() => void go()}>{busy ? "Checking…" : action}</Button>
       </div>
     </Sheet>
   );
