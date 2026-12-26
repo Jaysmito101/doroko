@@ -33,6 +33,7 @@ export type MindHooks = {
   plans(): unknown;
   cancelPlan(id: string): unknown;
   helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperStop(): unknown;
+  /** Its own earlier conversations. */ recollect(about: string): string; recollected(id: string): string;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number): Promise<string>;
   errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number): Promise<string>;
 };

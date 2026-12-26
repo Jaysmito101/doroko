@@ -33,7 +33,7 @@ export type DeskPlan = {
 export type Desk = {
   plans?: DeskPlan[];
   persona: string; jobs: DeskJob[]; /** When it last heard each chat. */ heard: Record<string, number>; workspaces: { id: string; name: string; at: number }[];
-  speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string;
+  speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;
 };
 export type DeskView = {
   updatedAt: number; preview?: string;
