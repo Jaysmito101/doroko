@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DESK, compactAt, maySpeak, mentions, named, newestLuna, pickChat, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
+import { DESK, compactAt, maySpeak, mentions, named, newestLuna, pickChat, recentSpeakers, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
 
 test("a session is compacted at 500k tokens, or sooner when the model holds less", () => {
   expect([compactAt(1_000_000), compactAt(200_000), compactAt()]).toEqual([500_000, 160_000, 160_000]);
@@ -64,4 +64,22 @@ test("whether a message concerns an agent is told from its words, without a mode
   expect(relevance(m, "look at the logs", "", "a regression to debug")).toBe(4); // what came before adds to it
   expect(relevance(m, "thanks, bye", "bye", "debugging a regression in the logs")).toBe(0); // but is not enough alone
   expect(relevance({ name: "C++ (x", words: [] }, "a C++ (x b", "")).toBe(100);
+});
+
+test("speakers get the next two messages regardless of time or keyword matches", () => {
+  const turn = (id: string, prompt = "") => ({
+    startedAt: 1, endedAt: 2, prompt, state: "done", guest: !!id,
+    via: id && !prompt ? "persona" : undefined,
+    persona: { id }, blocks: [{ k: "text", text: "A point to consider" }],
+  } as import("./agentchat.ts").Turn);
+  const next = { ...turn("", "why?"), startedAt: 86_400_000 }, latest = turn("b");
+  const previous = [turn("a", "@a thoughts?"), turn("b"), latest];
+  const speakers = recentSpeakers([...previous, next], next);
+  expect([...speakers.keys()]).toEqual(["b", "a"]);
+  expect(speakers.get("b")).toBe(latest);
+  const one = turn("", "what about this?"), two = turn("", "and this?");
+  expect(recentSpeakers([...previous, one, { ...one, via: "event" }, next], next).size).toBe(2);
+  expect(recentSpeakers([...previous, one, two, next], next).size).toBe(0);
+  expect([...recentSpeakers([...previous, one, turn("c"), two, next], next).keys()]).toEqual(["c"]);
+  expect(recentSpeakers([{ ...latest, state: "error" }, next], next).size).toBe(0);
 });

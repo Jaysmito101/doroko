@@ -80,6 +80,23 @@ export function relevance(p: { name: string; words: string[] }, asked: string, r
   for (const w of stems(p.words.join(" "))) if (!DULL.has(w)) { if (has(said, w)) now += 2; else if (has(heard, w)) now += 1; else if (has(past, w)) then += 1; }
   return (mentions(p.name, asked) ? 100 : 0) + (now >= 2 ? now + then : 0);
 }
+/** A guest's reply carries into the next two messages from the person in this thread. */
+export function recentSpeakers(turns: readonly Turn[], last: Turn): Map<string, Turn> {
+  const speakers = new Map<string, Turn>();
+  let messages = 0;
+  for (let i = turns.indexOf(last) - 1; i >= 0; i--) {
+    const x = turns[i]!;
+    if (x.imported) break;
+    if (x.guest && x.via !== "agent" && x.state === "done" && x.persona && !speakers.has(x.persona.id) &&
+        x.blocks.some((b) => b.k === "text" && b.text.trim())) {
+      speakers.set(x.persona.id, x);
+    }
+    // A direct @agent turn contains both the person's prompt and the agent's reply.
+    if ((!x.via || ["queue", "steer", "answer", "call"].includes(x.via)) && ++messages === 2) break;
+  }
+  return speakers;
+}
+
 /** Whether one remark mostly says what another already did: most of its words are in there. */
 export function repeats(a: string, b: string): boolean {
   const said = stems(b), mine = [...stems(a)].filter((w) => !COMMON.has(w) && !DULL.has(w));
