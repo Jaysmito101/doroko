@@ -36,6 +36,7 @@ export type Desk = {
   speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string;
 };
 export type DeskView = {
+  updatedAt: number; preview?: string;
   plans?: Omit<DeskPlan, "pending" | "cursor">[];
   id: string; thread: string; agent: string; model?: string; effort?: string; startedAt: number; state: "idle" | "working" | "helper" | "limit"; speak: Speak; looked?: Looked; turns: number; context?: number; compactAt: number; limitUntil?: number;
   now?: DeskPlace; queue: { id: string; title: string; prompt: string; at: number }[]; workspaces: Desk["workspaces"]; helpers: { thread: string; wsName: string; running: boolean; at: number }[]; errands: { id: string; device: string; to: string; at: number }[];

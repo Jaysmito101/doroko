@@ -66,7 +66,11 @@ const listed = (t: Thread) => !t.desk && !t.helper && !t.handedOver && !closed(t
 export function view(): DeskView[] {
   return desks().map((d) => {
     const r = running.get(d.desk.persona), limit = (d.desk.limitUntil ?? 0) > Date.now();
-    return { id: d.desk.persona, thread: d.id, agent: d.agent, ...(d.model ? { model: d.model } : {}), ...(d.effort ? { effort: d.effort } : {}), startedAt: d.createdAt, state: r ? r.helper || r.want ? "helper" : "working" : limit ? "limit" : "idle", speak: d.desk.speak, ...(d.desk.looked?.day === new Date().toDateString() ? { looked: d.desk.looked } : {}), turns: d.turnList.length,
+    // Silent reads and memory compaction are bookkeeping, not new messages.
+    const last = d.turnList.findLast((x) => !x.read && x.via !== "compact" && (x.prompt.trim() || x.blocks.some((b) => b.k === "text" && b.text.trim() || b.k === "media")));
+    const preview = chat.turnPreview(last) || last?.blocks.findLast((b) => b.k === "media")?.name;
+    const updatedAt = last?.endedAt || last?.startedAt || d.createdAt;
+    return { id: d.desk.persona, thread: d.id, updatedAt, preview, agent: d.agent, ...(d.model ? { model: d.model } : {}), ...(d.effort ? { effort: d.effort } : {}), startedAt: d.createdAt, state: r ? r.helper || r.want ? "helper" : "working" : limit ? "limit" : "idle", speak: d.desk.speak, ...(d.desk.looked?.day === new Date().toDateString() ? { looked: d.desk.looked } : {}), turns: d.turnList.length,
       ...(d.context ? { context: d.context } : {}), compactAt: compactAt(d.desk.window), ...(limit ? { limitUntil: d.desk.limitUntil } : {}), ...(r?.turn.place ? { now: r.turn.place } : {}),
       queue: d.desk.jobs.map((j) => ({ id: j.id, title: j.remote?.place.title ?? threads.get(j.thread)?.title ?? "", prompt: one(j.said || j.prompt, 140), at: j.at })), workspaces: d.desk.workspaces,
       plans: d.desk.plans?.map(({ id, kind, task, source, reply, at, until }) => ({ id, kind, task, source, reply, at, until })),

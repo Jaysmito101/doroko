@@ -161,12 +161,11 @@ function saveSoon(t: Thread) {
   timers.set(t.id, setTimeout(() => { timers.delete(t.id); if (threads.has(t.id)) save(t); }, 800));
 }
 /** The latest reply's closing words (or the message still being answered) as one plain line. */
-function previewOf(t: Thread): string {
-  const turn = t.turnList[t.turnList.length - 1];
+export function turnPreview(turn: Turn | undefined): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, ...(t.discussion ? { discussion: t.discussion } : {}), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, ...(t.discussion ? { discussion: t.discussion } : {}), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.at(-1)), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -366,7 +365,7 @@ function branchesOf(id: string): { threads?: ThreadSummary["threads"] } {
   const out: NonNullable<ThreadSummary["threads"]> = [];
   for (const c of threads.values()) if (c.branch?.parent === id) { const tree = [c, ...threadsBelow(c.id)]; out.push({
     id: c.id, turn: c.branch.turn, title: c.title, turns: c.turnList.length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
-    ...(tree.some((x) => x.running && bridge.waiting(x.id)) ? { waiting: true } : {}), ...(c.turnList.length ? { last: (lastReplied(c.turnList) ?? c.turnList[0]!).state, preview: previewOf(c) } : {}), resolved: resolvedOf(c),
+    ...(tree.some((x) => x.running && bridge.waiting(x.id)) ? { waiting: true } : {}), ...(c.turnList.length ? { last: (lastReplied(c.turnList) ?? c.turnList[0]!).state, preview: turnPreview(c.turnList.at(-1)) } : {}), resolved: resolvedOf(c),
   }); }
   return out.length ? { threads: out.sort((a, b) => b.updatedAt - a.updatedAt) } : {};
 }
@@ -527,7 +526,7 @@ export function tree(id: string, q = ""): ThreadTree {
     const hits = words.length ? hitsIn(t, words) : [];
     const named = words.length > 0 && words.every((w) => t.title.toLowerCase().includes(w));
     nodes.push({ id: t.id, depth, title: t.title, turns: t.turnList.length, running: t.running, updatedAt: t.updatedAt, ...(t.branch && t !== root ? { parent: t.branch.parent, n: t.branch.n } : {}),
-      ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: previewOf(t) } : {}), resolved: resolvedOf(t),
+      ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: turnPreview(t.turnList.at(-1)) } : {}), resolved: resolvedOf(t),
       ...(named || hits.length ? { match: true as const } : {}), ...(hits.length ? { hits } : {}) });
     for (const c of all.filter((x) => x !== root && x.branch!.parent === t.id).sort((a, b) => a.branch!.n - b.branch!.n || a.createdAt - b.createdAt)) add(c, depth + 1);
   };

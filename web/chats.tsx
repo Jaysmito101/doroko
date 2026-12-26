@@ -96,11 +96,11 @@ export function ChatsPage({ route }: { route: Route }) {
   const loading = people.loading || !sessions.ready;
   const contacts = people.settings?.enabled ? sessions.desks.flatMap((desk) => {
     const p = people.everyone.find((x) => x.id === desk.id);
-    return p ? [{ desk, p, status: stateOf(desk), device: people.nameOf(desk.dev) }] : [];
-  }).sort((a, b) => a.p.name.localeCompare(b.p.name)) : [];
+    return p ? [{ desk, p, status: stateOf(desk), device: people.nameOf(desk.dev), at: desk.updatedAt ?? desk.startedAt }] : [];
+  }).sort((a, b) => b.at - a.at || a.p.name.localeCompare(b.p.name)) : [];
   const selected = contacts.find(({ desk }) => desk.thread === dm);
   const [query, setQuery] = useState("");
-  const matches = contacts.filter(({ p, device }) => (p.name + " " + device).toLowerCase().includes(query.trim().toLowerCase()));
+  const matches = contacts.filter(({ p, device, desk }) => [p.name, device, desk.preview].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
   const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), view: v === "chats" ? undefined : v });
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
@@ -127,14 +127,17 @@ export function ChatsPage({ route }: { route: Route }) {
                 <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={query} placeholder="Search agents" aria-label="Search agents" onInput={(e) => setQuery(e.currentTarget.value)} /></div>
                 <IconButton icon="plus" label="Start or manage agents" class="chats-new" onClick={() => go(["personalities"])} />
               </div>
-              {matches.length ? <ul class="threads">{matches.map(({ desk, p, status, device }) => (
+              {matches.length ? <ul class="threads">{matches.map(({ desk, p, status, device, at }) => (
                 <li key={desk.thread} class={"thread" + (dm === desk.thread ? " sel" : "")}>
                   <a class="thread-link" href={href([], { view: "dms", dm: desk.thread })} aria-current={dm === desk.thread ? "page" : undefined}>
                     <Avatar p={p} svg={p.avatar} size={34} />
                     <span class="thread-main">
-                      <span class="thread-title truncate">{p.name}</span>
-                      <span class={"thread-sub truncate" + (status.tone === "ok" ? " live-text" : status.tone === "warn" ? " warn-text" : "")}>{status.text}</span>
-                      <span class="thread-meta"><Icon name="monitor" size={12} /><span class="truncate">{device}</span></span>
+                      <span class="thread-top"><span class="thread-title truncate">{p.name}</span><time class="thread-when" dateTime={new Date(at).toISOString()}>{shortWhen(at)}</time></span>
+                      <span class="thread-sub truncate">{desk.preview || "No messages yet"}</span>
+                      <span class="thread-meta">
+                        <Icon name="monitor" size={12} /><span class="truncate">{device}</span>
+                        {(desk.state !== "idle" || desk.queue.length > 0) && <span class={"truncate " + (status.tone === "ok" ? "live-text" : "warn-text")}>· {status.text}</span>}
+                      </span>
                     </span>
                   </a>
                 </li>
