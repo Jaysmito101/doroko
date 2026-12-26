@@ -1,4 +1,4 @@
-import { chatLocation, deskIdentity, deskReminder, needsReminder, observerDisclaimer, observerIdentity } from "./agentcontext.ts";
+import { chatLocation, deskIdentity, deskReminder, hasObserverAnswer, needsReminder, observerIdentity, suppressObservation } from "./agentcontext.ts";
 import { discussionText, type Discussion, type DiscussionRequest } from "../shared/discussion.ts";
 import { makePlan, describePlan } from "./deskplans.ts";
 import type { DeskPlan, DeskTarget } from "../shared/desk.ts";
@@ -781,7 +781,7 @@ async function look(logger: Logger, who: Reader[], t: Thread, random = false, no
     return;
   }
   const prompt = clip(last.prompt, 700);
-  if (!prompt) return;
+  if (!prompt || !hasObserverAnswer(last)) return;
   const spoke = answered(t, last), ours = new Set<string>(), said: string[] = [], line = who.filter((x) => !spoke.has(x.id));
   if (!line.length) return;
   const here = () => threads.get(t.id) === t && mayLook(t, Date.now(), ours) && personas.enabled() && t.turnList.findLast((x) => !unprompted(x) && !x.guest) === last;
@@ -815,7 +815,7 @@ async function look(logger: Logger, who: Reader[], t: Thread, random = false, no
   };
   const post = async (got: { id: string; job: string; say: string }) => {
     // Check at publication so the same rule covers local and remote observers.
-    if (!got.say || observerDisclaimer(got.say)) return read(got.id);
+    if (!got.say || suppressObservation(got.say)) return read(got.id);
     for (let i = 0; i < 120 && busyIn(t); i++) await sleep(5000); // never into a reply
     const p = personas.get(got.id);
     if (!p || busyIn(t) || !here() || !reachable().some((x) => x.id === p.id)) return; // the talk moved on
