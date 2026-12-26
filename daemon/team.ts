@@ -45,8 +45,12 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     const base = { id: turn.id, ...(at.desk ? {} : { thread: at.id, link: linkTo(at) }) };
     if (turn.state === "running") return { status: sec ? "working" : "sent", ...base, note: turn.held ?? "It is writing its answer." };
     const said = turn.blocks.flatMap((b: Block) => b.k === "text" ? [b.text] : b.k === "error" || b.k === "notice" ? [`(${b.k === "error" ? b.text : `${b.title}${b.body ? `: ${b.body}` : ""}`})`] : []).join("\n").trim();
-    return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)" };
+    const calls = at.desk || who.left <= 0 ? [] : chat.nextSeats(said, [], turn.persona?.id, undefined, others()).map((id) => personas.get(id)?.name).filter(Boolean);
+    return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use team.wait with the name if you need what they say.` } : {}) };
   };
+  /** Its latest reply here since the one that is asking began. */
+  const lately = (persona: string) => { const from = t.turnList.find((x) => x.id === turnId())?.startedAt ?? 0; return t.turnList.findLast((x) => x.guest && x.persona?.id === persona && x.startedAt >= from); };
+  const known = (name: string) => { const q = name.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q); return all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined); };
   return {
     list: async () => {
       open(); const here = desks.view();
@@ -55,17 +59,23 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     ask: async ({ agent, message, where, sec }) => {
       open();
       if (who.left < 0) throw new ApiError(409, "this is the last reply of the round: say what is still open instead");
-      const q = agent.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q);
-      const p = all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined);
+      const all = others(), p = known(agent);
       if (!p) throw new ApiError(404, `no agent by that name can be called; there are: ${all.map((x) => x.name).join(", ") || "none"}`);
       const at = place(where, `${p.name}: ${message}`);
+      if (at === t && !t.desk && (lately(p.id)?.state === "running" || desks.awaited(t, p.id))) return { status: "already", note: `${p.name} was called on here already and is about to answer. Nothing was sent. Use team.wait with its name, and ask only if something is still open then.` };
       try { return await answer(at, desks.call(logger, at, p.id, { prompt: message, from: who.name, said: "", left: who.left }), sec); }
       catch (e) { throw e instanceof ApiError ? e : new ApiError(409, (e as Error).message); }
     },
     wait: async (id, sec) => {
       open();
       for (const at of family()) { const turn = at.turnList.find((x) => x.id === id && x.guest); if (turn) return answer(at, turn, sec); }
-      throw new ApiError(404, "there is no such question in this chat");
+      const p = known(id), until = Date.now() + sec * 1000;
+      if (!p) throw new ApiError(404, "there is no such question in this chat, and no agent by that name");
+      if (who.owner) agentlock.pause(who.owner, true);
+      try { while (!lately(p.id) && desks.awaited(t, p.id) && Date.now() < until && !who.stopped?.()) await Bun.sleep(300); } finally { if (who.owner) agentlock.pause(who.owner, false); }
+      const turn = lately(p.id);
+      if (turn) return answer(t, turn, Math.max(0, (until - Date.now()) / 1000));
+      return desks.awaited(t, p.id) ? { status: "working", note: "Others answer before it." } : { status: "none", note: `${p.name} was not called on in this chat since your reply began.` };
     },
     post: async ({ message, where }) => {
       open();
@@ -87,7 +97,7 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   const sec = typeof i.sec === "number" && i.sec >= 0 ? Math.min(100, i.sec) : 0, where = i.where === undefined ? undefined : text(i.where, 16);
   if (v.do === "list") return h.list();
   if (v.do === "ask") return h.ask({ agent: text(i.agent, 60), message: text(i.message, 6000), where, sec });
-  if (v.do === "wait") return h.wait(text(i.id, 12), sec);
+  if (v.do === "wait") return h.wait(text(i.id, 60), sec);
   if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread" });
   throw new Error(`${hostname()} does not know that request`);
 }
