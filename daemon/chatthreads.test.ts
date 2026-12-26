@@ -268,3 +268,17 @@ test("a personality that writes first reads queued and mid-reply messages, and w
   expect(chat.asidesOf(t, "p1")).toEqual(["note 7", "note 8", "note 9", "note 10", "note 11"]);
   expect(chat.asidesOf(t, "p2")).toEqual(["someone else"]);
 });
+
+test("a round: those waiting go first, a reply can call on someone who takes part, and nobody calls on themselves", () => {
+  const here = [{ id: "h", name: "Zib Farrow" }, { id: "a", name: "Ada" }, { id: "b", name: "Bo" }];
+  expect(chat.nextSeats("I disagree. @Bo, does it hold?", [], "a", "h", here)).toEqual(["b"]);
+  expect(chat.nextSeats("@Zib-Farrow, and @Bo again", ["b"], "a", "h", here)).toEqual(["b", ""]); // "": the thread's own agent
+  expect(chat.nextSeats("As I, @Ada, said; @Stranger; `@Bo`\n```\n@Bo\n```", [], "a", "h", here)).toEqual([]);
+});
+
+test("what was said in a thread names who said it, keeps the newest, and shows a round's message once", () => {
+  const turn = (n: number, prompt: string, text: string, over: any = {}) => ({ id: "ddddddddddd" + n, prompt, attachments: [], startedAt: n, endedAt: n, state: "done", blocks: [{ k: "text", text }], rev: n, ...over }) as any;
+  const turns = [turn(1, "tabs or spaces?", "Tabs."), turn(2, "", "Spaces, @Bo?", { via: "round", guest: true, persona: { id: "a", name: "Ada" } })];
+  expect(chat.saidHere(turns)).toBe("The person: tabs or spaces?\n\nThe agent: Tabs.\n\nAda: Spaces, @Bo?");
+  expect(chat.saidHere(turns, 20)).toBe("Ada: Spaces, @Bo?");
+});

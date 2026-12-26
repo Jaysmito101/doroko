@@ -456,7 +456,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       }
       if (p.steer !== undefined && (typeof p.steer !== "boolean" || (p.steer && !p.thread))) return null; // steering needs the conversation it redirects
       if (p.queue !== undefined && (typeof p.queue !== "boolean" || (p.queue && (!p.thread || p.steer)))) return null; // queued behind the running reply of that conversation
-      // personalities asked to answer in side threads; `only`: the conversation's own agent stays out of it
+      // personalities asked to answer: in the side thread this is, or in one they share; `only`: the conversation's own agent stays out of it
       const tag = ids(p.tag);
       if (!tag || tag.length > 3 || (tag.length > 0 && !p.thread) || (p.only !== undefined && (p.only !== true || !tag.length))) return null;
       // from the server's agent queue: the job to report back, where it came from, and an optional shared transcript (written to a file for the agent)

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { BranchView, HandoverFrom, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
+import { unprompted, type BranchView, type HandoverFrom, type ThreadPoll, type ThreadSummary, type Turn } from "../../shared/agentchat.ts";
 import { rpc, toast } from "../api.ts";
 import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
@@ -11,7 +11,7 @@ import { uploadFile, uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
-export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean; /** Personalities to ask in side threads; `only`: them alone. */ tag?: string[]; only?: boolean }): Promise<(ThreadSummary & { sides?: string[] }) | null> {
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean; /** Personalities to ask, here or in a side thread; `only`: them alone. */ tag?: string[]; only?: boolean }): Promise<(ThreadSummary & { sides?: string[] }) | null> {
   try {
     const ids: string[] = [], files: string[] = [], all = o.images.reduce((n, x) => n + x.blob.size, 0);
     let sent = 0;
@@ -174,8 +174,8 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => (
     <div class="turn">
-      {turn.via !== "persona" && <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}
-      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry && turn.via !== "persona" ? () => fn.current.onRetry(turn) : undefined}
+      {!unprompted(turn) && <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}
+      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
         threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
         onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
     </div>
@@ -247,7 +247,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
   const lastTurn = turns[turns.length - 1], newest = lastTurn?.id;
   const toEnd = () => { const b = box.current; if (b) { b.scrollTop = b.scrollHeight; top.current = b.scrollTop; } };
   useEffect(() => { // a message you sent brings you back down; one from the calendar does not pull you away from what you are reading
-    if (!follow.current && (lastTurn?.via && lastTurn.via !== "steer" || held.current && lastTurn && lastTurn.startedAt <= openedAt)) { setFresh(true); return; }
+    if (!follow.current && (lastTurn?.via && lastTurn.via !== "steer" && lastTurn.via !== "call" || held.current && lastTurn && lastTurn.startedAt <= openedAt)) { setFresh(true); return; }
     follow.current = true; setAway(false); setFresh(false); toEnd();
   }, [newest]);
   useEffect(() => { if (!follow.current) setFresh(true); }, [lastTurn?.rev]);

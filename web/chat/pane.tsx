@@ -241,7 +241,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
-  const texting = meta?.voice?.close ?? 0, typing = texting >= .5 ? `${meta!.voice!.persona!.name} is typing…` : "Working…";
+  const texting = meta?.voice?.close ?? 0, speaker = running ? turns.findLast((t) => t.state === "running") : undefined;
+  const typing = speaker?.guest && speaker.persona ? `${speaker.persona.name} is typing…` : texting >= .5 ? `${meta!.voice!.persona!.name} is typing…` : "Working…";
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
@@ -267,7 +268,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
 
   // "/name" in the message box: the conversation's actions without leaving the keyboard
-  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona");
+  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona" && t.via !== "call");
   const commands: SlashCommand[] = !meta || moved ? [] : [
     ...(meta.family ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
     { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
@@ -367,7 +368,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          people={people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: `answers in a side thread${p.field ? ` · ${p.field}` : ""}`, icon: "smile" as const }))} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          people={people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: `answers ${meta?.branch ? "here" : "in a side thread"}${p.field ? ` · ${p.field}` : ""}`, icon: "smile" as const }))} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}

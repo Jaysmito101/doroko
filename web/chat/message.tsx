@@ -48,13 +48,13 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
   </>;
 }
 
-const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona">, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
+const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona" | "round" | "call">, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {
   const long = turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
   const [open, setOpen] = useState(false);
-  const via = turn.via && turn.via !== "persona" && VIA[turn.via];
+  const via = turn.via && turn.via !== "persona" && turn.via !== "round" && turn.via !== "call" && VIA[turn.via];
   return (
     <div class="msg-user">
       {via && <div class="via"><Icon name={via[0]} size={12} />{via[1]}</div>}
@@ -187,8 +187,14 @@ function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: s
   );
 }
 
-export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread, onSendBack }: { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
-  threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void }) {
+type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
+  threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void };
+export function AssistantMessage(p: ReplyProps) {
+  const { turn, threads, onThread } = p;
+  if (turn.via !== "call") return <Reply {...p} />;
+  return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
+}
+function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: ReplyProps) {
   const running = turn.state === "running";
   const watched = useRef(running);
   if (running) watched.current = true;

@@ -142,6 +142,8 @@ const wordsOf = (t: string) => new Set(t.toLowerCase().match(/[a-z0-9+#]{2,}/g) 
 /** How one is tagged in a message: its name without spaces. */
 export const handleOf = (name: string) => name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
 export const MAX_TAGS = 3;
+/** The most replies one message in a side thread can lead to, when the personalities there call on each other. */
+export const ROUND = 6;
 /** The personalities a message tags (@Name-Surname, or @Name when only one has it). `only`: it starts with them, so it is for them alone. `files`: tags that are files. */
 export function taggedIn(text: string, all: Pick<Persona, "id" | "name">[], files: ReadonlySet<string> = new Set()): { ids: string[]; only: boolean } {
   const ids: string[] = []; let only = false;

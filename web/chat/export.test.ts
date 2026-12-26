@@ -36,3 +36,13 @@ describe("conversation export", () => {
     expect(md.endsWith("\n") && !md.endsWith("\n\n")).toBe(true);
   });
 });
+
+test("a message only for tagged personalities shows as yours, with no empty agent reply, and is not the last reply", async () => {
+  const { lastReplied } = await import("../../shared/agentchat.ts"), { transcriptMarkdown } = await import("../../shared/transcript.ts");
+  const turn = (id: string, prompt: string, over: any = {}) => ({ id, prompt, attachments: [], startedAt: 1, endedAt: 2, state: "done", blocks: [], rev: 1, ...over }) as any;
+  const turns = [turn("a", "start", { blocks: [{ k: "text", text: "ok" }] }), turn("b", "@Ada hi", { via: "call" })];
+  for (const md of [conversationMarkdown("T", "Claude", turns, () => ""), transcriptMarkdown({ title: "T", agent: "Claude" }, turns)]) {
+    expect(md).toContain("@Ada hi"); expect(md).toContain("Answered in a side thread"); expect(md.match(/## Agent/g)).toHaveLength(1);
+  }
+  expect(lastReplied(turns)?.id).toBe("a");
+});

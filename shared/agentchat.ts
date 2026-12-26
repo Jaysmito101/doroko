@@ -68,7 +68,9 @@ export type Turn = {
   /** File references to include again if this message is interrupted by a usage limit. */
   mentions?: string[];
   /** How it started, including an automatic continuation after a usage limit. */
-  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer" | /** Its personality wrote first: no prompt, and the agent did not run. */ "persona";
+  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer" | /** Its personality wrote first: no prompt, and the agent did not run. */ "persona" | /** Its turn in a round: it answers the message above, after the others. No prompt of its own. */ "round" | /** A message only for the personalities it tags: they answer in the side thread below it, and nothing ran here. */ "call";
+  /** Written by a personality called into this side thread, in a session of its own: the thread's own agent did not see it happen. */
+  guest?: true;
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -193,7 +195,13 @@ export type BranchOf = { parent: string; turn: string; n: number; title: string;
 export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
 export type QueuedView = { id: string; prompt: string; /** Pictures and files. */ images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
-export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" };
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer"; /** The id its reply will have, when a side thread already hangs from it. */ turnId?: string } & RoundArgs;
+/** Who answers a message in a side thread several personalities take part in. A seat is a personality's id, or "" for the thread's own agent. */
+export type RoundArgs = { seat?: string; /** Who answers after this one, in order. */ next?: string[]; /** How many more replies this message may lead to. */ left?: number };
+/** The last one an agent answered (or is answering): messages only for tagged personalities do not count. */
+export const lastReplied = (turns: Turn[]) => turns.findLast((t) => t.via !== "call");
+/** A reply without a message of the person's right above it. */
+export const unprompted = (t: Pick<Turn, "via">) => t.via === "persona" || t.via === "round";
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
 export type HandoverFrom = { agent: string; device: string; workspace: string; title: string; fork?: true };
 export type Thread = ThreadSummary & {

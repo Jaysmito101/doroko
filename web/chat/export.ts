@@ -1,4 +1,4 @@
-import type { Turn } from "../../shared/agentchat.ts";
+import { unprompted, type Turn } from "../../shared/agentchat.ts";
 
 /**
  * A conversation as plain markdown, for pasting into a ticket, a PR or notes: who said what, the agent's text as written, and a one-line
@@ -7,9 +7,10 @@ import type { Turn } from "../../shared/agentchat.ts";
 export function conversationMarkdown(title: string, agent: string, turns: Turn[], toolSummary: (input: string) => string): string {
   const out: string[] = [`# ${title}`, "", `_${agent}, ${turns.length} message${turns.length === 1 ? "" : "s"}_`, ""];
   for (const t of turns) {
-    if (t.via !== "persona") out.push("## You", "", t.prompt.trim(), "");
+    if (!unprompted(t)) out.push("## You", "", t.prompt.trim(), "");
     if (t.attachments.length) out.push(`_Attached: ${t.attachments.map((a) => a.name).join(", ")}_`, "");
-    out.push("## Agent", "");
+    if (t.via === "call") { out.push("_Answered in a side thread._", ""); continue; }
+    out.push(`## ${t.guest && t.persona ? t.persona.name : "Agent"}`, "");
     for (const b of t.blocks) {
       if (b.k === "text") { if (b.text.trim()) out.push(b.text.trim(), ""); }
       else if (b.k === "tool") out.push(`> Tool: ${b.name}${toolSummary(b.input) ? " " + toolSummary(b.input) : ""}${b.status === "error" ? " (failed)" : ""}`, "");

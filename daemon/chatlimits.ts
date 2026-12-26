@@ -42,7 +42,7 @@ export function resetTime(message: string, ended: number): number | undefined {
 // Only a terminal provider error can schedule work. Tool output, assistant prose, a
 // spending cap and a stopped or imported reply must never start another agent.
 export function limitWait(turn: Turn): Wait | undefined {
-  if (turn.state !== "error" || turn.imported || turn.undone || turn.job || turn.via === "compact") return;
+  if (turn.state !== "error" || turn.imported || turn.undone || turn.job || turn.guest || turn.via === "round" || turn.via === "compact") return;
   const last = turn.blocks.at(-1);
   if (last?.k !== "error") return;
   const hitLimit = /\b(?:hit|reached|exceeded)\s+(?:your |the |a )?(?:\d+[- ]hour|claude(?: ai)?|usage|session|weekly|daily|rate|plan) limit\b/i;
