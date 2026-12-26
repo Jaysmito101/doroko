@@ -781,6 +781,10 @@ function excerptForReader(t: Thread, last: Turn) {
 const reading = new Map<string, PersonaRef[]>();
 const pendingFollowUp = new Map<string, Turn>();
 export const readingIn = (thread: string) => reading.get(thread);
+/** "X read this" under a reply. */
+function markRead(t: Thread, turn: Turn, p: Persona) {
+  turn.seen = [...(turn.seen ?? []).filter((x) => x.id !== p.id), { ...refOf(p), at: Date.now() }].slice(-6); turn.rev = ++t.rev; save(t); notify(t.ws, "chat");
+}
 type Reader = { id: string; score?: number; named?: boolean; previous?: Turn };
 const STRONG = 2 * RELEVANT;
 /**
@@ -826,7 +830,7 @@ async function look(logger: Logger, who: Reader[], t: Thread, random = false, no
   };
   const read = (id: string) => { // it read this, and leaves it at that
     const by = personas.get(id);
-    if (by && threads.get(t.id) === t) { last.seen = [...(last.seen ?? []).filter((x) => x.id !== by.id), { ...refOf(by), at: Date.now() }].slice(-6); last.rev = ++t.rev; save(t); notify(t.ws, "chat"); }
+    if (by && threads.get(t.id) === t) markRead(t, last, by);
   };
   const post = async (got: { id: string; job: string; say: string }) => {
     // Check at publication so the same rule covers local and remote observers.
@@ -991,6 +995,18 @@ type PlanRequest = Extract<DeskOp, { q: "observe" | "deliver" }>;
 type Snapshot = { title: string; workspace: string; cursor: string; text: string; /** A Mentor Mode chat. */ mentor?: boolean };
 /** `text`: what was posted, when the mentor changed it ("" when it was kept out). */
 type Delivered = { sent: boolean; text?: string };
+/**
+ * How far each watcher was when it last came by. It comes back with the last reply it read, so one that is further on was read since, on
+ * whichever device the agent lives. The first one is only where the watch began.
+ */
+const watched = new Map<string, string>();
+function cameBy(t: Thread, p: Persona, cursor: string | undefined, now: string) {
+  const key = `${p.id}:${t.id}`, had = watched.get(key), at = (id?: string) => t.turnList.findIndex((x) => x.id === id);
+  watched.set(key, cursor ?? now);
+  const i = at(cursor);
+  if (had === undefined || i < 0 || i <= at(had) || t.turnList.slice(i + 1).some((x) => x.guest && x.persona?.id === p.id)) return; // it said something: that shows it
+  markRead(t, t.turnList[i]!, p);
+}
 function planRequest(logger: Logger, op: PlanRequest, device?: string) {
   const p = personas.get(op.persona), t = threads.get(op.thread);
   if (!p || (device && p.home?.name.toLowerCase() !== device.toLowerCase())) throw new ApiError(403, "unknown agent or home device");
@@ -999,6 +1015,7 @@ function planRequest(logger: Logger, op: PlanRequest, device?: string) {
   if (op.q === "observe") {
     const done = t.turnList.filter((x) => (x.state === "done" || x.state === "error") && !x.imported && x.via !== "compact" && x.via !== "persona" && x.persona?.id !== p.id);
     const cursor = done.at(-1)?.id ?? "";
+    cameBy(t, p, op.cursor, cursor);
     const start = op.cursor ? done.findLastIndex((x) => x.id === op.cursor) + 1 : 0;
     return { title: one(t.title), workspace: one(wsName(t.ws)), cursor, text: safeText(chat.saidHere(done.slice(start), 4000)).slice(-4000), ...(t.mentor ? { mentor: true } : {}) };
   }
