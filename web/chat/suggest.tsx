@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "preact/hooks";
 import { Icon, type IconName } from "../icons.tsx";
 
-export type Suggestion = { id: string; label: string; hint?: string; icon?: IconName };
+export type Suggestion = { id: string; label: string; hint?: string; icon?: IconName; filePath?: string };
 
 /**
  * The popup list under (or above) a text field: pick with arrow keys + Enter/Tab, a tap or click. It holds no state of its own;

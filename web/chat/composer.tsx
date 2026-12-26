@@ -115,7 +115,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
         const q = m.query.toLowerCase(), who = (people ?? []).filter((p) => p.id.toLowerCase().startsWith(q) || p.id.toLowerCase().includes("-" + q)).slice(0, 5);
         setItems([...who, ...r.slice(0, 8 - who.length).map((raw) => {
           const dir = raw.endsWith("/"), p = dir ? raw.slice(0, -1) : raw; // a folder is offered as "name/", tagged as its path
-          return { id: p, label: (p.split("/").pop() ?? p) + (dir ? "/" : ""), hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: dir ? ("folder" as const) : ("file" as const) };
+          return { id: p, filePath: p, label: (p.split("/").pop() ?? p) + (dir ? "/" : ""), hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: dir ? ("folder" as const) : ("file" as const) };
         })]);
         setActive(0); setListShown(true);
       } catch { if (my === token.current) setListShown(false); }
@@ -144,7 +144,8 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     if (!s || !m) return;
     const after = text.slice(caret);
     const next = text.slice(0, m.start) + "@" + s.id + " " + after.replace(/^\S*/, "");
-    if (!people?.includes(s)) chosen.current.add(s.id);
+    if (s.filePath) chosen.current.add(s.filePath);
+    else chosen.current.delete(s.id);
     setText(next); setListShown(false);
     const pos = m.start + s.id.length + 2;
     placeCaret(next, pos);
