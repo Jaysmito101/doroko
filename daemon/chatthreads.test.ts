@@ -256,3 +256,15 @@ test("deleting a conversation deletes the pictures its tools returned", () => {
   expect(existsSync(join(uploadsDir, STEP_IMG + ".png"))).toBe(false);
   expect(() => chat.media(STEP_IMG)).toThrow("unknown");
 });
+
+test("a personality that writes first reads queued and mid-reply messages, and what it wrote by itself before", () => {
+  const turn = (n: number, prompt: string, text: string, over: any = {}) => ({ id: "ccccccccccc" + n, prompt, attachments: [], startedAt: n, endedAt: n, state: "done", blocks: [{ k: "text", text }], rev: n, ...over });
+  const aside = (n: number, text: string, persona = "p1") => turn(n, "", text, { via: "persona", persona: { id: persona, name: "Zib" } });
+  const t = thread("5e5e5e5e5e5e5e5e", { turnList: [turn(1, "plain ask", "a1"), turn(2, "queued ask", "a2", { via: "queue" }), turn(3, "steered ask", "a3", { via: "steer" }), turn(4, "summarise", "a4", { via: "compact" }),
+    aside(5, "beige header"), aside(6, "someone else", "p2"), ...[7, 8, 9, 10, 11].map((n) => aside(n, "note " + n))] }) as any;
+  const text = chat.chatText(t);
+  for (const s of ["plain ask", "queued ask", "a2", "steered ask", "a3"]) expect(text).toContain(s);
+  for (const s of ["summarise", "beige header"]) expect(text).not.toContain(s);
+  expect(chat.asidesOf(t, "p1")).toEqual(["note 7", "note 8", "note 9", "note 10", "note 11"]);
+  expect(chat.asidesOf(t, "p2")).toEqual(["someone else"]);
+});

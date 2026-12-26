@@ -26,7 +26,7 @@ import { CalendarPage } from "./calendar/page.tsx";
 import { ChatsPage } from "./chats.tsx";
 import { useInboxFeed } from "./inbox.tsx";
 import { LearnPage } from "./learn.tsx";
-import { PersonalitiesPage } from "./persona.tsx";
+import { PersonalitiesPage, usePersonaSync } from "./persona.tsx";
 import { ToolsPage } from "./tools/page.tsx";
 import type { ComponentType } from "preact";
 
@@ -115,6 +115,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const [more, setMore] = useState(false);
   useEffect(() => setMore(false), [route]);
   const unread = useInboxFeed();
+  usePersonaSync();
   const online = useOnline();
   const { connected, everConnected } = useLiveConnection();
   const [searching, setSearching] = useState(false);

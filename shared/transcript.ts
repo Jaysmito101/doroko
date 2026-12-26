@@ -61,7 +61,7 @@ function blockLine(b: Block): string | null {
 export function transcriptMarkdown(meta: { title: string; agent: string; device?: string; workspace?: string; model?: string; effort?: string }, turns: Turn[], max?: number): string {
   const head = `# ${meta.title}\n\nConversation with ${meta.agent}${meta.device ? ` on ${meta.device}` : ""}${meta.workspace ? `, workspace ${meta.workspace}` : ""}. Next replies use ${meta.model ? `${meta.model}${meta.effort ? `, ${meta.effort}` : ""}` : "the agent's default model"}.\n`;
   const parts = turns.map((t) => {
-    const out = [`## You (${new Date(t.startedAt).toISOString()})${t.via ? ` [${t.via}]` : ""}`, "", t.prompt.trim(), "", `## Agent${t.model ? ` (${t.model}${t.effort ? `, ${t.effort}` : ""})` : ""}`, ""];
+    const out = [...(t.via === "persona" ? [] : [`## You (${new Date(t.startedAt).toISOString()})${t.via ? ` [${t.via}]` : ""}`, "", t.prompt.trim(), ""]), `## Agent${t.via === "persona" ? " (wrote first)" : ""}${t.model ? ` (${t.model}${t.effort ? `, ${t.effort}` : ""})` : ""}`, ""];
     for (const b of t.blocks) { const l = blockLine(b); if (l) out.push(l, ""); }
     if (t.state === "stopped") out.push("_Stopped._", "");
     if (t.state === "error") out.push("_Ended with an error._", "");

@@ -48,13 +48,13 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
   </>;
 }
 
-const VIA: Record<NonNullable<Turn["via"]>, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
+const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona">, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {
   const long = turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
   const [open, setOpen] = useState(false);
-  const via = turn.via && VIA[turn.via];
+  const via = turn.via && turn.via !== "persona" && VIA[turn.via];
   return (
     <div class="msg-user">
       {via && <div class="via"><Icon name={via[0]} size={12} />{via[1]}</div>}
@@ -222,10 +222,10 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
   const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n\n").trim();
   const asking = turn.blocks.some((b) => b.k === "ask" && b.state === "waiting");
   const now = last?.k === "tool" && last.status === "running" ? describe(last, at.root) : null;
-  const usage = usageLine(turn), failed = steps.filter((s) => s.status === "error").length;
+  const usage = turn.via === "persona" ? "" : usageLine(turn), failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
-      {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} />}
+      {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} first={turn.via === "persona" ? clock(turn.startedAt) : undefined} />}
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>

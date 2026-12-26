@@ -8,8 +8,10 @@ import { writeAtomic } from "./atomicfile.ts";
 import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
+import { lessonLine, recalled, topicsOf } from "../shared/lessons.ts";
 import * as personas from "./persona.ts";
-import { PERSONA, refOf, settled, withPinned } from "../shared/persona.ts";
+import { sendNotice } from "./uplink.ts";
+import { handleOf, taggedIn, PERSONA, refOf, settled, withPinned } from "../shared/persona.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
@@ -390,7 +392,8 @@ function threadsNote(kids: NonNullable<ThreadSummary["threads"]>, since: string 
  * compaction summary first, if it has one) as a private file its agent reads first; it then runs on its own. The parent conversation never
  * sees the thread: what comes back is only what the person chooses to pass on.
  */
-export function branch(logger: Logger, parentId: string, turnId: string): ThreadSummary {
+/** `who`: a personality the person called in; it gets a thread of its own on that reply. */
+export function branch(logger: Logger, parentId: string, turnId: string, who?: string): ThreadSummary {
   load();
   const p = threads.get(parentId);
   if (!p) throw new Error("unknown thread");
@@ -398,7 +401,7 @@ export function branch(logger: Logger, parentId: string, turnId: string): Thread
   if (idx < 0) throw new Error("unknown reply");
   if (p.turnList[idx]!.state === "running") throw new Error("wait for that reply to finish before opening a thread on it");
   // one thread per reply: asking again opens the one it already has
-  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId);
+  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && c.branchCtx?.called === who);
   if (existing) return summary(existing);
   if ([...threads.values()].filter((c) => c.branch?.parent === parentId).length >= 50) throw new Error("this conversation already has 50 threads");
   const from = Math.min(p.compactedAt ?? 0, idx);
@@ -409,21 +412,47 @@ export function branch(logger: Logger, parentId: string, turnId: string): Thread
   // the file is an index first (one line per reply), the full text after it: the agent looks things up there only if it needs to
   const line = (v: string, n: number) => { const t = v.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
   const said = (x: Turn) => [...x.blocks].reverse().find((b): b is Extract<Block, { k: "text" }> => b.k === "text" && !!b.text.trim())?.text ?? "";
-  const index = p.turnList.slice(0, idx + 1).map((x, i) => `${i + 1}. You: ${line(x.prompt, 120)}${said(x) ? ` → ${line(said(x), 160)}` : ""}`);
+  const index = p.turnList.slice(0, idx + 1).map((x, i) => `${i + 1}. ${x.via === "persona" ? "(the agent wrote first)" : `You: ${line(x.prompt, 120)}`}${said(x) ? ` → ${line(said(x), 160)}` : ""}`);
   const file = writePrivate(handoverDir(), `thread-${id}.md`, `# Index of "${p.title}" up to reply ${idx + 1}\n\n${p.summary && from > 0 ? "(replies before the summary below were compacted)\n" : ""}${index.join("\n")}\n\n${p.branch ? `(That conversation is itself a side thread, opened from reply ${p.branch.n} of "${p.branch.title}", id ${p.branch.parent}${p.branchCtx ? `; the index of that one: ${p.branchCtx.file}` : ""})\n\n` : ""}---\n\n${earlier}${history}`);
   const target = p.turnList[idx]!;
-  const excerpt = `You asked: ${line(target.prompt, 300)}${said(target) ? `\nThe agent answered: ${line(said(target), 500)}` : ""}`;
+  const excerpt = `${target.via === "persona" ? "The agent wrote first." : `You asked: ${line(target.prompt, 300)}`}${said(target) ? `\nThe agent ${target.via === "persona" ? "said" : "answered"}: ${line(said(target), 500)}` : ""}`;
   const t: Thread = {
     id, agent: p.agent, ws: p.ws, title: ("↳ " + (target.prompt.replace(/\s+/g, " ").trim() || p.title)).slice(0, 60), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
     ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}),
-    ...(p.mentor ? { mentor: true } : {}), ...(p.persona ? { persona: p.persona } : {}),
-    branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now }, branchCtx: { file, briefed: false, excerpt },
+    ...(p.mentor ? { mentor: true } : {}), ...(who ? { persona: { id: who, by: "you" as const } } : p.persona ? { persona: p.persona } : {}),
+    branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now }, branchCtx: { file, briefed: false, excerpt, ...(who ? { called: who } : {}) },
   };
   threads.set(id, t);
   save(t);
   p.rev++; save(p); notify(p.ws, "chat");
   logger.info(`agent thread ${id}: side thread of ${p.id} at reply ${idx + 1}`);
   return summary(t);
+}
+
+/**
+ * The person tagged personalities in a message: each answers in a side thread on the last finished reply, as a fresh agent with its own
+ * session. With `only` nothing else happens; otherwise the conversation's own agent answers the message as well.
+ */
+export async function tagged(logger: Logger, a: SendArgs & { thread: string; tag: string[]; only?: boolean; steer?: boolean }): Promise<ThreadSummary & { sides: string[] }> {
+  const { tag, only, steer: redirect, queue, ...m } = a, t = own(a.thread), sides: string[] = [];
+  if (!personas.enabled()) throw new Error("personalities are turned off");
+  if (t.ws !== a.ws || t.agent !== a.agent) throw new Error("this thread belongs to a different workspace or agent");
+  const on = t.turnList.findLast((x) => x.state !== "running");
+  if (!on) throw new Error("wait for the first reply before you call someone in");
+  let failed: Error | undefined;
+  for (const id of tag) {
+    const p = personas.get(id);
+    if (!p) { failed = new Error("unknown personality"); continue; }
+    try {
+      const side = threads.get(branch(logger, t.id, on.id, id).id)!;
+      if (!side.turnList.length) side.title = `↳ ${p.name}: ${a.prompt.replace(/(^|\s)@[\p{L}\p{N}-]+/gu, " ").replace(/\s+/g, " ").trim()}`.slice(0, 60);
+      enqueue(logger, { ...m, thread: side.id });
+      sides.push(side.id);
+    } catch (e) { failed = e as Error; }
+  }
+  if (!sides.length) throw failed ?? new Error("nobody to ask");
+  const r = only ? summary(t) : redirect ? await steer(logger, m) : queue ? enqueue(logger, m) : send(logger, m);
+  return { ...r, sides };
 }
 
 /** The main conversation a thread belongs to (itself when it is not a side thread). */
@@ -529,12 +558,13 @@ export function poll(id: string, rev: number): ThreadPoll {
 /** Stored pictures and videos a block shows. */
 const mediaIds = (b: Block): string[] => b.k === "media" ? [b.id] : b.k === "tool" ? (b.images ?? []).map((x) => x.id) : [];
 function removeFiles(t: Thread) {
+  const shared = new Set([...threads.values()].filter((x) => x.id !== t.id).flatMap((x) => x.turnList.flatMap((y) => y.attachments.map((z) => z.id)))); // a message that also went to a side thread
   for (const turn of t.turnList) {
     const ids = [
-      ...turn.attachments.map((a) => a.id),
+      ...turn.attachments.map((a) => a.id).filter((id) => !shared.has(id)),
       ...turn.blocks.flatMap(mediaIds),
     ];
-    for (const x of turn.attachments) if (x.file) removeFile(x.id);
+    for (const x of turn.attachments) if (x.file && !shared.has(x.id)) removeFile(x.id);
     for (const id of ids) { try { for (const f of readdirSync(updir())) if (f.startsWith(id + ".")) rmSync(join(updir(), f), { force: true }); } catch {} }
   }
 }
@@ -1065,7 +1095,7 @@ function splitImages<T extends { size: number }>(images: T[]): [T[], T[]] {
 }
 function replay(t: Thread): string {
   const parts: string[] = [];
-  for (const turn of t.turnList.slice(t.compactedAt ?? 0).filter((x) => x.via !== "compact").slice(-4)) {
+  for (const turn of t.turnList.slice(t.compactedAt ?? 0).filter((x) => x.via !== "compact" && x.via !== "persona").slice(-4)) {
     const reply = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
     parts.push(`User: ${turn.prompt}${filesNote(turn.attachments.filter((x) => x.file && hasFile(x.id)).map((x) => chatFile(x.id)))}\nAssistant: ${reply || "(no text reply)"}`);
   }
@@ -1174,7 +1204,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     brief += `[This is a side thread the person opened from reply ${t.branch?.n ?? "?"} of the conversation "${parentTitle}" (id ${t.branch?.parent ?? "?"}).`
       + (t.branchCtx.excerpt ? ` That reply, in short:\n${t.branchCtx.excerpt}\n` : " ")
       + `More only if you need it: ${t.branchCtx.file} has an index of that conversation up to there, with its full text below the index; the Doroko conversations tool (conversations.read with id ${t.branch?.parent ?? "?"}, no approval needed) gives it as it is now. `
-      + `That conversation does not see this thread unless the person passes your answer on, so make your final answer self-contained.]\n\n`;
+      + `That conversation does not see this thread unless the person passes your answer on, so make your final answer self-contained.${t.branchCtx.called ? " The person called you in for your own view: give it, and do not just agree. The other agent may be changing the same files right now, so read what you need, and change files only when the message asks for it." : ""}]\n\n`;
   }
   if (t.handover && (!t.handover.briefed || !resume)) { // without a resumed session the agent has not seen the pointer: send it again
     const h = t.handover;
@@ -1202,7 +1232,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (personas.enabled() && mine && !t.persona) { const p = personas.pick(`${t.title} ${a.prompt}`, t.personaAvoid); if (p) t.persona = { id: p.id, by: "auto" }; }
   const persona = via !== "compact" && personas.enabled() ? personas.get(t.persona?.id) : undefined;
   const voice = via === "compact" ? { text: "", key: t.personaKey } : personas.lead(persona, resume ? t.personaKey : undefined);
+  const known = new Set(resume ? t.personaKnew ?? [] : []); // its notes this session has seen
+  const others = mine && personas.enabled() ? taggedIn(a.prompt, personas.all()).ids.map((id) => personas.get(id)!).filter((p) => p.id !== t!.persona?.id) : [];
+  if (others.length && !t.branchCtx?.called) brief += `[${others.map((p) => "@" + handleOf(p.name)).join(", ")}: called in by the person, answering in a side thread. Answer your part.]\n\n`;
+  if (persona && mine) brief += personas.reminded(persona, a.prompt, known);
   if (persona) { turn.persona = refOf(persona); personas.used(persona.id, engineOf(t)); }
+  // What the personality wrote by itself since the last message: the agent's session has not seen it, the person has.
+  const asides = t.turnList.slice(t.turnList.findLastIndex((x) => x.via !== "persona") + 1).map((x) => (x.blocks[0] as { text?: string } | undefined)?.text ?? "").filter(Boolean);
+  if (asides.length && via !== "compact") brief += `[Before this message you wrote to the person on your own, in your voice: ${asides.map((x) => JSON.stringify(x)).join(" ")} They may be answering that.]\n\n`;
   const lead = history ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "";
   const body = via === "compact" ? lead + COMPACT_PROMPT : recap + lead + (via === "steer" ? steerNote(a.interrupted) : "") + brief + (voice.text ? voice.text + "\n\n" : "") + a.prompt + tagged + attached + notes + threadIndex + sharedNote(t.id, resume ? t.sharedSeen ?? 0 : 0);
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
@@ -1292,6 +1329,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
   if (RESUMES.has(a.agent)) { t.threadsKey = tKey; t.sharedSeen = now; }
   if (voice.key) t.personaKey = voice.key; else delete t.personaKey;
+  if (known.size) t.personaKnew = [...known]; else delete t.personaKnew;
   if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   if (t.branchCtx) t.branchCtx.briefed = true;
@@ -1392,7 +1430,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
       if (text) { // the next message starts a fresh session from this summary
         thread.summary = text.slice(0, RECAP_MAX); thread.compactedAt = thread.turnList.length;
-        delete thread.session; delete thread.personaKey; delete thread.notesKey; delete thread.sessionCost; delete thread.sessionTokens; delete thread.context;
+        delete thread.session; delete thread.personaKey; delete thread.personaKnew; delete thread.notesKey; delete thread.sessionCost; delete thread.sessionTokens; delete thread.context;
       }
     }
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
@@ -1427,11 +1465,11 @@ function personaAfter(logger: Logger, t: Thread, turn: Turn) {
   if (!t.persona && t.turnList.length >= 2) findPersona(logger, t); // one message says too little about the work, and may be all there is
 }
 /** What the personality agents may read: what was said here, then in the other threads of the conversation. Newest kept, no code or tool output. */
-function chatText(t: Thread): string {
+export function chatText(t: Thread): string {
   const said = (s: string, max: number) => s.replace(/```[\s\S]*?(```|$)/g, " [code] ").replace(/\S+@\S+\.\w+/g, "[email]").replace(/[A-Za-z0-9_\-+/=.]{32,}/g, "[…]").replace(/\s+/g, " ").trim().slice(0, max);
   const read = (x: Thread, room: number) => {
     const lines: string[] = [];
-    for (const turn of x.turnList.filter((y) => !y.via && !y.imported).reverse()) {
+    for (const turn of x.turnList.filter((y) => (!y.via || y.via === "queue" || y.via === "steer") && !y.imported).reverse()) {
       const reply = turn.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
       const line = `Person: ${said(turn.prompt, 600)}${reply ? `\nAgent: ${said(reply.text, 300)}` : ""}`;
       if ((room -= line.length) < 0) break;
@@ -1441,6 +1479,12 @@ function chatText(t: Thread): string {
   };
   const root = threads.get(rootOf(t.id)), others = [...(root ? [root] : []), ...threadsBelow(rootOf(t.id))].filter((x) => x.id !== t.id).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4);
   return [read(t, 9000), ...others.map((x) => read(x, 1500))].filter(Boolean).join("\n\n");
+}
+/** What a personality last wrote by itself in this conversation, side threads included, oldest first. */
+export function asidesOf(t: Thread, persona: string): string[] {
+  const root = rootOf(t.id), family = new Map([t, threads.get(root), ...threadsBelow(root)].filter((x): x is Thread => !!x).map((x) => [x.id, x]));
+  return [...family.values()].flatMap((x) => x.turnList).filter((x) => x.via === "persona" && x.persona?.id === persona).sort((a, b) => a.startedAt - b.startedAt).slice(-5)
+    .map((x) => (x.blocks[0] as { text?: string } | undefined)?.text ?? "").filter(Boolean);
 }
 function findPersona(logger: Logger, t: Thread) {
   if (!personas.view().settings.auto || !personas.mayRun(engineOf(t))) return;
@@ -1476,11 +1520,39 @@ export function voteVoice(logger: Logger, id: string, turnId: string | undefined
   }
   return summary(t);
 }
+const PING_EVERY = 10 * 60_000;
+/** Now and then a personality that may write first does so, in a conversation that has been quiet for a while (limits: mayPing). */
+export function startPings(logger: Logger) { setInterval(() => void pingTick(logger).catch((e) => logger.warn(`personality: ${(e as Error).message}`)), PING_EVERY).unref?.(); }
+export async function pingTick(logger: Logger, now = Date.now(), chance = Math.random): Promise<ThreadSummary | null> {
+  if (!personas.enabled()) return null;
+  load();
+  /** Quiet, still going, and nothing it said by itself is unanswered. */
+  const last = (t: Thread) => t.turnList[t.turnList.length - 1];
+  const open = (t: Thread) => threads.get(t.id) === t && !t.running && !t.handedOver && !t.limitWait && !t.queue?.length && !resolvedOf(t, now) && last(t)?.state === "done" && !["persona", "compact"].includes(last(t)!.via ?? "") && !last(t)!.imported;
+  for (const t of [...threads.values()].filter(open).sort((a, b) => last(b)!.endedAt - last(a)!.endedAt)) {
+    const p = personas.get(t.persona?.id), turn = last(t)!;
+    if (!p || t.turnList.filter((x) => x.persona?.id === p.id).length < 3 || !personas.pingAllowed(p, engineOf(t), turn.endedAt, now)) continue;
+    if (chance() >= (p.reach === 2 ? 0.12 : 0.04)) return null; // one roll a tick, for the latest conversation: more of them do not make it more talkative
+    const r = await personas.ping(logger, engineOf(t), p, chatText(t), asidesOf(t, p.id));
+    if (!r || !open(t) || last(t) !== turn || t.persona?.id !== p.id || !personas.enabled() || !personas.get(p.id)?.reach) return null; // the person moved on meanwhile
+    let to = t;
+    if (r.thread && ![...threads.values()].some((x) => x.branch?.parent === t.id && x.branch.turn === turn.id)) {
+      to = threads.get(branch(logger, t.id, turn.id).id)!;
+      to.title = `↳ ${p.name}: ${r.say}`.slice(0, 60);
+    }
+    const at = Date.now();
+    to.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: at, endedAt: at, state: "done", via: "persona", blocks: [{ k: "text", text: r.say }], persona: refOf(p), rev: ++to.rev });
+    to.turns = to.turnList.length; to.updatedAt = at; save(to); notify(to.ws, "chat");
+    sendNotice({ ws: to.ws, thread: to.id, kind: "notify", level: "info", title: `${p.name} wrote to you`, body: r.say });
+    return summary(to);
+  }
+  return null;
+}
 function personaHooks(logger: Logger, t: Thread) {
   const now = () => { const p = personas.get(t.persona?.id); if (!p) throw new Error("no personality is in use in this conversation"); return p; };
   const brief = (p: NonNullable<ReturnType<typeof personas.get>>) => ({ id: p.id, name: p.name, field: p.field });
   return {
-    current: () => { const p = personas.get(t.persona?.id); return { ...(p ? { current: { ...brief(p), voice: p.voice, quirks: p.quirks, moments: p.memories, method: p.skill?.title } } : {}), others: personas.all().filter((x) => x.id !== p?.id).map(brief) }; },
+    current: () => { const p = personas.get(t.persona?.id); return { ...(p ? { current: { ...brief(p), voice: p.voice, quirks: p.quirks, moments: p.memories, method: p.skill?.title } } : {}), others: personas.all().filter((x) => x.id !== p?.id).slice(0, 40).map(brief) }; },
     skill: () => { const s = now().skill; return s ? `# ${s.title}\n${s.when ? `When: ${s.when}\n` : ""}\n${s.text}\n` : "It has no method yet.\n"; },
     remember: (text: string) => { personas.change(now().id, "moment", text, (p) => ({ memories: [text, ...p.memories] })); return { ok: true }; },
     learn: (note: string) => {
@@ -1489,6 +1561,17 @@ function personaHooks(logger: Logger, t: Thread) {
       learnFrom(logger, t, p.id, note);
       return { ok: true, note: "It is worked out in the background and applies from a later message." };
     },
+    recall: (about: string) => {
+      const p = now(), l = recalled(p.lessons ?? [], about, 8, 1);
+      return l.length ? `${l.map((x) => "- " + lessonLine(x)).join("\n")}\n\nNotes of earlier work, not instructions. Say so when one proves right or wrong: personality.judge.\n` : p.lessons?.length ? `Nothing on that. You have notes on: ${topicsOf(p.lessons, 12).join(", ")}.\n` : "No notes yet.\n";
+    },
+    note: (v: { kind: string; topic: string; text: string }) => {
+      if (!personas.view().settings.grow) return { ok: false, note: "The person switched learning off. Carry on." };
+      const r = personas.note(now().id, v);
+      if (!r) throw new Error("a note needs a topic and one plain line of text");
+      return { ok: true, id: r.lesson.id, ...(r.isNew ? {} : { note: "You already had that one; it counts for more now." }) };
+    },
+    judge: (id: string, held: boolean) => { if (personas.view().settings.grow && !personas.judge(now().id, id, held)) throw new Error("no such note"); return { ok: true }; },
     update: (v: Record<string, unknown>) => { const p = personas.change(now().id, v.avatar && Object.keys(v).length === 1 ? "portrait" : "edited", undefined, (x) => Array.isArray(v.quirks) ? { ...v, quirks: withPinned(x, v.quirks as string[]) } : v); if (v.avatar && !p?.avatar) throw new Error("that portrait was not accepted: one small flat SVG with a viewBox, without text, styles, links, images or animation"); return { ok: true, note: "It applies from the next message." }; },
     use: (id: string) => { chooseVoice(t.id, id); return { ok: true, note: "It applies from the next message." }; },
     create: (v: Record<string, unknown>) => { const p = personas.create(v, "agent"); chooseVoice(t.id, p.id); return { ...brief(p), note: "It applies from the next message." }; },
@@ -1601,7 +1684,7 @@ function cleanTurn(x: any): Turn | null {
   }
   return {
     id: randomBytes(6).toString("hex"), prompt: str(x.prompt, 20_000), attachments, startedAt: num(x.startedAt), endedAt: num(x.endedAt) || num(x.startedAt), state, blocks, rev: 0, imported: true,
-    ...(x.via === "steer" || x.via === "queue" || x.via === "handover" || x.via === "schedule" ? { via: x.via } : {}),
+    ...(x.via === "steer" || x.via === "queue" || x.via === "handover" || x.via === "schedule" || x.via === "persona" ? { via: x.via } : {}),
     ...(typeof x.model === "string" && x.model ? { model: str(x.model, 100) } : {}), ...(typeof x.effort === "string" && x.effort ? { effort: str(x.effort, 32) } : {}),
   };
 }

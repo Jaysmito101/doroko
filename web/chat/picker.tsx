@@ -49,7 +49,7 @@ export function useAgentChoice(devId: string, installed: AgentInfo[], fixedAgent
 }
 export type AgentChoice = ReturnType<typeof useAgentChoice>;
 
-export function AgentPicker({ choice, installed, lockAgent }: { choice: AgentChoice; installed: AgentInfo[]; lockAgent?: boolean }) {
+export function AgentPicker({ choice, installed, lockAgent, noEffort }: { choice: AgentChoice; installed: AgentInfo[]; lockAgent?: boolean; noEffort?: boolean }) {
   const c = choice;
   useEffect(() => {
     if (!c.sel || c.catalog || c.loading) return;
@@ -68,7 +68,7 @@ export function AgentPicker({ choice, installed, lockAgent }: { choice: AgentCho
           <Button sm disabled={c.loading} onClick={c.load}>{c.loading ? "Loading…" : c.catalog ? "Refresh" : c.error ? "Try again" : "Load models"}</Button>
         </div>
       </Field>
-      {c.model && c.model.efforts.length > 0 && <Field label={c.catalog?.effortLabel ?? "Effort"} id="agent-effort">
+      {!noEffort && c.model && c.model.efforts.length > 0 && <Field label={c.catalog?.effortLabel ?? "Effort"} id="agent-effort">
         <Select id="agent-effort" value={c.effort} onChange={c.setEffort} options={[{ value: "", label: "CLI default" }, ...c.model.efforts.map((e) => ({ value: e.id, label: e.label }))]} />
       </Field>}
       {c.catalog?.note && <p class="faint small">{c.catalog.note}</p>}

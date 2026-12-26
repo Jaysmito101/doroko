@@ -11,7 +11,7 @@ import { uploadFile, uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
-export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean }): Promise<ThreadSummary | null> {
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean; /** Personalities to ask in side threads; `only`: them alone. */ tag?: string[]; only?: boolean }): Promise<(ThreadSummary & { sides?: string[] }) | null> {
   try {
     const ids: string[] = [], files: string[] = [], all = o.images.reduce((n, x) => n + x.blob.size, 0);
     let sent = 0;
@@ -20,9 +20,9 @@ export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: {
       if (x.url) { ids.push(await uploadImage(devId, x.blob)); add(x.blob.size); }
       else files.push(await uploadFile(devId, x.blob, x.name, add));
     }
-    return await rpc<ThreadSummary>(devId, "chat.send", {
+    return await rpc<ThreadSummary & { sides?: string[] }>(devId, "chat.send", {
       ws: wsId, agent: a.agent, prompt: o.text, ...(a.mentor ? { mentor: true } : {}), ...(a.autoContinue ? { autoContinue: true } : {}), ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
-      ...(ids.length ? { images: ids } : {}), ...(files.length ? { files } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}),
+      ...(ids.length ? { images: ids } : {}), ...(files.length ? { files } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}), ...(a.tag?.length ? { tag: a.tag, ...(a.only ? { only: true } : {}) } : {}),
     });
   } catch (e) {
     const m = (e as Error).message;
@@ -174,8 +174,8 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => (
     <div class="turn">
-      <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />
-      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry ? () => fn.current.onRetry(turn) : undefined}
+      {turn.via !== "persona" && <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}
+      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry && turn.via !== "persona" ? () => fn.current.onRetry(turn) : undefined}
         threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
         onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
     </div>

@@ -1,4 +1,5 @@
-import { PersonaChip, textingLook } from "../persona.tsx";
+import { handleOf, taggedIn } from "../../shared/persona.ts";
+import { usePeople, PersonaChip, textingLook } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -191,10 +192,13 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (finished && !meta?.limitWait && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
   }, [running]);
 
+  const people = usePeople(devId, !!meta?.voice);
   const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
-    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(queue ? { queue } : {}) });
+    const who = taggedIn(o.text, people, new Set(o.mentions));
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(queue ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
     if (!t) return false;
+    if (t.sides?.[0]) { setPeek(null); setSide(t.sides[0]); }
     void refresh(); onChanged();
     return true;
   };
@@ -263,7 +267,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
 
   // "/name" in the message box: the conversation's actions without leaving the keyboard
-  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported);
+  const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona");
   const commands: SlashCommand[] = !meta || moved ? [] : [
     ...(meta.family ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
     { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
@@ -363,7 +367,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          people={people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: `answers in a side thread${p.field ? ` · ${p.field}` : ""}`, icon: "smile" as const }))} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}

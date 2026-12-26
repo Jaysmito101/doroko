@@ -7,7 +7,7 @@ import type { Turn } from "../../shared/agentchat.ts";
 export function conversationMarkdown(title: string, agent: string, turns: Turn[], toolSummary: (input: string) => string): string {
   const out: string[] = [`# ${title}`, "", `_${agent}, ${turns.length} message${turns.length === 1 ? "" : "s"}_`, ""];
   for (const t of turns) {
-    out.push("## You", "", t.prompt.trim(), "");
+    if (t.via !== "persona") out.push("## You", "", t.prompt.trim(), "");
     if (t.attachments.length) out.push(`_Attached: ${t.attachments.map((a) => a.name).join(", ")}_`, "");
     out.push("## Agent", "");
     for (const b of t.blocks) {

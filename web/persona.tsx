@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { ThreadSummary, Turn } from "../shared/agentchat.ts";
-import { cleanPersona, logged, mergePersonas, type Persona, type PersonaEvent, type PersonaRef, type PersonaSettings, type PersonaState } from "../shared/persona.ts";
-import { rpc, toast } from "./api.ts";
+import { PERSONA, cleanPersona, mergePersonas, revised, revOf, type Persona, type PersonaEvent, type PersonaRef, type PersonaSettings, type PersonaState } from "../shared/persona.ts";
+import { LESSON_LABEL, rankOf, sureness, type Lesson } from "../shared/lessons.ts";
+import { api, rpc, toast, useLoad } from "./api.ts";
+import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { useDirectory } from "./calendar/directory.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { go, href, type Route } from "./router.ts";
-import { Badge, Button, Card, Empty, Field, Header, IconButton, Notice, Segmented, Sheet, Spinner } from "./ui.tsx";
+import { Badge, Button, Card, Empty, Field, Header, IconButton, Notice, Segmented, Select, Sheet, Spinner } from "./ui.tsx";
 
-const PROTOCOL = 35;
+const PROTOCOL = 36;
 
 // ---------------- portraits ----------------
 /** What each device last said, so a conversation can show portraits without every poll carrying them. */
@@ -28,23 +30,23 @@ export function Avatar({ p, svg, size = 24 }: { p: Pick<PersonaRef, "name" | "em
   </span>;
 }
 function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number }) {
-  const [svg, setSvg] = useState<string>();
+  const [now, setNow] = useState<Persona>();
   useEffect(() => {
     let alive = true;
     const find = (s: PersonaState) => s.personas.find((x) => x.id === p.id);
     // an older reply names an older version: only a copy older than what is asked for is fetched again, and not over and over
     listOf(dev).then((s) => { const had = find(s); return (had?.updatedAt ?? 0) >= p.v || Date.now() - (known.get(dev)?.at ?? 0) < 5000 ? had : listOf(dev, true).then(find); })
-      .then((x) => { if (alive) setSvg(x?.avatar); }, () => {});
+      .then((x) => { if (alive) setNow(x); }, () => {});
     return () => { alive = false; };
   }, [dev, p.id, p.v]);
-  return <Avatar p={p} svg={svg} size={size} />;
+  return <Avatar p={now ?? p} svg={now?.avatar} size={size} />;
 }
 
 // ---------------- in a conversation ----------------
 /** The look of a text conversation, as far as the voice has settled in (styles/persona.css). */
 export const textingLook = (meta?: ThreadSummary | null) => { const v = meta?.voice; return { "--close": String(v?.persona ? v.close ?? 0 : 0), "--hue": String(v?.persona?.hue ?? 220) }; };
 /** Who is speaking, above a reply. */
-export const SpokenBy = ({ dev, p }: { dev: string; p: PersonaRef }) => <div class="persona-by"><RefAvatar dev={dev} p={p} size={18} /><span>{p.name}</span></div>;
+export const SpokenBy = ({ dev, p, first }: { dev: string; p: PersonaRef; /** It wrote by itself: when. */ first?: string }) => <div class="persona-by"><RefAvatar dev={dev} p={p} size={18} /><span>{p.name}</span>{first && <span class="faint xs">out of the blue · {first}</span>}</div>;
 
 const vote = (dev: string, thread: string, v: 1 | 0 | -1, more: { turn?: string; how?: "tone" | "switch" } = {}) =>
   rpc<ThreadSummary>(dev, "persona.vote", { thread, vote: v, ...more }).catch((e) => { toast((e as Error).message, true); return null; });
@@ -71,6 +73,12 @@ export function AskVoice({ dev, thread, turn }: { dev: string; thread: string; t
 }
 
 /** In the conversation's header while personalities are on: who is speaking, and a place to change that. */
+/** Who can be tagged in a conversation. Empty while personalities are off. */
+export function usePeople(dev: string, on: boolean): Persona[] {
+  const [l, setL] = useState<Persona[]>([]);
+  useEffect(() => { let alive = true; if (on) listOf(dev).then((s) => { if (alive) setL(s.settings.enabled ? s.personas.filter((p) => !p.deleted) : []); }, () => {}); else setL([]); return () => { alive = false; }; }, [dev, on]);
+  return l;
+}
 export function PersonaChip({ dev, meta, onChange }: { dev: string; meta: ThreadSummary; onChange: () => void }) {
   const [open, setOpen] = useState(false), p = meta.voice?.persona;
   if (!meta.voice) return null;
@@ -107,10 +115,56 @@ function Picker({ dev, meta, onClose, onChange }: { dev: string; meta: ThreadSum
   </Sheet>;
 }
 
+// ---------------- keeping devices alike ----------------
+type Copy = PersonaState & { dev: string };
+const sent = new Set<string>();
+/** Give each device what the others have that it lacks. It merges what it gets, so nothing it did meanwhile is lost. */
+function share(states: Copy[]) {
+  if (states.length < 2) return;
+  const once = (key: string, send: () => Promise<unknown>) => { if (sent.has(key)) return; sent.add(key); send().catch(() => sent.delete(key)); };
+  const settings = states.map((s) => s.settings).sort((a, b) => b.updatedAt - a.updatedAt)[0]!, everyone = states.reduce<Persona[]>((l, s) => mergePersonas(l, s.personas), []);
+  for (const s of states) {
+    if (s.settings.updatedAt < settings.updatedAt) once(`${s.dev}:settings:${settings.updatedAt}`, () => rpc(s.dev, "persona.settings", { settings }));
+    for (const p of everyone) {
+      const had = s.personas.find((x) => x.id === p.id), rev = revOf(p);
+      if (had ? revOf(had) !== rev : !p.deleted) once(`${s.dev}:${p.id}:${had ? revOf(had) : ""}:${rev}`, () => rpc(s.dev, "persona.put", { persona: p }));
+    }
+  }
+}
+const SYNC_MS = 120_000;
+/** While Doroko is open and in view: keeps the personalities on the online devices alike. A device where nothing changed answers with one word. */
+export function usePersonaSync() {
+  const devices = useLoad(async () => { const r = await api<{ id: string; online: boolean; protocol: number }[]>("/api/devices"); if (!r.ok) throw new Error("failed to load devices"); return r.data; }, [], 0, (e) => e.t === "online");
+  const key = (devices.data ?? []).filter((d) => d.online && d.protocol >= PROTOCOL).map((d) => d.id).sort().join(",");
+  useEffect(() => {
+    const able = key.split(",").filter(Boolean), have = new Map<string, PersonaState>();
+    if (able.length < 2) return;
+    let alive = true, running = false, last = 0;
+    const run = async () => {
+      if (running || document.hidden) return;
+      running = true; last = Date.now();
+      const copies = await Promise.all(able.map(async (dev): Promise<Copy | null> => {
+        const had = have.get(dev);
+        const r = await rpc<PersonaState | { same: true }>(dev, "persona.list", had?.rev ? { rev: had.rev } : {}).catch(() => null);
+        if (!r) return null;
+        const s = "same" in r ? had! : r;
+        if (s !== had) { have.set(dev, s); known.set(dev, { at: Date.now(), got: Promise.resolve(s) }); }
+        return { dev, ...s };
+      }));
+      running = false;
+      if (alive) share(copies.filter((c): c is Copy => !!c));
+    };
+    void run();
+    const timer = setInterval(() => void run(), SYNC_MS), back = () => { if (!document.hidden && Date.now() - last > 30_000) void run(); };
+    document.addEventListener("visibilitychange", back);
+    return () => { alive = false; clearInterval(timer); document.removeEventListener("visibilitychange", back); };
+  }, [key]);
+}
+
 // ---------------- the page ----------------
 /** The personalities of every online device as one set. Copies that differ are brought up to date on the way. */
 function useAll() {
-  const dir = useDirectory(), [got, setGot] = useState<Record<string, PersonaState | null>>({}), [n, setN] = useState(0), sent = useRef(new Set<string>());
+  const dir = useDirectory(), [got, setGot] = useState<Record<string, PersonaState | null>>({}), [n, setN] = useState(0);
   const able = dir.devices.filter((d) => d.online && d.protocol >= PROTOCOL).map((d) => d.id), key = able.join(",");
   useEffect(() => {
     let alive = true;
@@ -123,21 +177,14 @@ function useAll() {
   const everyone = states.reduce<Persona[]>((l, s) => mergePersonas(l, s.personas), []);
   const settings = states.map((s) => s.settings).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   const ready = able.length > 0 && able.every((d) => d in got);
-  useEffect(() => {
-    if (!ready || !settings) return;
-    const once = (dev: string, what: string, send: () => Promise<unknown>) => { const k = `${dev}:${what}`; if (sent.current.has(k)) return; sent.current.add(k); void send().catch(() => {}); };
-    for (const s of states) {
-      if (s.settings.updatedAt < settings.updatedAt) once(s.dev, `settings:${settings.updatedAt}`, () => rpc(s.dev, "persona.settings", { settings }));
-      for (const p of everyone) { const had = s.personas.find((x) => x.id === p.id); if (had ? had.updatedAt < p.updatedAt : !p.deleted) once(s.dev, `${p.id}:${p.updatedAt}`, () => rpc(s.dev, "persona.put", { persona: p })); }
-    }
-  }, [got, ready]);
+  useEffect(() => { if (ready) share(states); }, [got, ready]);
   /** Tell every device; it counts as done when one took it. */
   const tell = async (method: string, params: Record<string, unknown>) => {
     const r = await Promise.allSettled(states.map((s) => rpc(s.dev, method, params))), bad = r.find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
     if (bad && !r.some((x) => x.status === "fulfilled")) toast((bad.reason as Error).message, true);
     reload();
   };
-  return { able, states, everyone: everyone.filter((p) => !p.deleted), settings, ready, busy, tell, reload, loading: dir.loading || (able.length > 0 && !ready), old: dir.devices.filter((d) => d.online && d.protocol < PROTOCOL).map((d) => d.name) };
+  return { able, states, nameOf: (id: string) => dir.devices.find((d) => d.id === id)?.name ?? id, everyone: everyone.filter((p) => !p.deleted), settings, ready, busy, tell, reload, loading: dir.loading || (able.length > 0 && !ready), old: dir.devices.filter((d) => d.online && d.protocol < PROTOCOL).map((d) => d.name) };
 }
 
 const fmt = (n: number) => n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
@@ -149,12 +196,20 @@ const WHAT: Record<PersonaEvent["what"], [IconName, string]> = {
 
 export function PersonalitiesPage({ route }: { route: Route }) {
   usePageTitle("Personalities");
-  const a = useAll(), [wish, setWish] = useState(""), s = a.settings;
+  const a = useAll(), [seed, setSeed] = useState(""), [failed, setFailed] = useState(""), s = a.settings;
+  /** What was asked for on a device, until its newest run is another one than before. */
+  const [asked, setAsked] = useState<{ dev: string; had: number; seed?: boolean } | null>(null);
+  useEffect(() => {
+    const on = asked && a.states.find((x) => x.dev === asked.dev), run = on && !on.busy ? on.runs[0] : undefined;
+    if (!asked || !run || run.at === asked.had) return;
+    setAsked(null);
+    if (!run.ok) setFailed(run.error ?? "Nothing usable came back."); else if (asked.seed) { setSeed(""); toast(`${[...on!.personas].sort((x, y) => y.createdAt - x.createdAt)[0]?.name ?? "It"} joined`); }
+  }, [a.states, asked]);
   const open = a.everyone.find((p) => p.id === route.q.get("id")), able = a.states.find((x) => x.scout)?.dev;
   const set = (v: Partial<PersonaSettings>) => { if (s) void a.tell("persona.settings", { settings: { ...s, ...v, updatedAt: Math.max(Date.now(), s.updatedAt + 1) } }); };
-  const start = async (method: string, params: Record<string, unknown>) => {
-    if (!able) { toast("This needs an online device with a coding agent", true); return; }
-    try { await rpc(able, method, params); setWish(""); a.reload(); } catch (e) { toast((e as Error).message, true); }
+  const start = async (method: string, params: Record<string, unknown>, dev = able) => {
+    if (!dev) { toast("This needs an online device with a coding agent", true); return false; }
+    try { const had = a.states.find((x) => x.dev === dev)?.runs[0]?.at ?? 0; await rpc(dev, method, params); setFailed(""); setAsked({ dev, had, seed: method === "persona.scout" }); a.reload(); return true; } catch (e) { toast((e as Error).message, true); return false; }
   };
   const runs = a.states.flatMap((x) => x.runs).filter((r) => Date.now() - r.at < 7 * 86400_000);
   const onOff = (label: string, on: boolean, change: (v: boolean) => void, hint: string) => <Button sm aria-pressed={on} class={on ? "btn-on" : ""} title={hint} onClick={() => change(!on)}>{label}: {on ? "on" : "off"}</Button>;
@@ -176,13 +231,13 @@ export function PersonalitiesPage({ route }: { route: Route }) {
           <span class="faint small">Background agents use the same agent and model as the chat. They can read it and its side threads, and change nothing. The one that searches the web never sees them.</span>
         </div>}
       </Card>
-      {s.enabled && <form class="persona-wish" onSubmit={(e) => { e.preventDefault(); if (wish.trim()) void start("persona.scout", { wish: wish.trim() }); }}>
-        <input value={wish} maxLength={300} placeholder="Ask for one: a gruff ship's engineer, someone calm who loves bad puns…" aria-label="Describe a personality" onInput={(e) => setWish(e.currentTarget.value)} />
-        <Button type="submit" primary disabled={!wish.trim() || !!a.busy || !able}>{a.busy ? "Working…" : "Find"}</Button>
-      </form>}
+      {s.enabled && <div class="persona-new"><Button icon="plus" primary disabled={!able} onClick={() => go(["personalities"], { new: "1" })}>New personality</Button></div>}
+      {failed && <Notice tone="warn">{failed}{seed && " Your description is still in the form."}</Notice>}
+      {s.enabled && able && route.q.get("new") && <Create devices={a.states.filter((x) => x.scout).map((x) => ({ id: x.dev, name: a.nameOf(x.dev) }))} busy={a.states.filter((x) => x.busy).map((x) => x.dev)} seed={seed} setSeed={setSeed} onClose={() => go(["personalities"])}
+        onMake={async (dev, engine) => { if (await start("persona.scout", { wish: seed.trim(), ...engine }, dev)) go(["personalities"]); }} />}
       {s.enabled && !able && <Notice>New ones are made by a coding agent, which no online device has.</Notice>}
       {a.busy && <p class="faint small" role="status">Working in the background: {a.busy.toLowerCase()}. This can take a minute.</p>}
-      {!list.length ? <Empty icon="smile" title="Nobody here yet">{s.enabled ? "After a couple of messages in a chat, one that suits the work shows up here. Or ask for one above." : "Turn it on, and one that suits your work shows up after a couple of messages."}</Empty>
+      {!list.length ? <Empty icon="smile" title="Nobody here yet">{s.enabled ? "After a couple of messages in a chat, one that suits the work shows up here. Or make one above." : "Turn it on, and one that suits your work shows up after a couple of messages."}</Empty>
         : <div class="persona-grid">{list.map((p) => <a key={p.id} class={"persona-card" + (p.rested ? " rested" : "")} href={href(["personalities"], { id: p.id })}>
           <Avatar p={p} svg={p.avatar} size={44} />
           <span class="persona-card-text"><b class="truncate">{p.name}</b><span class="faint small truncate">{p.from || "A way of speaking"}</span>
@@ -194,10 +249,43 @@ export function PersonalitiesPage({ route }: { route: Route }) {
   </main>;
 }
 
+/** Its colour: the slider shows it at once, and it is kept when let go. */
+function Colour({ p, onPick }: { p: Persona; onPick: (hue: number) => void }) {
+  const [hue, setHue] = useState(p.hue);
+  return <div class="persona-set" style={{ "--hue": String(hue) }}><div><b>Colour</b><span class="persona-swatch small">How your messages look</span></div>
+    <input type="range" class="hue" min={0} max={359} value={hue} aria-label="Colour" onInput={(e) => setHue(Number(e.currentTarget.value))} onChange={(e) => { const v = Number(e.currentTarget.value); if (v !== p.hue) onPick(v); }} /></div>;
+}
+/** Make one from a description, on the device, agent and model of choice. */
+function Create({ devices, busy, seed, setSeed, onClose, onMake }: { devices: { id: string; name: string }[]; busy: string[]; seed: string; setSeed: (v: string) => void; onClose: () => void; onMake: (dev: string, engine: { agent: string; model?: string }) => Promise<void> }) {
+  const [picked, setPicked] = useState(""), dev = devices.some((d) => d.id === picked) ? picked : devices[0]?.id ?? "", [sending, setSending] = useState(false);
+  const agents = useLoad<AgentInfo[]>(() => dev ? rpc(dev, "agents.detect") : Promise.resolve([]), [dev]), installed = (agents.data ?? []).filter((a) => a.installed && a.sessions !== false);
+  const choice = useAgentChoice(dev, installed), ready = !!seed.trim() && !!choice.sel && !busy.includes(dev) && !sending;
+  const make = async () => { setSending(true); await onMake(dev, { agent: choice.sel, ...(choice.options.model ? { model: choice.options.model } : {}) }); setSending(false); };
+  return <Sheet title="New personality" onClose={onClose} scrollable><form class="stack" onSubmit={(e) => { e.preventDefault(); if (ready) void make(); }}>
+    <Field label="Describe it" id="p-seed" hint="Who it is, how it talks, what it cares about, what work it is for. A name too, if you have one. Real people and characters only lend their traits.">
+      <textarea id="p-seed" rows={6} maxLength={PERSONA.seed} value={seed} placeholder="A retired lighthouse keeper who reviews code like weather reports. Dry, patient, hates clever one-liners. For backend work." onInput={(e) => setSeed(e.currentTarget.value)} />
+    </Field>
+    {devices.length > 1 && <Field label="Made on" id="p-dev"><Select id="p-dev" value={dev} onChange={setPicked} options={devices.map((d) => ({ value: d.id, label: d.name }))} /></Field>}
+    {agents.loading ? <Spinner /> : installed.length ? <AgentPicker choice={choice} installed={installed} noEffort /> : <Notice tone="warn">{agents.error || "No coding agent on this device."}</Notice>}
+    <Button type="submit" block primary disabled={!ready}>{busy.includes(dev) ? "Busy with another one…" : "Create"}</Button>
+    <p class="faint small">One background run, outside your daily limit. It takes about a minute.</p>
+  </form></Sheet>;
+}
+/** What it learned. The person has the last word: a note they remove stays gone. */
+function Knows({ p, onSave }: { p: Persona; onSave: (v: Partial<Persona>, text: string) => void }) {
+  const [all, setAll] = useState(false), list = p.lessons ?? [], rank = rankOf(list), FEW = 5;
+  const drop = (l: Lesson) => onSave({ lessons: list.filter((x) => x !== l), dropped: [l.id, ...(p.dropped ?? [])] }, "A note was removed");
+  return <><div class="persona-rank"><h3>What it knows</h3><span class="faint small">{rank.name}</span><progress max={1} value={rank.part} aria-label="Way to the next rank" /></div>
+    {!list.length ? <p class="faint small">Nothing yet. It takes notes on the subject, how you like things and what it thinks, and gets surer each day one proves true again.</p> : <ul class="persona-notes">
+      {(all ? list : list.slice(0, FEW)).map((l) => <li key={l.id}><div><span>{l.text}</span><span class="faint xs">{LESSON_LABEL[l.kind]} · {l.topic} · {sureness(l)}</span></div>
+        {l.seen < 4 && <IconButton icon="thumbs-up" label="That is right: be sure of it" onClick={() => onSave({ lessons: list.map((x) => x === l ? { ...l, seen: 4, at: Math.max(Date.now(), l.at + 1) } : x) }, "You confirmed a note")} />}
+        <IconButton icon="x" label="That is wrong: remove it" onClick={() => drop(l)} /></li>)}</ul>}
+    {list.length > FEW && <Button sm onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${list.length}`}</Button>}</>;
+}
 function Detail({ p, busy, onClose, onSave, onDelete, onGrow }: { p: Persona; busy: boolean; onClose: () => void; onSave: (p: Persona) => Promise<void>; onDelete: () => void; onGrow: (how: "deepen" | "portrait") => void }) {
   const [edit, setEdit] = useState<{ name: string; voice: string; quirks: string; work: string } | null>(null), [skill, setSkill] = useState(false);
   const save = (v: Partial<Persona>, what: PersonaEvent["what"] = "edited", text?: string) => {
-    const next = cleanPersona(logged({ ...p, ...v }, what, text, Math.max(Date.now(), p.updatedAt + 1)));
+    const next = cleanPersona(revised(p, v, what, text, Math.max(Date.now(), p.updatedAt + 1)));
     if (!next) { toast("It needs a name and a voice", true); return; }
     void onSave(next); setEdit(null);
   };
@@ -208,6 +296,9 @@ function Detail({ p, busy, onClose, onSave, onDelete, onGrow }: { p: Persona; bu
       <div class="persona-opts">{p.likes > 0 && <Badge tone="ok">{p.likes} liked</Badge>}{p.dislikes > 0 && <Badge>{p.dislikes} not</Badge>}{p.rested && <Badge tone="warn">Resting</Badge>}
         <Segmented label="How strongly it comes through" value={String(p.strength)} options={([1, 2, 3] as const).map((n) => [String(n), STRENGTH[n]] as [string, string])} onChange={(v) => save({ strength: Number(v) as 1 | 2 | 3 }, "edited", `Strength: ${STRENGTH[Number(v) as 1 | 2 | 3].toLowerCase()}`)} /></div>
     </div></div>
+    <Colour key={p.hue} p={p} onPick={(hue) => save({ hue }, "edited", "New colour")} />
+    <div class="persona-set"><div><b>Writes first</b><span class="faint small">Now and then it messages you on its own, in a chat it speaks in that has gone quiet. {p.reach === 2 ? "Up to 3 times a day" : p.reach ? "At most once a day" : "Off"}{p.reach ? ", between 9:00 and 22:00 on the device." : "."}</span></div>
+      <Segmented label="Writes first" value={String(p.reach ?? 0)} options={[["0", "Never"], ["1", "Rarely"], ["2", "More"]] as [string, string][]} onChange={(v) => save({ reach: v === "0" ? undefined : Number(v) as 1 | 2 }, "edited", v === "0" ? "No longer writes first" : v === "1" ? "May write first, rarely" : "May write first, more often")} /></div>
     {edit ? <form onSubmit={(e) => { e.preventDefault(); save({ name: edit.name, voice: edit.voice, quirks: edit.quirks.split("\n"), work: edit.work.split(/[\s,]+/) }); }}>
       {input("name", "Name", 1)}{input("voice", "Voice", 4)}{input("quirks", "Habits, one per line", 3)}{input("work", "Comes up for", 2, "Words about the work. Two in a conversation are enough for it to be picked.")}
       <div class="row-actions"><Button type="submit" primary>Save</Button><Button onClick={() => setEdit(null)}>Cancel</Button></div>
@@ -216,6 +307,7 @@ function Detail({ p, busy, onClose, onSave, onDelete, onGrow }: { p: Persona; bu
       {p.quirks.length > 0 && <ul class="persona-list">{p.quirks.map((q) => { const on = !!p.pinned?.includes(q); return <li key={q}><span>{q}</span><IconButton icon="pin" class={on ? "btn-on" : ""} aria-pressed={on} label={on ? "Pinned: it stays. Unpin" : "Pin: keep this habit however it develops"}
         onClick={() => save({ pinned: on ? p.pinned!.filter((x) => x !== q) : [...(p.pinned ?? []), q] }, "edited", on ? "Unpinned a habit" : "Pinned a habit")} /></li>; })}</ul>}
       {p.skill && <div class="persona-skill"><button type="button" aria-expanded={skill} onClick={() => setSkill(!skill)}><Icon name="chevron-right" size={14} class={"chev" + (skill ? " open" : "")} /><b>{p.skill.title}</b><span class="faint small truncate">{p.skill.when}</span></button>{skill && <pre>{p.skill.text}</pre>}</div>}
+      <Knows p={p} onSave={(v, text) => save(v, "edited", text)} />
       {p.memories.length > 0 && <><h3>Shared moments</h3><ul class="persona-list">{p.memories.map((m) => <li key={m}><span>{m}</span><IconButton icon="x" label={`Forget "${m}"`} onClick={() => save({ memories: p.memories.filter((x) => x !== m) }, "edited", "A moment was forgotten")} /></li>)}</ul></>}
       <div class="persona-opts">
         <Button sm icon="arrow-up" disabled={busy} onClick={() => onGrow("deepen")}>Develop further</Button>

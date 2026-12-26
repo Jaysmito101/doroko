@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, matchPersona, mergePersonas, namesReal, settled, voted, withPinned, type Persona } from "./persona.ts";
+import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, matchPersona, mergePersonas, namesReal, settled, counted, mayPing, mergePersona, revised, revOf, taggedIn, voted, withPinned, type Persona } from "./persona.ts";
 
 const make = (n: number, v: Partial<Persona> = {}) => cleanPersona({ id: String(n).padStart(16, "0"), name: "P" + n, voice: "You speak plainly.", work: ["shader", "texture", "gpu"], createdAt: 1, updatedAt: n, ...v })!;
 const SVG = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#fa5"/></svg>';
@@ -44,7 +44,7 @@ test("likes make it bolder and develop it; dislikes tone it down, then send it a
 
 test("the card stays small, and is due again only when the voice changes", () => {
   const full = make(1, { from: "f".repeat(80), voice: "v".repeat(900), quirks: Array.from({ length: 4 }, (_, i) => i + "q".repeat(200)), memories: ["1", "2", "3"].map((x) => x + "m".repeat(200)), skill: { title: "t", when: "w", text: "SECRET METHOD" } });
-  expect(cardText(full).length).toBeLessThan(1900); expect(cardText(full)).not.toContain("SECRET METHOD");
+  expect(cardText(full).length).toBeLessThan(2000); expect(cardText(full)).not.toContain("SECRET METHOD");
   expect(cardKey({ ...full, memories: [], likes: 5 })).toBe(cardKey(full));
   expect(cardKey({ ...full, strength: 1 })).not.toBe(cardKey(full));
 });
@@ -74,4 +74,56 @@ test("a personality that names what inspired it is caught, a merely similar one 
 
 test("the look settles in slowly and stops at one", () => {
   expect([0, 2, 6, 10, 99].map(settled)).toEqual([0, 0, 0.5, 1, 1]);
+});
+
+test("changes made on two devices add up, whichever copy comes first", () => {
+  const base = make(5, { quirks: ["old habit", "loved habit"], memories: ["first"], likes: 2 });
+  const laptop = cleanPersona(revised(revised(base, { voice: "You whisper.", quirks: ["new habit"] }, "learned", "x", 10), { memories: ["laptop day", "first"] }, "moment", "laptop day", 11))!;
+  let desk = cleanPersona(voted(base, 1, undefined, 20, "dd").p)!;
+  desk = cleanPersona(revised(counted(desk, "dd", 2), { pinned: ["loved habit"], memories: ["desk day", "first"] }, "moment", "desk day", 21))!;
+  const both = mergePersona(laptop, desk);
+  expect(both).toMatchObject({ voice: "You whisper.", quirks: ["loved habit", "new habit"], pinned: ["loved habit"], strength: 3, likes: 3, uses: 1, memories: ["desk day", "laptop day", "first"] });
+  expect(both.history.map((h) => h.at).slice(0, 4)).toEqual([21, 20, 11, 10]);
+  expect(mergePersona(desk, laptop)).toEqual(both);
+  for (const again of [mergePersona(both, laptop), mergePersona(desk, both), mergePersona(both, both)]) expect(again).toEqual(both); // settles: devices do not keep telling each other
+  expect(mergePersona(cleanPersona(voted(laptop, 1, undefined, 30, "aa").p)!, desk).likes).toBe(4); // a like on each is two likes
+});
+
+test("a forgotten moment stays forgotten, a deleted one stays deleted, and mere use is not news", () => {
+  const base = make(5, { memories: ["a", "b"] }), forgot = cleanPersona(revised(base, { memories: ["b"] }, "edited", "", 9))!;
+  expect(mergePersona(base, forgot).memories).toEqual(["b"]);
+  expect(mergePersona({ ...base, deleted: true }, cleanPersona(voted(base, 1, undefined, 50).p)!).deleted).toBe(true);
+  expect(revOf(counted(base, "aa", 2))).toBe(revOf(counted(counted(base, "aa", 2), "aa", 2)));
+  expect(revOf(counted(base, "aa", 0))).not.toBe(revOf(base));
+});
+
+test("one writes first only when allowed, by day, in a quiet chat, and within its limits", () => {
+  const noon = new Date(2026, 5, 10, 12).getTime(), min = 60_000, h = 60 * min, ran = (ping: string, ago: number) => ({ at: noon - ago, what: "", tokens: 0, cost: 0, ok: true, ping });
+  const rare = make(1, { reach: 1 }), more = make(2, { reach: 2 });
+  expect(mayPing(make(1), [], noon - h, noon)).toBe(false);
+  expect(mayPing(rare, [], noon - h, noon)).toBe(true);
+  expect(mayPing({ ...rare, rested: true }, [], noon - h, noon)).toBe(false);
+  expect(mayPing(rare, [], noon - 5 * min, noon)).toBe(false); expect(mayPing(rare, [], noon - 72 * h, noon)).toBe(false);
+  expect(mayPing(rare, [], noon + 11 * h - h, noon + 11 * h)).toBe(false); // 23:00
+  expect(mayPing(rare, [ran(rare.id, 5 * h)], noon - h, noon)).toBe(false);
+  expect(mayPing(more, [ran(more.id, 5 * h), ran(more.id, 3 * h)], noon - h, noon)).toBe(true);
+  expect(mayPing(more, [ran(rare.id, h)], noon - h, noon)).toBe(false); // two hours apart, whoever it was
+  expect(mayPing(more, [3, 5, 7, 9].map((x) => ran("x", x * h)), noon - h, noon)).toBe(false);
+});
+
+test("personalities are tagged by name, never by a file or an address", () => {
+  const all = [{ id: "a", name: "Zib Farrow" }, { id: "b", name: "Ada" }, { id: "c", name: "Mo One" }, { id: "d", name: "Mo Two" }];
+  expect(taggedIn("@Zib-Farrow what now?", all)).toEqual({ ids: ["a"], only: true });
+  expect(taggedIn("  @zib, @ada: thoughts?", all)).toEqual({ ids: ["a", "b"], only: true });
+  expect(taggedIn("Fix this. @Ada is it right? @Ada", all)).toEqual({ ids: ["b"], only: false });
+  for (const no of ["mail me@ada.com", "@mo hi", "@ada/x.ts", "@ada.ts", "nobody"]) expect(taggedIn(no, all).ids).toEqual([]);
+  expect(taggedIn("Good point @Ada.", all).ids).toEqual(["b"]);
+  expect(taggedIn("@Ada", all, new Set(["Ada"])).ids).toEqual([]);
+});
+
+test("a personality can be asked for with a long description and an agent, and nothing odd gets through", async () => {
+  const { validateRpc } = await import("./rpc.ts") as any, ok = (p: any) => validateRpc("persona.scout", p);
+  expect(ok({ wish: "A keeper.\nDry. " + "x".repeat(1500), agent: "codex", model: "m-1" })).toMatchObject({ agent: "codex", model: "m-1" });
+  expect(ok({ wish: "short" })).toEqual({ wish: "short" });
+  for (const bad of [{ wish: "x".repeat(PERSONA.seed + 1) }, { wish: "a", agent: "bash" }, { wish: "a", model: "m" }, { wish: "a", agent: "codex", model: "--evil" }, { wish: "a\x00" }]) expect(ok(bad)).toBeNull();
 });

@@ -2,7 +2,7 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
-import { cleanPersona, cleanSettings } from "./persona.ts";
+import { PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { LIMITS } from "./agentchat.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
@@ -456,12 +456,15 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       }
       if (p.steer !== undefined && (typeof p.steer !== "boolean" || (p.steer && !p.thread))) return null; // steering needs the conversation it redirects
       if (p.queue !== undefined && (typeof p.queue !== "boolean" || (p.queue && (!p.thread || p.steer)))) return null; // queued behind the running reply of that conversation
+      // personalities asked to answer in side threads; `only`: the conversation's own agent stays out of it
+      const tag = ids(p.tag);
+      if (!tag || tag.length > 3 || (tag.length > 0 && !p.thread) || (p.only !== undefined && (p.only !== true || !tag.length))) return null;
       // from the server's agent queue: the job to report back, where it came from, and an optional shared transcript (written to a file for the agent)
       if (p.job !== undefined && (typeof p.job !== "string" || !HEX16.test(p.job))) return null;
       if (p.origin !== undefined && p.origin !== "queue" && p.origin !== "handover") return null;
       if (p.context !== undefined && (typeof p.context !== "string" || !p.context.trim() || p.context.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.context))) return null;
       if (p.contextTitle !== undefined && (typeof p.contextTitle !== "string" || p.contextTitle.length > 120 || CTRL.test(p.contextTitle))) return null;
-      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.mentor ? { mentor: true } : {}), ...(p.autoContinue ? { autoContinue: true } : {}), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}),
+      return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.mentor ? { mentor: true } : {}), ...(p.autoContinue ? { autoContinue: true } : {}), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}), ...(tag.length ? { tag } : {}), ...(p.only ? { only: true } : {}),
         ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(mentions.length ? { mentions } : {}) };
     }
     case "chat.file": {
@@ -478,7 +481,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { upload: p.upload, seq, total, data: p.data };
     }
     case "chat.learner": return {};
-    case "persona.list": return {};
+    case "persona.list": return typeof p.rev === "string" && /^[0-9a-z]{1,16}$/.test(p.rev) ? { rev: p.rev } : {};
     case "persona.settings": return p.settings && typeof p.settings === "object" ? { settings: cleanSettings(p.settings) } : null;
     case "persona.put": { const persona = cleanPersona(p.persona); return persona && { persona }; }
     case "persona.delete": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
@@ -488,7 +491,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.turn !== undefined && (typeof p.turn !== "string" || !/^[0-9a-f]{12,16}$/.test(p.turn))) return null;
       if (p.how !== undefined && p.how !== "tone" && p.how !== "switch") return null;
       return { thread: p.thread, vote: p.vote, ...(p.turn ? { turn: p.turn } : {}), ...(p.how ? { how: p.how } : {}) };
-    case "persona.scout": return typeof p.wish === "string" && p.wish.trim() && p.wish.length <= 300 ? { wish: p.wish.trim() } : null;
+    case "persona.scout": return typeof p.wish === "string" && p.wish.trim() && p.wish.length <= PERSONA.seed && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.wish)
+      && (p.agent === undefined ? p.model === undefined : ["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string))
+      && (p.model === undefined || (typeof p.model === "string" && /^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model)))
+      ? { wish: p.wish.trim(), ...(p.agent ? { agent: p.agent } : {}), ...(p.model ? { model: p.model } : {}) } : null;
     case "persona.develop": return typeof p.id === "string" && HEX16.test(p.id) && (p.how === "deepen" || p.how === "portrait") ? { id: p.id, how: p.how } : null;
     case "chat.journal": {
       const from = int(p.from, 0, 1e6, 0), limit = int(p.limit, 1, 100, 25);

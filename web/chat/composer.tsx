@@ -49,7 +49,7 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands }: {
+export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands, people }: {
   dev?: string; workspace?: string; id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
   /** While running: queue the message to be sent when the reply finishes. Without it, a running reply can only be stopped. */
   onQueue?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
@@ -60,6 +60,8 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
   foot?: ComponentChildren; floating?: boolean; prefill?: Prefill;
   /** Slash commands: typing "/" at the start offers them; Enter on "/name …" runs one instead of sending. */
   commands?: SlashCommand[];
+  /** Who can be tagged with @, offered before files. `id`: what is written after the @. */
+  people?: Suggestion[];
 }) {
   const [text, setText] = useState(() => readDraft(id));
   const [images, setImages] = useState<Picked[]>([]);
@@ -110,10 +112,11 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
       try {
         const r = await suggestFiles(m.query);
         if (my !== token.current) return;
-        setItems(r.slice(0, 8).map((raw) => {
+        const q = m.query.toLowerCase(), who = (people ?? []).filter((p) => p.id.toLowerCase().startsWith(q) || p.id.toLowerCase().includes("-" + q)).slice(0, 5);
+        setItems([...who, ...r.slice(0, 8 - who.length).map((raw) => {
           const dir = raw.endsWith("/"), p = dir ? raw.slice(0, -1) : raw; // a folder is offered as "name/", tagged as its path
           return { id: p, label: (p.split("/").pop() ?? p) + (dir ? "/" : ""), hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: dir ? ("folder" as const) : ("file" as const) };
-        }));
+        })]);
         setActive(0); setListShown(true);
       } catch { if (my === token.current) setListShown(false); }
     }, 120);
@@ -141,7 +144,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     if (!s || !m) return;
     const after = text.slice(caret);
     const next = text.slice(0, m.start) + "@" + s.id + " " + after.replace(/^\S*/, "");
-    chosen.current.add(s.id);
+    if (!people?.includes(s)) chosen.current.add(s.id);
     setText(next); setListShown(false);
     const pos = m.start + s.id.length + 2;
     placeCaret(next, pos);

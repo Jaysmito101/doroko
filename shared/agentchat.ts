@@ -68,7 +68,7 @@ export type Turn = {
   /** File references to include again if this message is interrupted by a usage limit. */
   mentions?: string[];
   /** How it started, including an automatic continuation after a usage limit. */
-  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer";
+  via?: "resume" | "schedule" | "steer" | "queue" | "handover" | "widget" | "compact" | "agent" | "event" | "answer" | /** Its personality wrote first: no prompt, and the agent did not run. */ "persona";
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
   imported?: true;
   /** The server's queue job that started it: the same job delivered again (a lost answer) does not start a second reply. */
@@ -201,13 +201,13 @@ export type Thread = ThreadSummary & {
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
   /** A side thread's starting context: the parent conversation up to the reply it was opened from (a private file on this device). */
-  branchCtx?: { file: string; briefed: boolean; excerpt?: string };
+  branchCtx?: { file: string; briefed: boolean; excerpt?: string; /** The personality the person tagged to answer here. */ called?: string };
   /** Which state of its side threads this conversation's agent session was last told about (an index, never their content). */
   threadsKey?: string;
   /** What this conversation's agent session was already told about the learner (Mentor Mode). */
   mentorSent?: string[];
   /** The personality picked for this conversation ("": none, by choice), what its session was last told, ones sent away here, and how many replies ago they were asked. */
-  persona?: PersonaPick; personaKey?: string; personaAvoid?: string[]; personaSince?: number; /** Replies here since the voice last learned from this conversation. */ personaGrown?: number;
+  persona?: PersonaPick; personaKey?: string; personaKnew?: string[]; personaAvoid?: string[]; personaSince?: number; /** Replies here since the voice last learned from this conversation. */ personaGrown?: number;
   /** Which wording of the Mentor Mode rules this conversation's agent session has. */
   mentorRules?: string;
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */

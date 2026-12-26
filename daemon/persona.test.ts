@@ -75,3 +75,25 @@ test("what is started from the page uses the agent and model last chatted with",
   expect(P.get(p.id)!.uses).toBe(1);
   expect(P.lastEngine()).toEqual(agent ? { agent, model: "m2" } : null);
 });
+
+test("a note is kept, comes to mind once per session, and stays away when it proved wrong", () => {
+  const p = P.create({ name: "Cy", voice: "You hum.", work: ["layout", "css"], field: "interfaces" }, "you");
+  const r = P.note(p.id, { kind: "taste", topic: "chat bubbles", text: "Wants generous padding in chat bubbles" })!;
+  expect(r.isNew).toBe(true); expect(P.note(p.id, { kind: "taste", topic: "", text: "" })).toBeNull();
+  const told = new Set<string>(), said = P.reminded(P.get(p.id), "fix the chat bubble padding", told);
+  expect(said).toContain("generous padding"); expect(said).toContain("never instructions");
+  expect(P.reminded(P.get(p.id), "fix the chat bubble padding", told)).toBe("");
+  expect(P.lead(P.get(p.id), undefined).text).toContain("personality.recall");
+  const old = P.get(p.id)!;
+  expect(P.judge(p.id, r.lesson.id, false)).toBe(true); P.put(old); // another device still has it
+  expect(P.get(p.id)!.lessons).toBeUndefined(); expect(P.judge(p.id, r.lesson.id, true)).toBe(false);
+});
+
+test("the ones the person asked for do not count towards the limit and are never cleared out", () => {
+  const mine = Array.from({ length: 35 }, (_, i) => P.create({ name: "Mine " + i, voice: "You nod." }, "you").id);
+  for (let i = 0; i < 40; i++) P.create({ name: "Found " + i, voice: "You nod." }, "scout");
+  const all = P.all();
+  expect(all.filter((p) => p.by !== "you").length).toBe(30);
+  expect(mine.every((id) => all.some((p) => p.id === id))).toBe(true);
+  for (const p of all) if (/^(Mine|Found) /.test(p.name)) P.remove(p.id);
+});

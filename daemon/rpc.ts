@@ -254,7 +254,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "account.revoke": { const r = account.revoke(p.revoked); endSessionsSoon(); return r; }
     case "agent.list": return agentrun.list();
     case "agent.status": return agentlock.active(typeof p.ws === "string" ? p.ws : undefined);
-    case "chat.send": return p.steer ? chat.steer(logger, p as any) : p.queue ? chat.enqueue(logger, p as any) : chat.send(logger, p as any);
+    case "chat.send": return p.tag ? chat.tagged(logger, p as any) : p.steer ? chat.steer(logger, p as any) : p.queue ? chat.enqueue(logger, p as any) : chat.send(logger, p as any);
     case "chat.queue.send": return chat.sendQueued(logger, p.thread as string, p.id as string);
     case "chat.queue.remove": return chat.removeQueued(p.thread as string, p.id as string);
     case "chat.pins": return chat.setPins(p.thread as string, p.pins as string[]);
@@ -267,7 +267,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.threads": return chat.list(p.ws as string | undefined);
     case "chat.learner": return chat.learnerRecords();
     case "chat.journal": return chat.journal(p);
-    case "persona.list": return personas.view();
+    case "persona.list": { const v = personas.view(); return p.rev && p.rev === v.rev ? { same: true } : v; }
     case "persona.settings": return personas.setSettings(p.settings);
     case "persona.put": return personas.put(p.persona as any);
     case "persona.delete": personas.remove(p.id as string); return { ok: true };
@@ -278,9 +278,10 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       if (!personas.enabled()) throw new Error("personalities are turned off");
       if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device");
       if (personas.view().busy) throw new Error("another personality is being worked on");
-      const engine = personas.lastEngine();
+      const engine = p.agent ? { agent: p.agent as string, ...(p.model ? { model: p.model as string } : {}) } : personas.lastEngine();
       if (!engine) throw new Error("this needs a coding agent on the device");
-      (m === "persona.scout" ? personas.scout(logger, engine, { wish: p.wish as string }) : personas.develop(logger, engine, p.id as string, p.how as "deepen" | "portrait")).catch((e) => logger.warn(`personality: ${(e as Error).message}`));
+      if (!personas.canRun(engine)) throw new Error("that agent is not installed on this device");
+      (m === "persona.scout" ? personas.scout(logger, engine, { wish: p.wish as string }) : personas.develop(logger, engine, p.id as string, p.how as "deepen" | "portrait", "", true)).catch((e) => logger.warn(`personality: ${(e as Error).message}`));
       return { ok: true };
     case "chat.thread": return chat.poll(p.thread as string, p.rev as number);
     case "chat.image": return chat.image(p.id as string);

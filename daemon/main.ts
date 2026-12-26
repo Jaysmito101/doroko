@@ -91,6 +91,7 @@ function run() {
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
   recoverContinuations(logger);
+  void import("./agentchat.ts").then((c) => c.startPings(logger)); // personalities allowed to write first
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   let attempt = 0;
   let ws: WebSocket | null = null;

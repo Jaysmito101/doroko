@@ -12,7 +12,7 @@
 .persona-row-text { display: grid; flex: 1; min-width: 0; }
 .persona-bar { display: grid; gap: 10px; } .persona-bar-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .persona-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
-.persona-wish { display: flex; gap: 8px; margin: 10px 0; } .persona-wish input { flex: 1; min-width: 0; }
+.persona-new { display: flex; justify-content: flex-end; margin: 10px 0; }
 .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 8px; margin-top: 10px; }
 .persona-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); color: inherit; text-decoration: none; }
 .persona-card:hover { border-color: var(--border-strong); } .persona-card.rested { opacity: .65; }
@@ -27,11 +27,25 @@
    Only what was said changes. Steps, code, diffs and cards keep their look, and the tints stay faint enough for the normal text colours. */
 @property --close { syntax: "<number>"; inherits: true; initial-value: 0; }
 .chat-body.texting { transition: --close 1.5s ease; }
-.texting { --them: hsl(var(--hue, 220) 60% 50%); --round: calc(4px + 10px * var(--close)); }
+/* --in: room for the bubble, there in full from the first reply that has one: its background must never touch the text. */
+.texting { --in: min(1, var(--close) * 8); --them: hsl(var(--hue, 220) 60% 50%); --round: calc(4px + 10px * var(--close)); }
 .texting .bubble { border-radius: var(--round) var(--round) 4px var(--round); }
 .texting:not(.mentoring) .bubble { background: color-mix(in srgb, var(--them) calc(16% * var(--close)), var(--surface-2)); border-color: color-mix(in srgb, var(--them) calc(30% * var(--close)), var(--border)); }
-.texting .reply:has(> .persona-by) > .said { width: fit-content; max-width: 100%; min-width: 0; padding: calc(7px * var(--close)) calc(11px * var(--close)); border-radius: 4px var(--round) var(--round) var(--round); background: color-mix(in srgb, var(--surface-3) calc(75% * var(--close)), transparent); }
+.texting .reply:has(> .persona-by) > .said { width: fit-content; max-width: 100%; min-width: 0; padding: calc(12px * var(--in)) calc(16px * var(--in)); border-radius: 4px var(--round) var(--round) var(--round); background: color-mix(in srgb, var(--surface-3) calc(75% * var(--close)), transparent); }
+.texting .reply:has(> .persona-by) > .reply-actions { margin-top: 0; }
+.texting .bubble { padding: calc(8px + 2px * var(--in)) calc(12px + 3px * var(--in)); }
 .texting .persona-by { font-weight: 550; color: color-mix(in srgb, var(--them) calc(35% * var(--close)), var(--text-2)); }
 .texting .persona-by .persona-av { zoom: calc(1 + .45 * var(--close)); border-radius: calc(28% + 22% * var(--close)); }
 .texting .composer-box { border-radius: calc(6px + 10px * var(--close)); }
 @media (prefers-reduced-motion: reduce) { .chat-body.texting { transition: none; } }
+.persona-set { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--border); }
+.persona-set > div:first-child { display: grid; gap: 3px; flex: 1 1 240px; min-width: 0; }
+.persona-swatch { justify-self: start; margin-top: 3px; padding: 6px 12px; border-radius: 12px 12px 4px 12px; border: 1px solid color-mix(in srgb, hsl(var(--hue) 60% 50%) 30%, var(--border)); background: color-mix(in srgb, hsl(var(--hue) 60% 50%) 16%, var(--surface-2)); }
+input[type=range].hue { flex: 1 1 200px; max-width: 280px; height: 28px; margin: 0; padding: 0; border: 0; box-shadow: none; appearance: none; background: none; cursor: pointer; }
+.hue::-webkit-slider-runnable-track { height: 10px; border-radius: 5px; background: linear-gradient(to right, hsl(0 60% 50%), hsl(60 60% 50%), hsl(120 60% 50%), hsl(180 60% 50%), hsl(240 60% 50%), hsl(300 60% 50%), hsl(359 60% 50%)); }
+.hue::-moz-range-track { height: 10px; border-radius: 5px; background: linear-gradient(to right, hsl(0 60% 50%), hsl(60 60% 50%), hsl(120 60% 50%), hsl(180 60% 50%), hsl(240 60% 50%), hsl(300 60% 50%), hsl(359 60% 50%)); }
+.hue::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; margin-top: -6px; border: 3px solid var(--text); border-radius: 50%; background: hsl(var(--hue) 60% 50%); }
+.hue::-moz-range-thumb { width: 16px; height: 16px; border: 3px solid var(--text); border-radius: 50%; background: hsl(var(--hue) 60% 50%); }
+.persona-rank { display: flex; align-items: center; gap: 10px; } .persona-rank h3 { margin-right: auto; } .persona-rank progress { width: 90px; height: 6px; accent-color: var(--accent); }
+.persona-notes { list-style: none; margin: 4px 0 8px; padding: 0; } .persona-notes li { display: flex; align-items: center; gap: 4px; padding: 6px 0; border-top: 1px solid var(--border); }
+.persona-notes li > div { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: var(--fs-sm); }
