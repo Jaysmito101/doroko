@@ -767,8 +767,7 @@ const reading = new Map<string, PersonaRef[]>();
 const pendingFollowUp = new Map<string, Turn>();
 export const readingIn = (thread: string) => reading.get(thread);
 type Reader = { id: string; score?: number; named?: boolean; previous?: Turn };
-/** This many read one message: up to three named agents and recent speakers combined; otherwise the one it concerns most, and a second when it is strongly theirs too. */
-const NAMED = 3, STRONG = 2 * RELEVANT;
+const STRONG = 2 * RELEVANT;
 /**
  * Has agents look at a chat here, wherever they live, and posts what they say, one after another. `who`: the likeliest first. Each seat is one
  * look that is paid for; an agent that is not free costs nothing, and the next in line takes its seat.
@@ -832,7 +831,9 @@ async function look(logger: Logger, who: Reader[], t: Thread, random = false, no
       else if (p.home) await askPeer(await openChannel(p.home.name), { op: "desk", q: "posted", persona: p.id, job: got.job, text: got.say } as PeerOp);
     } catch { /* only its history lacks it */ }
   };
-  const seats = who[0]?.named || who[0]?.previous ? who.map(() => 0) : random ? [0] : [0, STRONG];
+  // One spontaneous reply by default. A second needs a name match or strong relevance,
+  // even on follow-ups. Each seat can publish at most once, locally or remotely.
+  const seats = random ? [0] : [0, STRONG];
   let turns = Promise.resolve(); // they read at once, and speak one after another
   try { await Promise.all(seats.map(async (least) => { const got = await seat(least); if (got) turns = turns.then(() => post(got)); })); }
   finally {
@@ -858,13 +859,12 @@ export function lurk(logger: Logger, t: Thread, now = Date.now()): string[] {
     const previous = recent.get(p.id);
     return (previous || score >= RELEVANT) && (!d || ready(d, now) && d.desk.speak > 0) ? [{ id: p.id, score, named: score >= 100, previous }] : [];
   }).sort((a, b) => b.score - a.score), called = who.filter((x) => x.named);
-  const continuing = who.filter((x) => x.previous && !x.named).sort((a, b) => b.previous!.endedAt - a.previous!.endedAt);
-  const readers = called.length || continuing.length ? [...called, ...continuing].slice(0, NAMED) : who.slice(0, 5);
-  // Keep room for the usual topic matches when the follow-up moves on to a new subject.
-  if (!called.length && continuing.length) {
-    const matches = who.filter((x) => !x.previous);
-    readers.push(...matches.slice(0, matches[1] && matches[1].score >= STRONG ? 2 : 1).slice(0, NAMED - readers.length));
-  }
+  // A recent speaker gets first chance on a follow-up. Keep the remaining candidates
+  // in relevance order so a weak match can't block a stronger one.
+  const continuing = who.filter((x) => x.previous).sort((a, b) => b.previous!.endedAt - a.previous!.endedAt)[0];
+  const readers = called.length ? called.slice(0, 2)
+    : continuing ? [continuing, ...who.filter((x) => x !== continuing && x.score >= STRONG).slice(0, 1)]
+    : who.slice(0, 5);
   if (readers.length) void look(logger, readers, t, false, now).catch((e) => logger.warn(`agents: ${(e as Error).message}`));
   return readers.map((x) => x.id);
 }
