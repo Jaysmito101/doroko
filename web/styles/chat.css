@@ -381,7 +381,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 @media (min-width: 900px) { .chatsplit { height: calc(100dvh - var(--topbar-h)); } }
 .chats-tabs { padding: calc(var(--sp-3) + var(--sat)) var(--sp-3) var(--sp-2); }
 .chats-tabs .seg { display: flex; }
-.chats-tabs .seg button { flex: 1; }
+.chats-tabs .seg button { flex: 1; padding-inline: 6px; }
 .thread-search.grow { flex: 1; min-width: 0; margin-bottom: 0; }
 .chatsplit .agent-side-list { padding-top: 0; }
 .chats-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 2px; margin: 0 calc(var(--sp-2) * -1); padding: var(--sp-2) var(--sp-2) var(--sp-1); background: var(--surface); }

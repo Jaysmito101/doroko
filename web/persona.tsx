@@ -133,9 +133,9 @@ export function usePersonaSync() {
 
 // ---------------- the page ----------------
 /** The personalities of every online device as one set. Copies that differ are brought up to date on the way. */
-function useAll() {
-  const dir = useDirectory(), [got, setGot] = useState<Record<string, PersonaState | null>>({}), [n, setN] = useState(0);
-  const able = dir.devices.filter((d) => d.online && d.protocol >= PROTOCOL).map((d) => d.id), key = able.join(",");
+export function useAgentDirectory(dir: ReturnType<typeof useDirectory>, enabled = true) {
+  const [got, setGot] = useState<Record<string, PersonaState | null>>({}), [n, setN] = useState(0);
+  const able = enabled ? dir.devices.filter((d) => d.online && d.protocol >= PROTOCOL).map((d) => d.id) : [], key = able.join(",");
   useEffect(() => {
     let alive = true;
     for (const id of key.split(",").filter(Boolean)) listOf(id, true).then((s) => { if (alive) setGot((p) => ({ ...p, [id]: s })); }, () => { if (alive) setGot((p) => ({ ...p, [id]: p[id] ?? null })); });
@@ -166,7 +166,7 @@ const WHAT: Record<PersonaEvent["what"], [IconName, string]> = {
 
 export function PersonalitiesPage({ route }: { route: Route }) {
   usePageTitle("Agents");
-  const a = useAll(), [seed, setSeed] = useState(""), [failed, setFailed] = useState(""), s = a.settings;
+  const a = useAgentDirectory(useDirectory()), [seed, setSeed] = useState(""), [failed, setFailed] = useState(""), s = a.settings;
   /** What was asked for on a device, until its newest run is another one than before. */
   const [asked, setAsked] = useState<{ dev: string; had: number; seed?: boolean } | null>(null);
   useEffect(() => {

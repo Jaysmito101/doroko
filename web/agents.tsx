@@ -23,6 +23,7 @@ export function useDesks(devs: string[]): { desks: DeskOn[]; ready: boolean; rel
   const [got, setGot] = useState<Record<string, DeskOn[]>>({}), [n, setN] = useState(0), key = devs.join(",");
   useEffect(() => {
     let alive = true;
+    if (!key) return;
     const run = () => { if (!document.hidden) for (const dev of key.split(",").filter(Boolean)) rpc<DeskView[]>(dev, "desk.list").then((l) => { if (alive) setGot((p) => ({ ...p, [dev]: l.map((d) => ({ ...d, dev })) })); }, () => { if (alive) setGot((p) => ({ ...p, [dev]: p[dev] ?? [] })); }); };
     run();
     const t = setInterval(run, 4000);
@@ -100,7 +101,7 @@ function DeskStrip({ desk, device, call }: { desk: DeskOn; device: string; call:
     {desk.errands.map((e) => <span class="desk-pill" key={e.id}><Icon name="share" size={12} />Waiting for {e.device}<IconButton icon="x" label="Cancel this errand" onClick={() => void call("desk.cancel", { id: e.id })} /></span>)}
   </section>;
 }
-function DeskChat({ desk, name, onChange }: { desk: DeskOn; name: string; onChange: () => void }) {
+export function DeskChat({ desk, name, onChange }: { desk: DeskOn; name: string; onChange: () => void }) {
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
   return <div class="chat desk-chat"><div class="chat-body">
     {error && <Notice tone="danger">{error}</Notice>}

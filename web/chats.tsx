@@ -10,6 +10,8 @@ import { useAgentChoice } from "./chat/picker.tsx";
 import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { LocalMenu } from "./local.tsx";
+import { DeskChat, stateOf, useDesks } from "./agents.tsx";
+import { Avatar, useAgentDirectory } from "./persona.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
@@ -77,7 +79,7 @@ function useAllChats(dir: Directory) {
 /**
  * Chats (#/): every conversation on every device and with every agent, in one window. The list is on the left; the open conversation, or a
  * new chat, on the right (on a phone, one at a time). It uses the same conversation view as a workspace's Agent tab; that tab stays where
- * it was, for when you go to a workspace yourself. Notifications from agents are the list's other tab.
+ * it was, for when you go to a workspace yourself. DMs and notifications share the sidebar.
  */
 export function ChatsPage({ route }: { route: Route }) {
   usePageTitle("Chats");
@@ -88,6 +90,17 @@ export function ChatsPage({ route }: { route: Route }) {
   const open = a === "c" && !!dev && !!ws && !!thread;
   const fresh = route.q.get("new") === "1" || a === "new";
   const notes = route.q.get("view") === "notifications" || a === "inbox";
+  const dms = route.q.get("view") === "dms", dm = route.q.get("dm");
+  const people = useAgentDirectory(dir, dms || !!dm);
+  const sessions = useDesks(people.able);
+  const loading = people.loading || !sessions.ready;
+  const contacts = people.settings?.enabled ? sessions.desks.flatMap((desk) => {
+    const p = people.everyone.find((x) => x.id === desk.id);
+    return p ? [{ desk, p, status: stateOf(desk), device: people.nameOf(desk.dev) }] : [];
+  }).sort((a, b) => a.p.name.localeCompare(b.p.name)) : [];
+  const selected = contacts.find(({ desk }) => desk.thread === dm);
+  const [query, setQuery] = useState("");
+  const matches = contacts.filter(({ p, device }) => (p.name + " " + device).toLowerCase().includes(query.trim().toLowerCase()));
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
   const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), view: v === "chats" ? undefined : v });
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
@@ -104,14 +117,45 @@ export function ChatsPage({ route }: { route: Route }) {
   };
   return (
     <div class={"chatsplit"}>
-      <div class={"agentview" + (open || fresh ? " has-main" : "") + (side ? "" : " no-side")}>
+      <div class={"agentview" + (open || fresh || dm ? " has-main" : "") + (side ? "" : " no-side")}>
         <aside class="agent-side" aria-label="Chats">
-          <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Chats or notifications" onChange={showList}
-            options={[["chats", "Chats"], ["notifications", "Notifications", unread]]} /></div>
-          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} current={open ? thread : ""} fresh={fresh} />}</div>
+          <div class="chats-tabs"><Segmented value={notes ? "notifications" : dms ? "dms" : "chats"} label="Conversation lists" onChange={showList}
+            options={[["chats", "Chats"], ["dms", "DMs"], ["notifications", "Notifications", unread]]} /></div>
+          <div class="agent-side-list">{notes ? <Notifications /> : dms ? (
+            <div class="stack">
+              <div class="chats-bar">
+                <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={query} placeholder="Search agents" aria-label="Search agents" onInput={(e) => setQuery(e.currentTarget.value)} /></div>
+                <IconButton icon="plus" label="Start or manage agents" class="chats-new" onClick={() => go(["personalities"])} />
+              </div>
+              {matches.length ? <ul class="threads">{matches.map(({ desk, p, status, device }) => (
+                <li key={desk.thread} class={"thread" + (dm === desk.thread ? " sel" : "")}>
+                  <a class="thread-link" href={href([], { view: "dms", dm: desk.thread })} aria-current={dm === desk.thread ? "page" : undefined}>
+                    <Avatar p={p} svg={p.avatar} size={34} />
+                    <span class="thread-main">
+                      <span class="thread-title truncate">{p.name}</span>
+                      <span class={"thread-sub truncate" + (status.tone === "ok" ? " live-text" : status.tone === "warn" ? " warn-text" : "")}>{status.text}</span>
+                      <span class="thread-meta"><Icon name="monitor" size={12} /><span class="truncate">{device}</span></span>
+                    </span>
+                  </a>
+                </li>
+              ))}</ul> : loading ? <Spinner /> : contacts.length ? <p class="muted">No matching agents</p> :
+                <Empty icon="message" title="No agents available">Connect their device or <a href={href(["personalities"])}>start an agent</a>.</Empty>}
+            </div>
+          ) : <AllChats dir={dir} current={open ? thread : ""} fresh={fresh} />}</div>
         </aside>
         <section class="agent-main">
-          {open
+          {dm ? <>
+            <BarHeader class="chat-head bare">
+              <IconButton icon="chevron-left" label="Back to DMs" class="chat-back" onClick={() => go([], { view: "dms" })} />{sideToggle}
+              {selected ? <>
+                <Avatar p={selected.p} svg={selected.p.avatar} size={30} />
+                <div class="grow truncate"><strong>{selected.p.name}</strong><div class="small faint truncate">{selected.status.text} · {selected.device}</div></div>
+                <Button onClick={() => go(["personalities", selected.p.id])}>Agent page</Button>
+              </> : <strong>Direct messages</strong>}
+            </BarHeader>
+            {selected ? <DeskChat key={dm} desk={selected.desk} name={selected.p.name} onChange={sessions.reload} /> :
+              loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
+          </> : open
             ? (agents.length || !dir.loading
               ? <ThreadPane key={dev + thread} devId={dev} wsId={ws} base={[]} threadId={thread} installed={agents} sideToggle={sideToggle} onChanged={() => {}} onDelete={remove} onRename={rename} />
               : <Spinner />)
