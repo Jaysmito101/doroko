@@ -29,6 +29,9 @@ const put = (id: string, t: any) => writeFileSync(join(threadsDir, id + ".json")
 const RUNNING = "aaaaaaaaaaaaaaaa", DONE = "bbbbbbbbbbbbbbbb", CORRUPT = "cccccccccccccccc", MISMATCH = "dddddddddddddddd", ATT = "eeeeeeeeeeeeeeee";
 put(RUNNING, thread(RUNNING, { running: true, turnList: [{ ...thread(RUNNING).turnList[0], state: "running", endedAt: 0, blocks: [{ k: "text", text: "partial" }] }] }));
 put(DONE, thread(DONE, { turnList: [{ ...thread(DONE).turnList[0], attachments: [{ id: ATT, name: "image-1.png", mime: "image/png", size: PNG.length }] }] }));
+const STEP = "8888888888888888", STEP_IMG = "8989898989898989";
+put(STEP, thread(STEP, { ws: "w3", turnList: [{ ...thread(STEP).turnList[0], blocks: [{ k: "tool", id: "x", name: "Read", input: "{}", status: "ok", output: "", images: [{ id: STEP_IMG, mime: "image/png", size: PNG.length }] }] }] }));
+writeFileSync(join(uploadsDir, STEP_IMG + ".png"), PNG);
 put(CORRUPT, "{ this is not json");
 put(MISMATCH, thread("ffffffffffffffff")); // the file name and the id inside disagree
 const QUEUED = "9a9a9a9a9a9a9a9a", Q1 = "0000000000000001", Q2 = "0000000000000002", Q3 = "0000000000000003";
@@ -67,7 +70,7 @@ describe("saved conversations", () => {
   });
   test("a corrupt file or one whose id does not match its name is skipped, not fatal", () => {
     const ids = chat.list().map((t) => t.id).sort();
-    expect(ids).toEqual([RUNNING, DONE, QUEUED, LIMITED, PARENT, ...NEST].sort());
+    expect(ids).toEqual([STEP, RUNNING, DONE, QUEUED, LIMITED, PARENT, ...NEST].sort());
   });
   test("listing is newest first and can be limited to one workspace", () => {
     expect(chat.list("w1").length).toBe(4);
@@ -240,4 +243,16 @@ test("old threads: Claude's running session total becomes each turn's own cost",
   chat.perTurnCosts(t);
   expect(t.turnList.map((x: any) => x.usage.cost === undefined ? undefined : Math.round(x.usage.cost * 100) / 100)).toEqual([35, undefined, 13.6, 0.45, 2]);
   expect(t.sessionCost).toBe(2);
+});
+
+test("a picture a tool returned is served, and survives the cleanup", () => {
+  const file = join(uploadsDir, STEP_IMG + ".png");
+  expect(chat.media(STEP_IMG)).toMatchObject({ kind: "image", mime: "image/png", data: PNG.toString("base64") });
+  chat.pruneUploads(Date.now() + 40 * 86_400_000);
+  expect(existsSync(file)).toBe(true);
+});
+test("deleting a conversation deletes the pictures its tools returned", () => {
+  chat.del(log, STEP);
+  expect(existsSync(join(uploadsDir, STEP_IMG + ".png"))).toBe(false);
+  expect(() => chat.media(STEP_IMG)).toThrow("unknown");
 });

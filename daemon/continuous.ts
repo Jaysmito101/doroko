@@ -599,6 +599,7 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   const parseLine = (line: string) => {
     for (const event of parser?.(line) ?? []) {
       if (event.t === "text") response = (response + event.delta).slice(-8000);
+      if (event.t === "toolres") delete event.images; // not kept here: the text says there was one
       try { recorder?.event(event); } catch {}
       onProgress(event);
     }

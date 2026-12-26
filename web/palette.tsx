@@ -16,6 +16,7 @@ async function loadTargets(): Promise<Target[]> {
     { id: "devices", label: "Devices", icon: "monitor", hash: to(["devices"]) },
     { id: "calendar", label: "Calendar", icon: "calendar", hash: to(["calendar"]) },
     { id: "learn", label: "Learning", icon: "mentor", hash: to(["learn"]) },
+    { id: "personalities", label: "Personalities", icon: "smile", hash: to(["personalities"]) },
     { id: "account", label: "Account", icon: "user", hash: to(["account"]) },
   ];
   const r = await api<Device[]>("/api/devices");

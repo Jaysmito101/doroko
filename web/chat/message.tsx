@@ -15,6 +15,7 @@ import { useSmoothText } from "./smooth.ts";
 import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
+import { AskVoice, SpokenBy } from "../persona.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
 import { ProcessCard } from "./processcard.tsx";
 import { CheckpointCard, WaitCard } from "./runcards.tsx";
@@ -95,7 +96,7 @@ function Doing({ what, writing, from }: { what?: string; writing: boolean; from:
 }
 
 function Text({ text, live, at }: { text: string; live: boolean; at: Place }) {
-  return <div class={live ? "streaming" : undefined}><Markdown text={useSmoothText(text, live)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} /></div>;
+  return <div class={"said" + (live ? " streaming" : "")}><Markdown text={useSmoothText(text, live)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} /></div>;
 }
 
 /**
@@ -199,7 +200,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
   const draw = (p: Part): ComponentChildren => {
     const isLast = p === parts[parts.length - 1];
     if (p.t === "text") return <Text key={p.key} text={p.text} live={running && isLast} at={at} />;
-    if (p.t === "steps") return <Steps key={p.key} steps={p.steps} live={running && isLast} root={at.root} link={(f, l) => fileHref(at, f, l)} />;
+    if (p.t === "steps") return <Steps key={p.key} steps={p.steps} live={running && isLast} devId={at.devId} root={at.root} link={(f, l) => fileHref(at, f, l)} />;
     const b = p.b;
     switch (b.k) {
       case "error": return <Notice key={p.key} tone="danger">{b.text}</Notice>;
@@ -224,6 +225,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
   const usage = usageLine(turn), failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
+      {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} />}
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>
@@ -251,6 +253,7 @@ export function AssistantMessage({ turn, at, latest, onRetry, threads, onThread,
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
         {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}
+      {latest && !running && <AskVoice dev={at.devId} thread={at.threadId} turn={turn} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../../shared/agentchat.ts";
-import { type Step, bareCommand, changedFiles, describe as say, duration, editDiff, filesOf, foldWork, kindOf, partsOf, relative, summarize } from "./activity.ts";
+import { type Step, argsOf, bareCommand, changedFiles, describe as say, duration, editDiff, ends, filesOf, foldWork, kindOf, numbered, outcome, partsOf, relative, summarize, took } from "./activity.ts";
 import { groupThreads, withOpenSide } from "./threads.ts";
 
 let id = 0;
@@ -83,4 +83,31 @@ test("conversations are grouped: what needs you or is running first, then by day
   expect(groupThreads(all, "zzz", now)).toEqual([]);
   // resolved ones go last, whatever their age
   expect(groupThreads([t("put away", 1, { resolved: { at: now } }), t("old", 40 * day)], "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Older", ["old"]], ["Resolved", ["put away"]]]);
+});
+
+test("what came of a step, in a few characters", () => {
+  const done = (name: string, input: unknown, output: string, status: Step["status"] = "ok") => outcome({ ...step(name, input, status), output });
+  expect(done("Bash", { command: "bun test shared" }, " 27 pass\n 0 fail\nRan 27 tests")).toEqual({ text: "27 passed" });
+  expect(done("Bash", { command: "pytest" }, "Exit code 1\n== 2 failed, 5 passed in 1s", "error")).toEqual({ text: "5 passed, 2 failed", bad: true });
+  expect(done("Bash", { command: "ls" }, "Exit code 2\nno such file", "error")).toEqual({ text: "exit 2", bad: true });
+  expect(done("Bash", { command: "ls" }, "3 passes")).toBeNull();
+  expect(done("Edit", { file_path: "a", old_string: "x", new_string: "y\nz" }, "")).toEqual({ text: "+2 −1" });
+  expect(done("Read", { file_path: "a" }, "     9\tx\n    10\ty")).toEqual({ text: "2 lines" });
+  expect(done("Grep", { pattern: "q" }, "a.ts:3:q")).toEqual({ text: "1 result" });
+});
+
+test("a read file keeps its own line numbers; other output is left alone", () => {
+  expect(numbered("     9→a\n    10→\n    11→  b")).toEqual({ from: 9, text: "a\n\n  b" });
+  expect(numbered("1\ta\n2\tb\n\n<system-reminder>x</system-reminder>")).toEqual({ from: 1, text: "a\nb" });
+  expect(numbered("1\ta\n5\tb")).toBeNull();
+  expect(numbered("hello")).toBeNull();
+});
+
+test("arguments by name, both ends of long output, and time taken", () => {
+  expect(argsOf('{"q":"x","n":3,"empty":"","o":{"a":1}}')).toEqual([["q", "x"], ["n", "3"], ["o", '{\n  "a": 1\n}']]);
+  expect(argsOf('{"q":"x')).toBeNull();
+  const l = Array.from({ length: 100 }, (_, i) => String(i));
+  expect(ends(l, 10, 20)).toMatchObject({ skipped: 70, head: l.slice(0, 10), tail: l.slice(80) });
+  expect(ends(l.slice(0, 33), 10, 20).skipped).toBe(0);
+  expect([100, 1500, 65_000].map((ms) => took({ ...step("Read", {}), at: 1, endedAt: 1 + ms }))).toEqual(["", "1.5s", "1m 5s"]);
 });

@@ -8,6 +8,8 @@ import { writeAtomic } from "./atomicfile.ts";
 import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
+import * as personas from "./persona.ts";
+import { refOf, settled } from "../shared/persona.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
@@ -163,7 +165,12 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...voiceOf(t), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: t.turnList[t.turnList.length - 1]!.state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const voiceOf = (t: Thread): Pick<ThreadSummary, "voice"> => {
+  if (!personas.enabled()) return {};
+  const p = personas.get(t.persona?.id), close = p && personas.view().settings.texting ? settled(t.turnList.filter((x) => x.persona?.id === p.id && x.state === "done").length) : 0;
+  return { voice: { by: t.persona?.by ?? "auto", ...(p ? { persona: refOf(p), ...(close ? { close } : {}) } : {}) } };
+};
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -409,7 +416,7 @@ export function branch(logger: Logger, parentId: string, turnId: string): Thread
   const t: Thread = {
     id, agent: p.agent, ws: p.ws, title: ("↳ " + (target.prompt.replace(/\s+/g, " ").trim() || p.title)).slice(0, 60), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
     ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}),
-    ...(p.mentor ? { mentor: true } : {}),
+    ...(p.mentor ? { mentor: true } : {}), ...(p.persona ? { persona: p.persona } : {}),
     branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now }, branchCtx: { file, briefed: false, excerpt },
   };
   threads.set(id, t);
@@ -519,11 +526,13 @@ export function poll(id: string, rev: number): ThreadPoll {
   return { thread: { ...summary(t), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
 }
 
+/** Stored pictures and videos a block shows. */
+const mediaIds = (b: Block): string[] => b.k === "media" ? [b.id] : b.k === "tool" ? (b.images ?? []).map((x) => x.id) : [];
 function removeFiles(t: Thread) {
   for (const turn of t.turnList) {
     const ids = [
       ...turn.attachments.map((a) => a.id),
-      ...turn.blocks.filter((b): b is Extract<Block, { k: "media" }> => b.k === "media").map((b) => b.id),
+      ...turn.blocks.flatMap(mediaIds),
     ];
     for (const x of turn.attachments) if (x.file) removeFile(x.id);
     for (const id of ids) { try { for (const f of readdirSync(updir())) if (f.startsWith(id + ".")) rmSync(join(updir(), f), { force: true }); } catch {} }
@@ -730,7 +739,7 @@ export function pruneUploads(now = Date.now()): number {
     for (const t of threads.values()) {
       for (const x of t.turnList) {
         for (const a of x.attachments) used.add(a.id);
-        for (const b of x.blocks) if (b.k === "media") used.add(b.id);
+        for (const b of x.blocks) for (const id of mediaIds(b)) used.add(id);
       }
       for (const q of t.queue ?? []) for (const id of q.images ?? []) used.add(id);
     }
@@ -800,7 +809,7 @@ export function saveMedia(buf: Buffer, name: string, caption?: string): { id: st
 export function image(id: string): { mime: string; size: number; data: string } {
   load();
   if (!HEX.test(id)) throw new Error("bad image id");
-  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => b.k === "media" && b.id === id)))) throw new Error("unknown image");
+  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => mediaIds(b).includes(id))))) throw new Error("unknown image");
   const { file, mime } = uploadPath(id);
   const buf = readFileSync(file);
   return { mime, size: buf.length, data: buf.toString("base64") };
@@ -810,7 +819,7 @@ export function image(id: string): { mime: string; size: number; data: string } 
 export function media(id: string, offset?: number): { kind: "image" | "video"; mime: string; size: number; tooLarge: boolean; data: string } {
   load();
   if (!HEX.test(id)) throw new Error("bad media id");
-  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => b.k === "media" && b.id === id)))) throw new Error("unknown media");
+  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => mediaIds(b).includes(id))))) throw new Error("unknown media");
   let found: { file: string; mime: string } | null = null;
   for (const [mime, ext] of MEDIA_MAGIC) {
     const file = join(updir(), `${id}.${ext}`);
@@ -1188,8 +1197,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const threadIndex = kids.length && (!resume || t.threadsKey !== tKey) ? threadsNote(kids, resume ? t.threadsKey : undefined) : "";
   // After a compaction the next session starts from the summary (agents without a session get it with every message, in place of the history).
   const recap = !resume && t.summary ? `[Earlier in this conversation (summarised when it was compacted):\n${t.summary}]\n\n` : "";
+  // The personality: one short card per session, again only when the voice changed (shared/persona.ts).
+  const mine = !via && !a.job && !a.origin; // the person's own words
+  if (personas.enabled() && mine && !t.persona) { const p = personas.pick(`${t.title} ${a.prompt}`, t.personaAvoid); if (p) t.persona = { id: p.id, by: "auto" }; }
+  const persona = via !== "compact" && personas.enabled() ? personas.get(t.persona?.id) : undefined;
+  const voice = via === "compact" ? { text: "", key: t.personaKey } : personas.lead(persona, resume ? t.personaKey : undefined);
+  if (persona) { turn.persona = refOf(persona); personas.used(persona.id, engineOf(t)); }
   const lead = history ? `Earlier in this conversation:\n${history}\n\nNew message:\n` : "";
-  const body = via === "compact" ? lead + COMPACT_PROMPT : recap + lead + (via === "steer" ? steerNote(a.interrupted) : "") + brief + a.prompt + tagged + attached + notes + threadIndex + sharedNote(t.id, resume ? t.sharedSeen ?? 0 : 0);
+  const body = via === "compact" ? lead + COMPACT_PROMPT : recap + lead + (via === "steer" ? steerNote(a.interrupted) : "") + brief + (voice.text ? voice.text + "\n\n" : "") + a.prompt + tagged + attached + notes + threadIndex + sharedNote(t.id, resume ? t.sharedSeen ?? 0 : 0);
   // The Doroko bridge for this turn: how the agent asks the person something, notifies them, schedules a follow-up, uses their tools.
   const id0 = t.id;
   if (t.mentor) sweep(learningOf(t));
@@ -1202,6 +1217,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort,
     hooks: {
       mentor: mentor?.hooks,
+      ...(personas.enabled() ? { persona: personaHooks(logger, thread0) } : {}),
       ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
       settle: (id, state, answer, extra) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; if (extra) Object.assign(b, extra); bump(); } },
       notice: (n) => { turn.blocks.push({ k: "notice", ...n }); bump(); },
@@ -1275,6 +1291,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   // what "undo this reply" goes back to: recorded now, before the agent (which needs a model round-trip first) can change anything
   if (via !== "compact") void undo.snapshot(root).then((snap) => { if (snap && !turn.snapshot) { turn.snapshot = snap; saveSoon(t); } });
   if (RESUMES.has(a.agent)) { t.threadsKey = tKey; t.sharedSeen = now; }
+  if (voice.key) t.personaKey = voice.key; else delete t.personaKey;
   if (RESUMES.has(a.agent)) t.notesKey = nKey; // a failed first reply leaves no session, and the next message starts fresh with it anyway
   if (t.handover) t.handover.briefed = true; // told once, on the first reply after the handover
   if (t.branchCtx) t.branchCtx.briefed = true;
@@ -1304,7 +1321,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     else if (e.t === "tool") { // the same call again: its name or input arrived (or grew) after it started, so update it in place
       const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined;
       if (b) { if (e.name) b.name = e.name; if (e.input && e.input !== "{}") b.input = e.input; }
-      else turn.blocks.push({ k: "tool", id: e.id, name: e.name, input: e.input, status: "running", output: "" });
+      else turn.blocks.push({ k: "tool", id: e.id, name: e.name, input: e.input, status: "running", output: "", at: Date.now() });
     }
     else if (e.t === "step") { // an agent step that is not a tool call (Antigravity): shown as one, updated as it moves on
       const id = `step:${e.stepIndex ?? e.name}`;
@@ -1312,7 +1329,12 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       if (b) { b.status = e.state; if (e.detail) b.output = e.detail; }
       else turn.blocks.push({ k: "tool", id, name: e.name, input: "{}", status: e.state, output: e.detail ?? "" });
     }
-    else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) { b.status = e.ok ? "ok" : "error"; b.output = e.output; } }
+    else if (e.t === "toolres") { const b = turn.blocks.find((x) => x.k === "tool" && x.id === e.id) as Extract<Block, { k: "tool" }> | undefined; if (b) {
+      b.status = e.ok ? "ok" : "error"; b.output = e.output; b.endedAt = Date.now();
+      const room = LIMITS.replyImages - turn.blocks.reduce((n, x) => n + (x.k === "tool" ? x.images?.length ?? 0 : 0), 0), kept: NonNullable<typeof b.images> = [];
+      for (const data of (e.images ?? []).slice(0, Math.max(0, room))) try { const m = saveMedia(Buffer.from(data, "base64"), ""); kept.push({ id: m.id, mime: m.mime, size: m.size }); } catch { /* not a picture we can show, or the disk is full */ }
+      if (kept.length) { b.images = kept; if (kept.length === e.images!.length) b.output = b.output.replace(/^\[image\](\n|$)/gm, "").trimEnd(); }
+    } }
     else if (e.t === "error") { turn.limitResetAt = e.limitResetAt; turn.blocks.push({ k: "error", text: e.text }); }
     else if (e.t === "session") { thread.session = e.id; sessionSeen = true; }
     else if (e.t === "context") thread.context = e.tokens;
@@ -1370,13 +1392,14 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
       if (text) { // the next message starts a fresh session from this summary
         thread.summary = text.slice(0, RECAP_MAX); thread.compactedAt = thread.turnList.length;
-        delete thread.session; delete thread.notesKey; delete thread.sessionCost; delete thread.sessionTokens; delete thread.context;
+        delete thread.session; delete thread.personaKey; delete thread.notesKey; delete thread.sessionCost; delete thread.sessionTokens; delete thread.context;
       }
     }
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
     live.delete(thread.id); thread.running = false; delete thread.proc; agentlock.release(owner); touch();
     if (thread.autoContinue && !thread.handedOver && threads.has(thread.id) && (thread.limitWait = limitWait(turn))) armContinuation(logger, thread);
+    if (turn.state === "done" && mine && threads.has(thread.id)) personaAfter(logger, thread, turn);
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
     if (a.job) reportJob(a.job, turn, thread.id);
@@ -1385,6 +1408,85 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   }).catch((e) => logger.error(`agent turn ${turn.id} cleanup failed: ${e instanceof Error ? e.message : e}`));
   touch();
   return { ...summary(thread), turn: turn.id };
+}
+
+// ---------------- personalities (daemon/persona.ts) ----------------
+/** The background agents use what the chat uses. */
+const engineOf = (t: Thread) => ({ agent: t.agent, ...(t.model ? { model: t.model } : {}) });
+const ASK_AFTER = 3, ASK_CHANCE = 0.35;
+/** After a reply to the person: now and then a moment to say whether they like the voice; without one, look for a fit in the background. */
+function personaAfter(logger: Logger, t: Thread, turn: Turn) {
+  if (!personas.enabled()) return;
+  if (turn.persona) {
+    t.personaSince = (t.personaSince ?? 0) + 1;
+    if (t.personaSince >= ASK_AFTER && Math.random() < ASK_CHANCE) { turn.persona.ask = true; t.personaSince = 0; turn.rev = ++t.rev; notify(t.ws, "chat"); }
+    return;
+  }
+  if (!t.persona && t.turnList.length >= 2) findPersona(logger, t); // one message says too little about the work, and may be all there is
+}
+/** What the personality agents may read: what was said here, then in the other threads of the conversation. Newest kept, no code or tool output. */
+function chatText(t: Thread): string {
+  const said = (s: string, max: number) => s.replace(/```[\s\S]*?(```|$)/g, " [code] ").replace(/\S+@\S+\.\w+/g, "[email]").replace(/[A-Za-z0-9_\-+/=.]{32,}/g, "[…]").replace(/\s+/g, " ").trim().slice(0, max);
+  const read = (x: Thread, room: number) => {
+    const lines: string[] = [];
+    for (const turn of x.turnList.filter((y) => !y.via && !y.imported).reverse()) {
+      const reply = turn.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
+      const line = `Person: ${said(turn.prompt, 600)}${reply ? `\nAgent: ${said(reply.text, 300)}` : ""}`;
+      if ((room -= line.length) < 0) break;
+      lines.unshift(line);
+    }
+    return lines.length ? `## ${said(x.title, 100)}\n${lines.join("\n")}` : "";
+  };
+  const root = threads.get(rootOf(t.id)), others = [...(root ? [root] : []), ...threadsBelow(rootOf(t.id))].filter((x) => x.id !== t.id).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4);
+  return [read(t, 9000), ...others.map((x) => read(x, 1500))].filter(Boolean).join("\n\n");
+}
+function findPersona(logger: Logger, t: Thread) {
+  if (!personas.view().settings.auto || !personas.mayRun(engineOf(t))) return;
+  personas.scout(logger, engineOf(t), { chat: chatText(t) }, t.personaAvoid).then((p) => { if (p && threads.get(t.id) === t && !t.persona) setVoice(t, { id: p.id, by: "auto" }); }, (e) => logger.warn(`personality: ${(e as Error).message}`));
+}
+function setVoice(t: Thread, pick: Thread["persona"]) { if (pick) t.persona = pick; else delete t.persona; t.personaSince = 0; t.rev++; save(t); notify(t.ws, "chat"); }
+const own = (id: string) => { load(); const t = threads.get(id); if (!t) throw new Error("unknown thread"); return t; };
+
+/** The person's choice for one conversation: a personality, "none", or "auto". It starts with the next message. */
+export function chooseVoice(id: string, to: string): ThreadSummary {
+  const t = own(id);
+  if (to !== "none" && to !== "auto" && !personas.get(to)) throw new Error("unknown personality");
+  setVoice(t, to === "auto" ? undefined : { id: to === "none" ? "" : to, by: "you" });
+  return summary(t);
+}
+/** The person's answer to "do you like it?", from a reply or from the picker. 0 closes the question. */
+export function voteVoice(logger: Logger, id: string, turnId: string | undefined, v: 1 | 0 | -1, how?: "tone" | "switch"): ThreadSummary {
+  const t = own(id), turn = turnId ? t.turnList.find((x) => x.id === turnId) : undefined;
+  if (turn?.persona) { turn.persona.vote = v; turn.rev = ++t.rev; save(t); notify(t.ws, "chat"); }
+  const about = turn?.persona?.id ?? t.persona?.id;
+  if (!v || !about) return summary(t);
+  const { next } = personas.vote(about, v, how);
+  if (next === "deepen" && personas.mayRun(engineOf(t))) personas.develop(logger, engineOf(t), about, "deepen").then(() => { t.rev++; notify(t.ws, "chat"); }, (e) => logger.warn(`personality: ${(e as Error).message}`));
+  if (next === "switch" && t.persona?.id === about) {
+    t.personaAvoid = [...new Set([about, ...(t.personaAvoid ?? [])])].slice(0, 12);
+    const other = personas.pick([t.title, ...t.turnList.slice(-4).map((x) => x.prompt)].join(" "), t.personaAvoid);
+    setVoice(t, other ? { id: other.id, by: "auto" } : undefined);
+    if (!other) findPersona(logger, t);
+  }
+  return summary(t);
+}
+function personaHooks(logger: Logger, t: Thread) {
+  const now = () => { const p = personas.get(t.persona?.id); if (!p) throw new Error("no personality is in use in this conversation"); return p; };
+  const brief = (p: NonNullable<ReturnType<typeof personas.get>>) => ({ id: p.id, name: p.name, field: p.field });
+  return {
+    current: () => { const p = personas.get(t.persona?.id); return { ...(p ? { current: { ...brief(p), voice: p.voice, quirks: p.quirks, moments: p.memories, method: p.skill?.title } } : {}), others: personas.all().filter((x) => x.id !== p?.id).map(brief) }; },
+    skill: () => { const s = now().skill; return s ? `# ${s.title}\n${s.when ? `When: ${s.when}\n` : ""}\n${s.text}\n` : "It has no method yet.\n"; },
+    remember: (text: string) => { personas.change(now().id, "moment", text, (p) => ({ memories: [text, ...p.memories] })); return { ok: true }; },
+    learn: (note: string) => {
+      const p = now();
+      if (!personas.mayLearn(engineOf(t))) return { ok: false, note: "Not now: it is switched off, busy, or today's background runs are used up. Carry on." };
+      personas.develop(logger, engineOf(t), p.id, "learn", `## What the agent noticed\n${note}\n\n${chatText(t)}`).then(() => { t.rev++; notify(t.ws, "chat"); }, (e) => logger.warn(`personality: ${(e as Error).message}`));
+      return { ok: true, note: "It is worked out in the background and applies from a later message." };
+    },
+    update: (v: Record<string, unknown>) => { const p = personas.change(now().id, v.avatar && Object.keys(v).length === 1 ? "portrait" : "edited", undefined, () => v); if (v.avatar && !p?.avatar) throw new Error("that portrait was not accepted: one small flat SVG with a viewBox, without text, styles, links, images or animation"); return { ok: true, note: "It applies from the next message." }; },
+    use: (id: string) => { chooseVoice(t.id, id); return { ok: true, note: "It applies from the next message." }; },
+    create: (v: Record<string, unknown>) => { const p = personas.create(v, "agent"); chooseVoice(t.id, p.id); return { ...brief(p), note: "It applies from the next message." }; },
+  };
 }
 
 // ---------------- sharing and moving conversations (the account calendar and handovers: shared/calendar.ts) ----------------

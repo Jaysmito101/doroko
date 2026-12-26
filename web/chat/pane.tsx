@@ -1,3 +1,4 @@
+import { PersonaChip, textingLook } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -236,6 +237,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
+  const texting = meta?.voice?.close ?? 0, typing = texting >= .5 ? `${meta!.voice!.persona!.name} is typing…` : "Working…";
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
@@ -248,6 +250,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (to && onClose) leave();
   };
   const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} mainId={mainId} />;
+  const personaChip = meta?.voice && !moved && <PersonaChip dev={devId} meta={meta} onChange={() => { void refresh(); onChanged(); }} />;
   const mapButton = !!meta?.family && <button type="button" class="ctx-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
     <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
   </button>;
@@ -297,9 +300,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         <span class="thread-head-mark" aria-hidden="true"><Icon name="thread" size={16} /></span>
         <div class="chat-title">
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
-          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
+          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
         </div>
         {mentorChip}
+        {personaChip}
         {mapButton}
         {resolveButton}
         {meta && <Menu label="Thread options" title="Thread" items={[
@@ -317,10 +321,11 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {meta && <AgentMark agent={meta.agent} name={name} />}
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
-          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">Working…</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
+          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running ? <b class="live-text">{typing}</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
         <GitChip g={git} at={at} />
         {mentorChip}
+        {personaChip}
         {mapButton}
         {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
@@ -348,7 +353,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
       </BarHeader>}
-      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
+      {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring + (texting ? " texting" : "")} style={textingLook(meta)}>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}

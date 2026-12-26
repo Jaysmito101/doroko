@@ -46,7 +46,7 @@ export function filesOf(s: Pick<Step, "input">, root = ""): string[] {
   } catch { return []; }
 }
 
-export type Described = { kind: Kind; /** "Read" / "Reading" */ verb: string; /** What it acted on, shortened. */ target: string; /** The whole of it. */ full: string; mono: boolean };
+export type Described = { kind: Kind; /** "Read" / "Reading" */ verb: string; /** What it acted on, shortened. */ target: string; /** The whole of it. */ full: string; mono: boolean; /** What the agent said the command is for. */ about?: string };
 const VERB: Record<Exclude<Kind, "tool">, [string, string]> = {
   read: ["Read", "Reading"], search: ["Searched", "Searching"], edit: ["Edited", "Editing"], run: ["Ran", "Running"], web: ["Fetched", "Fetching"], plan: ["Updated the plan", "Updating the plan"], agent: ["Delegated", "Delegating"],
 };
@@ -65,7 +65,7 @@ export function describe(s: Step, root = ""): Described {
     if (kind === "edit" && /^(write|create_file)$/i.test(s.name)) verb = live ? "Writing" : "Wrote";
     if (files.length) return { kind, verb, target: files.length > 1 ? `${files.length} files` : files[0]!, full: files.join("\n"), mono: files.length === 1 };
   }
-  if (kind === "run") { const full = bareCommand(toolField(s.input, ["command", "cmd", "script"]) || toolSummary(s.input)); return { kind, verb, target: full.split("\n")[0]!, full, mono: true }; }
+  if (kind === "run") { const full = bareCommand(toolField(s.input, ["command", "cmd", "script"]) || toolSummary(s.input)); const about = toolField(s.input, ["description"]).split("\n")[0]!; return { kind, verb, target: full.split("\n")[0]!, full, mono: true, ...(about ? { about } : {}) }; }
   if (kind === "search") { const full = toolField(s.input, ["pattern", "query", "q"]) || relative(toolField(s.input, ["path"]), root) || toolSummary(s.input); return { kind, verb, target: full, full, mono: true }; }
   if (kind === "agent") { const full = toolField(s.input, ["description", "prompt"]); return { kind, verb, target: full.split("\n")[0]!, full, mono: false }; }
   const full = toolSummary(s.input);
@@ -210,3 +210,60 @@ export function previewUrls(blocks: Block[]): string[] {
   }
   return out.slice(-3);
 }
+
+// ---------------- what came out of a step ----------------
+/** A file as the Read tools print it ("  12→text"): its lines and the number of the first. Null when it is anything else. */
+export function numbered(output: string): { from: number; text: string } | null {
+  const ls = output.split("\n"), out: string[] = [];
+  let from = 0;
+  for (const l of ls) {
+    const m = /^\s*(\d+)(?:→|\t)(.*)$/.exec(l);
+    if (!m) { if (out.length && (!l.trim() || /^<system-reminder>|^…|…$/.test(l))) break; return null; }
+    if (!out.length) from = Number(m[1]); else if (Number(m[1]) !== from + out.length) return null;
+    out.push(m[2]!);
+  }
+  return out.length ? { from, text: out.join("\n") } : null;
+}
+
+/** The exit code Claude Code puts on the first line of a failed command, and the rest. */
+export const exitOf = (output: string): { code?: number; rest: string } => { const m = /^Exit code (\d+)(?:\n|$)/.exec(output); return m ? { code: Number(m[1]), rest: output.slice(m[0].length) } : { rest: output }; };
+
+const TESTS = /\b(test|tests|jest|vitest|pytest|ctest|mocha|playwright)\b/;
+/** What a finished step amounted to, in a few characters: "27 passed", "+12 −3", "40 lines". */
+export function outcome(s: Step): { text: string; bad?: boolean } | null {
+  if (s.status === "running") return null;
+  const kind = kindOf(s.name), count = (k: number, one: string, many = one + "s") => `${k} ${k === 1 ? one : many}`;
+  if (kind === "run") {
+    if (TESTS.test(toolField(s.input, ["command", "cmd", "script"]) || s.input)) {
+      const sum = (re: RegExp) => [...s.output.matchAll(re)].reduce((a, m) => a + Number(m[1]), 0);
+      const pass = sum(/(?:^|[\s,])(\d+) pass(?:ed|ing)?\b/gm), fail = sum(/(?:^|[\s,])(\d+) fail(?:ed|ures?|ing)?\b/gm);
+      if (pass || fail) return { text: [pass && `${pass} passed`, fail && `${fail} failed`].filter(Boolean).join(", "), ...(fail ? { bad: true } : {}) };
+    }
+    const { code } = exitOf(s.output);
+    return code ? { text: `exit ${code}`, bad: true } : null;
+  }
+  if (s.status === "error") return null;
+  if (kind === "edit") {
+    const { add, del } = lineCounts([s]);
+    return add || del ? { text: [add && `+${add}`, del && `−${del}`].filter(Boolean).join(" ") } : null;
+  }
+  if (kind === "read") { const f = numbered(s.output); return f ? { text: count(f.text.split("\n").length, "line") } : null; }
+  if (kind === "search") { const h = searchHits(s.output); return h.length ? { text: count(h.length, "result") } : null; }
+  return null;
+}
+
+/** A call's arguments by name, for reading: text as it is, anything else as JSON. Null when they did not arrive whole. */
+export function argsOf(input: string): [string, string][] | null {
+  try {
+    const o = JSON.parse(input) as unknown;
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    return Object.entries(o).filter(([, v]) => v !== null && v !== "" && v !== undefined).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v, null, 2)]);
+  } catch { return null; }
+}
+
+/** A long output's start and end (a command's result is usually at the end), and how many lines are between them. */
+export function ends(all: string[], first: number, last: number): { head: string[]; skipped: number; tail: string[] } {
+  return all.length <= first + last + 5 ? { head: all, skipped: 0, tail: [] } : { head: all.slice(0, first), skipped: all.length - first - last, tail: all.slice(-last) };
+}
+/** "0.4s", "12s", "2m 5s"; nothing for what took no noticeable time. */
+export const took = (s: Step): string => { const ms = s.at && s.endedAt ? s.endedAt - s.at : 0; return ms < 300 ? "" : ms < 10_000 ? (ms / 1000).toFixed(1) + "s" : duration(ms); };

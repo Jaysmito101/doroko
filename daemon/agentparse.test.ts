@@ -22,6 +22,12 @@ describe("claude stream-json", () => {
       { t: "done" },
     ]);
   });
+  test("pictures in a tool result come along, from Claude Code, MCP tools and opencode", () => {
+    const res = (e: unknown[]) => (e as any[]).find((x) => x.t === "toolres");
+    expect(res(run(claudeParser(), [{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "QUJD" } }] }] } }]))).toMatchObject({ output: "[image]", images: ["QUJD"] });
+    expect(res(run(codexParser(), [{ type: "item.completed", item: { id: "i", type: "mcp_tool_call", server: "s", tool: "shot", status: "completed", result: { content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] } } }]))).toMatchObject({ images: ["QUJD"] });
+    expect(res(run(opencodeParser(), [{ type: "tool_use", part: { callID: "c", tool: "read", state: { status: "completed", input: {}, output: "ok", attachments: [{ mime: "image/png", url: "data:image/png;base64,QUJD" }, { url: "https://x/y.png" }] } } }]))).toMatchObject({ images: ["QUJD"] });
+  });
   test("without partial messages the complete assistant text is used, once", () => {
     const ev = run(claudeParser(), [
       { type: "assistant", message: { id: "m", content: [{ type: "text", text: "hello" }] } },

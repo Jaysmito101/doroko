@@ -3,6 +3,7 @@ import { configDir } from "./paths.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as chat from "./agentchat.ts";
+import * as personas from "./persona.ts";
 import * as chatfiles from "./chatfiles.ts";
 import * as continuous from "./continuous.ts";
 import * as workspaceNotes from "./workspacenotes.ts";
@@ -19,7 +20,7 @@ import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
 import { native, probe } from "./native.ts";
 import { loadConfig } from "./config.ts";
-import { filesPolicy, ownerPolicy } from "./policy.ts";
+import { agentPolicy, filesPolicy, ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
 import { authorizeRelease, checkUpdate, remoteUpdatesAllowed, updateAndRestart, updateInProgress } from "./update.ts";
 import type { Logger } from "./log.ts";
@@ -50,7 +51,7 @@ const waitLane = (method: string, p: Record<string, unknown>): keyof typeof wait
 const CHANGES_THINGS = new Set([
   "local.action", "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
-  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "persona.settings", "persona.put", "persona.delete", "persona.choose", "persona.vote", "persona.scout", "persona.develop", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.secret", "chat.checkpoint.restore", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
@@ -60,8 +61,8 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["local.probe", "net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["persona.list", "local.probe", "net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["persona.put", "persona.scout", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -266,6 +267,21 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.threads": return chat.list(p.ws as string | undefined);
     case "chat.learner": return chat.learnerRecords();
     case "chat.journal": return chat.journal(p);
+    case "persona.list": return personas.view();
+    case "persona.settings": return personas.setSettings(p.settings);
+    case "persona.put": return personas.put(p.persona as any);
+    case "persona.delete": personas.remove(p.id as string); return { ok: true };
+    case "persona.choose": return chat.chooseVoice(p.thread as string, p.id as string);
+    case "persona.vote": return chat.voteVoice(logger, p.thread as string, p.turn as string | undefined, p.vote as 1 | 0 | -1, p.how as "tone" | "switch" | undefined);
+    // these take a minute: they are started here, and persona.list says when they are done
+    case "persona.scout": case "persona.develop":
+      if (!personas.enabled()) throw new Error("personalities are turned off");
+      if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device");
+      if (personas.view().busy) throw new Error("another personality is being worked on");
+      const engine = personas.lastEngine();
+      if (!engine) throw new Error("this needs a coding agent on the device");
+      (m === "persona.scout" ? personas.scout(logger, engine, { wish: p.wish as string }) : personas.develop(logger, engine, p.id as string, p.how as "deepen" | "portrait")).catch((e) => logger.warn(`personality: ${(e as Error).message}`));
+      return { ok: true };
     case "chat.thread": return chat.poll(p.thread as string, p.rev as number);
     case "chat.image": return chat.image(p.id as string);
     case "chat.media": return chat.media(p.id as string, p.offset as number | undefined);

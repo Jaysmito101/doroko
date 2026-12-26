@@ -2,6 +2,7 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
+import { cleanPersona, cleanSettings } from "./persona.ts";
 import { LIMITS } from "./agentchat.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
@@ -477,6 +478,18 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { upload: p.upload, seq, total, data: p.data };
     }
     case "chat.learner": return {};
+    case "persona.list": return {};
+    case "persona.settings": return p.settings && typeof p.settings === "object" ? { settings: cleanSettings(p.settings) } : null;
+    case "persona.put": { const persona = cleanPersona(p.persona); return persona && { persona }; }
+    case "persona.delete": return typeof p.id === "string" && HEX16.test(p.id) ? { id: p.id } : null;
+    case "persona.choose": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && (p.id === "auto" || p.id === "none" || HEX16.test(p.id)) ? { thread: p.thread, id: p.id } : null;
+    case "persona.vote":
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || ![1, 0, -1].includes(p.vote as number)) return null;
+      if (p.turn !== undefined && (typeof p.turn !== "string" || !/^[0-9a-f]{12,16}$/.test(p.turn))) return null;
+      if (p.how !== undefined && p.how !== "tone" && p.how !== "switch") return null;
+      return { thread: p.thread, vote: p.vote, ...(p.turn ? { turn: p.turn } : {}), ...(p.how ? { how: p.how } : {}) };
+    case "persona.scout": return typeof p.wish === "string" && p.wish.trim() && p.wish.length <= 300 ? { wish: p.wish.trim() } : null;
+    case "persona.develop": return typeof p.id === "string" && HEX16.test(p.id) && (p.how === "deepen" || p.how === "portrait") ? { id: p.id, how: p.how } : null;
     case "chat.journal": {
       const from = int(p.from, 0, 1e6, 0), limit = int(p.limit, 1, 100, 25);
       if (from === null || limit === null) return null;

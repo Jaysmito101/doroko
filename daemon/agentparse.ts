@@ -9,7 +9,7 @@ export type AgentEvent =
   | { t: "textstart" }
   | { t: "text"; delta: string }
   | { t: "tool"; id: string; name: string; input: string; stepIndex?: number }
-  | { t: "toolres"; id: string; ok: boolean; output: string }
+  | { t: "toolres"; id: string; ok: boolean; output: string; /** base64, as the agent sent them */ images?: string[] }
   | { t: "session"; id: string }
   | { t: "step"; name: string; state: "running" | "ok" | "error"; detail?: string; stepIndex?: number }
   | { t: "usage"; input: number; output: number; cost?: number; cached?: number }
@@ -45,6 +45,11 @@ function textOf(c: unknown): string {
   if (typeof c === "string") return c;
   if (Array.isArray(c)) return c.map((p) => (p && typeof p === "object" ? str((p as any).text) || ((p as any).type === "image" ? "[image]" : "") : "")).filter(Boolean).join("\n");
   return "";
+}
+/** The pictures in a tool result: Claude Code ({source: {data}}) and MCP ({data}). Whoever stores them checks the bytes. */
+function imagesOf(c: unknown): { images?: string[] } {
+  const all = Array.isArray(c) ? c.filter((p) => p && typeof p === "object" && p.type === "image").map((p) => str(p.source?.data) || str(p.data)).filter(Boolean).slice(0, LIMITS.stepImages) : [];
+  return all.length ? { images: all } : {};
 }
 /** A tool or server name as part of an "mcp__server__tool" name: letters, digits, _ and - only. */
 const part = (v: unknown) => str(v).replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 40) || "tool";
@@ -96,7 +101,7 @@ export function claudeParser(): LineParser {
       }
     } else if (m.type === "user" && Array.isArray(m.message?.content)) {
       for (const b of m.message.content) if (b?.type === "tool_result" && sid(b.tool_use_id))
-        out.push({ t: "toolres", id: b.tool_use_id, ok: b.is_error !== true, output: cut(clean(textOf(b.content)), LIMITS.toolOutput) });
+        out.push({ t: "toolres", id: b.tool_use_id, ok: b.is_error !== true, output: cut(clean(textOf(b.content)), LIMITS.toolOutput), ...imagesOf(b.content) });
     } else if (m.type === "result") {
       if (!any && typeof m.result === "string" && m.result) out.push({ t: "textstart" }, { t: "text", delta: clean(m.result) });
       if (m.is_error === true || (typeof m.subtype === "string" && m.subtype.startsWith("error"))) out.push({ t: "error", text: cut(clean(resultError(m)), 500), ...(limitResetAt ? { limitResetAt } : {}) });
@@ -141,7 +146,7 @@ export function codexParser(): LineParser {
           done.add(id);
           const exit = typeof it.exit_code === "number" ? it.exit_code : 0;
           const ok = (it.status ? it.status === "completed" : true) && exit === 0 && !(kind === "mcp_tool_call" && it.error);
-          out.push({ t: "toolres", id, ok, output: cut(clean(output || str(it.text)), LIMITS.toolOutput) });
+          out.push({ t: "toolres", id, ok, output: cut(clean(output || str(it.text)), LIMITS.toolOutput), ...imagesOf(it.result?.content) });
         }
       }
     } else if (m.type === "turn.completed") {
@@ -170,7 +175,8 @@ export function opencodeParser(): LineParser {
       if (seen.get(id) !== input) { seen.set(id, input); out.push({ t: "tool", id, name: cut(clean(str(p.tool) || "tool"), 80), input }); } // again when its input fills in
       if ((st.status === "completed" || st.status === "error") && !finished.has(id)) {
         finished.add(id);
-        out.push({ t: "toolres", id, ok: st.status === "completed", output: cut(clean(str(st.output) || str(st.error)), LIMITS.toolOutput) });
+        out.push({ t: "toolres", id, ok: st.status === "completed", output: cut(clean(str(st.output) || str(st.error)), LIMITS.toolOutput),
+          ...imagesOf(Array.isArray(st.attachments) ? st.attachments.map((a: any) => ({ type: "image", data: /^data:image\/[a-z]+;base64,(.+)$/s.exec(str(a?.url))?.[1] })) : []) });
       }
     } else if (m.type === "step_finish" && p && typeof p === "object") {
       const tk = p.tokens;

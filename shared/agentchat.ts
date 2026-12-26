@@ -1,4 +1,5 @@
 import type { AskKind, FormField } from "./asks.ts";
+import type { PersonaPick, PersonaRef } from "./persona.ts";
 
 // Agent chat: the normalised shape of a conversation with a coding agent, shared by the daemon (which produces it from each
 // CLI's own output format) and the dashboard (which renders it). Every agent, however different its CLI, ends up as these blocks.
@@ -6,7 +7,8 @@ import type { AskKind, FormField } from "./asks.ts";
 /** One piece of an assistant reply, in the order it happened. */
 export type Block =
   | { k: "text"; text: string }
-  | { k: "tool"; id: string; name: string; input: string; status: "running" | "ok" | "error"; output: string }
+  | { k: "tool"; id: string; name: string; input: string; status: "running" | "ok" | "error"; output: string; at?: number; endedAt?: number;
+      /** Pictures the call returned (a screenshot it read), kept on the device; fetched like any other media. */ images?: { id: string; mime: string; size: number }[] }
   | { k: "error"; text: string }
   // Sent by the agent through the Doroko bridge (shared/bridge.ts):
   /** A question for the person, with optional buttons and/or a free-text answer. The agent waits for it. */
@@ -77,6 +79,8 @@ export type Turn = {
   snapshot?: string;
   /** The person undid this reply's file changes: when, and what could not be put back. */
   undone?: { at: number; restored: number; removed: number; skipped: string[] };
+  /** The personality it was written with. `ask`: a good moment to ask whether they like it; `vote`: what they said (0: closed). */
+  persona?: PersonaRef & { ask?: true; vote?: 1 | 0 | -1 };
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };
@@ -145,6 +149,8 @@ export type ThreadSummary = {
   mentor?: true;
   learning?: MentorState;
   mentorPending?: boolean;
+  /** Only while personalities are on: the one in use, if any, and who picked it (or picked none). */
+  voice?: { by: PersonaPick["by"]; persona?: PersonaRef; /** How far the chat looks like texting them, up to 1. */ close?: number };
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   model?: string; effort?: string;
   /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */
@@ -200,6 +206,8 @@ export type Thread = ThreadSummary & {
   threadsKey?: string;
   /** What this conversation's agent session was already told about the learner (Mentor Mode). */
   mentorSent?: string[];
+  /** The personality picked for this conversation ("": none, by choice), what its session was last told, ones sent away here, and how many replies ago they were asked. */
+  persona?: PersonaPick; personaKey?: string; personaAvoid?: string[]; personaSince?: number;
   /** Which wording of the Mentor Mode rules this conversation's agent session has. */
   mentorRules?: string;
   /** Which version of the workspace notes this conversation's agent session was last told about (see workspacenotes.notesKey). */
@@ -238,6 +246,7 @@ export const LIMITS = {
   turnBytes: 256 * 1024, // per turn, newest kept
   toolInput: 2000,
   toolOutput: 4000,
+  stepImages: 8, replyImages: 60, // pictures kept from one tool call, and from all of a reply's
   threads: 100, // conversations kept per device (resolved ones too); starting a new one deletes the least recently active beyond this
 } as const;
 

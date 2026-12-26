@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -93,6 +93,31 @@ export function ScheduledCard({ b }: { b: Scheduled }) {
       <span class="truncate">Scheduled <b>{b.title}</b> · {when(b.at)}{b.every ? ` · ${everyText(b.every)}` : ""}</span>
     </a>
   );
+}
+
+/** A picture a tool returned, small; it loads when it comes near the screen and opens full size. */
+export function MediaThumb({ devId, id, name, size }: { devId: string; id: string; name: string; size: number }) {
+  const [media, setMedia] = useState<ChatMedia | null>(null), [err, setErr] = useState(""), [big, setBig] = useState(false), [near, setNear] = useState(false);
+  const box = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!box.current) return;
+    const io = new IntersectionObserver((e) => { if (e.some((x) => x.isIntersecting)) { setNear(true); io.disconnect(); } }, { rootMargin: "400px" });
+    io.observe(box.current);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!near) return;
+    let alive = true, revoke: (() => void) | undefined;
+    loadChatMedia(devId, id).then((r) => { if (!alive) { r.revoke(); return; } revoke = r.revoke; setMedia(r); }, (e) => { if (alive) setErr((e as Error).message); });
+    return () => { alive = false; revoke?.(); };
+  }, [near, devId, id]);
+  const why = err || (media && !media.url ? "too large to preview" : "");
+  return <>
+    <button ref={box} type="button" class="thumb" disabled={!media?.url} title={`${name} · ${fmtSize(size)}${why ? ` · ${why}` : ""}`} aria-label={`Enlarge ${name}`} onClick={() => setBig(true)}>
+      {media?.url ? <img src={media.url} alt={name} /> : <span class="faint xs"><Icon name={why ? "alert" : "image"} size={14} /> {why || "Loading…"}</span>}
+    </button>
+    {big && media?.url && <Lightbox src={media.url} alt={name} onClose={() => setBig(false)} />}
+  </>;
 }
 
 /** An image or video captured or sent directly to Doroko by the agent. */
