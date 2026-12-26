@@ -223,6 +223,14 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .composer textarea { resize: none; min-height: 44px; max-height: 220px; padding: 11px 14px 4px; border: 0; background: transparent; line-height: 1.5; }
 .composer textarea:focus { box-shadow: none; }
 .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 4px 6px 6px; }
+.discussion-bar, .discussion-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.discussion-bar { padding: 6px var(--sp-3); border-bottom: 1px solid var(--border); background: var(--surface); }
+.discussion-members { display: flex; align-items: center; min-height: 32px; padding: 0 4px; }
+.discussion-members span { display: flex; }
+.discussion-members span + span { margin-left: -6px; }
+.discussion-status { flex: 1; min-width: 72px; overflow-wrap: anywhere; }
+.discussion-picks button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.discussion-picks button:disabled[aria-pressed="true"] { opacity: 1; }
 .composer-tools { flex: 1; display: flex; align-items: center; gap: 2px; min-width: 0; }
 .composer-tools .btn { border-color: transparent; background: transparent; color: var(--text-2); }
 .composer-tools .composer-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }

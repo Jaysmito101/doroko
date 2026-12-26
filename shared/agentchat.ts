@@ -54,6 +54,7 @@ export type AskExtra = {
 export type Attachment = { name: string; mime: string; size: number; id: string; /** Not a picture: saved in the device's temporary folder. */ file?: true };
 
 export type Turn = {
+  discussion?: string;
   id: string;
   prompt: string;
   attachments: Attachment[];
@@ -160,6 +161,7 @@ export type JournalEntry = MentorNote & { id: string; ws: string };
 export type JournalPage = { entries: JournalEntry[]; total: number };
 
 export type ThreadSummary = {
+  discussion?: import("./discussion.ts").Discussion;
   /** One way switch. Detailed progress only travels with the open conversation. */
   mentor?: true;
   learning?: MentorState;

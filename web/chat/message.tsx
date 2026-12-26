@@ -207,6 +207,7 @@ type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void
   threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void };
 export function AssistantMessage(p: ReplyProps) {
   const { turn, threads, onThread } = p;
+  if (turn.discussion && !turn.persona) return null;
   if (turn.via !== "call") return <Reply {...p} />;
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }

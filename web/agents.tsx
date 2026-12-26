@@ -10,7 +10,8 @@ import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { go, href } from "./router.ts";
 import { AGENT_NAME } from "./calendar/directory.tsx";
-import { Avatar } from "./persona.tsx";
+import { Avatar, usePeople } from "./persona.tsx";
+import { useDiscussion } from "./chat/discussion.tsx";
 import { Button, Empty, Field, IconButton, Notice, Select, Sheet, Spinner } from "./ui.tsx";
 
 /** Agents at work (shared/desk.ts): starting one, and its own page with everything it said and did, wherever it was called. */
@@ -109,10 +110,12 @@ function DeskStrip({ desk, device, call }: { desk: DeskOn; device: string; call:
 }
 export function DeskChat({ desk, name, onChange }: { desk: DeskOn; name: string; onChange: () => void }) {
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
+  const discussion = useDiscussion(desk.dev, meta, turns, usePeople(desk.dev, !!meta?.agents), refresh);
   return <div class="chat desk-chat"><div class="chat-body">
+    {discussion.sheet}{discussion.bar}
     {error && <Notice tone="danger">{error}</Notice>}
     {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} />}
-    <Composer dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread }); if (!t) return false; void refresh(); onChange(); return true; }} />
+    {discussion.composer ?? <Composer tools={discussion.button} more={discussion.menu} dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const start = discussion.startFromText(o); if (start) return start; const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread }); if (!t) return false; void refresh(); onChange(); return true; }} />}
   </div></div>;
 }
 

@@ -5,6 +5,7 @@
 import { PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
+import { discussionRequest } from "./discussion.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
@@ -499,6 +500,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "desk.end": case "desk.stop": case "desk.compact": case "desk.restart": case "desk.carry": return typeof p.persona === "string" && HEX16.test(p.persona) ? { persona: p.persona } : null;
     case "desk.drop": case "desk.cancelPlan": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
     case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
+    case "chat.discussion": return discussionRequest(p);
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || ![1, 0, -1].includes(p.vote as number)) return null;

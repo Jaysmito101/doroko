@@ -43,6 +43,7 @@ export type ModelOp = { op: "model"; thread: string; model?: string; effort?: st
 export type FetchOp = { op: "fetch"; ws: string; path: string; fromWs: string; fromPath: string; dry?: boolean };
 /** An agent whose session is on the receiving device is called from a chat on the sending one, which follows the reply and runs its helpers itself (daemon/desks.ts). */
 export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
+  | { q: "discuss"; transcript: string }
   | { q: "observe"; thread: string; cursor?: string }
   | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
   | { q: "call"; delegated?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
@@ -99,6 +100,10 @@ export function validPeerOp(v: unknown): PeerOp | null {
     const text = (x: unknown, max: number, empty = true) => typeof x === "string" && x.length <= max && (empty || !!x.trim()) && !CTRL_NOT_TEXT.test(x) ? x : null, id = (x: unknown) => typeof x === "string" && HEX16.test(x) ? x : null;
     const persona = id(v.persona), job = id(v.job);
     if (!persona) return null;
+    if (v.q === "discuss") {
+      const transcript = text(v.transcript, 14_000, false);
+      return transcript ? { op: "desk", q: "discuss", persona, transcript } : null;
+    }
     if (v.q === "observe") {
       const thread = id(v.thread), cursor = text(v.cursor, 64);
       return thread && (v.cursor === undefined || cursor !== null) ? { op: "desk", q: "observe", persona, thread, ...(cursor ? { cursor } : {}) } : null;

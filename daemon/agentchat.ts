@@ -63,6 +63,7 @@ function load() {
         const t = JSON.parse(readFileSync(join(dir(), f), "utf8")) as Thread;
         if (!t || t.id !== f.slice(0, 16) || !Array.isArray(t.turnList)) continue;
         let fixed = false;
+        if (t.discussion && !t.discussion.paused) { t.discussion.paused = "Device restarted"; fixed = true; }
         for (const turn of t.turnList) if (turn.state === "running" && !turn.held) { // (one still held waits in an agent's queue: desks.recover)
           turn.state = "error"; turn.endedAt ||= Date.now(); fixed = true;
           for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = "error";
@@ -165,7 +166,7 @@ function previewOf(t: Thread): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, ...(t.discussion ? { discussion: t.discussion } : {}), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: previewOf(t), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -444,7 +445,12 @@ export async function tagged(logger: Logger, a: SendArgs & { thread: string; tag
 /** Keep agents out of a conversation and its side threads, or let them in again. */
 export function setAgentsOut(id: string, out: boolean): ThreadSummary {
   const t = own(id);
-  if (out) t.agentsOut = true; else delete t.agentsOut;
+  if (out) {
+    t.agentsOut = true;
+    for (const target of [t, ...threadsBelow(id)]) if (target.discussion) {
+      delete target.discussion; target.rev++; save(target); notify(target.ws, "chat");
+    }
+  } else delete t.agentsOut;
   t.rev++; save(t); notify(t.ws, "chat");
   return summary(t);
 }

@@ -47,7 +47,7 @@ export function lockedArgs(e: Engine, system: string, web: boolean): { args: str
   }
 }
 
-export async function ask(engine: Engine, system: string, prompt: string, web: boolean): Promise<Answer> {
+export async function ask(engine: Engine, system: string, prompt: string, web: boolean, signal?: AbortSignal): Promise<Answer> {
   const bin = binaryOf(engine.agent), parse = parserFor(engine.agent);
   if (!bin || !parse) throw new Error("that agent is not installed on this device");
   const e = { ...engine, model: engine.model ?? defaultModel(engine.agent) };
@@ -58,7 +58,9 @@ export async function ask(engine: Engine, system: string, prompt: string, web: b
   try {
     const proc = Bun.spawn([bin, ...how.args], { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
     proc.stdin.write(engine.agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: full } }) + "\n" : full); proc.stdin.end();
-    const timer = setTimeout(() => proc.kill(), TIMEOUT);
+    const abort = () => { proc.kill(); };
+    if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(abort, TIMEOUT);
     try {
       for (const line of (await new Response(proc.stdout).text()).split("\n")) {
         for (const x of parse(line)) {
@@ -71,7 +73,7 @@ export async function ask(engine: Engine, system: string, prompt: string, web: b
         if (engine.agent === "claude-code" && line.includes('"init"')) try { const m = JSON.parse(line); if (m.subtype === "init" && typeof m.model === "string") got.model = m.model.slice(0, 80); } catch { /* not that line */ }
       }
       await proc.exited;
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
     // opencode and Antigravity keep every session: this one is not the person's, so it does not stay in their list
     const forget = !session ? null : engine.agent === "opencode" ? ["session", "delete", session] : engine.agent === "antigravity" ? ["conversations", "clean", "--yes", session] : null;
     if (forget) await Bun.spawn([bin, ...forget], { cwd, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).exited;
