@@ -245,6 +245,20 @@ test("old threads: Claude's running session total becomes each turn's own cost",
   expect(t.sessionCost).toBe(2);
 });
 
+test("a shared review downloads after helper deletion and expires with the last reply", () => {
+  const body = Buffer.from("# Review\nTest findings");
+  const saved = chat.saveMedia(body, "review.md");
+  const helper = "1212121212121212", reply = "3434343434343434";
+  for (const id of [helper, reply]) {
+    chat.kit.threads.set(id, thread(id, { turnList: [{ ...thread(id).turnList[0], blocks: [{ k: "media", ...saved }] }] }));
+  }
+  chat.del(log, helper);
+  chat.pruneUploads(Date.now() + 86_400_000);
+  expect(chat.media(saved.id, 2)).toMatchObject({ kind: "document", data: body.subarray(2).toString("base64") });
+  chat.del(log, reply);
+  expect(existsSync(join(uploadsDir, saved.id + ".document"))).toBe(false);
+});
+
 test("a picture a tool returned is served, and survives the cleanup", () => {
   const file = join(uploadsDir, STEP_IMG + ".png");
   expect(chat.media(STEP_IMG)).toMatchObject({ kind: "image", mime: "image/png", data: PNG.toString("base64") });

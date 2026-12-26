@@ -336,6 +336,7 @@ describe("the person's tools and skills", () => {
     // ordinary words that also mean something in code are not enough
     for (const m of ["Run this command and show me the output", "add an image upload to the table view", "revert the schedule change", "the release notes are wrong in the readme"]) expect(s.hints(m)).not.toContain("media:");
     expect(s.hints("Run this command and show me the output")).toBe("");
+    expect(s.hints("send me a code review doc")).toContain("media.send");
     expect(s.hints("take a screenshot of the login page")).toContain("media:");
     expect(s.hints("please release the new version")).toContain("skills/release");
     const toolDoc = await (await call("/skill/tools/greet")).text();
@@ -546,6 +547,11 @@ describe("media capability and MCP image output", () => {
     expect(JSON.parse(vidOut.content[0].text)).toMatchObject({ ok: true, sentToChat: true, kind: "video", mime: "video/mp4" });
     expect(ev.media.at(-1)).toMatchObject({ kind: "video", name: "clip.mp4", mime: "video/mp4", caption: "Demo" });
 
+    writeFileSync(join(proj, "review.md"), "# Findings");
+    expect((await call("/media/send", { body: { path: "review.md" } })).status).toBe(200);
+    expect(ev.media.at(-1)).toMatchObject({ kind: "document", name: "review.md", mime: "application/octet-stream" });
+    writeFileSync(join(proj, "fake.pdf"), "not a pdf");
+    expect((await call("/media/send", { body: { path: "fake.pdf" } })).status).toBe(400);
     // Magic bytes mismatch fails cleanly
     expect((await call("/media/send", { body: { path: "notmedia.png" } })).status).toBe(400);
     s.close();

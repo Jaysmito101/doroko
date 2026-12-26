@@ -1,7 +1,7 @@
 import { rpc } from "./api.ts";
 
 export type RawImage = { path?: string; mime: string; size: number; tooLarge: boolean; data: string };
-export type ChatMedia = { kind: "image" | "video"; mime: string; size: number; tooLarge: boolean; url: string; revoke: () => void };
+export type ChatMedia = { kind: "image" | "video" | "document"; mime: string; size: number; tooLarge: boolean; url: string; revoke: () => void };
 
 const PIECES_MAX = 12; // 12 pieces of about 2 MB: a safety stop, the device also refuses files over 24 MB
 
@@ -36,11 +36,11 @@ export async function loadRawImage(devId: string, wsId: string, path: string): P
 }
 
 /**
- * Load an image or video block attached to an agent reply (`chat.media`), assembling chunks cleanly.
+ * Load a media block attached to an agent reply (`chat.media`), assembling chunks cleanly.
  * Videos (and large downloads) become Blob object URLs so `<video>` streams & seeks locally; call `revoke()` on unmount.
  */
 export async function loadChatMedia(devId: string, id: string): Promise<ChatMedia> {
-  const res = await fetchChunked<{ kind: "image" | "video"; mime: string; size: number; tooLarge: boolean; data: string }>(
+  const res = await fetchChunked<{ kind: "image" | "video" | "document"; mime: string; size: number; tooLarge: boolean; data: string }>(
     (offset) => rpc(devId, "chat.media", offset === undefined ? { id } : { id, offset }),
   );
   if (res.tooLarge || !res.joined) {
@@ -53,5 +53,5 @@ export async function loadChatMedia(devId: string, id: string): Promise<ChatMedi
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const url = URL.createObjectURL(new Blob([bytes], { type: res.mime }));
-  return { kind: "video", mime: res.mime, size: res.size, tooLarge: false, url, revoke: () => URL.revokeObjectURL(url) };
+  return { kind: res.kind, mime: res.mime, size: res.size, tooLarge: false, url, revoke: () => URL.revokeObjectURL(url) };
 }

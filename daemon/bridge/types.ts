@@ -55,7 +55,7 @@ export type BridgeHooks = {
   /** Show a widget, or change one shown in this reply (only the fields given). */
   widget?(w: { id: string; title?: string; html?: string; data?: string; height?: number }): void;
   /** Attach an image or video directly to the current reply (captured screen/window, recorded video, or workspace media). */
-  media?(m: { id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string }): void;
+  media?(m: { id: string; kind: "image" | "video" | "document"; name: string; mime: string; size: number; caption?: string }): void;
   /** Show a background process, or update the one with this id (wherever it is in the conversation, even after the reply ended). */
   process?(p: ProcessBlock): void;
   /** Show a wait, or update the one with this id (also after the reply ended). */

@@ -22,7 +22,7 @@ import { ApiError, bad, spend, withMcpContent, type Capability, type Session } f
 /**
  * Screen, window & video capture plus direct workspace media delivery:
  * Lets coding agents see displays/windows, take screenshots or recordings, inspect them visually via MCP image blocks,
- * and send images or videos straight into the user's Doroko conversation without cluttering the workspace.
+ * and send documents, images or videos straight into the user's Doroko conversation without cluttering the workspace.
  */
 
 const MAX_MEDIA_PER_TURN = 20;
@@ -142,14 +142,14 @@ export const media: Capability = {
   base: "/media",
   section: "Reach the person",
   title: "Screenshots, window capture, video & media",
-  summary: "List displays/windows, capture screenshots or specific windows, record screen/window videos, inspect images, and send images or videos straight to Doroko.",
+  summary: "List displays/windows, capture screenshots or specific windows, record screen/window videos, inspect images, and send documents, images or videos straight to Doroko.",
   use: [
     "Capturing the full screen, a display/region, or a specific open application window to debug UI, inspect visual layout, or show the user.",
     "Recording a short screen or window video (one-shot or start/stop) while running a demo or reproducing a bug.",
     "Sending a captured screenshot/video or an existing workspace image/video directly into the Doroko chat message without extra workspace clutter.",
   ],
   avoid: [
-    "Sending plain text or diffs: write markdown.",
+    "For ordinary replies write markdown. For a requested review document save review.md and use media.send.",
     "Capturing long multi-minute recordings (videos are capped at 30s one-shot / 60s background and 20 MB).",
   ],
   rules: [
@@ -366,9 +366,9 @@ export const media: Capability = {
       name: "send",
       method: "POST",
       path: "/send",
-      summary: "Send an existing image or video file from inside the workspace directly to Doroko chat.",
+      summary: "Send an existing document, image or video file from inside the workspace directly to Doroko chat.",
       input: [
-        { name: "path", type: "string", required: true, max: 500, desc: "Workspace-relative path to a png, jpg, gif, webp, mp4, or webm file." },
+        { name: "path", type: "string", required: true, max: 500, desc: "Workspace-relative path to a png, jpg, gif, webp, mp4, webm, md, txt, pdf, or docx file." },
         { name: "caption", type: "string", max: CAPTION_MAX, desc: "Optional caption shown under the media in Doroko chat." },
       ],
       answer: `{"ok": true, "sentToChat": true, "mediaId", "kind", "mime", "size"}`,

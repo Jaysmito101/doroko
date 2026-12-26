@@ -135,6 +135,7 @@ export function catalog(s: Session) {
 // Precise phrases only: a wrong hint costs more than none (the agent goes and reads a page it does not need), so ordinary words that
 // also mean something in code ("show", "image", "table", "schedule", "revert") never trigger one on their own.
 const CUES: [string, RegExp, string][] = [
+  ["media", /\b(attach|send|deliver)\b.{0,60}\b(documents?|docs?|pdfs?|docx|reports?|images?|pictures?|screenshots?|markdown|md)\b/i, "media: use media.send with a workspace path to attach a document or image to this reply"],
   ["media", /\b(take a screenshot|screenshot of|screen ?shots? (of|from)|record (the|my) screen|screen recording|capture (the|my) (screen|window|display))\b/i, "media: capture the screen or a window and show it"],
   ["calendar", /\b(remind me|every (morning|evening|night|day|week|hour) at|tomorrow (morning|at)|schedule (it|this|that|a run)|in \d+ (minutes|hours|days)\b(?! ago))/i, "calendar: run work later or on a schedule"],
   ["notify", /\b(notify me|ping me when|let me know when|tell me when (it'?s|you'?re|it is) done|alert me when)\b/i, "notify: tell the person when it is done"],

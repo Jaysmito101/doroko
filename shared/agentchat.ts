@@ -22,7 +22,7 @@ export type Block =
   | { k: "scheduled"; id: string; title: string; at: number; every?: number }
   /** A small interactive page the agent wrote (shared/widget.ts), run in a sandboxed frame. `data` is JSON text the agent can replace. */
   | { k: "widget"; id: string; title: string; html: string; data?: string; height?: number }
-  | { k: "media"; id: string; kind: "image" | "video"; name: string; mime: string; size: number; caption?: string }
+  | { k: "media"; id: string; kind: "image" | "video" | "document"; name: string; mime: string; size: number; caption?: string }
   /** A background process the agent started in the workspace (a dev server, a watcher); updated in place as it runs and ends. */
   | { k: "process"; id: string; name: string; command: string; state: "running" | "exited" | "stopped"; code?: number | null; urls?: string[]; at: number; endedAt?: number }
   /** A named point the agent saved before a risky step; the workspace can be put back to it. */

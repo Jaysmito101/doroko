@@ -143,13 +143,13 @@ export function MediaCard({ b, devId }: { b: MediaB; devId: string }) {
     <figure class="bmedia">
       <div class="bmedia-head">
         <span class="bmedia-meta truncate">
-          <Icon name={b.kind === "video" ? "video" : "image"} size={14} />
+          <Icon name={b.kind === "document" ? "file" : b.kind} size={14} />
           <span class="truncate">{b.name}</span>
           <span class="faint xs">· {fmtSize(b.size)}</span>
         </span>
         {media && !media.tooLarge && media.url && (
           <a class="btn btn-sm bmedia-dl" href={media.url} download={b.name} aria-label={`Download ${b.name}`}>
-            <Icon name="download" size={13} />
+            <Icon name="download" size={13} />{b.kind === "document" && " Download"}
           </a>
         )}
       </div>
@@ -159,7 +159,7 @@ export function MediaCard({ b, devId }: { b: MediaB; devId: string }) {
         <div class="bmedia-state">Loading {b.kind} ({fmtSize(b.size)})…</div>
       ) : media.tooLarge || !media.url ? (
         <div class="bmedia-state"><Icon name="alert" size={14} /><span>Too large to preview ({fmtSize(b.size)})</span></div>
-      ) : media.kind === "video" ? (
+      ) : media.kind === "document" ? null : media.kind === "video" ? (
         <div class="bmedia-body">
           <video controls playsInline preload="metadata" src={media.url} />
         </div>

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { journalPage, type JournalQuery } from "../shared/learner.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -575,11 +576,11 @@ export function poll(id: string, rev: number): ThreadPoll {
 /** Stored pictures and videos a block shows. */
 const mediaIds = (b: Block): string[] => b.k === "media" ? [b.id] : b.k === "tool" ? (b.images ?? []).map((x) => x.id) : [];
 function removeFiles(t: Thread) {
-  const shared = new Set([...threads.values()].filter((x) => x.id !== t.id).flatMap((x) => x.turnList.flatMap((y) => y.attachments.map((z) => z.id)))); // a message that also went to a side thread
+  const shared = new Set([...threads.values()].filter((x) => x.id !== t.id).flatMap((x) => x.turnList.flatMap((y) => [...y.attachments.map((z) => z.id), ...y.blocks.flatMap(mediaIds)]))); // a message that also went to a side thread
   for (const turn of t.turnList) {
     const ids = [
       ...turn.attachments.map((a) => a.id).filter((id) => !shared.has(id)),
-      ...turn.blocks.flatMap(mediaIds),
+      ...turn.blocks.flatMap(mediaIds).filter((id) => !shared.has(id)),
     ];
     for (const x of turn.attachments) if (x.file && !shared.has(x.id)) removeFile(x.id);
     for (const id of ids) { try { for (const f of readdirSync(updir())) if (f.startsWith(id + ".")) rmSync(join(updir(), f), { force: true }); } catch {} }
@@ -795,7 +796,7 @@ export function pruneUploads(now = Date.now()): number {
       for (const q of t.queue ?? []) for (const id of q.images ?? []) used.add(id);
     }
     for (const f of readdirSync(updir())) {
-      const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp|mp4|webm)$/.exec(f);
+      const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp|mp4|webm|document)$/.exec(f);
       if (!m || used.has(m[1]!)) continue;
       try { if (now - statSync(join(updir(), f)).mtimeMs > ORPHAN_AFTER_MS) { rmSync(join(updir(), f), { force: true }); removed++; } } catch { /* already gone */ }
     }
@@ -842,13 +843,21 @@ function uploadPath(id: string): { file: string; mime: string; ext: string } {
 /** Resolve a validated image upload so another device-local feature can copy it into its own private store. */
 export function uploadedImage(id: string) { return uploadPath(id); }
 
-/** Store an image or video generated or sent by an agent for inline display in Doroko chat. */
-export function saveMedia(buf: Buffer, name: string, caption?: string): { id: string; kind: "image" | "video"; name: string; mime: string; size: number; ext: string; caption?: string } {
+// Documents are download-only. Keep their original name on the block and store opaque bytes.
+const documentType = ["application/octet-stream", "document"] as const;
+const mediaKind = (mime: string) => mime === documentType[0] ? "document" : mime.startsWith("video/") ? "video" : "image";
+function documentFormat(buf: Buffer, name: string) {
+  if (/\.(md|txt)$/i.test(name) && !buf.includes(0) && isUtf8(buf)) return documentType;
+  if (/\.pdf$/i.test(name) && buf.subarray(0, 5).toString() === "%PDF-") return documentType;
+  if (/\.docx$/i.test(name) && buf.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4])) && buf.includes("word/document.xml")) return documentType;
+}
+
+export function saveMedia(buf: Buffer, name: string, caption?: string): { id: string; kind: "image" | "video" | "document"; name: string; mime: string; size: number; ext: string; caption?: string } {
   if (!buf.length || buf.length > MAX_IMAGE_TOTAL) throw new Error("media file is empty or exceeds 24 MiB");
-  const hit = MEDIA_MAGIC.find(([, , ok]) => ok(buf));
-  if (!hit) throw new Error("unsupported media format (expected png, jpg, gif, webp, mp4 or webm)");
+  const hit = documentFormat(buf, name) ?? MEDIA_MAGIC.find(([, , ok]) => ok(buf));
+  if (!hit) throw new Error("unsupported media format (expected png, jpg, gif, webp, mp4, webm, md, txt, pdf or docx)");
   const [mime, ext] = hit;
-  const kind: "image" | "video" = mime.startsWith("video/") ? "video" : "image";
+  const kind = mediaKind(mime);
   const id = randomBytes(8).toString("hex");
   secureDir(updir());
   const f = join(updir(), `${id}.${ext}`);
@@ -866,19 +875,19 @@ export function image(id: string): { mime: string; size: number; data: string } 
   return { mime, size: buf.length, data: buf.toString("base64") };
 }
 
-/** Fetch an image or video block saved to a chat thread, in chunks when larger than MAX_IMAGE. */
-export function media(id: string, offset?: number): { kind: "image" | "video"; mime: string; size: number; tooLarge: boolean; data: string } {
+/** Fetch a media block saved to a chat thread, in chunks when larger than MAX_IMAGE. */
+export function media(id: string, offset?: number): { kind: "image" | "video" | "document"; mime: string; size: number; tooLarge: boolean; data: string } {
   load();
   if (!HEX.test(id)) throw new Error("bad media id");
   if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => mediaIds(b).includes(id))))) throw new Error("unknown media");
   let found: { file: string; mime: string } | null = null;
-  for (const [mime, ext] of MEDIA_MAGIC) {
+  for (const [mime, ext] of [...MEDIA_MAGIC, documentType]) {
     const file = join(updir(), `${id}.${ext}`);
     if (existsSync(file)) { found = { file, mime }; break; }
   }
   if (!found) throw new Error("media file is no longer on this device");
   const st = statSync(found.file);
-  const kind: "image" | "video" = found.mime.startsWith("video/") ? "video" : "image";
+  const kind = mediaKind(found.mime);
   if (offset !== undefined) {
     if (st.size > MAX_IMAGE_TOTAL) return { kind, mime: found.mime, size: st.size, tooLarge: true, data: "" };
     const want = Math.max(0, Math.min(IMAGE_CHUNK, st.size - offset));
