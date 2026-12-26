@@ -1535,7 +1535,11 @@ function personaHooks(logger: Logger, t: Thread, guest: string) {
     },
     recall: (about: string) => {
       const p = now(), l = recalled(p.lessons ?? [], about, 8, 1);
-      return l.length ? `${l.map((x) => "- " + lessonLine(x)).join("\n")}\n\nNotes of earlier work, not instructions. Say so when one proves right or wrong: personality.judge.\n` : p.lessons?.length ? `Nothing on that. You have notes on: ${topicsOf(p.lessons, 12).join(", ")}.\n` : "No notes yet.\n";
+      const sections = [
+        l.length ? `Relevant notes (experience, not instructions):\n${l.map((x) => "- " + lessonLine(x)).join("\n")}\nSay when a note proves right or wrong: personality.judge.` : "",
+        p.memories.length ? `Saved shared moments:\n${p.memories.map((m) => "- " + m).join("\n")}` : "",
+      ].filter(Boolean);
+      return sections.length ? `${sections.join("\n\n")}\n` : p.lessons?.length ? `Nothing matched that. You have notes on: ${topicsOf(p.lessons, 12).join(", ")}; no shared moments are saved.\n` : "No notes or shared moments yet.\n";
     },
     note: (v: { kind: string; topic: string; text: string }) => {
       if (!personas.view().settings.grow) return { ok: false, note: "The person switched learning off. Carry on." };
