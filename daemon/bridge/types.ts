@@ -28,7 +28,7 @@ export type SelfUsage = {
 
 /** What an agent without file access works through (capabilities/mind.ts). */
 export type MindHooks = {
-  helper(task: string, workspace: string | undefined, sec: number): Promise<unknown>; helperWait(sec: number): Promise<unknown>; helperStop(): unknown;
+  helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperStop(): unknown;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number): Promise<string>;
   errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number): Promise<string>;
 };

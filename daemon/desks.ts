@@ -1,3 +1,4 @@
+import { followJob, REPLY_RETENTION } from "./deskfollow.ts";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -290,7 +291,6 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
   delete turn.held; // (its start stays when it was asked for: conversations are shown in that order)
   if (place) { place.turn.blocks = turn.blocks; delete place.turn.held; }
   const r: Running = { job, turn, ...(place ? { place } : {}), stopped: false, errands: job.errands ?? 0, done, bump: () => { touchTurn(d, turn); if (place) { place.turn.blocks = turn.blocks; if (turn.usage) place.turn.usage = turn.usage; touchTurn(place.t, place.turn); } } };
-  if (job.remote) { ended.set(job.id, turn); setTimeout(() => ended.delete(job.id), 3 * 3600_000).unref?.(); }
   running.set(persona, r); d.running = true; delete d.resolved; r.bump(); held(d);
   const owner = `desk:${d.id}`;
   let state: Turn["state"] = "error", again = false, err = "", br: ReturnType<typeof bridge.open> | undefined;
@@ -395,6 +395,10 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
       finished();
       return void await run(logger, d, job, place, own, true);
     }
+    if (job.remote) {
+      ended.set(job.id, turn);
+      setTimeout(() => ended.delete(job.id), REPLY_RETENTION).unref?.();
+    }
     const wait = limitWait({ ...turn, guest: undefined, via: undefined });
     if (wait) d.desk.limitUntil = Math.max(wait.at, Date.now() + (wait.kind === "check" ? 15 * 60_000 : 0));
     if (job.kind === "compact" && state === "done" && textOf(turn)) { d.summary = textOf(turn).slice(0, 24_000); d.compactedAt = d.turnList.length; delete d.desk.carried; fresh(d); }
@@ -472,18 +476,19 @@ function teamHere(logger: Logger, d: DeskThread, r: Running, t: Thread | undefin
 type Hands = { session: () => Session | undefined;  hands: boolean; place?: Thread; where?: DeskPlace };
 function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands): MindHooks {
   const owner = `desk:${d.id}`, name = d.title;
-  const wait = async (sec: number): Promise<unknown> => {
-    const until = Date.now() + sec * 1000;
+  let helperTimeout: number | undefined;
+  const wait = async (sec = helperTimeout): Promise<unknown> => {
+    const until = sec === undefined ? Infinity : Date.now() + sec * 1000;
     if (r.want) {
       agentlock.pause(owner, true);
-      try { while (r.want.report === undefined && Date.now() < until && !r.stopped) await sleep(250); } finally { agentlock.pause(owner, false); }
+      try { while (r.want.report === undefined && Date.now() < until && !r.stopped && running.get(d.desk.persona) === r) await sleep(250); } finally { agentlock.pause(owner, false); }
       if (r.want.report === undefined) return { status: "working", note: "Call helper.wait to keep waiting." };
       const out = { status: r.want.state, report: r.want.report }; r.want = undefined; return out;
     }
     const h = r.helper;
     if (!h) throw new ApiError(409, "no helper is working: helper.run starts one");
     agentlock.pause(owner, true); // it counts for both while this one only waits
-    try { while (h.t.running && Date.now() < until && !bridge.waiting(h.t.id)) await Promise.race([live.get(h.t.id)?.done, sleep(500)]); } finally { agentlock.pause(owner, false); }
+    try { while (h.t.running && !r.stopped && running.get(d.desk.persona) === r && Date.now() < until && !bridge.waiting(h.t.id)) await Promise.race([live.get(h.t.id)?.done, sleep(500)]); } finally { agentlock.pause(owner, false); }
     if (h.t.running) return { status: bridge.waiting(h.t.id) ? "needs the person" : "working", note: bridge.waiting(h.t.id) ? "It asked the person something; the helper card in the chat opens it. Call helper.wait to keep waiting." : "Call helper.wait to keep waiting." };
     settleHelper(r); h.told = true; r.helper = undefined;
     return { status: h.block.state, report: reportOf(h.t, h.turn) };
@@ -492,6 +497,7 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands): MindHoo
     helper: async (task, workspace, sec) => {
       if (!o.hands) throw new ApiError(409, "you have no helper for this message: answer without one");
       if (r.helper || r.want) throw new ApiError(409, "your helper is still on its last task: helper.wait, or helper.stop");
+      helperTimeout = sec;
       const block: Extract<Block, { k: "helper" }> = { k: "helper", id: hex(), thread: "", task: task.slice(0, 2000), state: "running", at: Date.now() };
       if (r.job.remote) { r.want = { id: block.id, block }; block.state = "waiting"; turn().push(block); r.bump(); r.want.task = task; return wait(sec); }
       let on: Parameters<typeof assign>[4];
@@ -820,19 +826,21 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
     const heard = t.desk ? "" : ((t.summary ? `Summary of the beginning:\n${t.summary.slice(0, 6000)}\n\n` : "") + chat.saidHere(t.turnList.slice(t.compactedAt ?? 0).filter((x) => x !== turn && x.state !== "running"), 14_000)).slice(-20_000);
     const op = { op: "desk", q: "call", persona: p.id, prompt: ((c.from && c.prompt ? askedBy(c.from) : "") + (c.prompt ?? "")).slice(0, LIMITS.prompt), said: c.said.slice(0, LIMITS.prompt), heard, title: one(t.desk ? `Private message from ${t.title}` : t.title), thread: t.id, wsName: one(t.desk ? "private" : wsName(t.ws)), ...(hints ? { hints: true } : {}), team: t.desk ? "" : company(t, p.id, c.next, c.left ?? ROUND - 1).slice(0, 6000) } as PeerOp;
     const mates = team(logger, t, () => turn.id, { persona: p.id, name: p.name, left: (c.left ?? ROUND - 1) > 0 ? 0 : -1, stopped: () => me.stopped }, 5000), did = new Set<string>();
-    const tell = async (id: string, how: string, report: string) => { for (let i = 0; i < 5; i++) try { await askPeer(await openChannel(dev), { op: "desk", q: "report", persona: p.id, job, id, state: how, report: report.slice(0, 12_000) } as PeerOp); return; } catch { await sleep(3000); } };
+    const reports = new Map<string, { id: string; state: string; report: string }>();
+    const tell = (id: string, state: string, report: string) => { reports.set(id, { id, state, report: report.slice(0, 12_000) }); };
     const since = Date.now();
     while (!job) {
       if (me.stopped || !threads.has(t.id)) { state = "stopped"; return; }
       try { job = (await askPeer<{ job: string }>(await openChannel(dev), op)).job; }
       catch (e) { if (!(e instanceof ApiError) || e.status !== 503 || Date.now() - since > 24 * 3600_000) throw e; show(`Waiting for ${dev}, which is offline`); for (let i = 0; i < 40 && !me.stopped; i++) await sleep(500); }
     }
-    for (let bad = 0; ;) {
-      await sleep(1200);
-      if (!threads.has(t.id)) me.stopped = true;
-      let g: DeskProgress;
-      try { g = await askPeer<DeskProgress>(await openChannel(dev), { op: "desk", q: me.stopped ? "stop" : "poll", persona: p.id, job } as PeerOp); bad = 0; }
-      catch (e) { if (me.stopped) { state = "stopped"; return; } if (++bad > 20) throw e; await sleep(3000); continue; }
+    for await (const g of followJob({
+      reports, sleep,
+      stopped: () => { if (!threads.has(t.id)) me.stopped = true; return me.stopped; },
+      reconnecting: () => show(`Reconnecting to ${dev} for ${p.name}'s reply…`),
+      poll: async (stop) => askPeer<DeskProgress>(await openChannel(dev), { op: "desk", q: stop ? "stop" : "poll", persona: p.id, job } as PeerOp),
+      send: async (result) => { await askPeer(await openChannel(dev), { op: "desk", q: "report", persona: p.id, job, ...result } as PeerOp); },
+    })) {
       if (g.held) show(g.held); else delete turn.held;
       // what came from there is shown here, never trusted: only plain kinds, and helpers only as the ones started below
       turn.blocks = g.blocks.flatMap((b): Block[] => b.k === "helper" ? [mine.get(b.id) ?? b] : ["text", "tool", "error", "notice"].includes(b.k) ? [b] : []); turn.blocks.push(...files); touchTurn(t, turn);
@@ -850,11 +858,12 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
           }
           catch (e) { report = (e as Error).message; }
           block.state = how as typeof block.state; block.endedAt = Date.now();
-          await tell(want.id, how, report);
+          tell(want.id, how, report);
         })();
       }
       if (g.state !== "running") { state = g.state; return; }
     }
+    state = "stopped";
   } catch (e) { turn.blocks.push({ k: "error", text: (e as Error).message }); } finally {
     remoteCalls.delete(me); delete turn.held; turn.state = state; turn.endedAt = Date.now();
     if (threads.has(t.id)) { touchTurn(t, turn); save(t); if (state === "done") nextIn(logger, t, textOf(turn), p.id, { ...c, left: c.left ?? ROUND - 1 }); }
