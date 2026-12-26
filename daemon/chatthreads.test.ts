@@ -280,3 +280,8 @@ test("what was said in a thread names who said it, keeps the newest, and shows a
   expect(chat.saidHere(turns)).toBe("The person: tabs or spaces?\n\nThe agent: Tabs.\n\nAda: Spaces, @Bo?");
   expect(chat.saidHere(turns, 20)).toBe("Ada: Spaces, @Bo?");
 });
+
+test("an agent is told whom it can call who was not there yet, but not on the last reply of a round", () => {
+  expect(chat.roundNote([], [], 3, [{ name: "Bo Reed" }])).toContain("not here yet: @Bo-Reed");
+  expect(chat.roundNote([{ name: "Ada" }], [], 0, [{ name: "Bo Reed" }])).not.toContain("@Bo-Reed");
+});

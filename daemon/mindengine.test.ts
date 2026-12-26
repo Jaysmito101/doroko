@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { validateRpc } from "../shared/rpc.ts";
-import { canBeMind, mindArgs } from "./mindengine.ts";
+import { codexParser } from "./agentparse.ts";
+import { canBeMind, mindArgs, toolOf } from "./mindengine.ts";
 
 const opts = { model: "m1", session: "s1", system: "SYS", bridgeUrl: "http://127.0.0.1:1", bridgeToken: "TOKEN-SECRET", mcpConfig: "C:/x/mcp.json" };
 
@@ -25,4 +26,13 @@ test("the calls that control agents take only what they should", () => {
   expect(v("chat.stopTurn", { thread: id, turn: "a".repeat(12) })).toEqual({ thread: id, turn: "a".repeat(12) });
   expect(v("chat.stopTurn", { thread: id, turn: "../x" })).toBeNull();
   expect(v("chat.agentsOut", { thread: id, out: "yes" })).toBeNull();
+});
+
+test("Codex's script step around a bridge call is let through; a tool of its own is not", () => {
+  const seen = (item: object) => { const e = codexParser()(JSON.stringify({ type: "item.completed", item: { id: "i1", status: "completed", ...item } })).find((x) => x.t === "tool") as any; return toolOf("codex", e.name, e.input); };
+  expect(seen({ type: "tool_call", tool: "exec" })).toBe("wrapper"); expect(seen({ type: "tool_call", tool: "wait" })).toBe("wrapper");
+  expect(seen({ type: "mcp_tool_call", server: "doroko", tool: "doroko", arguments: {} })).toBe("fine");
+  for (const bad of [{ type: "tool_call", tool: "exec_command" }, { type: "tool_call", tool: "apply_patch" }, { type: "tool_call" }, { type: "command_execution", command: "ls doroko" }, { type: "file_change", changes: [{ path: "doroko", kind: "add" }] }, { type: "web_search", query: "doroko" }, { type: "mcp_tool_call", server: "other", tool: "doroko" }]) expect(seen(bad)).toBe("forbidden");
+  expect(toolOf("claude-code", "tool_call", '{"tool":"exec"}')).toBe("forbidden"); expect(toolOf("claude-code", "Bash", "{}")).toBe("forbidden");
+  expect(toolOf("claude-code", "mcp__doroko__doroko", "{}")).toBe("fine"); expect(toolOf("opencode", "doroko_doroko", "{}")).toBe("fine");
 });

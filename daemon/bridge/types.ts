@@ -32,10 +32,17 @@ export type MindHooks = {
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number): Promise<string>;
   errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number): Promise<string>;
 };
+/** The person's agents, as whoever answers in a chat can reach them (daemon/team.ts). */
+export type TeamHooks = {
+  list(): Promise<string>; ask(q: { agent: string; message: string; where?: string; sec: number }): Promise<unknown>;
+  wait(id: string, sec: number): Promise<unknown>; post(m: { message: string; where: string }): Promise<unknown>;
+};
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {
   /** Set: this session is an agent's, and sees only what registry.ts lists for one. */
   mind?: MindHooks;
+  /** Set while there are agents to call into this conversation. */
+  team?: TeamHooks;
   mentor?: { status(): unknown; record(input: Record<string, unknown>): unknown };
   /** Only while personalities are on. */
   persona?: { current(): unknown; skill(): string; remember(text: string): unknown; learn(note: string): unknown; recall(about: string): string; note(v: { kind: string; topic: string; text: string }): unknown; judge(id: string, held: boolean): unknown; update(v: Record<string, unknown>): unknown; use(id: string): unknown; create(v: Record<string, unknown>): unknown };

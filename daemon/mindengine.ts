@@ -29,5 +29,15 @@ export function mindArgs(agent: string, o: MindArgs): { args: string[]; env: Rec
     default: throw new Error("this coding agent cannot be locked down, so it cannot run an agent");
   }
 }
+/**
+ * What a tool an agent used is: the bridge or something harmless, `wrapper`, or one it must not have. Codex reaches the bridge from a small
+ * script step ("exec", and "wait" for a slow one); some versions report that step as well. It does nothing by itself: what it calls is
+ * reported on its own and judged here too, and the sandbox stays read-only.
+ */
+export function toolOf(agent: string, name: string, input: string): "fine" | "wrapper" | "forbidden" {
+  if (/^mcp__doroko__doroko$|^doroko_doroko$|mcp_resource|^ToolSearch$|^todo_list$/.test(name)) return "fine";
+  if (agent === "codex" && name === "tool_call") try { if (["exec", "wait"].includes(JSON.parse(input).tool)) return "wrapper"; } catch { /* not that step */ }
+  return "forbidden";
+}
 /** More of Codex that acts, or starts something that could. */
 const CODEX_MIND_OFF = ["multi_agent", "browser_use_external", "in_app_local_automation", "worktrees", "workspace_dependencies", "skill_mcp_dependency_install", "tool_suggest", "remote_plugin", "goals", "sleep_tool", "multi_agent_v2"];

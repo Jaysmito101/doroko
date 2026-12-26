@@ -222,9 +222,9 @@ export type Thread = ThreadSummary & {
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
   /** A side thread's starting context: the parent conversation up to the reply it was opened from (a private file on this device). */
-  branchCtx?: { file: string; briefed: boolean; excerpt?: string; /** The personality the person tagged to answer here. */ called?: string };
+  branchCtx?: { file: string; briefed: boolean; excerpt?: string; /** The personality the person tagged to answer here. */ called?: string; /** The agent that opened it, when it was not the person. */ by?: string };
   /** Which state of its side threads this conversation's agent session was last told about (an index, never their content). */
-  threadsKey?: string;
+  threadsKey?: string; /** Which of the person's agents its session was told about. */ teamKey?: string;
   /** What this conversation's agent session was already told about the learner (Mentor Mode). */
   mentorSent?: string[];
   /** The personality picked for this conversation ("": none, by choice), what its session was last told, ones sent away here, and how many replies ago they were asked. */

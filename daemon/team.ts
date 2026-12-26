@@ -1,0 +1,93 @@
+import { randomBytes } from "node:crypto";
+import { hostname } from "node:os";
+import type { Block, Thread, Turn } from "../shared/agentchat.ts";
+import { handleOf, refOf } from "../shared/persona.ts";
+import * as chat from "./agentchat.ts";
+import * as agentlock from "./agentlock.ts";
+import { ApiError, type TeamHooks } from "./bridge/types.ts";
+import { threads } from "./chatstate.ts";
+import * as desks from "./desks.ts";
+import type { Logger } from "./log.ts";
+import * as personas from "./persona.ts";
+import { notify } from "./watch.ts";
+
+/**
+ * Agents working together in one chat and its side threads (bridge/capabilities/team.ts). It runs on the device the chat is on, for the
+ * chat's own coding agent and for the agents called into it. Nothing here reaches beyond that
+ * chat's family of threads, except a private message from one agent to another: its answer lands on the page of the one that asked.
+ */
+export type Who = {
+  /** Who is asking: one of the person's agents, or (none) the chat's own. */ persona?: string; name: string;
+  /** How many more replies its question may lead to. Below 0: it may not ask at all. */ left: number;
+  /** Its own page: private messages and their answers are kept there. */ desk?: Thread;
+  /** Its place among the running agents, given up while it waits. */ owner?: string; stopped?: () => boolean;
+};
+const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s;
+const linkTo = (t: Thread) => `[${t.title.replace(/[[\]]/g, "")}](doroko-chat:${t.ws}/${t.id})`;
+
+export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, max = 12_000): TeamHooks {
+  const others = () => desks.reachable().filter((p) => p.id !== who.persona);
+  const open = () => { if (!threads.has(t.id)) throw new ApiError(410, "this chat was deleted"); if (desks.closed(t)) throw new ApiError(403, "the person keeps agents out of this chat"); };
+  const family = () => [t, ...(who.desk && who.desk !== t ? [who.desk] : []), ...[...threads.values()].filter((x) => chat.sameFamily(t.id, x.id))];
+  const place = (where: string | undefined, title: string): Thread => {
+    if (!where || where === "here") return t;
+    if (where === "private") { if (!who.desk) throw new ApiError(400, "only the person's agents can write each other privately: ask here or in a thread"); return who.desk; }
+    if (where === "main") return family().find((x) => !x.branch) ?? t;
+    if (where === "thread") return threads.get(chat.branch(logger, t.id, turnId(), { name: who.name, title }).id)!;
+    const at = family().find((x) => x.id === where);
+    if (!at) throw new ApiError(404, 'that is not a thread of this chat: use "here", "thread", "main" or the id of one of its threads');
+    return at;
+  };
+  const answer = async (at: Thread, turn: Turn, sec: number) => {
+    const until = Date.now() + sec * 1000;
+    if (who.owner) agentlock.pause(who.owner, true); // it only waits: whoever answers may need the place
+    try { while (turn.state === "running" && threads.has(at.id) && Date.now() < until && !who.stopped?.()) await Bun.sleep(300); } finally { if (who.owner) agentlock.pause(who.owner, false); }
+    const base = { id: turn.id, ...(at.desk ? {} : { thread: at.id, link: linkTo(at) }) };
+    if (turn.state === "running") return { status: sec ? "working" : "sent", ...base, note: turn.held ?? "It is writing its answer." };
+    const said = turn.blocks.flatMap((b: Block) => b.k === "text" ? [b.text] : b.k === "error" || b.k === "notice" ? [`(${b.k === "error" ? b.text : `${b.title}${b.body ? `: ${b.body}` : ""}`})`] : []).join("\n").trim();
+    return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)" };
+  };
+  return {
+    list: async () => {
+      open(); const here = desks.view();
+      return others().map((p) => { const d = here.find((x) => x.id === p.id); return `- **${p.name}** (@${handleOf(p.name)}): ${p.field || "any work"}${p.from ? `; ${p.from}` : ""}. ${d ? `${d.state === "limit" ? "Out of quota" : d.state === "idle" ? "Free" : "Busy"}${d.queue.length ? `, ${d.queue.length} waiting` : ""}` : `On ${p.home?.name ?? "another device"}`}.`; }).join("\n") || "The person has started no other agents.";
+    },
+    ask: async ({ agent, message, where, sec }) => {
+      open();
+      if (who.left < 0) throw new ApiError(409, "this is the last reply of the round: say what is still open instead");
+      const q = agent.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q);
+      const p = all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined);
+      if (!p) throw new ApiError(404, `no agent by that name can be called; there are: ${all.map((x) => x.name).join(", ") || "none"}`);
+      const at = place(where, `${p.name}: ${message}`);
+      try { return await answer(at, desks.call(logger, at, p.id, { prompt: message, from: who.name, said: "", left: who.left }), sec); }
+      catch (e) { throw e instanceof ApiError ? e : new ApiError(409, (e as Error).message); }
+    },
+    wait: async (id, sec) => {
+      open();
+      for (const at of family()) { const turn = at.turnList.find((x) => x.id === id && x.guest); if (turn) return answer(at, turn, sec); }
+      throw new ApiError(404, "there is no such question in this chat");
+    },
+    post: async ({ message, where }) => {
+      open();
+      if (where === "here") throw new ApiError(400, "your reply is shown here anyway");
+      if (where === "private") throw new ApiError(400, "use team.ask to write to another agent");
+      const at = place(where, message), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
+      if (at === t) throw new ApiError(400, "that is this conversation: just reply");
+      at.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: ++at.rev, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
+      at.turns = at.turnList.length; at.updatedAt = now; chat.kit.save(at); notify(at.ws, "chat");
+      return { thread: at.id, link: linkTo(at) };
+    },
+  };
+}
+
+/** What an agent on another device wants done in the chat here (desks.ts callRemote). It comes from that device, so every part is checked. */
+export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }): Promise<unknown> {
+  const i = (v.input && typeof v.input === "object" ? v.input : {}) as Record<string, unknown>;
+  const text = (x: unknown, max: number) => { if (typeof x !== "string" || !x.trim() || x.length > max) throw new Error("invalid request"); return x; };
+  const sec = typeof i.sec === "number" && i.sec >= 0 ? Math.min(100, i.sec) : 0, where = i.where === undefined ? undefined : text(i.where, 16);
+  if (v.do === "list") return h.list();
+  if (v.do === "ask") return h.ask({ agent: text(i.agent, 60), message: text(i.message, 6000), where, sec });
+  if (v.do === "wait") return h.wait(text(i.id, 12), sec);
+  if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread" });
+  throw new Error(`${hostname()} does not know that request`);
+}

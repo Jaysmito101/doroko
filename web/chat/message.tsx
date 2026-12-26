@@ -1,16 +1,17 @@
 import { Preview } from "../local.tsx";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { Block, BranchView, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { Menu } from "../menu.tsx";
 import { go, href } from "../router.ts";
-import { Button, IconButton, Notice } from "../ui.tsx";
+import { IconButton, Notice } from "../ui.tsx";
 import { type Part, changedFiles, describe, duration, foldWork, latestPlan, lineCounts, partsOf, previewUrls } from "./activity.ts";
 import { AskCard, MediaCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
 import { Lightbox, WorkspaceImage } from "./image.tsx";
 import { Markdown } from "./Markdown.tsx";
+import { NestMark, OpenThread, levelClass } from "./nest.tsx";
 import { useSmoothText } from "./smooth.ts";
 import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
@@ -174,13 +175,15 @@ function PlanCard({ turn, running }: { turn: Turn; running: boolean }) {
  */
 /** A reply's side threads: how many, how they stand, and the newest one's last words; opens the thread. */
 function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: string) => void }) {
-  const turns = threads.reduce((n, k) => n + k.turns, 0), live = threads.some((k) => k.running);
+  const turns = threads.reduce((n, k) => n + k.turns, 0), live = threads.some((k) => k.running), open = useContext(OpenThread);
+  const first = threads.slice(0, 3), more = open && threads.slice(3).find((k) => k.id === open.id); // the open one is always among those shown
   return (
     <div class="thread-chips">
-      {threads.slice(0, 3).map((k) => (
-        <button type="button" key={k.id} class={"thread-chip" + (k.running ? " is-running" : "")} onClick={() => onOpen(k.id)} title={k.title}>
-          <Icon name="thread" size={13} />
+      {(more ? [...first.slice(0, 2), more] : first).map((k) => (
+        <button type="button" key={k.id} class={"thread-chip" + (k.running ? " is-running" : "") + (k.id === open?.id ? " is-open " + levelClass(open.level) : "")} aria-current={k.id === open?.id ? "true" : undefined} onClick={() => onOpen(k.id)} title={k.title}>
+          {k.id === open?.id ? <NestMark level={open.level} size={14} /> : <Icon name="thread" size={13} />}
           <span class="thread-chip-n">{k.turns} {k.turns === 1 ? "reply" : "replies"}</span>
+          {k.id === open?.id && <span class="thread-chip-open">open <Icon name="arrow-right" size={12} /></span>}
           {(k.waiting || k.running) && <span class={k.waiting ? "warn-text" : "faint"}>{k.waiting ? "needs your answer" : "working…"}</span>}
           {k.resolved && <span class="faint">resolved</span>}
         </button>
@@ -239,6 +242,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
     }
   };
 
+  const stopIt = (icon: IconName, label: string) => <IconButton icon={icon} class="agent-stop" label={label} onClick={() => { rpc(at.devId, "chat.stopTurn", { thread: at.threadId, turn: turn.id }).catch((e) => toast((e as Error).message, true)); }} />;
   const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n\n").trim();
   const asking = turn.blocks.some((b) => b.k === "ask" && b.state === "waiting");
   const now = last?.k === "tool" && last.status === "running" ? describe(last, at.root) : null;
@@ -246,7 +250,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
   return (
     <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
       {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} first={turn.via === "persona" ? clock(turn.startedAt) : undefined} />}
-      {turn.state === "running" && turn.guest && <div class="agent-wait small">{turn.held && <span class="faint" role="status">{turn.held}</span>}<Button sm icon={turn.held ? "x" : "stop"} onClick={() => { rpc(at.devId, "chat.stopTurn", { thread: at.threadId, turn: turn.id }).catch((e) => toast((e as Error).message, true)); }}>{turn.held ? "Never mind" : "Stop"}</Button></div>}
+      {turn.state === "running" && turn.held && <div class="agent-wait" role="status"><i aria-hidden="true" /><span>{turn.held}</span>{stopIt("x", "Never mind: take it out of the queue")}</div>}
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>
@@ -256,7 +260,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
         {open && <div class="work-body">{work.map(draw)}</div>}
       </>}
       {shown.map(draw)}
-      {running && <div class={"working" + (asking ? " asking" : "")} role="status"><span class="spark" aria-hidden="true" /><Doing what={asking ? "Waiting for your answer" : now?.verb} writing={last?.k === "text"} from={turn.startedAt} /><Elapsed from={turn.startedAt} /></div>}
+      {running && <div class={"working" + (asking ? " asking" : "")} role="status"><span class="spark" aria-hidden="true" /><Doing what={asking ? "Waiting for your answer" : now?.verb} writing={last?.k === "text"} from={turn.startedAt} /><Elapsed from={turn.startedAt} />{turn.guest && stopIt("stop", `Stop ${turn.persona?.name ?? "this reply"}`)}</div>}
       {!running && !turn.imported && <ChangeCard turn={turn} files={changedFiles(turn.blocks, at.root)} at={at} />}
       {!turn.imported && previewUrls(turn.blocks).map((u) => (
         <Preview key={u} dev={at.devId} url={u} />

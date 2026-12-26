@@ -37,7 +37,7 @@ export function stateOf(d: DeskView | undefined): { text: string; tone?: "ok" | 
   return { text: `${d.state === "helper" ? "Helper at work" : "Working"}${d.now ? ` in ${d.now.title}` : ""}${d.queue.length ? ` · ${d.queue.length} waiting` : ""}`, tone: "ok" };
 }
 const tokens = (n: number) => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
-const placeHref = (dev: string, p: DeskPlace) => p.device || !p.ws ? undefined : href(["c", dev, p.ws, p.thread]);
+const placeHref = (dev: string, p: DeskPlace) => p.device || !p.ws || p.ws === DESK_WS ? undefined : href(["c", dev, p.ws, p.thread]);
 
 /** Choose where and on what it runs: to start it, change it, or hand it over to another device. */
 function EngineSheet({ title, action, devices, hint, onClose, onGo }: { title: string; action: string; devices: { id: string; name: string }[]; hint: string; onClose: () => void; onGo: (dev: string, e: { agent: string; model?: string; effort?: string }) => Promise<void> }) {
@@ -86,14 +86,14 @@ export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: { p
     {sheet === "move" && desk && <EngineSheet title={`Hand ${p.name} over`} action="Hand over" devices={devices.filter((d) => d.id !== desk.dev)} hint="It takes its summary and recent history along. Messages still waiting here are dropped." onClose={() => setSheet(null)} onGo={move} />}
   </main>;
 }
-const SPEAKS = [["0", "Never", "It only answers when called"], ["1", "Rarely", "Up to 1 look a day"], ["2", "Sometimes", "Up to 3 looks a day"], ["3", "Often", "Up to 8 looks a day"]] as const;
+const SPEAKS = [["0", "Never", "Only answers when called"], ["1", "Rarely", "Up to 3 looks a day"], ["2", "Sometimes", "Up to 8 looks a day"], ["3", "Often", "Up to 20 looks a day"]] as const;
 /** The session in one line: where it runs, how full its memory is, how often it speaks up, and whatever is going on, each with its own way out. */
 function DeskStrip({ desk, device, call }: { desk: DeskOn; device: string; call: (method: string, more?: Record<string, unknown>, done?: string) => Promise<void> }) {
   const full = desk.context ? Math.min(100, Math.round(desk.context / desk.compactAt * 100)) : 0, on = `${device} · ${AGENT_NAME[desk.agent] ?? desk.agent}`;
   return <section class="desk-strip" aria-label="Session">
     <span class="desk-fact" title={[on, desk.model, desk.effort].filter(Boolean).join(" · ")}><Icon name="monitor" size={13} />{on}</span>
     <span class="desk-fact" title={`${tokens(desk.context ?? 0)} of ${tokens(desk.compactAt)} tokens. When it is full, it sums up what it knows and carries on.`}><progress max={100} value={full} aria-label="How full its memory is" />{full}% full</span>
-    <span class="desk-fact"><Icon name="message" size={13} />Speaks up<Select sm inline label="How often it speaks up uninvited" value={String(desk.speak)} options={SPEAKS.map(([value, label, hint]) => ({ value, label, hint }))} onChange={(v) => void call("desk.set", { speak: Number(v) as Speak })} /></span>
+    <span class="desk-fact" title={`Follows your chats by their words, which costs nothing, and takes a small look when one concerns it. Today: ${desk.looked?.n ?? 0} looks, ${tokens(desk.looked?.tokens ?? 0)} tokens.`}><Icon name="message" size={13} />Speaks up<Select sm inline label="How often it speaks up uninvited" value={String(desk.speak)} options={SPEAKS.map(([value, label, hint]) => ({ value, label, hint }))} onChange={(v) => void call("desk.set", { speak: Number(v) as Speak })} /></span>
     {desk.helpers.map((h) => <span class="desk-pill" key={h.thread}><i class={h.running ? "on" : ""} />Helper in {h.wsName}
       <IconButton icon={h.running ? "stop" : "x"} label={h.running ? "Stop this helper" : "End this helper: the next task starts a new one"} onClick={() => void rpc(desk.dev, h.running ? "chat.stop" : "chat.delete", { thread: h.thread }).then(() => call("desk.list"), (e) => toast((e as Error).message, true))} /></span>)}
     {desk.queue.map((q) => <span class="desk-pill" key={q.id} title={q.prompt}><Icon name="history" size={12} /><span class="truncate">{q.title}</span><IconButton icon="x" label="Remove from its queue" onClick={() => void call("desk.drop", { id: q.id })} /></span>)}

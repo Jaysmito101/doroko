@@ -1,6 +1,7 @@
 import { TOOL_NAME } from "../../shared/bridge.ts";
 import { mentor } from "./capabilities/mentor.ts";
 import { personality } from "./capabilities/personality.ts";
+import { team } from "./capabilities/team.ts";
 import { MIND } from "./capabilities/mind.ts";
 import { CAPABILITIES } from "./capabilities/index.ts";
 import { parseInput } from "./input.ts";
@@ -17,7 +18,7 @@ export const AUTO_DIRECT_MAX = 5;
 export const LIST_MAX = 15;
 
 // Both transports use the same allowlist. A mentor may do work itself, but not hand it to other agents or devices.
-const all = [...CAPABILITIES, mentor, personality, ...MIND];
+const all = [...CAPABILITIES, mentor, personality, team, ...MIND];
 const READ = ["list", "read", "threads", "shared", "profile"];
 /** Reading earlier work helps a mentor. Messaging, starting or stopping other agents would get around the mode. */
 const reading = (c: Capability): Capability => ({
@@ -27,9 +28,9 @@ const reading = (c: Capability): Capability => ({
 });
 const coaching = all.filter(c => ["mentor", "conversations", "code", "visual", "progress", "usage", "ask", "plan", "review", "tools", "skills", "notes", "process", "checkpoint", "wait", "media", "context"].includes(c.id)).map(c => c.id === "conversations" ? reading(c) : c);
 /** All an agent has (daemon/desks.ts). Nothing here reads or writes a file, runs a command or starts anything but its helper. */
-const minds = [...MIND, ...CAPABILITIES.filter((c) => ["ask", "notify", "progress"].includes(c.id)), { ...personality, actions: personality.actions.filter((a) => !["use", "create"].includes(a.name)) }];
+const minds = [...MIND, team, ...CAPABILITIES.filter((c) => ["ask", "notify", "progress"].includes(c.id)), { ...personality, actions: personality.actions.filter((a) => !["use", "create"].includes(a.name)) }];
 const byId = new Map(all.map((c) => [c.id, c]));
-export const capabilities = (s: Session) => { if (s.hooks.mind) return minds; const list = s.hooks.mentor ? coaching : CAPABILITIES; return s.hooks.persona ? [...list, personality] : list; };
+export const capabilities = (s: Session) => { if (s.hooks.mind) return minds; const list = s.hooks.mentor ? coaching : CAPABILITIES; return [...list, ...(s.hooks.persona ? [personality] : []), ...(s.hooks.team && !s.hooks.mentor ? [team] : [])]; };
 export const capability = (id: string) => byId.get(id);
 /** A capability as this session sees it. */
 export const seenBy = (id: string, s: Session) => capabilities(s).find((c) => c.id === id);

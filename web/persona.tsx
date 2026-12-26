@@ -12,7 +12,7 @@ import { usePageTitle } from "./prefs.ts";
 import { go, href, type Route } from "./router.ts";
 import { Badge, Button, Card, Empty, Field, Header, IconButton, Notice, Segmented, Select, Sheet, Spinner } from "./ui.tsx";
 
-const PROTOCOL = 37;
+const PROTOCOL = 38;
 
 // ---------------- portraits ----------------
 /** What each device last said, so a conversation can show portraits without every poll carrying them. */

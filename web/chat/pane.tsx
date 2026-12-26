@@ -21,6 +21,8 @@ import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from ".
 import { Transcript, jumpPending, jumpTo, sendMessage, setResolved, useThread } from "./thread.tsx";
 import { AgentMark } from "./threadlist.tsx";
 import { ThreadMap } from "./threadmap.tsx";
+import { closed, dragged, fitColumns, keep, type Kept, MAIN_MIN, opened, parsePath, pathText, placed } from "./columns.ts";
+import { NestMark, OpenThread, levelClass } from "./nest.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
 import { LocalMenu } from "../local.tsx";
 import { MentorChip, openCheck, useMentorDefault } from "./mentor.tsx";
@@ -78,13 +80,15 @@ function AutoContinue({ checked, onChange, wait, disabled }: {
 }
 
 /** One open conversation. On a phone it has the whole screen; Back returns to the list. */
-export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideToggle, onChanged, onDelete, onRename, onClose, onSendBack, mainId, onNavigate, startWith }: {
+export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideToggle, onChanged, onDelete, onRename, onClose, onSendBack, mainId, onNavigate, onParent, level = 0, openChild, startWith }: {
   devId: string; wsId: string; root?: string; base: string[]; threadId: string; installed: AgentInfo[]; sideToggle: ComponentChildren;
   onChanged: () => void; onDelete: (t: ThreadSummary) => void; onRename: (t: ThreadSummary) => Promise<void>;
   /** Shown as a side thread beside its conversation: Close instead of Back, and its answer can be passed back to the conversation it was opened from. */
   onClose?: () => void; onSendBack?: (text: string, direct: boolean, thread: ThreadSummary) => void;
-  /** The conversation the panel sits beside, and showing another thread in the same panel (one inside this, or the one above it). */
-  mainId?: string; onNavigate?: (id: string) => void;
+  /** The conversation the columns sit beside, going to another thread of it (`parent`: opened from that one), and saying which one this belongs to. */
+  mainId?: string; onNavigate?: (id: string, parent?: string) => void; onParent?: (parent: string) => void;
+  /** How deep this side thread is (0: the conversation itself), and the thread open from it in the next column. */
+  level?: number; openChild?: string;
   /** Text to put in the message box when it opens. */
   startWith?: Prefill;
 }) {
@@ -100,13 +104,37 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   // wide screens: a file link in the conversation opens beside it (Ctrl/⌘-click still goes to the file viewer)
   const [peek, setPeek] = useState<{ path: string; line?: number } | null>(null);
   useEffect(() => setPeek(null), [threadId]);
-  // side threads: open beside this conversation (over it on a phone); a new one starts from a reply
-  // any depth: a thread opened inside a side thread takes its place in the panel, with a way back up
-  // the open side thread is part of the address (?side=<id>), so a reload, a shared link or Back keeps it in step
+  // side threads: open beside this conversation, a column each (columns.ts); on a phone the last one covers it. A new one starts from a reply
+  // the open ones are part of the address (?side=<id>.<id>), so a reload, a shared link or Back keeps them in step
   const route = useRoute();
-  const sideQ = onClose ? null : route.q.get("side");
-  const side = sideQ && HEX16.test(sideQ) && sideQ !== threadId ? sideQ : null;
-  const setSide = (id: string | null) => { if (id && onNavigate) onNavigate(id); else if (id) openLayer("side", id); else closeLayer("side"); };
+  const side = (onClose ? "" : pathText(parsePath(route.q.get("side"), threadId))) || null, path = useMemo(() => parsePath(side, threadId), [side, threadId]);
+  const pathNow = useRef(path); pathNow.current = path;
+  const setPath = (p: string[], inPlace = false) => { pathNow.current = p; if (p.length) openLayer("side", pathText(p), inPlace); else closeLayer("side"); };
+  const wide = useWide(), shown = wide ? path : path.slice(-1);
+  /** Go to a thread of this conversation; `parent`: the open one it was opened from. */
+  const setSide = (id: string, parent?: string) => {
+    if (onNavigate) { onNavigate(id, parent); return; }
+    const had = pathNow.current, p = id === threadId ? (wide ? had : []) : !wide && had.includes(id) ? had.slice(0, had.indexOf(id) + 1) : opened(kept, threadId, had, id, parent);
+    setPath(p); if (id !== threadId) setShow({ id });
+  };
+  const childId = onClose ? openChild : path[0], child = useMemo(() => childId && wide ? { id: childId, level: level + 1 } : null, [childId, level, wide]);
+  const closeSide = (id: string) => setPath(closed(kept, threadId, pathNow.current, id));
+  const [show, setShow] = useState<{ id: string } | null>(null); // the column to bring into view
+  const cols = useRef<HTMLDivElement>(null), chat = useRef<HTMLDivElement>(null), [chatW, setChatW] = useState(0), [sideW, setSideW] = useState(loadWidths);
+  useEffect(() => { if (path.length) keep(kept, threadId, path); }, [path]);
+  useEffect(() => { // measured only while there are columns to lay out
+    const el = chat.current;
+    if (!el || !path.length || !wide) return;
+    const ro = new ResizeObserver(() => setChatW(el.clientWidth));
+    setChatW(el.clientWidth); ro.observe(el);
+    return () => ro.disconnect();
+  }, [!!path.length, wide]);
+  const fit = wide && chatW && path.length ? fitColumns(chatW, path.length, sideW[path.length]) : null;
+  useEffect(() => {
+    const box = cols.current, el = box?.children[path.indexOf(show?.id ?? path.at(-1) ?? "")] as HTMLElement | undefined;
+    if (!box || !el || !wide) return;
+    if (el.offsetLeft < box.scrollLeft || el.offsetLeft + el.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = el.offsetLeft + Math.min(0, el.offsetWidth - box.clientWidth);
+  }, [side, show, fit?.view]);
   // Coming back to a conversation reopens the side thread you were in (closing it is remembered too). Only while the address is this
   // conversation's: on the way to another one, this pane still sees the new address for a moment.
   const here = !onClose && (route.parts.includes(threadId) || route.q.get("t") === threadId);
@@ -116,8 +144,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (!here) return;
     if (!settled.current) {
       settled.current = true;
-      const was = side || seeking ? null : lastOpenSide(threadId);
-      if (was && HEX16.test(was) && was !== threadId) { openLayer("side", was, true); return; }
+      const was = side || seeking ? [] : parsePath(lastOpenSide(threadId), threadId);
+      if (was.length) { setPath(was, true); return; }
       if (!side) return;
     }
     rememberOpenSide(threadId, side);
@@ -125,33 +153,33 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const gone = !!onClose && /unknown thread/.test(error);
   useEffect(() => { if (gone) onClose!(); }, [gone]); // the side thread was deleted meanwhile: just the conversation
   const above = onNavigate && meta?.branch && meta.branch.parent !== mainId ? meta.branch.parent : null; // the side thread this one was opened in
-  const leave = () => { if (above) setSide(above); else onClose?.(); };
-  // go to any conversation of the tree (and one reply of it): the main one is the page, the others share the panel
+  useEffect(() => { if (meta?.branch) onParent?.(meta.branch.parent); }, [meta?.branch?.parent]);
+  // go to any conversation of the tree (and one reply of it)
   const visit = (id: string, reply?: number) => {
     setSheet("");
     if (reply) jumpTo(id, reply);
     if (!onNavigate && meta?.branch) { if (id !== threadId) { if (toWorkspace) go(["c", devId, wsId, id]); else go(base, { t: id }); } return; } // a side thread opened as a page of its own
-    if (id !== (mainId ?? threadId)) setSide(id);
-    else if (!reply || !matchMedia("(min-width: 1100px)").matches) { if (onClose) onClose(); else setSide(null); } // (on a phone the panel covers the page)
+    setSide(id);
   };
-  const startSide = useRef<{ thread: string; prefill: Prefill } | null>(null); // for the thread the panel shows next, once
-  useEffect(() => { if (startSide.current?.thread === side) startSide.current = null; }, [side]);
-  const [sideW, setSideW] = useState(() => { try { return Number(localStorage.getItem(SIDE_W_KEY)) || 0; } catch { return 0; } });
+  useEffect(() => { if (startWith) setPrefill(startWith); }, [startWith?.n]);
+  const [startSide, setStartSide] = useState<{ thread: string; prefill: Prefill } | null>(null); // words for a side thread's message box, once
+  useEffect(() => { if (startSide && shown.includes(startSide.thread)) setStartSide(null); }, [startSide, side, wide]);
   const openThread = async (turn: Turn, open?: string) => {
     // one thread per reply: if it already has one (an empty one is hidden), open that
     open ??= meta?.threads?.find((k) => k.turn === turn.id)?.id;
-    if (open) { setPeek(null); setSide(open); return; }
-    try { const t = await rpc<ThreadSummary>(devId, "chat.branch", { thread: threadId, turn: turn.id }); setPeek(null); setSide(t.id); void refresh(); }
+    if (open) { setPeek(null); setSide(open, threadId); return; }
+    try { const t = await rpc<ThreadSummary>(devId, "chat.branch", { thread: threadId, turn: turn.id }); setPeek(null); setSide(t.id, threadId); void refresh(); }
     catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to open side threads" : (e as Error).message, true); }
   };
-  // Esc closes the side thread, unless something inside it (a field, a menu, a sheet) takes it first
+  // Esc closes the last side thread, unless something inside it (a field, a menu, a sheet) takes it first
   useEffect(() => {
     if (!side) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".sheet, [role=dialog], [role=menu]")) return;
       const el = e.target as HTMLElement | null;
       if (el?.closest?.("input, textarea, select, [contenteditable=true]")) return;
-      setSide(null);
+      const last = pathNow.current.at(-1);
+      if (last) closeSide(last);
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
@@ -251,10 +279,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     const to = !meta.resolved;
     if (!await setResolved(devId, meta, to)) return;
     void refresh(); onChanged();
-    if (to && onClose) leave();
+    if (to) onClose?.();
   };
   const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} mainId={mainId} />;
-  const mapButton = !!meta?.family && <button type="button" class="ctx-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
+  const mapButton = !!meta?.family && <button type="button" class="ctx-btn map-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
     <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
   </button>;
   const resolveLabel = meta?.resolved ? "Reopen" : "Resolve", resolveIcon: IconName = meta?.resolved ? "undo" : "check";
@@ -297,10 +325,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   ];
 
   return (
-    <div class={"chat" + (peek ? " peeking" : "")} onClickCapture={peekClick} style={sideW ? { "--tp-w": `${sideW}px` } : undefined}>
+    <div class={"chat" + (peek ? " peeking" : "")} ref={chat} onClickCapture={peekClick} style={fit ? { "--tp": `${fit.view}px` } : undefined}>
       {onClose ? <header class={"chat-head thread-head" + mentoring}>
-        {above && <IconButton icon="chevron-left" label={`Back to “${meta!.branch!.title.replace(/^↳\s*/, "")}”`} onClick={leave} />}
-        <span class="thread-head-mark" aria-hidden="true"><Icon name="thread" size={16} /></span>
+        {above && !wide && <IconButton icon="chevron-left" label={`Back to “${meta!.branch!.title.replace(/^↳\s*/, "")}”`} onClick={onClose} />}
+        <span class={"thread-head-mark " + levelClass(level)} role="img" aria-label={`Level ${level}`} title={level > 1 ? `${level} levels down` : "Opened from the conversation"}><NestMark level={level} /></span>
         <div class="chat-title">
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
           <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
@@ -317,7 +345,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           resolveItem,
           { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
         ]} />}
-        <IconButton icon="x" label="Close the thread (Esc)" class="thread-close" onClick={onClose} />
+        <IconButton icon="x" label="Close the thread (Esc)" class="thread-close" onClick={() => { if (wide || !mainId) onClose(); else setSide(mainId); }} />
       </header> : <BarHeader class={"chat-head" + mentoring}>
         <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
         {sideToggle}
@@ -358,10 +386,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       </BarHeader>}
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
-        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} from={meta?.from} onRetry={moved ? undefined : (t) => retry(t.prompt)} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
-          onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} />}
+          onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
@@ -371,29 +399,33 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
-      {side && meta && <div class="thread-panel" role="complementary" aria-label="Side thread">
-        <PanelResizer width={sideW} onWidth={setSideW} />
-        <ThreadPane key={side} devId={devId} wsId={meta.ws} root={root} base={base} threadId={side} installed={installed} sideToggle={null}
-          onChanged={() => { void refresh(); onChanged(); }} onRename={onRename} onClose={() => setSide(null)}
-          mainId={threadId} onNavigate={setSide} startWith={startSide.current?.thread === side ? startSide.current.prefill : undefined}
-          onDelete={(t) => {
-            if (!confirm(`Delete this side thread${t.threads?.length ? " and the threads inside it" : ""}? It is removed from the device and cannot be recovered.`)) return;
-            rpc(devId, "chat.delete", { thread: t.id }).then(() => { setSide(t.branch && t.branch.parent !== threadId ? t.branch.parent : null); void refresh(); }, (e) => toast((e as Error).message, true));
-          }}
-          onSendBack={(text, direct, from) => {
-            const up = from.branch?.parent;
-            if (up && up !== threadId) { // opened inside another side thread: it goes there, and the panel shows it
-              if (!direct) { startSide.current = { thread: up, prefill: { text: text + "\n\n", n: Date.now(), append: true } }; setSide(up); return; }
-              void sendMessage(devId, from.ws, { text, images: [], mentions: [] }, { agent: from.agent, thread: up, queue: true }).then((ok) => { if (ok) { toast("Sent to the thread above"); setSide(up); } });
-              return;
-            }
-            if (!direct) { setPrefill({ text: text + "\n\n", n: Date.now(), append: true }); setSide(null); return; }
-            void post({ text, images: [], mentions: [] }, true).then((ok) => { if (ok) { toast(running ? "Queued for the main conversation" : "Sent to the main conversation"); setSide(null); } });
-          }} />
-      </div>}
+      {path.length > 0 && meta && <div class="thread-cols" ref={cols}>{shown.map((id) => {
+        const i = path.indexOf(id), up = i ? path[i - 1]! : threadId;
+        return <div class={"thread-panel " + levelClass(i + 1)} key={id} role="complementary" aria-label={path.length > 1 ? `Side thread ${i + 1} of ${path.length}` : "Side thread"} style={fit ? { width: `${fit.widths[i]}px` } : undefined}>
+          {fit && <PanelResizer widths={fit.widths} i={i} room={chatW - MAIN_MIN} onWidths={(w, done) => { const next = { ...sideW, [path.length]: w }; setSideW(next); if (done) saveWidths(next); }} />}
+          <ThreadPane devId={devId} wsId={meta.ws} root={root} base={base} threadId={id} level={i + 1} openChild={path[i + 1]} installed={installed} sideToggle={null}
+            onChanged={() => { void refresh(); onChanged(); }} onRename={onRename} onClose={() => closeSide(id)}
+            mainId={threadId} onNavigate={setSide} onParent={(parent) => { const p = placed(threadId, pathNow.current, id, parent); if (p !== pathNow.current) setPath(p, true); }}
+            startWith={startSide?.thread === id ? startSide.prefill : undefined}
+            onDelete={(t) => {
+              if (!confirm(`Delete this side thread${t.threads?.length ? " and the threads inside it" : ""}? It is removed from the device and cannot be recovered.`)) return;
+              rpc(devId, "chat.delete", { thread: t.id }).then(() => { closeSide(id); void refresh(); }, (e) => toast((e as Error).message, true));
+            }}
+            onSendBack={(text, direct, from) => {
+              const to = from.branch?.parent ?? up;
+              if (to !== threadId) { // opened inside another side thread: it goes there
+                if (!direct) { setStartSide({ thread: to, prefill: { text: text + "\n\n", n: Date.now(), append: true } }); closeSide(id); return; }
+                void sendMessage(devId, from.ws, { text, images: [], mentions: [] }, { agent: from.agent, thread: to, queue: true }).then((ok) => { if (ok) { toast("Sent to the thread above"); closeSide(id); } });
+                return;
+              }
+              if (!direct) { setPrefill({ text: text + "\n\n", n: Date.now(), append: true }); closeSide(id); return; }
+              void post({ text, images: [], mentions: [] }, true).then((ok) => { if (ok) { toast(running ? "Queued for the main conversation" : "Sent to the main conversation"); closeSide(id); } });
+            }} />
+        </div>;
+      })}</div>}
       {model.sheet}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
-      {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={side ?? threadId} onPick={visit} onClose={() => setSheet("")} />}
+      {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
       {meta && (sheet === "handover" || sheet === "fork") && <HandoverSheet global={toWorkspace} devId={devId} wsId={wsId} meta={meta} mode={sheet === "fork" ? "fork" : "move"} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
@@ -587,31 +619,43 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
   );
 }
 
-const SIDE_W_KEY = "doroko.sideThreadWidth";
-const HEX16 = /^[0-9a-f]{16}$/;
+/** What was open under each thread, while this page lives. */
+const kept: Kept = new Map();
+const WIDTHS_KEY = "doroko.sideThreadWidths";
+/** The widths the person set, by how many columns there are. */
+type Widths = Record<number, number[]>;
+function loadWidths(): Widths {
+  try {
+    const v = JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "null"), one = Number(localStorage.getItem("doroko.sideThreadWidth")); // the key from when there was one panel
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, w]) => Array.isArray(w) && w.every((x) => Number.isFinite(x)))) as Widths;
+    return one ? { 1: [one] } : {};
+  } catch { return {}; }
+}
+const saveWidths = (w: Widths) => { try { localStorage.setItem(WIDTHS_KEY, JSON.stringify(w)); } catch { /* private mode */ } };
+/** Room for columns beside the conversation (the same width as in styles/chat.css). */
+function useWide(): boolean {
+  const [q] = useState(() => matchMedia("(min-width: 1100px)")), [wide, setWide] = useState(q.matches);
+  useEffect(() => { const on = () => setWide(q.matches); on(); q.addEventListener("change", on); return () => q.removeEventListener("change", on); }, []);
+  return wide;
+}
 
-/** The border between a conversation and its side thread: drag it (or use the arrow keys) to resize; double-click puts it back. */
-function PanelResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
-  const [drag, setDrag] = useState(false);
-  const save = (w: number) => { try { w ? localStorage.setItem(SIDE_W_KEY, String(Math.round(w))) : localStorage.removeItem(SIDE_W_KEY); } catch { /* private mode */ } };
-  const clampTo = (el: HTMLElement, w: number) => { const box = el.closest(".chat")!.getBoundingClientRect(); return Math.round(Math.max(320, Math.min(w, box.width - 360))); };
-  const current = (el: HTMLElement) => width || el.parentElement!.getBoundingClientRect().width;
+/** The left border of a side thread's column: drag it (or use the arrow keys) to resize; double-click puts all of them back. */
+function PanelResizer({ widths, i, room, onWidths }: { widths: number[]; i: number; room: number; onWidths: (w: number[], done: boolean) => void }) {
+  const [drag, setDrag] = useState(false), now = useRef(onWidths); now.current = onWidths;
   const down = (e: PointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const el = e.currentTarget as HTMLElement, right = el.closest(".chat")!.getBoundingClientRect().right;
+    const el = e.currentTarget as HTMLElement, from = e.clientX, start = widths;
     el.setPointerCapture(e.pointerId); setDrag(true);
-    let w = current(el);
-    const move = (m: PointerEvent) => { w = clampTo(el, right - m.clientX); onWidth(w); };
-    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); setDrag(false); save(w); };
+    let w = start;
+    const move = (m: PointerEvent) => { w = dragged(start, i, from - m.clientX, room); now.current(w, false); };
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); setDrag(false); if (w !== start) now.current(w, true); };
     el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
   };
   const key = (e: KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const el = e.currentTarget as HTMLElement, w = clampTo(el, current(el) + (e.key === "ArrowLeft" ? 32 : -32));
-    onWidth(w); save(w);
+    e.preventDefault(); onWidths(dragged(widths, i, e.key === "ArrowLeft" ? 32 : -32, room), true);
   };
   return <div class={"thread-resize" + (drag ? " dragging" : "")} role="separator" aria-orientation="vertical" aria-label="Resize the side thread" tabIndex={0}
-    title="Drag to resize · double-click to reset" onPointerDown={down} onKeyDown={key} onDblClick={() => { onWidth(0); save(0); }} />;
+    title="Drag to resize · double-click to reset" onPointerDown={down} onKeyDown={key} onDblClick={() => onWidths([], true)} />;
 }
