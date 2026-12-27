@@ -427,6 +427,18 @@ test("\"Tom, go away\" sends Tom off at once, stops what it was answering, and s
   } finally { hooks.desks = real; chat.kit.threads.delete(id); P.setSettings({ enabled: had, updatedAt: Date.now() } as any); }
 });
 
+test("a device that runs an agent puts its lost address back, and leaves one that names another device", async () => {
+  const { hostname } = await import("node:os"), desks = await import("./desks.ts"), P = await import("./persona.ts"), { mergePersona } = await import("../shared/persona.ts"), id = "9d9d9d9d9d9d9d9d";
+  const p = P.create({ name: "Wanda", voice: "calm", work: ["maps"], field: "maps" }, "you"); chat.kit.threads.set(id, { ...thread(id), desk: { persona: p.id, jobs: [], heard: {}, workspaces: [], speak: 1, looks: [] } } as any);
+  try {
+    P.setHome(p.id, hostname()); const here = P.get(p.id)!, later = Date.now() + 5000;
+    P.put({ ...here, home: undefined, stamps: { ...here.stamps, home: later }, updatedAt: later } as any); expect(P.get(p.id)!.home).toBeUndefined(); // what the device it moved away from said
+    const lost = P.get(p.id)!; desks.claimHomes(); expect(P.get(p.id)!.home).toEqual({ name: hostname() });
+    expect(mergePersona(lost, P.get(p.id)!).home).toEqual({ name: hostname() }); // and the others take that over
+    P.setHome(p.id, "elsewhere"); desks.claimHomes(); expect(P.get(p.id)!.home).toEqual({ name: "elsewhere" });
+  } finally { chat.kit.threads.delete(id); P.remove(p.id); }
+});
+
 test("nobody comes in uncalled while the person talks with one agent; into a talk of several only who knows the field, or whom the person names", async () => {
   const desks = await import("./desks.ts"), base = thread("7b7b7b7b7b7b7b7b").turnList[0] as any, now = Date.now(); let n = 0;
   const turn = (text: string, over: object = {}) => ({ ...base, id: `t${++n}`, prompt: "", startedAt: now - 1000 + n * 10, endedAt: now - 995 + n * 10, state: "done", via: undefined, blocks: [{ k: "text", text }], ...over });

@@ -271,7 +271,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.journal": return chat.journal(p);
     case "persona.list": { const v = personas.view(); return p.rev && p.rev === v.rev ? { same: true } : v; }
     case "persona.settings": return personas.setSettings(p.settings);
-    case "persona.put": { const kept = personas.put(p.persona as any); desks.syncOwnNotes(logger, kept.id); return kept; } // a note the person corrected goes into the agent's file
+    case "persona.put": { const kept = personas.put(p.persona as any); desks.syncOwnNotes(logger, kept.id); desks.claimHomes(); return personas.get(kept.id) ?? kept; } // a note the person corrected goes into the agent's file
     case "persona.delete": if (desks.deskOf(p.id as string)) desks.end(logger, p.id as string); personas.remove(p.id as string); rooms.roomGone(p.id as string); return { ok: true };
     case "desk.list": return desks.view();
     case "desk.start": return desks.start(logger, p as any);

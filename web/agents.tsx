@@ -3,7 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Block, Turn } from "../shared/agentchat.ts";
 import { DESK_WS, type DeskPlace, type DeskView, type Speak } from "../shared/desk.ts";
-import { handleOf, refOf, taggedIn, type Persona } from "../shared/persona.ts";
+import { handleOf, refOf, taggedIn, type Persona, type PersonaState } from "../shared/persona.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Composer } from "./chat/composer.tsx";
@@ -76,6 +76,8 @@ export function SessionOptions({ p, desk, devices, nameOf, onChange, onNavigate 
     await rpc(dev, "persona.put", { persona: p }); // it may not have reached that device yet
     if (desk.room?.files) { toast(`Taking ${p.name}'s files along…`); await copyRoom(desk.dev, dev, p.id); } // first: if this fails, it simply stays
     const next = await rpc<DeskView>(dev, "desk.start", { persona: p.id, ...e, ...(carry ? { carry } : {}) });
+    const there = await rpc<PersonaState>(dev, "persona.list").then((s) => s.personas.find((x) => x.id === p.id), () => undefined);
+    if (there?.home) await rpc(desk.dev, "persona.put", { persona: there }).catch(() => {}); // the old one knows where it lives now, and does not erase that
     await rpc(desk.dev, "desk.end", { persona: p.id }); // only once the other one has it
     if (desk.room?.files) await rpc(desk.dev, "desk.room.leave", { persona: p.id }).catch((e) => toast((e as Error).message, true));
     toast(`${p.name} moved to ${nameOf(dev)}`); onChange(); onNavigate?.(next.thread);

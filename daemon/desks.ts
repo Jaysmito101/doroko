@@ -138,6 +138,8 @@ export function start(logger: Logger, a: { persona: string; agent: string; model
   logger.info(`agent ${p.id} started on ${a.agent}`);
   return view().find((x) => x.id === p.id)!;
 }
+/** An agent with a session here whose copy says it lives nowhere (moving it used to erase that) lives here: without it no other device can call it. One that names another device stays. */
+export function claimHomes() { for (const d of desks()) { const p = personas.get(d.desk.persona); if (p && !p.home) personas.setHome(p.id, hostname()); } }
 /** Ends its session here and forgets it. What it wrote in the chats stays there. */
 export function end(logger: Logger, persona: string) {
   const d = must(persona);
@@ -474,6 +476,7 @@ function resumeActive(d: DeskThread) {
 }
 /** After a restart: carry on with what was being answered, and what was waiting. */
 export function recover(logger: Logger) {
+  claimHomes();
   for (const d of desks()) {
     // One from another device is kept as well: that device goes on asking for the answer while this one is away.
     d.desk.jobs = d.desk.jobs.filter((j) => ["call", "talk", "compact"].includes(j.kind) && (!j.remote || Date.now() - j.at < REPLY_RETENTION));
