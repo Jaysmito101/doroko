@@ -506,11 +506,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!Number.isSafeInteger(offset) || (offset as number) < 0 || (offset as number) > ROOM.bytes) return null;
       if (method === "desk.room.read") return { persona: p.persona, path, offset };
       if (typeof p.data !== "string" || p.data.length > ROOM.chunk / 3 * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data) || typeof p.last !== "boolean") return null;
-      return { persona: p.persona, path, offset, data: p.data, last: p.last };
+      if (p.was !== undefined && !(typeof p.was === "number" && Number.isFinite(p.was) && p.was >= 0)) return null;
+      return { persona: p.persona, path, offset, data: p.data, last: p.last, ...(p.was !== undefined ? { was: p.was } : {}) };
     }
     case "desk.drop": case "desk.cancelPlan": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
     case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
     case "chat.discussion": return discussionRequest(p);
+    case "chat.agentReads": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.on === "boolean" ? { thread: p.thread, persona: p.persona, on: p.on } : null;
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || ![1, 0, -1].includes(p.vote as number)) return null;

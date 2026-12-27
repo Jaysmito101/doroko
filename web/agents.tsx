@@ -1,3 +1,4 @@
+import { MARKS } from "../shared/follow.ts";
 import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Block, Turn } from "../shared/agentchat.ts";
@@ -12,7 +13,7 @@ import { Menu } from "./menu.tsx";
 import { go, href } from "./router.ts";
 import { AGENT_NAME } from "./calendar/directory.tsx";
 import { Avatar, usePeople } from "./persona.tsx";
-import { copyRoom, RoomSheet, sizeText } from "./room.tsx";
+import { copyRoom, sizeText } from "./room.tsx";
 import { useDiscussion } from "./chat/discussion.tsx";
 import { Button, Empty, Field, IconButton, Notice, Select, Sheet, Spinner } from "./ui.tsx";
 
@@ -96,7 +97,7 @@ export function SessionOptions({ p, desk, devices, nameOf, onChange, onNavigate 
 }
 
 export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: SessionProps & { desk?: DeskOn; onProfile: () => void }) {
-  const [starting, setStarting] = useState(false), [files, setFiles] = useState(false);
+  const [starting, setStarting] = useState(false);
   const call = desk && sessionCall(desk, onChange);
   const now = stateOf(desk), home = !desk && p.home ? p.home.name : "";
   return <main class="desk">
@@ -108,23 +109,23 @@ export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: Ses
       <Button sm onClick={onProfile}>Profile</Button>
       {desk && <SessionOptions key={desk.thread} p={p} desk={desk} devices={devices} nameOf={nameOf} onChange={onChange} />}
     </header>
-    {desk && call && <DeskStrip desk={desk} device={nameOf(desk.dev)} call={call} onFiles={() => setFiles(true)} />}
-    {files && desk && <RoomSheet dev={desk.dev} device={nameOf(desk.dev)} persona={p.id} name={p.name} onClose={() => { setFiles(false); onChange(); }} />}
+    {desk && call && <DeskStrip desk={desk} device={nameOf(desk.dev)} call={call} onFiles={onProfile} />}
     {desk ? <DeskChat key={desk.thread} desk={desk} name={p.name} onChange={onChange} />
       : <Empty icon="smile" title={home ? `Its session is on ${home}` : "Not started"}>{home ? "Bring that device online to see it or hand it over." : "Start its session to call it into your chats with @. It has one memory for all of them, and works through helpers: it never touches your files itself."}
         {devices.length > 0 && <Button primary onClick={() => setStarting(true)}>{home ? "Start a new session here" : "Start session"}</Button>}</Empty>}
     {starting && <EngineSheet title={`Start ${p.name}`} action="Start" devices={devices} hint="Fixed until you change it. Helpers use the agent and model of the chat they work for." onClose={() => setStarting(false)} onGo={async (dev, e) => { await rpc(dev, "persona.put", { persona: p }); await rpc(dev, "desk.start", { persona: p.id, ...e }); onChange(); }} />}
   </main>;
 }
-const SPEAKS = [["0", "Never", "Only answers when called"], ["1", "Rarely", "Follows your chats, and up to 3 ideas of its own a day"], ["2", "Sometimes", "Follows your chats, and up to 8 ideas of its own a day"], ["3", "Often", "Follows your chats, and up to 20 ideas of its own a day"]] as const;
+const SPEAKS = [["0", "Never", "Only answers when called"], ["1", "Rarely", "Follows your chats, and reads up to 3 more a day by itself"], ["2", "Sometimes", "Follows your chats, and reads up to 8 more a day by itself"], ["3", "Often", "Follows your chats, and reads up to 20 more a day by itself"]] as const;
 /** The session in one line: where it runs, how full its memory is, how often it speaks up, and whatever is going on, each with its own way out. */
 function DeskStrip({ desk, device, call, onFiles }: { desk: DeskOn; device: string; onFiles: () => void; call: (method: string, more?: Record<string, unknown>, done?: string) => Promise<void> }) {
   const full = desk.context ? Math.min(100, Math.round(desk.context / desk.compactAt * 100)) : 0, on = `${device} · ${AGENT_NAME[desk.agent] ?? desk.agent}`;
   return <section class="desk-strip" aria-label="Session">
     <span class="desk-fact" title={[on, desk.model, desk.effort].filter(Boolean).join(" · ")}><Icon name="monitor" size={13} />{on}</span>
     <span class="desk-fact" title={`${tokens(desk.context ?? 0)} of ${tokens(desk.compactAt)} tokens. When it is full, it sums up what it knows and carries on.`}><progress max={100} value={full} aria-label="How full its memory is" />{full}% full</span>
-    <span class="desk-fact" title={`While you have Doroko open, it follows your chats by their words, which costs nothing, and reads along when one concerns it. Now and then it looks for something to say by itself. Today it read ${desk.looked?.n ?? 0} times, ${tokens(desk.looked?.tokens ?? 0)} tokens.`}><Icon name="message" size={13} />Speaks up<Select sm inline label="How often it speaks up uninvited" value={String(desk.speak)} options={SPEAKS.map(([value, label, hint]) => ({ value, label, hint }))} onChange={(v) => void call("desk.set", { speak: Number(v) as Speak })} /></span>
+    <span class="desk-fact" title={`While you have Doroko open, it reads along in chats that concern it, mostly once they are quiet. It also reads what it is drawn to by itself. Today it read ${desk.looked?.n ?? 0} times, ${tokens(desk.looked?.tokens ?? 0)} tokens.`}><Icon name="message" size={13} />Speaks up<Select sm inline label="How often it speaks up uninvited" value={String(desk.speak)} options={SPEAKS.map(([value, label, hint]) => ({ value, label, hint }))} onChange={(v) => void call("desk.set", { speak: Number(v) as Speak })} /></span>
     <button type="button" class="desk-fact desk-files" title="What it keeps for itself: lists, tables, documents, pictures" onClick={onFiles}><Icon name="folder" size={13} />{desk.room?.files ? `${desk.room.files} ${desk.room.files === 1 ? "file" : "files"} · ${sizeText(desk.room.bytes)}` : "Files"}</button>
+    {!!desk.drawn?.length && <span class="desk-fact truncate" title={`What it likes to read about, from notes/interests.md in its files.${desk.following ? ` It follows ${desk.following} ${desk.following === 1 ? "chat" : "chats"} (notes/following.md).` : ""}`}><Icon name="eye" size={13} />Drawn to {desk.drawn.join(", ")}</span>}
     {desk.helpers.map((h) => <span class="desk-pill" key={h.thread}><i class={h.running ? "on" : ""} />Helper in {h.wsName}
       <IconButton icon={h.running ? "stop" : "x"} label={h.running ? "Stop this helper" : "End this helper: the next task starts a new one"} onClick={() => void rpc(desk.dev, h.running ? "chat.stop" : "chat.delete", { thread: h.thread }).then(() => call("desk.list"), (e) => toast((e as Error).message, true))} /></span>)}
     {desk.queue.map((q) => <span class="desk-pill" key={q.id} title={q.prompt}><Icon name="history" size={12} /><span class="truncate">{q.title}</span><IconButton icon="x" label="Remove from its queue" onClick={() => void call("desk.drop", { id: q.id })} /></span>)}
@@ -154,7 +155,16 @@ export function PlaceLine({ dev, turn }: { dev: string; turn: Turn }) {
   const p = turn.place;
   if (!p) return null;
   const to = placeHref(dev, p), text = <><Icon name={turn.read ? "eye" : "message"} size={12} />{turn.read ? `Read ${p.title}` : p.title}<span class="faint">{p.wsName}{p.device ? ` on ${p.device}` : ""}{turn.read ? ` · ${new Date(turn.startedAt).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</span></>;
-  return to ? <a class="place-line" href={to}>{text}</a> : <span class="place-line">{text}</span>;
+  const line = to ? <a class="place-line" href={to}>{text}</a> : <span class="place-line">{text}</span>, k = turn.kept;
+  if (!k || !Object.keys(k).length) return line;
+  return <>{line}<ul class="kept">
+    {(k.mark || k.note) && <li>{k.mark && MARKS[k.mark]} {k.note || (k.mark === "agree" ? "Agreed" : k.mark === "warn" ? "Saw a risk" : "Keeps an eye on it")}</li>}
+    {k.thought && <li>{k.thought}</li>}
+    {k.learn && <li><b>Learned</b> {k.learn.topic}: {k.learn.text}</li>}
+    {k.drawn && <li><b>Drawn to</b> {k.drawn}</li>}
+    {k.back && <li><b>Looks again</b> in {k.back.days} {k.back.days === 1 ? "day" : "days"}: {k.back.what}</li>}
+    {k.moved && <li class="faint">Then went to read something else</li>}
+  </ul></>;
 }
 export type HelperBlock = Extract<Block, { k: "helper" }>;
 /** The reply a helper wrote for one task, fetched only while its card is open. */

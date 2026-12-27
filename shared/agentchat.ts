@@ -1,6 +1,7 @@
 import type { AskKind, FormField } from "./asks.ts";
 import type { PersonaPick, PersonaRef } from "./persona.ts";
 import type { Desk, DeskPlace } from "./desk.ts";
+import type { Kept, Seen } from "./follow.ts";
 
 // Agent chat: the normalised shape of a conversation with a coding agent, shared by the daemon (which produces it from each
 // CLI's own output format) and the dashboard (which renders it). Every agent, however different its CLI, ends up as these blocks.
@@ -93,10 +94,12 @@ export type Turn = {
   persona?: PersonaRef & { ask?: true; vote?: 1 | 0 | -1 };
   /** Which agent asked this, when it was not the person. */
   by?: string;
-  /** Agents that read this exchange on their own and had nothing to add. */
-  seen?: (PersonaRef & { at: number })[];
+  /** Agents that read this exchange on their own and left it at that, or at a nod. */
+  seen?: Seen[];
   /** On an agent's desk: it read what is in `place`, and wrote nothing there. */
   read?: true;
+  /** What stayed with it from reading that. */
+  kept?: Kept;
   /** Bumped on every change to this turn so a poller only fetches what moved. */
   rev: number;
 };
@@ -170,6 +173,8 @@ export type ThreadSummary = {
   agents?: true;
   /** The person keeps agents out of it: they cannot read it or write here. */
   agentsOut?: true;
+  /** Agents the person asked not to read along here. They still answer when called. */
+  notReading?: { id: string; name: string }[];
   /** An agent's own desk: whose. */
   deskOf?: string;
   /** The agents that are reading along right now. */

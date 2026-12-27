@@ -186,7 +186,7 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
 
 const CLOSE_MS = 150; // as long as fx-gone in styles/effects.css
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
-export function Sheet({ title, onClose, children, large, scrollable, full }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean; scrollable?: boolean; full?: boolean }) {
+export function Sheet({ title, onClose, children, large, big, scrollable, full }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean; /** Most of the window. */ big?: boolean; scrollable?: boolean; full?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [closing, setClosing] = useState(false);
   const timer = useRef(0), latest = useRef(onClose);
@@ -229,7 +229,7 @@ export function Sheet({ title, onClose, children, large, scrollable, full }: { t
   }, []);
   return (
     <div class={cx("backdrop", closing && "closing")} onClick={(e) => e.target === e.currentTarget && close()}>
-      <div class={cx("sheet", large && "sheet-lg", scrollable && "sheet-scrollable", full && "sheet-full")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
+      <div class={cx("sheet", (large || big) && "sheet-lg", big && "sheet-big", scrollable && "sheet-scrollable", full && "sheet-full")} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={box}>
         <div class="sheet-head"><span>{title}</span><IconButton icon="x" label="Close" onClick={close} /></div>
         <div class="sheet-body">{children}</div>
       </div>

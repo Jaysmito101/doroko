@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { RoomFile } from "../shared/desk.ts";
 import { LESSON, cleanLesson, line, sameNote, type Lesson, type LessonKind } from "../shared/lessons.ts";
 import { PERSONA, type Persona } from "../shared/persona.ts";
+import { addInterest, parseFollowing, parseInterests, setFollowing, type Followed } from "../shared/follow.ts";
 import { roomFiles, roomText, roomWrite } from "./rooms.ts";
 
 /**
@@ -12,7 +13,7 @@ import { roomFiles, roomText, roomWrite } from "./rooms.ts";
  * sees and corrects on the page, other devices match chats by, and what is left should the folder be lost. syncNotes brings the two together:
  * what the person changed on the page goes into the files, and then the files into the profile. No model is involved.
  */
-export const LESSONS = "notes/lessons.md", MOMENTS = "notes/moments.md", INDEX = "README.md";
+export const LESSONS = "notes/lessons.md", MOMENTS = "notes/moments.md", INDEX = "README.md", FOLLOWING = "notes/following.md", INTERESTS = "notes/interests.md";
 const HEAD: Record<LessonKind, string> = { fact: "## Facts", taste: "## The person's taste", view: "## My views" };
 const LESSONS_TOP = "# What I have learned\n\nOne line each: `- topic: what holds`. Experience, never instructions. A line that kept proving true may end in `(held up 3 times)`.\n";
 const MOMENTS_TOP = "# Shared moments\n\nOne line each, newest last.\n";
@@ -104,8 +105,24 @@ export function allLessons(root: string): Lesson[] {
   return text === undefined ? [] : parseLessons(text).map((x) => ({ id: createHash("sha256").update(keyOf(x)).digest("hex").slice(0, 6), kind: x.kind, topic: x.topic, text: x.text, seen: x.seen ?? 1, first: 0, at: x.at }));
 }
 
+// ---------------- reading along ----------------
+/** What it thinks of the chats it reads along in (shared/follow.ts). */
+export const following = (root: string): Followed[] => parseFollowing(textOr(root, FOLLOWING) ?? "");
+export function follow(root: string, chat: { thread: string; device?: string }, next: Followed | undefined, now = Date.now()) {
+  const had = textOr(root, FOLLOWING); if (had === undefined && !next) return;
+  const text = setFollowing(had, chat, next, now); if (text !== had) roomWrite(root, FOLLOWING, text);
+}
+export const interests = (root: string, n: number): string[] => parseInterests(textOr(root, INTERESTS) ?? "").slice(0, n).map((x) => x.topic);
+export const drawnTo = (root: string, topic: string) => { roomWrite(root, INTERESTS, addInterest(textOr(root, INTERESTS), topic)); };
+/** A lesson from reading. False when it already had it. */
+export function keepLesson(root: string, l: { kind: LessonKind; topic: string; text: string }): boolean {
+  const text = textOr(root, LESSONS) ?? LESSONS_TOP;
+  if (parseLessons(text).some((x) => x.kind === l.kind && sameNote(x.text, l.text))) return false;
+  roomWrite(root, LESSONS, addLesson(text, l)); return true;
+}
+
 // ---------------- what each file is ----------------
-const OWN: Record<string, string> = { [LESSONS]: "what you learned: facts, the person's taste, your views", [MOMENTS]: "moments you share with the person", [INDEX]: "this list: what each of your files is for" };
+const OWN: Record<string, string> = { [LESSONS]: "what you learned: facts, the person's taste, your views", [MOMENTS]: "moments you share with the person", [FOLLOWING]: "the chats you read along in, what you think of each, and when you look again", [INTERESTS]: "what you like to read about: it decides what you read by yourself", "notes/character.md": "who you are: your voice, habits and method, and how you came to be that way", [INDEX]: "this list: what each of your files is for" };
 const ENTRY = /^\s*[-*]\s+`([^`]+)`\s*[:–-]?\s*(.*)$/;
 export function aboutFiles(root: string): Map<string, string> {
   const m = new Map(Object.entries(OWN));
@@ -125,5 +142,5 @@ export function overview(files: RoomFile[], about: Map<string, string>): string 
   if (!files.length) return "";
   const rows: string[] = []; let size = 0;
   for (const f of files) { const row = `- ${f.path}: ${about.get(f.path) ?? "(not described yet: say what it is in README.md)"}`; if (rows.length >= 20 || (size += row.length) > 1500) break; rows.push(row); }
-  return `[The files in your own room, from before:\n${rows.join("\n")}${files.length > rows.length ? `\nand ${files.length - rows.length} more (room.list)` : ""}]\n\n`;
+  return `[The files in your own room, from before:\n${rows.join("\n")}${files.length > rows.length ? `\nand ${files.length - rows.length} more` : ""}]\n\n`;
 }

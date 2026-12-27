@@ -19,7 +19,7 @@ export type Speak = 0 | 1 | 2 | 3;
 
 /** Where a reply on a desk was asked for. */
 export type DeskPlace = { thread: string; title: string; ws: string; wsName: string; /** Another device's chat. */ device?: string };
-export type Looked = { day: string; n: number; tokens: number };
+export type Looked = { day: string; n: number; tokens: number; };
 export type DeskJob = {
   id: string; kind: "call" | "talk" | "compact"; /** The chat ("" for one on another device) and the reply there that shows the answer. */ thread: string; turn: string; at: number;
   prompt: string; /** What the person themselves wrote: only that can name an errand's destination. */ said: string;
@@ -42,7 +42,7 @@ export type Desk = {
   speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;
 };
 export type DeskView = {
-  updatedAt: number; preview?: string; /** What it keeps in its own folder. */ room?: { files: number; bytes: number };
+  updatedAt: number; preview?: string; /** What it keeps in its own folder. */ room?: { files: number; bytes: number }; /** What it likes to read about, and how many chats it follows. */ drawn?: string[]; following?: number;
   plans?: Omit<DeskPlan, "pending" | "cursor" | "children">[];
   id: string; thread: string; agent: string; model?: string; effort?: string; startedAt: number; state: "idle" | "working" | "helper" | "limit"; speak: Speak; looked?: Looked; turns: number; context?: number; compactAt: number; limitUntil?: number;
   now?: DeskPlace; queue: { id: string; title: string; prompt: string; at: number }[]; workspaces: Desk["workspaces"]; helpers: { thread: string; wsName: string; running: boolean; at: number }[]; errands: { id: string; device: string; to: string; at: number }[];
@@ -94,35 +94,23 @@ export function relevance(p: { name: string; words: string[] }, asked: string, r
   for (const w of stems(p.words.join(" "))) if (!DULL.has(w) && !EVERYDAY.has(w)) { if (has(said, w)) mine += 2; else if (has(heard, w) || has(past, w)) rest += 1; }
   return (mentions(p.name, asked) ? 100 : 0) + (mine ? mine + rest : 0);
 }
-/** A guest's reply carries into the next two messages from the person in this thread, until it reads one and stays silent. */
-export function recentSpeakers(turns: readonly Turn[], last: Turn): Map<string, Turn> {
-  const speakers = new Map<string, Turn>(), silent = new Set<string>();
-  let messages = 0;
-  for (let i = turns.indexOf(last) - 1; i >= 0; i--) {
-    const x = turns[i]!;
-    if (x.imported) break;
-    for (const s of x.seen ?? []) if (!speakers.has(s.id)) silent.add(s.id);
-    if (x.guest && x.via !== "agent" && x.state === "done" && x.persona && !speakers.has(x.persona.id) && !silent.has(x.persona.id) &&
-        x.blocks.some((b) => b.k === "text" && b.text.trim())) {
-      speakers.set(x.persona.id, x);
-    }
-    // A direct @agent turn contains both the person's prompt and the agent's reply.
-    if ((!x.via || ["queue", "steer", "answer", "call"].includes(x.via)) && ++messages === 2) break;
-  }
-  return speakers;
-}
-
 /** Whether one remark mostly says what another already did: most of its words are in there. */
 export function repeats(a: string, b: string): boolean {
   const said = stems(b), mine = [...stems(a)].filter((w) => !COMMON.has(w) && !DULL.has(w));
   return mine.length > 0 && mine.filter((w) => has(said, w)).length / mine.length >= 0.6;
 }
+/** Whether a text comes back to something another said: enough of its distinctive words are in there. */
+export function touches(said: string, text: string, least = 2): boolean {
+  const now = stems(text); let n = 0;
+  for (const w of stems(said)) if (!COMMON.has(w) && !DULL.has(w) && !EVERYDAY.has(w) && has(now, w) && ++n >= least) return true;
+  return false;
+}
 const DULL = stems("the and for with that this from work works working any code file files make new use using used good app project thing things general");
 /** Words of nearly every chat here: they do not say that one is about an agent's work. */
 const EVERYDAY = stems("chat chats message messages reply agent agents prompt prompts commit commits push release releases update updates change changes");
-/** Which chat to look in on: one in use is likelier, a quiet one still possible. `roll`: 0 to 1. */
-export function pickChat<T extends { at: number }>(chats: T[], now: number, roll: number): T | undefined {
-  const w = chats.map((c) => 1 / (1 + Math.max(0, now - c.at) / 3600_000) + 0.01);
+/** Which chat to look in on: one in use is likelier, a quiet one still possible, and one about what it is drawn to (`draw`) much more so. `roll`: 0 to 1. */
+export function pickChat<T extends { at: number; draw?: number }>(chats: T[], now: number, roll: number): T | undefined {
+  const w = chats.map((c) => (1 / (1 + Math.max(0, now - c.at) / 3600_000) + 0.01) * (1 + (c.draw ?? 0)));
   let r = roll * w.reduce((a, b) => a + b, 0);
   return chats.find((_, i) => (r -= w[i]!) < 0) ?? chats.at(-1);
 }

@@ -51,27 +51,21 @@ test.if(home)("a room is no workspace, for anyone or anything, and moves in piec
   R.roomGone(id); expect(existsSync(here + ".moved")).toBe(false); expect(R.hasRoom(other)).toBe(true);
 });
 
-test.if(home)("an agent runs scripts and queries on its own files, and they reach nothing else", async () => {
-  const { runInRoom } = await runs(), run = (code: string) => runInRoom({ root, code }), sql = (q: string, params?: unknown[], db = "s.sqlite") => runInRoom({ root, db, sql: q, params });
+test.if(home)("an agent runs scripts on its own files, and they reach nothing else", async () => {
+  const { runInRoom } = await runs(), run = (code: string) => runInRoom({ root, code });
   writeFileSync(join(top, "outside.txt"), "private");
-  expect(await sql("CREATE TABLE wins (day TEXT, n INT); INSERT INTO wins VALUES ('mon', 3), ('tue', 5)")).toMatchObject({ ok: true, changes: 2 });
-  expect(await sql("INSERT INTO wins VALUES (?, ?)", ["please attach; this", 4])).toMatchObject({ ok: true, changes: 1 });
-  expect(await sql("SELECT sum(n) AS n FROM wins")).toMatchObject({ rows: [{ n: 12 }] });
-  expect(await run(`room.write("t.csv", "a,1\\nb,2"); const n = room.read("t.csv").split("\\n").map((l) => +l.split(",")[1]).reduce((a, b) => a + b); console.log("sum", { n }); n + room.sql("s.sqlite", "SELECT count(*) AS c FROM wins")[0].c`)).toEqual({ ok: true, output: 'sum {"n":3}\n', result: 6 });
+  expect(await run(`room.write("t.csv", "a,1\\nb,2"); const n = room.read("t.csv").split("\\n").map((l) => +l.split(",")[1]).reduce((a, b) => a + b); console.log("sum", { n }); [n, typeof room.sql].join()`)).toEqual({ ok: true, output: 'sum {"n":3}\n', result: "3,undefined" });
   // nothing of the host is there, and the folder's own rules hold
   expect((await run("[typeof process, typeof require, typeof Bun, typeof fetch, typeof setTimeout, typeof WebAssembly, typeof __call].join()")).result).toBe(Array(7).fill("undefined").join());
   const [far, mod, ctor] = await Promise.all([run('room.read("../outside.txt")'), run('import("node:fs").then((m) => { globalThis.fs = m; }); typeof fs'), run('console.log.constructor("return typeof process")() + room.read.constructor("return typeof Bun")()')]);
   expect(far.ok).toBe(false); expect(far.error).toContain("usable name"); expect(mod.result).not.toBe("object"); expect(ctor.result).toBe("undefinedundefined");
-  const file = join(top, "outside.txt").replaceAll("\\", "/");
-  for (const q of [`ATTACH '${file}' AS x`, `aTtAcH/**/DATABASE '${file}' AS x`, `VACUUM INTO '${file}.2'`, "PRAGMA writable_schema = 1", "SELECT load_extension('x')", "SELECT readfile('x')"]) expect((await sql(q)).ok).toBe(false);
-  for (const db of ["../o.sqlite", "file:../o.sqlite", join(top, "o.sqlite"), ":memory:", "x.txt"]) expect((await sql("SELECT 1", undefined, db)).ok).toBe(false);
-  expect(existsSync(file + ".2")).toBe(false); expect(readFileSync(file, "utf8")).toBe("private");
+  expect(readFileSync(join(top, "outside.txt"), "utf8")).toBe("private");
 }, 30_000);
 
-test.if(home)("a script or query that never ends is ended", async () => {
+test.if(home)("a script that never ends is ended", async () => {
   const { runInRoom } = await runs();
-  const [loop, memory, query] = await Promise.all([runInRoom({ root, ms: 1500, code: "for (;;);" }), runInRoom({ root, ms: 1500, code: "const a = []; for (;;) a.push('x'.repeat(1e6) + a.length)" }), runInRoom({ root, ms: 1500, db: "loop.sqlite", sql: "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c" })]);
-  expect(loop.error).toContain("stopped after"); expect(memory.ok).toBe(false); expect(query.error).toContain("stopped");
+  const [loop, memory] = await Promise.all([runInRoom({ root, ms: 1500, code: "for (;;);" }), runInRoom({ root, ms: 1500, code: "const a = []; for (;;) a.push('x'.repeat(1e6) + a.length)" })]);
+  expect(loop.error).toContain("stopped after"); expect(memory.ok).toBe(false);
 }, 30_000);
 
 test("the page's requests for a room are checked", () => {

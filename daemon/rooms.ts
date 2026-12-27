@@ -7,7 +7,7 @@ import * as fsx from "./fs.ts";
 import { inDeny, isSecretName, resolveIn, resolveWriteTarget } from "./policy.ts";
 
 /**
- * A room: the folder one agent (daemon/desks.ts) keeps for itself, for lists, tables, databases, pictures and small experiments. It is never one
+ * A room: the folder one agent (daemon/desks.ts) keeps for itself, for lists, tables, pictures and small experiments. It is never one
  * of the person's workspaces: it is in no list of them, no name leads to it, and it lies outside every project. The agent reaches it only through
  * the few actions below and what it runs in roomrun.ts, none of which can leave the folder. Helpers work in the person's workspaces, never here.
  */
@@ -50,6 +50,7 @@ export function roomFiles(root: string): { files: RoomFile[]; bytes: number; mor
   walk(root, "", 1);
   return { files: files.sort((a, b) => b.at - a.at), bytes, more };
 }
+export const roomIsFull = (root: string) => { const { files, bytes } = roomFiles(root); return files.length >= ROOM.files || bytes >= ROOM.bytes; };
 function fits(root: string, adds: number) {
   const { files, bytes } = roomFiles(root);
   if (files.length >= ROOM.files || bytes + adds > ROOM.bytes) throw new Error(`the room is full (${ROOM.files} files, ${ROOM.bytes / 1024 / 1024} MB): delete what is no longer needed`);
@@ -61,9 +62,9 @@ function fileIn(root: string, raw: string) {
 }
 const textIn = (root: string, raw: string) => {
   const f = fileIn(root, raw);
-  if (f.size > ROOM.text) throw new Error("too big to work on as text: keep that much in a database (room.sql)");
+  if (f.size > ROOM.text) throw new Error("too big to work on as text: split it into smaller files");
   const buf = readFileSync(f.full);
-  if (buf.includes(0)) throw new Error("not a text file (room.sql opens databases)");
+  if (buf.includes(0)) throw new Error("not a text file");
   return { ...f, text: buf.toString("utf8") };
 };
 
@@ -135,8 +136,10 @@ export function roomChunk(persona: string, path: string, offset: number) {
   const buf = Buffer.alloc(Math.max(0, Math.min(ROOM.chunk, size - offset))), fd = openSync(full, "r");
   try { const n = buf.length ? readSync(fd, buf, 0, buf.length, offset) : 0; return { path, size, at: mtimeMs, data: buf.subarray(0, n).toString("base64") }; } finally { closeSync(fd); }
 }
-export function roomPut(persona: string, path: string, offset: number, data: string, last: boolean) {
+/** `was`: when the person edits a file, the time of the version they had in front of them (0: a new one). */
+export function roomPut(persona: string, path: string, offset: number, data: string, last: boolean, was?: number) {
   const root = roomOf(persona), full = resolveWriteTarget(root, path), part = join(root, ".moving"), buf = Buffer.from(data, "base64");
+  if (was !== undefined && (existsSync(full) ? Math.abs(statSync(full).mtimeMs - was) > 1 : was > 0)) throw new Error("the file changed while you were editing it: open it again");
   if (offset === 0) { fits(root, buf.length); writeFileSync(part, buf, { mode: 0o600 }); }
   else {
     if (!existsSync(part) || statSync(part).size !== offset) throw new Error("a piece of the file is missing: try again");

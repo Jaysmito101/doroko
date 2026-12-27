@@ -12,8 +12,8 @@ export function chatLocation({ title, workspace, device }: ChatLocation) {
 
 const evidence = "Never infer workspace or device state from local Git, CLI messages or omissions. Attribute reports to speakers.";
 
-export function deskIdentity(name: string, host: string) {
-  return `Doroko agent ${label(name)} on ${label(host)}. Your process runs in a private directory, apart from every workspace and from your room. ${evidence}`;
+export function deskIdentity(name: string, host: string, inRoom = false) {
+  return `Doroko agent ${label(name)} on ${label(host)}. Your process runs in ${inRoom ? "your own room, a folder apart from every workspace" : "a private directory, apart from every workspace and from your room"}. ${evidence}`;
 }
 
 /** Refresh the full guidance on a context switch or after six actual replies. Passive reads do not count. */
@@ -29,9 +29,9 @@ export function needsReminder(turns: Turn[], place?: DeskPlace) {
   return count % 6 === 0;
 }
 
-export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, full: boolean) {
+export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, full: boolean, inRoom = false) {
   const context = location ? chatLocation(location) : "DM without a selected workspace";
-  const who = full ? deskIdentity(name, host) : `${label(name)} on ${label(host)}, isolated. No direct workspace access.`;
+  const who = full ? deskIdentity(name, host, inRoom) : `${label(name)} on ${label(host)}, isolated. No direct workspace access.`;
   const check = helper
     ? "This chat's helper.run is the only way to check current workspace or command state. Include this chat's relevant context in the task, and base claims on its returned evidence."
     : "No helper this turn. You have only the messages and excerpts shown here: attribute their claims to the speaker, and state uncertainty about anything they do not establish.";

@@ -44,13 +44,15 @@ export type FetchOp = { op: "fetch"; ws: string; path: string; fromWs: string; f
 /** An agent whose session is on the receiving device is called from a chat on the sending one, which follows the reply and runs its helpers itself (daemon/desks.ts). */
 export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "discuss"; transcript: string }
-  | { q: "observe"; thread: string; cursor?: string }
+  | { q: "observe"; thread: string; cursor?: string; /** Of its own accord, not because the person asked for a watch. */ follow?: true }
   | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
   | { q: "call"; delegated?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
   | { q: "poll" | "stop"; job: string }
   /** One small question about the last exchange in a chat of the sending device, answered at once; `posted` says that what came of it is in that chat. */
-  | { q: "look"; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true }
+  | { q: "look"; /** An agent that read it first thought this one should, too. */ brought?: string; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true }
   | { q: "posted"; job: string; text: string }
+  /** It may not read these chats of the sending device any more, or they are gone: what it kept about them goes too. */
+  | { q: "forget"; threads: string[] }
   | { q: "report"; job: string; id: string; state: "done" | "error" | "stopped"; report: string });
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
@@ -106,7 +108,7 @@ export function validPeerOp(v: unknown): PeerOp | null {
     }
     if (v.q === "observe") {
       const thread = id(v.thread), cursor = text(v.cursor, 64);
-      return thread && (v.cursor === undefined || cursor !== null) ? { op: "desk", q: "observe", persona, thread, ...(cursor ? { cursor } : {}) } : null;
+      return thread && (v.cursor === undefined || cursor !== null) ? { op: "desk", q: "observe", persona, thread, ...(cursor ? { cursor } : {}), ...(v.follow === true ? { follow: true as const } : {}) } : null;
     }
     if (v.q === "deliver") {
       const thread = id(v.thread), key = id(v.id), body = text(v.text, 6000, false);
@@ -114,7 +116,8 @@ export function validPeerOp(v: unknown): PeerOp | null {
     }
     if (v.q === "poll" || v.q === "stop") return job ? { op: "desk", q: v.q, persona, job } : null;
     if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
-    if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}) } : null; }
+    if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}), ...(typeof v.brought === "string" && text(v.brought, 60) ? { brought: v.brought } : {}) } : null; }
+    if (v.q === "forget") { const l = Array.isArray(v.threads) && v.threads.length <= 200 ? v.threads.map(id) : []; return l.length && l.every(Boolean) ? { op: "desk", q: "forget", persona, threads: l as string[] } : null; }
     if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;
     const prompt = text(v.prompt, 8000), said = text(v.said, 8000), heard = text(v.heard, 20_000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread);

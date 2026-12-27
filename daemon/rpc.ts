@@ -53,7 +53,7 @@ const waitLane = (method: string, p: Record<string, unknown>): keyof typeof wait
 const CHANGES_THINGS = new Set([
   "local.action", "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
-  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "persona.settings", "persona.put", "persona.delete", "desk.start", "desk.end", "desk.set", "desk.stop", "desk.compact", "desk.restart", "desk.drop", "desk.cancel", "desk.cancelPlan", "desk.room.put", "desk.room.delete", "desk.room.leave", "chat.discussion", "chat.agentsOut", "chat.stopTurn", "persona.vote", "persona.scout", "persona.develop", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "persona.settings", "persona.put", "persona.delete", "chat.agentReads", "desk.start", "desk.end", "desk.set", "desk.stop", "desk.compact", "desk.restart", "desk.drop", "desk.cancel", "desk.cancelPlan", "desk.room.put", "desk.room.delete", "desk.room.leave", "chat.discussion", "chat.agentsOut", "chat.stopTurn", "persona.vote", "persona.scout", "persona.develop", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.secret", "chat.checkpoint.restore", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
@@ -285,13 +285,17 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "desk.cancelPlan": return desks.cancelPlan(p.persona as string, p.id as string);
     case "desk.room": return rooms.hasRoom(p.persona as string) ? rooms.roomFiles(rooms.roomOf(p.persona as string)) : { files: [], bytes: 0, more: false };
     case "desk.room.read": return rooms.roomChunk(p.persona as string, p.path as string, p.offset as number);
-    case "desk.room.put": return rooms.roomPut(p.persona as string, p.path as string, p.offset as number, p.data as string, p.last as boolean);
+    case "desk.room.put": {
+      const put = () => rooms.roomPut(p.persona as string, p.path as string, p.offset as number, p.data as string, p.last as boolean, p.was as number | undefined);
+      return p.was === undefined ? put() : desks.personSaves(logger, p.persona as string, p.path as string, put); // else: a room that moves here
+    }
     case "desk.room.delete": return rooms.roomRemove(p.persona as string, p.path as string);
     case "desk.room.leave": return rooms.roomLeave(p.persona as string);
     case "desk.cancel": return desks.cancelErrand(p.persona as string, p.id as string);
     case "chat.discussion": return desks.discuss(p as import("../shared/discussion.ts").DiscussionRequest);
     case "chat.stopTurn": return desks.stopTurn(logger, p.thread as string, p.turn as string);
     case "chat.agentsOut": return chat.setAgentsOut(p.thread as string, p.out as boolean);
+    case "chat.agentReads": return chat.setReads(p.thread as string, p.persona as string, p.on as boolean);
     case "persona.vote": return chat.voteVoice(logger, p.thread as string, p.turn as string | undefined, p.vote as 1 | 0 | -1, p.how as "tone" | "switch" | undefined);
     // these take a minute: they are started here, and persona.list says when they are done
     case "persona.scout": case "persona.develop":

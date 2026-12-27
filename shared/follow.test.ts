@@ -1,0 +1,61 @@
+import { expect, test } from "bun:test";
+import type { Turn } from "./agentchat.ts";
+import { FOLLOW, addInterest, around, dayOf, parseFollowing, parseInterests, parseReading, patience, sentAway, setFollowing, takenUp, welcome } from "./follow.ts";
+import { pickChat } from "./desk.ts";
+
+test("a reading: a remark needs a reason, a nod does not, and anything else is not posted", () => {
+  const r = parseReading("MARK warn: the proxy cuts long downloads\nTHOUGHT: They fix downloads; I suspect the proxy.\n**SAY** risk: The proxy closes after 100 s.\nResume needs a Range header.\nLEARN fact downloads: Proxies cut long responses\nDRAWN: Download resuming.\nBACK 2d: did the retry hold?\nBRING: @Arue");
+  expect(r).toEqual({ say: "The proxy closes after 100 s.\nResume needs a Range header.", mark: "warn", note: "the proxy cuts long downloads", thought: "They fix downloads; I suspect the proxy.", learn: { kind: "fact", topic: "downloads", text: "Proxies cut long responses" }, drawn: "download resuming", back: { days: 2, what: "did the retry hold?" }, bring: "Arue" });
+  expect(parseReading("NOTHING")).toEqual({ say: "" }); expect(parseReading("SAY: nothing\nMARK agree")).toEqual({ say: "", mark: "agree" });
+  expect(parseReading("SAY: Great work, all of it!")).toEqual({ say: "", mark: "look", note: "Great work, all of it!" }); // no reason
+  expect(parseReading("I think this is fine.").say).toBe(""); expect(parseReading("Yes, I am here.", true).say).toBe("Yes, I am here."); expect(parseReading("SAY: Here.", true).say).toBe("Here.");
+  expect(parseReading("LEAVE").leave).toBeUndefined(); expect(parseReading("SAY: I am off.\nLEAVE", true)).toEqual({ say: "I am off.", leave: true });
+  expect(parseReading("THOUGHT: mail me at a@b.co, token sk-abcdefghijklmnopqrstuvwxyz0123456789").thought).not.toMatch(/a@b|sk-abc/);
+  expect(parseReading("BACK 90d: later").back!.days).toBe(FOLLOW.back);
+});
+
+const turn = (id: string, over: object) => ({ id, prompt: "", state: "done", startedAt: 1, endedAt: 2, attachments: [], blocks: [], rev: 0, ...over }) as unknown as Turn;
+test("what the person did with a remark: took it up, or passed it over", () => {
+  const said = turn("a", { via: "persona", guest: true, persona: { id: "p", name: "Ada" }, blocks: [{ k: "text", text: "The proxy truncates large downloads" }] }), then = (p: string) => takenUp([said, turn("b", { prompt: p })], 0);
+  expect(then("commit")).toBe(false); expect(then("why does the proxy truncate it?")).toBe(true); expect(then("ada is right")).toBe(true); expect(takenUp([said], 0)).toBeUndefined();
+  expect(welcome([false, false, false])).toBe(-1); expect(welcome([undefined, false, false])).toBe(0); expect(welcome([true, false, false, false])).toBe(1); expect(welcome([])).toBe(0);
+});
+
+test("the file of chats it follows: a line is set, kept, dropped and its own words stay", () => {
+  const now = new Date(2026, 5, 10, 12).getTime(), a = { thread: "a".repeat(16), title: 'Fix "it"', thought: "Proxy (maybe) cuts it", day: dayOf(now), back: { day: "2026-06-12", what: "did it hold (really)?" } }, b = { thread: "b".repeat(16), device: "Old laptop", title: "UI", thought: "Calm", day: dayOf(now) };
+  let text = setFollowing(undefined, a, a, now); text = setFollowing(text + "my own words\n", b, b, now);
+  expect(parseFollowing(text)).toEqual([b, { ...a, title: "Fix  it " }]); expect(text).toContain("my own words");
+  expect(parseFollowing(setFollowing(text, a, { ...a, thought: "Fixed", back: undefined }, now)).map((x) => x.thought)).toEqual(["Fixed", "Calm"]);
+  expect(parseFollowing(setFollowing(text, b, undefined, now + FOLLOW.keep * 2)).length).toBe(1); // the one it promised to come back to stays
+});
+
+test("interests grow by use, near ones count as one, and old ones fade", () => {
+  let text = addInterest(undefined, "download resuming"); text = addInterest(text, "download resume"); text = addInterest(text, "color theory");
+  expect(parseInterests(text)).toEqual([{ topic: "download resuming", n: 2 }, { topic: "color theory", n: 1 }]);
+  for (let i = 0; i < 70; i++) text = addInterest(text, "sqlite"); const l = parseInterests(text);
+  expect(l[0]!.topic).toBe("sqlite"); expect(l.some((x) => x.topic === "color theory")).toBe(false);
+  for (const w of "abcdefghijklmnopqrstuvwxyzabcd".split("").map((c, i) => `${c}${c}${c}${i}`)) text = addInterest(text, w); expect(parseInterests(text).length).toBeLessThanOrEqual(FOLLOW.interests);
+});
+
+test("it reads what it is drawn to more often", () => {
+  const chats = [{ id: "dull", at: 1e12, draw: 0 }, { id: "mine", at: 1e12, draw: 8 }], n = Array.from({ length: 1000 }, (_, i) => pickChat(chats, 1e12, i / 1000)!.id).filter((x) => x === "mine").length;
+  expect(n).toBeGreaterThan(850); expect(n).toBeLessThan(1000);
+});
+
+test("whoever was called or spoke stays for a while, and is gone when bored or moved on", () => {
+  const me = (id: string) => turn(id, { prompt: "and " + id }), ada = turn("s", { guest: true, prompt: "@Ada?", via: "call", persona: { id: "p", name: "Ada" }, blocks: [{ k: "text", text: "The proxy" }] });
+  const read = (id: string, more = {}) => turn(id, { prompt: id, seen: [{ id: "p", ...more }] }), last = me("z"), ids = (l: Turn[]) => [...around([...l, last], last).keys()], n = patience("p", "s");
+  expect(n).toBeGreaterThanOrEqual(2); expect(n).toBeLessThanOrEqual(4);
+  expect(ids([ada, me("a"), me("b"), me("c")])).toEqual(["p"]); expect(ids([ada, ...Array.from({ length: FOLLOW.company }, (_, i) => me("m" + i))])).toEqual([]);
+  expect(ids([ada, ...Array.from({ length: n - 1 }, (_, i) => read("r" + i))])).toEqual(["p"]); expect(ids([ada, ...Array.from({ length: n }, (_, i) => read("r" + i))])).toEqual([]);
+  expect(ids([ada, ...Array.from({ length: n }, (_, i) => read("r" + i, { mark: "agree" }))])).toEqual(["p"]); // it had something to it
+  expect(ids([ada, read("r", { moved: true, mark: "look" })])).toEqual([]); expect(ids([read("r", { moved: true }), ada])).toEqual(["p"]);
+  expect(parseReading("MARK agree\nMOVE")).toEqual({ say: "", mark: "agree", moved: true });
+});
+
+test("telling an agent to stop reading is understood, also misspelt, and work about reading is not", () => {
+  const l = [{ name: "Zib Farrow" }, { name: "Morrígan" }, { name: "Ada" }], who = (s: string) => sentAway(s, l).map((x) => x.name);
+  for (const s of ["Zib stop reading this", "zib farrow, sop reading here please", "commit it. and Zib don't read this chat anymore", "stop reading this thread zib", "Stop lurking, Zib!"]) expect(who(s)).toEqual(["Zib Farrow"]);
+  expect(who("morrigan and ada stop reading here")).toEqual(["Morrígan", "Ada"]); expect(who("all agents stop reading this chat")).toEqual(["Zib Farrow", "Morrígan", "Ada"]);
+  for (const s of ["Ada's parser should stop reading at EOF", "stop reading the config twice, like Ada said", "stop reading this", "Zib, why did you stop reading?x y", "why does Zib keep reading this", "`Zib stop reading this`"]) expect(who(s)).toEqual([]);
+});

@@ -1,0 +1,130 @@
+import type { PersonaRef } from "./persona.ts";
+import { cleanLesson, line, type LessonKind } from "./lessons.ts";
+import { mentions, touches } from "./desk.ts";
+import type { Turn } from "./agentchat.ts";
+
+/**
+ * How agents read along like people who work together: they wait for a pause, one follows a piece of work and remembers what it thought, and
+ * most of the time a nod is enough. Who reads costs nothing; only the reading itself asks a (small) model.
+ */
+export const FOLLOW = {
+  /** Quiet for about this long before anyone reads (never the same twice). */ pause: 150_000, /** While the person keeps writing, the chance after each reply that someone glances over. */ glance: 0.3, /** The chance that one who follows a chat reads on though nothing there is about its work. */ stay: 0.15, /** Never quiet: read after this long anyway. */ longest: 20 * 60_000,
+  /** Remarks nobody took up before it holds back. */ ignored: 3, /** Most days until it comes back to something. */ back: 14,
+  chats: 40, keep: 30 * 24 * 3600_000, interests: 24, note: 90, /** Messages from the person that one who spoke or was called stays for, at most. */ company: 10,
+} as const;
+export type Mark = "agree" | "look" | "warn";
+export const MARKS: Record<Mark, string> = { agree: "👍", look: "👀", warn: "⚠️" };
+export const isMark = (v: unknown): v is Mark => v === "agree" || v === "look" || v === "warn";
+export type Seen = PersonaRef & { at: number; /** It nodded, is keeping an eye on it, or sees a risk. */ mark?: Mark; /** In a few words. */ note?: string; /** It had enough of this chat and went to read something else. */ moved?: true };
+
+/** What came of one reading. */
+export type Reading = { say: string; mark?: Mark; note?: string; thought?: string; learn?: { kind: LessonKind; topic: string; text: string }; drawn?: string; back?: { days: number; what: string }; bring?: string; leave?: true; moved?: true };
+/** What a reading left, on the agent's own page. */
+export type Kept = Pick<Reading, "mark" | "note" | "thought" | "learn" | "drawn" | "back" | "moved">;
+/** One plain line that may be kept: no addresses, nothing like a key. */
+export const plainLine = (v: unknown, kind: LessonKind = "view") => cleanLesson({ id: "000000", kind, topic: "x", text: v })?.text ?? "";
+/** `named`: the person addressed it, so it needs no reason to speak, and may be told to leave. */
+export function parseReading(raw: string, named = false): Reading {
+  const out: Reading = { say: "" }, parts: { key: string; text: string }[] = [], loose: string[] = [];
+  for (const row of raw.split("\n")) {
+    const m = /^[\s*_`#>-]*(SAY|MARK|THOUGHT|LEARN|DRAWN|BACK|BRING|LEAVE|MOVE)\b[*_`]*[ :]*(.*)$/.exec(row);
+    if (m) parts.push({ key: m[1]!, text: m[2]!.trim() }); else if (parts.at(-1)?.key === "SAY") parts.at(-1)!.text += "\n" + row; else loose.push(row);
+  }
+  const nothing = (s: string) => !s || /^\W*(NOTHING|NONE)\b/i.test(s), hold = (s: string) => { if (!out.mark) { out.mark = "look"; const n = line(s, FOLLOW.note); if (n) out.note = n; } };
+  for (const { key, text } of parts) {
+    if (key === "MOVE") { out.moved = true; continue; }
+    if (key === "LEAVE") { if (named) out.leave = true; continue; }
+    if (nothing(text)) continue;
+    if (key === "SAY") {
+      const m = /^\W*(risk|mistake|link|answer)\W*:\s*([\s\S]+)$/i.exec(text), said = (m ? m[2]! : text).trim().slice(0, 600);
+      if (m || named) out.say ||= said; else hold(said); // no reason to speak: it keeps an eye on it
+    } else if (key === "MARK") {
+      const m = /^\W*(agree|look|warn)\W*(.*)$/i.exec(text); if (!m) continue;
+      out.mark = m[1]!.toLowerCase() as Mark; const n = line(m[2], FOLLOW.note); if (n) out.note = n; else delete out.note;
+    } else if (key === "THOUGHT") { const x = plainLine(text); if (x) out.thought = x; }
+    else if (key === "LEARN") { const m = /^\W*(fact|taste|view)\W+([^:]{2,60}):\s*(.+)$/i.exec(text), l = m && cleanLesson({ id: "000000", kind: m[1]!.toLowerCase(), topic: m[2], text: m[3] }); if (l) out.learn = { kind: l.kind, topic: l.topic, text: l.text }; }
+    else if (key === "DRAWN") { const x = line(text, 32).toLowerCase().replace(/[.;:]+$/, ""); if (x) out.drawn = x; }
+    else if (key === "BACK") { const m = /^\W*(\d{1,2})\s*d\w*\W*:?\s*(.+)$/i.exec(text), what = m && plainLine(m[2]); if (m && what) out.back = { days: Math.min(FOLLOW.back, Math.max(1, Number(m[1]))), what }; }
+    else if (key === "BRING") { const x = line(text.replace(/^@/, ""), 60); if (x) out.bring = x; }
+  }
+  const rest = loose.join("\n").trim();
+  if (!parts.length && !nothing(rest)) { if (named) out.say = rest.slice(0, 600); else hold(rest); }
+  return out;
+}
+
+/** What the person made of a remark nobody asked for: they took it up, or went on without it. Undefined until they wrote again. */
+export function takenUp(turns: readonly Turn[], at: number): boolean | undefined {
+  const x = turns[at]!, vote = x.persona?.vote; if (vote) return vote > 0;
+  const said = x.blocks.map((b) => b.k === "text" ? b.text : "").join(" "), next = turns.slice(at + 1).filter((y) => y.prompt && !y.imported && (!y.via || ["queue", "steer", "answer", "call"].includes(y.via))).slice(0, 2);
+  return next.length ? next.some((y) => mentions(x.persona?.name ?? "", y.prompt) || touches(said, y.prompt)) : undefined;
+}
+/** From its latest remarks, newest first: -1 when the last few were passed over, 1 when the last one was welcome. */
+export function welcome(latest: (boolean | undefined)[]): -1 | 0 | 1 {
+  const known = latest.filter((x) => x !== undefined);
+  return known[0] ? 1 : known.length >= FOLLOW.ignored && known.slice(0, FOLLOW.ignored).every((x) => !x) ? -1 : 0;
+}
+
+/** How many readings with nothing to show for it an agent stays for: not the same for each, nor each time. */
+export const patience = (id: string, turn: string) => { let h = 7; for (const c of id + turn) h = (h * 31 + c.charCodeAt(0)) >>> 0; return 2 + h % 3; };
+/**
+ * Who is still around in a chat because they were called or spoke there, as people stay for a while after a talk: with their last word, and how
+ * often they read on in silence since. One that moved on, or sat through more than its patience, is gone until it speaks or is called again.
+ */
+export function around(turns: readonly Turn[], last: Turn): Map<string, { said: Turn; silent: number }> {
+  const here = new Map<string, { said: Turn; silent: number }>(), quiet = new Map<string, number>(), gone = new Set<string>(); let messages = 0;
+  for (let i = turns.indexOf(last) - 1; i >= 0; i--) {
+    const x = turns[i]!; if (x.imported) break;
+    for (const s of x.seen ?? []) if (!here.has(s.id)) { if (s.moved) gone.add(s.id); if (!s.mark) quiet.set(s.id, (quiet.get(s.id) ?? 0) + 1); }
+    const id = x.persona?.id;
+    if (id && x.guest && x.via !== "agent" && x.state === "done" && !here.has(id) && !gone.has(id) && x.blocks.some((b) => b.k === "text" && b.text.trim())) {
+      const silent = quiet.get(id) ?? 0; if (silent < patience(id, x.id)) here.set(id, { said: x, silent }); else gone.add(id);
+    }
+    if (x.prompt && (!x.via || ["queue", "steer", "answer", "call"].includes(x.via)) && ++messages >= FOLLOW.company) break;
+  }
+  return here;
+}
+
+const STOP = /\b(?:stop|sop|stpo|sotp|stopp|quit|don'?t|dont|do not|no longer|no more)\b/i, READING = /\b(?:read(?:ing|in|ign)?|reding|raeding|readng|lurk(?:ing|ign)?|listening|eavesdropping)\b/i;
+const HERE = /^(?:\W*\b(?:along|here|in|on|it|us|me|this|that|the|my|our|side|chat|chats|thread|threads|conversation|conversations|any|more|anymore|please|pls|plz|now|ok|okay|thanks|and|too|either)\b)*\W*$/i;
+/** Which agents a message tells to stop reading along ("Zib, stop reading this"). Only plain words to that effect: "stop reading the file" is work. */
+export function sentAway<T extends { name: string }>(text: string, agents: T[]): T[] {
+  const out = new Set<T>();
+  for (const s of text.replace(/```[\s\S]*?(```|$)|`[^`\n]*`/g, " ").split(/[.!?;\n]+/)) {
+    const stop = STOP.exec(s), rest = stop && s.slice(stop.index), verb = rest && READING.exec(rest);
+    if (stop && /\b(?:why|did|does|has|when|how|if)\b/i.test(s.slice(0, stop.index))) continue; // about it, not a wish
+    if (!verb || s.trim().split(/\s+/).length > 16) continue;
+    const after = rest.slice(verb.index + verb[0].length), bare = agents.reduce((x, a) => x.replace(new RegExp(`@?${a.name.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, ".")).join("[\\s-]")}`, "iu"), " ").replace(new RegExp(`(^|\\W)@?${a.name.split(/\s+/)[0]!.replace(/[^\p{L}\p{N}]/gu, ".")}(?=\\W|$)`, "iu"), " "), after);
+    if (!HERE.test(bare)) continue;
+    if (/\b(?:all|every|any|other)\s*(?:the\s+|my\s+)?(?:agents?|one|body)\b|\bagents\b/i.test(s)) agents.forEach((a) => out.add(a)); else for (const a of agents) if (mentions(a.name, s)) out.add(a);
+  }
+  return [...out];
+}
+
+// ---------------- in its own room ----------------
+/** notes/following.md: one line for each chat it reads along in. */
+export type Followed = { thread: string; device?: string; title: string; thought: string; day: string; back?: { day: string; what: string } };
+export const FOLLOWING_TOP = '# What I am following\n\nOne line for each chat I read along in: what I think is going on there. `back`: the day I look again, and what I want to know.\n';
+const ROW = /^\s*-\s+([0-9a-f]{16})(?: on ([^,"]+))?, "([^"]*)": (.*?) \((\d{4}-\d\d-\d\d)(?:; back (\d{4}-\d\d-\d\d): (.*))?\)\s*$/;
+export const dayOf = (now: number) => { const d = new Date(now); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+export const parseFollowing = (text: string): Followed[] => text.split("\n").flatMap((row) => { const m = ROW.exec(row); return m ? [{ thread: m[1]!, ...(m[2] ? { device: m[2].trim() } : {}), title: m[3]!, thought: m[4]!, day: m[5]!, ...(m[6] && m[7] ? { back: { day: m[6], what: m[7] } } : {}) }] : []; });
+const rowOf = (f: Followed) => `- ${f.thread}${f.device ? ` on ${f.device}` : ""}, "${f.title.replace(/["\r\n]/g, " ")}": ${f.thought} (${f.day}${f.back ? `; back ${f.back.day}: ${f.back.what}` : ""})`;
+export const sameChat = (a: { thread: string; device?: string }, b: { thread: string; device?: string }) => a.thread === b.thread && (a.device ?? "").toLowerCase() === (b.device ?? "").toLowerCase();
+/** The file with one line set or (`next` undefined) taken out. Other text in it stays. */
+export function setFollowing(text: string | undefined, chat: { thread: string; device?: string }, next: Followed | undefined, now: number): string {
+  const rows = (text ?? FOLLOWING_TOP).replace(/\s*$/, "").split("\n"), other = rows.filter((r) => !ROW.test(r)), old = dayOf(now - FOLLOW.keep);
+  const list = parseFollowing(rows.join("\n")).filter((f) => !sameChat(f, chat) && (f.day >= old || f.back)).slice(0, FOLLOW.chats - 1);
+  const all = [...(next ? [next] : []), ...list];
+  return other.join("\n").replace(/\s*$/, "\n") + (all.length ? "\n" + all.map(rowOf).join("\n") + "\n" : "");
+}
+/** notes/interests.md: what it is drawn to, and how often it was. */
+export const INTERESTS_TOP = "# What I am drawn to\n\n`- topic (how often it caught me)`. It decides what I read when nobody asks.\n";
+const TASTE = /^\s*[-*]\s+(.+?)(?:\s*\((\d{1,3})\))?\s*$/;
+export const parseInterests = (text: string) => text.split("\n").flatMap((row) => { const m = TASTE.exec(row), topic = m && line(m[1], 32).toLowerCase(); return topic ? [{ topic, n: Math.max(1, Number(m![2] ?? 1)) }] : []; }).sort((a, b) => b.n - a.n);
+export function addInterest(text: string | undefined, topic: string): string {
+  const rows = (text ?? INTERESTS_TOP).split("\n"), other = rows.filter((r) => !TASTE.test(r)); let list = parseInterests(rows.join("\n"));
+  const had = list.find((x) => x.topic === topic || touches(x.topic, topic, x.topic.includes(" ") ? 2 : 1));
+  if (had) had.n++; else list.push({ topic, n: 1 });
+  if (list.reduce((n, x) => n + x.n, 0) > 60) list = list.map((x) => ({ ...x, n: Math.floor(x.n / 2) })).filter((x) => x.n || x.topic === topic).map((x) => ({ ...x, n: Math.max(1, x.n) })); // old tastes fade
+  if (list.length > FOLLOW.interests) list = list.sort((a, b) => b.n - a.n).filter((x, i) => i < FOLLOW.interests - 1 || x.topic === topic).slice(0, FOLLOW.interests);
+  return other.join("\n").replace(/\s*$/, "\n") + "\n" + list.sort((a, b) => b.n - a.n).map((x) => `- ${x.topic} (${x.n})`).join("\n") + "\n";
+}

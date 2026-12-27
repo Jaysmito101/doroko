@@ -31,10 +31,11 @@ export type PlanInput = { task: string; thread?: string; device?: string; reply?
 export type RoomHooks = {
   list(): unknown; search(text: string): unknown; /** `about`: what a new file is for. */ read(path: string, from?: number, max?: number): Promise<unknown>; write(path: string, text: string, about?: string): unknown; append(path: string, text: string, about?: string): unknown;
   edit(path: string, find: string, replace: string): unknown; move(path: string, to: string): unknown; remove(path: string): unknown;
-  run(code: string): Promise<unknown>; sql(db: string, sql: string, params?: string[], about?: string): Promise<unknown>;
+  run(code: string): Promise<unknown>;
   /** Something the person attached to this message. */ keep(name: string | undefined, path: string, about?: string): unknown; show(path: string, caption?: string): unknown;
 };
 export type MindHooks = {
+  /** It has file tools of its own in its room. */ direct?: boolean;
   plan(kind: "watch" | "later", input: PlanInput): Promise<unknown>;
   plans(): unknown;
   cancelPlan(id: string): unknown;
@@ -48,6 +49,7 @@ export type MindHooks = {
 export type TeamHooks = {
   list(): Promise<string>; ask(q: { agent: string; message: string; where?: string; sec: number }): Promise<unknown>;
   wait(id: string, sec: number): Promise<unknown>; post(m: { message: string; where: string }): Promise<unknown>;
+  /** Whether one reads along in this chat. Without a name: the one that asks. */ reading(q: { agent?: string; on: boolean }): Promise<unknown>;
 };
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {

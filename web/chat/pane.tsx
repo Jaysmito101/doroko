@@ -1,6 +1,6 @@
 import { useDiscussion } from "./discussion.tsx";
 import { handleOf, taggedIn } from "../../shared/persona.ts";
-import { usePeople } from "../persona.tsx";
+import { usePeople, ReadersSheet } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -97,7 +97,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "readers">("");
   const [prefill, setPrefill] = useState<Prefill | undefined>(startWith), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -273,7 +273,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     },
   };
   const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = speaker?.persona ? `${speaker.persona.name} is typing…` : "Working…";
-  const agentsItem: MenuItem | false = !!meta?.agents && { icon: "smile", label: meta.agentsOut ? "Let agents in" : "Keep agents out", hint: meta.agentsOut ? undefined : "they cannot read it", onClick: () => { rpc(devId, "chat.agentsOut", { thread: threadId, out: !meta.agentsOut }).then(() => refresh(), (e) => toast((e as Error).message, true)); } };
+  const agentsItem: MenuItem | false = !!meta?.agents && { icon: "smile", label: "Agents reading here", hint: meta.agentsOut ? "kept out" : meta.notReading?.length ? `${meta.notReading.length} stopped` : undefined, onClick: () => setSheet("readers") };
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
@@ -430,6 +430,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       })}</div>}
       {model.sheet}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
+      {meta && sheet === "readers" && <ReadersSheet dev={devId} meta={meta} people={people} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}

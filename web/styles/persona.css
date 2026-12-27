@@ -13,9 +13,6 @@
 .persona-card-text { display: grid; flex: 1; min-width: 0; }
 .persona-meta { display: flex; align-items: center; gap: 8px; min-width: 0; } .persona-meta > :not(:first-child) { flex: none; display: inline-flex; align-items: center; gap: 3px; }
 .persona-hero { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
-.persona-skill { margin: 10px 0; border: 1px solid var(--border); border-radius: var(--r-3); } .persona-skill > button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 0 10px; text-align: left; }
-.persona-skill b { flex: none; } .persona-skill pre { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--border); white-space: pre-wrap; font-family: var(--font-sans); font-size: var(--fs-sm); color: var(--text-2); }
-.persona-history { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; font-size: var(--fs-sm); } .persona-history li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 /* What an agent says looks like texting someone (--close: how much, 1 in full): bubbles with a tail, their colour, a face.
    Only what was said changes. Steps, code, diffs and cards keep their look, and the tints stay faint enough for the normal text colours. */
 /* --in: room for the bubble, there in full from the first reply that has one: its background must never touch the text. */
@@ -27,22 +24,7 @@
 .texting .bubble { padding: calc(8px + 2px * var(--in)) calc(12px + 3px * var(--in)); }
 .texting .persona-by { font-weight: 550; color: color-mix(in srgb, var(--them) calc(35% * var(--close)), var(--text-2)); }
 .texting .persona-by .persona-av { zoom: calc(1 + .45 * var(--close)); border-radius: calc(28% + 22% * var(--close)); }
-.persona-set { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 0; border-top: 1px solid var(--border); }
-.persona-set > div:first-child { display: grid; gap: 3px; flex: 1 1 240px; min-width: 0; }
-.persona-swatch { justify-self: start; margin-top: 3px; padding: 6px 12px; border-radius: 12px 12px 4px 12px; border: 1px solid color-mix(in srgb, hsl(var(--hue) 60% 50%) 30%, var(--border)); background: color-mix(in srgb, hsl(var(--hue) 60% 50%) 16%, var(--surface-2)); }
-input[type=range].hue { flex: 1 1 200px; max-width: 280px; height: 28px; margin: 0; padding: 0; border: 0; box-shadow: none; appearance: none; background: none; cursor: pointer; }
-.hue::-webkit-slider-runnable-track { height: 10px; border-radius: 5px; background: linear-gradient(to right, hsl(0 60% 50%), hsl(60 60% 50%), hsl(120 60% 50%), hsl(180 60% 50%), hsl(240 60% 50%), hsl(300 60% 50%), hsl(359 60% 50%)); }
-.hue::-moz-range-track { height: 10px; border-radius: 5px; background: linear-gradient(to right, hsl(0 60% 50%), hsl(60 60% 50%), hsl(120 60% 50%), hsl(180 60% 50%), hsl(240 60% 50%), hsl(300 60% 50%), hsl(359 60% 50%)); }
-.hue::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; margin-top: -6px; border: 3px solid var(--text); border-radius: 50%; background: hsl(var(--hue) 60% 50%); }
-.hue::-moz-range-thumb { width: 16px; height: 16px; border: 3px solid var(--text); border-radius: 50%; background: hsl(var(--hue) 60% 50%); }
-.persona-who { flex: 1; min-width: 0; } .persona-tabs { margin-bottom: 12px; } .persona-tabs .seg { display: flex; } .persona-tabs .seg button { flex: 1; }
-.persona-tabs .seg-n { background: var(--surface-3); color: var(--text-2); }
-.memory h3, .persona-voice ~ h3 { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--text-2); }
-.persona-voice { margin: 0 0 12px; color: var(--text-2); }
-.memory { display: grid; gap: 10px; } .memory-top { display: flex; align-items: center; gap: 10px; } .memory-top progress { width: 64px; height: 5px; accent-color: var(--accent); } .memory-top button { margin-left: auto; }
-.notes { margin: 0; padding: 0; list-style: none; } .notes li { display: flex; align-items: center; gap: 4px; border-top: 1px solid var(--border); } .notes li:first-child { border-top: 0; }
-.note { display: grid; gap: 2px; flex: 1; min-width: 0; padding: 8px 4px; font-size: var(--fs-sm); text-align: left; overflow-wrap: anywhere; } button.note:hover { background: var(--surface-2); }
-.note-form { display: grid; gap: 8px; flex: 1; min-width: 0; padding: 8px 0; } .note-row { display: flex; align-items: center; gap: 8px; } .note-row input { flex: 1; min-width: 0; } .note-row .btn-danger { margin-left: auto; }
+.persona-who { flex: 1; min-width: 0; }
 /* An agent's own page, and what shows of agents in a chat. */
 .desk { display: flex; flex-direction: column; height: calc(100dvh - var(--nav-h) - var(--sat) - var(--sab)); min-height: 360px; }
 @media (min-width: 900px) { .desk { height: calc(100dvh - var(--topbar-h)); } }
@@ -53,8 +35,10 @@ input[type=range].hue { flex: 1 1 200px; max-width: 280px; height: 28px; margin:
 .desk-files { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; } .desk-files:hover { color: var(--text-1, var(--text)); }
 .room-list { list-style: none; margin: 0 0 10px; padding: 0; } .room-list li + li { border-top: 1px solid var(--border); }
 .room-list button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 40px; padding: 0 4px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; } .room-list .truncate { flex: 1; } .room-list button:hover { background: var(--surface-2, transparent); }
-.room-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .room-bar > span { flex: 1; }
+.room-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .room-bar > span { flex: 1; white-space: nowrap; } @media (max-width: 560px) { .room-bar > span { display: none; } .room-bar > b { flex: 1; } }
 .room-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); } .room-image { display: block; max-width: 100%; height: auto; }
+.room-file { position: relative; } .room-pencil { float: right; margin: 0 0 8px 10px; }
+.room-edit { display: grid; gap: 10px; } .room-edit textarea { width: 100%; min-height: min(56vh, 560px); resize: vertical; font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.5; }
 .desk-strip progress { width: 44px; height: 5px; accent-color: var(--accent); }
 .desk-strip .sel, .desk-strip .sel-btn { width: auto; min-width: 0; } .desk-strip .sel-btn { min-height: 26px; height: 26px; padding: 0 4px; gap: 2px; border-color: transparent; background: none; font-size: var(--fs-xs); font-weight: 600; } .desk-strip .sel-btn .sel-hint { display: none; }
 .desk-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 26px; padding-left: 8px; border: 1px solid var(--border); border-radius: var(--r-2); white-space: nowrap; }
@@ -67,6 +51,11 @@ input[type=range].hue { flex: 1 1 200px; max-width: 280px; height: 28px; margin:
 .seen-by, .reading-now { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-3); }
 .reading-now .faces { display: inline-flex; flex: none; } .reading-now .faces > * + * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); }
 .reading-now { min-width: 0; animation: arrive .18s ease-out; }
+button.seen-by { max-width: 100%; min-height: 28px; padding: 2px 0; border: 0; background: none; font: inherit; font-size: var(--fs-xs); cursor: pointer; text-align: left; } button.seen-by:hover { color: var(--text-2); }
+.kept { margin: 0 0 6px; padding: 0 0 0 17px; list-style: none; font-size: var(--fs-sm); color: var(--text-2); } .kept li { padding: 1px 0; } .kept b { font-weight: 600; color: var(--text-3); font-size: var(--fs-xs); }
+.seen-face { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.seen-list { margin: 2px 0 4px; padding: 0; list-style: none; font-size: var(--fs-xs); color: var(--text-2); } .seen-list li { display: flex; flex-wrap: wrap; gap: 2px 6px; padding: 2px 0; } .seen-list b { font-weight: 600; }
+.readers { margin: 8px 0 12px; padding: 0; list-style: none; } .readers li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); } .readers .truncate { flex: 1; min-width: 0; }
 /* what one agent asked another: not yours, so not on your side, and not in anyone's colour */
 .msg-user.asked { align-items: flex-start; }
 .chat-body .turn .msg-user.asked .bubble { padding: 7px 11px; background: transparent; border-color: var(--border); border-radius: var(--r-3); font-size: var(--fs-sm); color: var(--text-2); }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DESK, compactAt, maySpeak, mentions, named, newestLuna, pickChat, recentSpeakers, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
+import { DESK, compactAt, maySpeak, mentions, named, newestLuna, pickChat, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
 
 test("a session is compacted at 500k tokens, or sooner when the model holds less", () => {
   expect([compactAt(1_000_000), compactAt(200_000), compactAt()]).toEqual([500_000, 160_000, 160_000]);
@@ -69,26 +69,4 @@ test("whether a message concerns an agent is told from its words, without a mode
   const z = { name: "Zib", words: ["chat", "agents", "commit", "release", "popup", "layout"] };
   expect(relevance(z, "commit and push the agents chat release", "Committed the chat change")).toBe(0);
   expect(relevance(z, "fix the popup layout", "")).toBe(RELEVANT);
-});
-
-test("speakers get the next two messages regardless of time or keyword matches", () => {
-  const turn = (id: string, prompt = "") => ({
-    startedAt: 1, endedAt: 2, prompt, state: "done", guest: !!id,
-    via: id && !prompt ? "persona" : undefined,
-    persona: { id }, blocks: [{ k: "text", text: "A point to consider" }],
-  } as import("./agentchat.ts").Turn);
-  const next = { ...turn("", "why?"), startedAt: 86_400_000 }, latest = turn("b");
-  const previous = [turn("a", "@a thoughts?"), turn("b"), latest];
-  const speakers = recentSpeakers([...previous, next], next);
-  expect([...speakers.keys()]).toEqual(["b", "a"]);
-  expect(speakers.get("b")).toBe(latest);
-  const one = turn("", "what about this?"), two = turn("", "and this?");
-  expect(recentSpeakers([...previous, one, { ...one, via: "event" }, next], next).size).toBe(2);
-  expect(recentSpeakers([...previous, one, two, next], next).size).toBe(0);
-  expect([...recentSpeakers([...previous, one, turn("c"), two, next], next).keys()]).toEqual(["c"]);
-  expect(recentSpeakers([{ ...latest, state: "error" }, next], next).size).toBe(0);
-  // Reading one of them in silence ends it, until that agent speaks again.
-  const quiet = { ...one, seen: [{ id: "b" }] } as typeof one;
-  expect([...recentSpeakers([...previous, quiet, next], next).keys()]).toEqual(["a"]);
-  expect([...recentSpeakers([...previous, quiet, turn("b"), next], next).keys()]).toEqual(["b", "a"]);
 });
