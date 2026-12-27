@@ -17,8 +17,8 @@ import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
 import { createPortal } from "preact/compat";
-import { AskVoice, ProfileOf, ReactButton, Reactions, RefAvatar } from "../persona.tsx";
-import type { PersonaRef } from "../../shared/persona.ts";
+import { AskVoice, ProfileOf, ReactButton, Reactions, RefAvatar, usePeople } from "../persona.tsx";
+import { type PersonaRef, refOf } from "../../shared/persona.ts";
 import { AgentMark } from "./threadlist.tsx";
 import { isNew, useUnread } from "../unread.ts";
 import { type HelperBlock, useHelperTurn } from "../agents.tsx";
@@ -62,18 +62,24 @@ const Head = ({ face, name, onWho, more, time, children }: { face: ComponentChil
 </div>;
 const Face = ({ icon, you }: { icon: IconName; you?: boolean }) => <span class={"mark" + (you ? " mark-you" : "")} aria-hidden="true"><Icon name={icon} size={13} /></span>;
 
+/** Who a message between agents is for, after the name of who wrote it. */
+const To = ({ dev, name, p }: { dev: string; name: string; p?: PersonaRef }) => <span class="msg-to"><Icon name="arrow-right" size={12} /><span class="sr-only">to</span>{p && <RefAvatar dev={dev} p={p} size={16} />}<span class="truncate">{name}</span></span>;
+/** The agent another one named as the sender (a turn only keeps its name). */
+const useAgent = (dev: string, name?: string) => { const p = usePeople(dev, !!name).find((x) => x.name === name); return p && refOf(p); };
+
 const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona" | "round" | "call">, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, at, onEdit }: { turn: Turn; at: Place; onEdit?: (text: string) => void }) {
   const devId = at.devId;
-  const asked = turn.via === "agent", long = asked ? turn.prompt.length > 160 || turn.prompt.split("\n").length > 2 : turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
-  const [open, setOpen] = useState(false);
+  const asked = turn.via === "agent", long = asked ? turn.prompt.length > 480 || turn.prompt.split("\n").length > 6 : turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
+  const [open, setOpen] = useState(false), from = useAgent(devId, asked ? turn.by : undefined), to: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, [profile, setProfile] = useState(false);
   const via = turn.via && turn.via !== "persona" && turn.via !== "round" && turn.via !== "call" && VIA[turn.via];
   const auto = !!turn.via && ["resume", "schedule", "handover", "widget", "compact", "event"].includes(turn.via), spot = { dev: devId, thread: at.threadId, turn, on: "ask" as const }; // nobody typed those
   return (
-    <div class={"msg msg-user" + (asked ? " asked" : "")}>
-      <Head face={<Face icon={auto && via ? via[0] : asked ? "agent" : "user"} you={!auto && !asked} />} name={asked ? turn.by ?? "An agent" : auto && via ? via[1] : "You"} more={asked ? turn.persona && `asked ${turn.persona.name}` : !auto && via && via[1]} time={turn.startedAt}>
+    <div class={"msg msg-user" + (asked ? " asked" : "")} style={from && { "--hue": String(from.hue) }}>
+      {profile && from && createPortal(<ProfileOf who={from} onClose={() => setProfile(false)} />, document.body)}
+      <Head face={from ? <RefAvatar dev={devId} p={from} size={22} /> : <Face icon={auto && via ? via[0] : asked ? "agent" : "user"} you={!auto && !asked} />} name={asked ? turn.by ?? "An agent" : auto && via ? via[1] : "You"} onWho={from && (() => setProfile(true))} more={asked ? to && <To dev={devId} name={to.name} p={to.persona} /> : !auto && via && via[1]} time={turn.startedAt}>
         <div class="msg-tools">
           {at.who && <ReactButton {...spot} />}
           <CopyButton text={turn.prompt} label="Copy message" />
@@ -231,7 +237,7 @@ export function AssistantMessage(p: ReplyProps) {
 }
 function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: ReplyProps) {
   const running = turn.state === "running" && !turn.held;
-  const watched = useRef(running), [profile, setProfile] = useState(false);
+  const watched = useRef(running), [profile, setProfile] = useState(false), asker = turn.via === "agent" && turn.by !== "Scheduled task" ? turn.by : undefined, askedBy = useAgent(at.devId, asker);
   if (running) watched.current = true;
   const [picked, setPicked] = useState<boolean | null>(null);
   const parts = partsOf(turn.blocks), last = turn.blocks[turn.blocks.length - 1];
@@ -268,7 +274,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
   const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? turn.startedAt : turn.endedAt, speaker: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"msg reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
-      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" && "out of the blue"} time={turn.state === "running" ? 0 : ended} />}
+      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" ? "out of the blue" : asker && <To dev={at.devId} name={asker} p={askedBy} />} time={turn.state === "running" ? 0 : ended} />}
       {profile && speaker?.persona && createPortal(<ProfileOf who={speaker.persona} onClose={() => setProfile(false)} />, document.body)}
       {turn.state === "running" && turn.held && <div class="agent-wait" role="status"><i aria-hidden="true" /><span>{turn.held}</span>{stopIt("x", "Never mind: take it out of the queue")}</div>}
       <PlanCard turn={turn} running={running} />

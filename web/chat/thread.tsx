@@ -297,7 +297,7 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
                 <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
-                  threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={t.imported ? undefined : onThread} onSendBack={onSendBack} />
+                  threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={onThread} onSendBack={onSendBack} />
                 {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>
             );

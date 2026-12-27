@@ -14,3 +14,16 @@ export function treeRows(files: RoomFile[], isOpen: (folder: string) => boolean)
   };
   return walk(files, "", 0);
 }
+
+// Which folders are open in an agent's files, remembered per agent in this browser only.
+type Store = Pick<Storage, "getItem" | "setItem">;
+const foldersKey = (persona: string) => "doroko-room-open-" + persona, browser = () => { try { return globalThis.localStorage as Store | undefined; } catch { return undefined; } };
+export function openFolders(persona: string, store = browser()): string[] {
+  try { const v = JSON.parse(store?.getItem(foldersKey(persona)) ?? "[]"); return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []; } catch { return []; }
+}
+/** `was` with one folder opened or closed, also kept for next time. */
+export function flipFolder(persona: string, was: string[], folder: string, store = browser()): string[] {
+  const now = was.includes(folder) ? was.filter((f) => f !== folder) : [...was, folder];
+  try { store?.setItem(foldersKey(persona), JSON.stringify(now)); } catch { /* private mode: not remembered */ }
+  return now;
+}

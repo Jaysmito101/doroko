@@ -48,6 +48,8 @@ test("a handed-over conversation arrives whole, cleaned, with its transcript in 
 
   chat.handedOver(log, t.id, { dev: "d2", device: "server", ws: "w2", thread: U, agent: "opencode" }, false);
   expect(chat.list().find((x) => x.id === t.id)!.handedOver).toMatchObject({ device: "server", thread: U });
+  const side = chat.branch(log, t.id, got.id); // side threads still open from it, also on a reply that was brought over
+  expect(side).toMatchObject({ ws: "w1", branch: { parent: t.id } }); expect(side.handedOver).toBeUndefined();
   chat.handedOver(log, t.id, { dev: "d2", device: "server", ws: "w2", thread: U, agent: "opencode" }, true);
   expect(chat.list().some((x) => x.id === t.id)).toBe(false);
   expect(existsSync(join(configDir(), "handovers", `${t.id}.md`))).toBe(false); // its history goes with it

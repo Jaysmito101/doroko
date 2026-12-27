@@ -393,7 +393,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
-          threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
+          threads={meta?.threads} onThread={(turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : discussion.composer ?? <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
@@ -416,7 +416,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
               if (!confirm(`Delete this side thread${t.threads?.length ? " and the threads inside it" : ""}? It is removed from the device and cannot be recovered.`)) return;
               rpc(devId, "chat.delete", { thread: t.id }).then(() => { closeSide(id); void refresh(); }, (e) => toast((e as Error).message, true));
             }}
-            onSendBack={(text, direct, from) => {
+            onSendBack={moved && !i ? undefined : (text, direct, from) => { // a chat that was handed over takes no messages, only threads
               const to = from.branch?.parent ?? up;
               if (to !== threadId) { // opened inside another side thread: it goes there
                 if (!direct) { setStartSide({ thread: to, prefill: { text: text + "\n\n", n: Date.now(), append: true } }); closeSide(id); return; }
