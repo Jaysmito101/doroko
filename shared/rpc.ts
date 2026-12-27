@@ -2,11 +2,10 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
-import { PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
+import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
 import { isEmote } from "./follow.ts";
-import { discussionRequest } from "./discussion.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
@@ -462,7 +461,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.queue !== undefined && (typeof p.queue !== "boolean" || (p.queue && (!p.thread || p.steer)))) return null; // queued behind the running reply of that conversation
       // personalities asked to answer in this conversation; `only`: the conversation's own agent stays out of it
       const tag = ids(p.tag);
-      if (!tag || tag.length > 3 || (tag.length > 0 && !p.thread) || (p.only !== undefined && (p.only !== true || !tag.length))) return null;
+      if (!tag || tag.length > MAX_TAGS || (tag.length > 0 && !p.thread) || (p.only !== undefined && (p.only !== true || !tag.length))) return null;
       // from the server's agent queue: the job to report back, where it came from, and an optional shared transcript (written to a file for the agent)
       if (p.job !== undefined && (typeof p.job !== "string" || !HEX16.test(p.job))) return null;
       if (p.origin !== undefined && p.origin !== "queue" && p.origin !== "handover") return null;
@@ -512,7 +511,6 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     }
     case "desk.drop": case "desk.cancelPlan": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
     case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
-    case "chat.discussion": return discussionRequest(p);
     case "chat.react": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) && isEmote(p.mark) && (p.on === undefined || p.on === "ask") && typeof p.set === "boolean" ? { thread: p.thread, turn: p.turn, mark: p.mark, ...(p.on ? { on: p.on } : {}), set: p.set } : null;
     case "chat.agentReads": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.on === "boolean" ? { thread: p.thread, persona: p.persona, on: p.on } : null;
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;

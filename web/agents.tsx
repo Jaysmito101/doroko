@@ -3,7 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Block, Turn } from "../shared/agentchat.ts";
 import { DESK_WS, type DeskPlace, type DeskView, type Speak } from "../shared/desk.ts";
-import { refOf, type Persona } from "../shared/persona.ts";
+import { handleOf, refOf, taggedIn, type Persona } from "../shared/persona.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Composer } from "./chat/composer.tsx";
@@ -14,7 +14,6 @@ import { go, href } from "./router.ts";
 import { AGENT_NAME } from "./calendar/directory.tsx";
 import { Avatar, usePeople } from "./persona.tsx";
 import { copyRoom, sizeText } from "./room.tsx";
-import { useDiscussion } from "./chat/discussion.tsx";
 import { Button, Empty, Field, IconButton, Notice, Select, Sheet, Spinner } from "./ui.tsx";
 
 /** Agents at work (shared/desk.ts): starting one, and its own page with everything it said and did, wherever it was called. */
@@ -141,12 +140,11 @@ function DeskStrip({ desk, device, call, onFiles }: { desk: DeskOn; device: stri
 export function DeskChat({ desk, p, onChange }: { desk: DeskOn; p: Persona; onChange: () => void }) {
   const name = p.name;
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
-  const discussion = useDiscussion(desk.dev, meta, turns, usePeople(desk.dev, !!meta?.agents), refresh);
+  const people = usePeople(desk.dev, !!meta?.agents);
   return <div class="chat desk-chat"><div class="chat-body">
-    {discussion.sheet}{discussion.bar}
     {error && <Notice tone="danger">{error}</Notice>}
-    {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} />}
-    {discussion.composer ?? <Composer tools={discussion.button} more={discussion.menu} dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const start = discussion.startFromText(o); if (start) return start; const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread }); if (!t) return false; void refresh(); onChange(); return true; }} />}
+    {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} reading={meta.reading} />}
+    <Composer people={people.filter((x) => x.id !== p.id).map((x) => ({ id: handleOf(x.name), label: x.name, hint: x.home ? `joins in here, and sees what you two wrote on this page · on ${x.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))} dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const who = taggedIn(o.text, people); const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread, ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) }); if (!t) return false; void refresh(); onChange(); return true; }} />
   </div></div>;
 }
 

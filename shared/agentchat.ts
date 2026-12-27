@@ -173,7 +173,6 @@ export type JournalEntry = MentorNote & { id: string; ws: string };
 export type JournalPage = { entries: JournalEntry[]; total: number };
 
 export type ThreadSummary = {
-  discussion?: import("./discussion.ts").Discussion;
   /** One way switch. Detailed progress only travels with the open conversation. */
   mentor?: true;
   learning?: MentorState;

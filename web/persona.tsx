@@ -66,7 +66,7 @@ export function Reactions({ can, ...at }: On & { /** Whether the person can reac
     <div class="seen-row">
       {marks.map(({ mark, by }) => { const mine = by.some((p) => p.id === YOU); return <button type="button" key={mark} class={`reaction ${mark}${mine ? " mine" : ""}`} aria-pressed={mine} disabled={!can} aria-label={`${by.map((p) => p.name).join(", ")}: ${SAYS[mark]}`} title={by.map((p) => p.note ? `${p.name}: ${p.note}` : p.name).join("\n")} onClick={() => void setReaction(at, mark, !mine)}><span aria-hidden="true">{REACTIONS[mark]}</span>{by.length > 1 && by.length}</button>; })}
       {label && <button type="button" class="seen-by" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {readers.length > 0 && <span class="faces">{readers.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}</span>}
+        {readers.length > 0 && <span class="faces">{readers.slice(-6).map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}</span>}
         <span class="truncate">{label}</span>
       </button>}
     </div>
@@ -99,8 +99,8 @@ export function ReadersSheet({ dev, meta, people, onClose, onChanged }: { dev: s
 }
 /** Under the latest reply while agents read along; "read this" takes its place. */
 export function ReadingNow({ dev, who }: { dev: string; who: PersonaRef[] }) {
-  const names = who.map((p) => p.name), text = `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)} are` : `${names[0]} is`} reading`;
-  return <span class="reading-now" role="status" aria-label={text} title={`${text} along. They may say something, or not.`}><span class="faces">{who.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={18} />)}</span><span class="truncate">{text}…</span></span>;
+  const names = who.length > 4 ? [...who.slice(0, 3).map((p) => p.name), `${who.length - 3} more`] : who.map((p) => p.name), text = `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)} are` : `${names[0]} is`} reading`;
+  return <span class="reading-now" role="status" aria-label={text} title={`${text} along. They may say something, or not.`}><span class="faces">{who.slice(0, 6).map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={18} />)}</span><span class="truncate">{text}…</span></span>;
 }
 
 const vote = (dev: string, thread: string, v: 1 | 0 | -1, more: { turn?: string; how?: "tone" | "switch" } = {}) =>

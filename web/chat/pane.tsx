@@ -1,4 +1,3 @@
-import { useDiscussion } from "./discussion.tsx";
 import { handleOf, taggedIn } from "../../shared/persona.ts";
 import { usePeople, ReadersSheet } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
@@ -222,11 +221,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   }, [running]);
 
   const people = usePeople(devId, !!meta?.agents && !meta.agentsOut);
-  const discussion = useDiscussion(devId, meta, turns, people, refresh);
   const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
-    const start = !queue && discussion.startFromText(o);
-    if (start) return start;
     const who = taggedIn(o.text, people, new Set(o.mentions));
     const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(queue ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
     if (!t) return false;
@@ -389,19 +385,18 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         ]} />}
       </BarHeader>}
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
-        {discussion.sheet}{discussion.bar}
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={(turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}
-        {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : discussion.composer ?? <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
+        {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          people={[...(people.length && meta && !meta.mentor && !meta.discussion ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `answers here · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
-          tools={<>{discussion.button}{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
-          more={[...discussion.menu, model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
+          people={[...(people.length && meta && !meta.mentor ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `answers here · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
+          more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {path.length > 0 && meta && <div class="thread-cols" ref={cols}>{shown.map((id) => {

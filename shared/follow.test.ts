@@ -75,7 +75,7 @@ test("reactions: one of a kind each, taken back again, and shown with the nods o
 test("a reply that is only a reaction or a wish to stay silent leaves no reply; anything more stays", () => {
   const t = (text: string, over = {}) => turn("q", { prompt: "it works", blocks: [{ k: "text", text }], ...over }), by = { id: "agent", name: "Claude Code" };
   for (const s of ["👍", " ❤\n", "❤️"]) { const x = t(s); expect(quiet(x, by)).toBe(true); expect(x).toMatchObject({ quiet: true, blocks: [], reacts: [{ id: "agent", on: "ask" }] }); }
-  const none = t("(no reply)"); expect(quiet(none, by)).toBe(true); expect(none.reacts).toBeUndefined(); expect(quiet(t("(no reply)"), by, false)).toBe(false);
+  const none = t("(no reply)"); expect(quiet(none, by)).toBe(true); expect(none.reacts).toBeUndefined(); expect(quiet(t("(no reply)"), by, false)).toBe(false); expect(quiet(t("They asked us to stop. (no reply)"), by)).toBe(true); expect(quiet(t("They asked us to stop. (no reply)"), by, false)).toBe(false);
   for (const s of ["👍 Done", "👍👍", "", "no reply"]) expect(quiet(t(s), by)).toBe(false);
   expect(quiet(t("👍", { state: "error" }), by)).toBe(false); expect(quiet(t("👍", { prompt: "" }), by)).toBe(false);
 });

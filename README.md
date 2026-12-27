@@ -62,7 +62,7 @@ Review, stage, commit, branch, merge and push, next to the chat that made the ch
 
 | | |
 |---|---|
-| **Chat** | Queue messages or redirect an agent mid-reply, attach images and files, and let several agents discuss a question |
+| **Chat** | Queue messages or redirect an agent mid-reply, attach images and files, and tag several agents and let them talk it through |
 | **Handover** | Move a conversation to another agent, workspace or device, with its history |
 | **Files** | Browse and search code, preview images and Markdown, and see what changed |
 | **Git** | History, branches, tags, stashes, remotes, submodules, pull requests and a conflict resolver |

@@ -49,11 +49,11 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, textOnly, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands, people }: {
+export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands, people }: {
   dev?: string; workspace?: string; id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
   /** While running: queue the message to be sent when the reply finishes. Without it, a running reply can only be stopped. */
   onQueue?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
-  placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; textOnly?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
+  placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
   /** More entries behind "+" on phones, where `tools` does not fit. */
   more?: MenuItem[];
   /** A quiet line under the box (wide screens). */
@@ -124,7 +124,6 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
   }, [m?.start, m?.query, !!suggestFiles]);
 
   const addFiles = async (files: Iterable<File>) => {
-    if (textOnly) { toast("Group discussions accept text only"); return; }
     for (const f of files) {
       try { const p = await prepareFile(f, !!allowImages); setImages((cur) => [...cur, p]); }
       catch (e) { toast((e as Error).message, true); }
@@ -232,13 +231,11 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
           }} />
         <div class="composer-bar">
           <div class="composer-tools">
-            {!textOnly && <>
-              <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Attach files" title="Attach images or files (or paste / drop them)" disabled={disabled} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
-              <input ref={file} type="file" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
-            </>}
+            <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Attach files" title="Attach images or files (or paste / drop them)" disabled={disabled} onClick={() => file.current?.click()}><Icon name="attach" size={18} /></button>
+            <input ref={file} type="file" multiple hidden onChange={(e) => { const t = e.target as HTMLInputElement; void addFiles(Array.from(t.files ?? [])); t.value = ""; }} />
             {suggestFiles && <button type="button" class="btn btn-ghost btn-icon composer-extra" aria-label="Tag a file" title="Tag a file with @" disabled={disabled} onClick={tag}><span class="at">@</span></button>}
             {floating && <Menu class="composer-plus" icon="plus" label="Add to message" title="Add to message" items={[
-              !textOnly && { icon: "attach", label: "Attach files", hint: "Photos, documents, anything", onClick: () => file.current?.click() },
+              { icon: "attach", label: "Attach files", hint: "Photos, documents, anything", onClick: () => file.current?.click() },
               { icon: "file", label: "Paste from Doroko", onClick: () => {
                 const value = clipboardText();
                 if (value) setText(old => old + value); else toast("No text in the Doroko clipboard");

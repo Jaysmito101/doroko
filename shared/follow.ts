@@ -37,7 +37,7 @@ const bare = (s: string) => s.replace(/\uFE0F/g, "").trim();
 export function quiet(turn: Turn, by: { id: string; name: string }, silent = true, to?: Turn): boolean {
   if (turn.state !== "done" || !turn.prompt && !to) return false;
   const said = bare(turn.blocks.map((b) => b.k === "text" ? b.text : "").join("")), mark = EMOTES.find((m) => bare(REACTIONS[m]) === said);
-  if (!mark && !(silent && /^\(no reply\)\.?$/i.test(said))) return false;
+  if (!mark && !(silent && (/^\(no reply\)\.?$/i.test(said) || said.length < 300 && /\(no reply\)\W*$/i.test(said)))) return false; // (some say first that they will say nothing)
   turn.blocks = turn.blocks.filter((b) => b.k !== "text"); turn.quiet = true;
   if (mark) (to ?? turn).reacts = reacted((to ?? turn).reacts, { ...by, mark, at: Date.now(), ...(to ? {} : { on: "ask" as const }) });
   return true;

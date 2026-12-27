@@ -130,7 +130,7 @@ export const handleOf = (name: string) => name.replace(/[^\p{L}\p{N}]+/gu, "-").
 /** The main agent of a chat, among those who can be called there: by the name of its coding agent, or as @main. It has no seat anywhere else. */
 export const HOST = "agent";
 export const hostNames = (name: string) => [{ id: HOST, name }, { id: HOST, name: "main" }];
-export const MAX_TAGS = 3;
+export const MAX_TAGS = 50;
 /** The most replies one message can lead to, when the personalities there call on each other. */
 export const ROUND = 6;
 /** The personalities a message tags (@Name-Surname, or @Name when only one has it). `only`: it starts with them, so it is for them alone. `files`: tags that are files. */

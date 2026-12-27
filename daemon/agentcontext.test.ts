@@ -4,7 +4,7 @@ import { actionHint, chatLocation, deskReminder, observerIdentity } from "./agen
 const chat = { title: "Review", workspace: "doroko", device: "Narya" };
 
 test("all isolated roles separate their process from the project and have no helper", () => {
-  for (const mode of ["spontaneous comment", "watch", "group discussion"] as const) {
+  for (const mode of ["spontaneous comment", "watch"] as const) {
     const instruction = observerIdentity("Tom", "Other", mode);
     expect(instruction).toContain(mode);
     expect(instruction).toContain('"Tom"');

@@ -386,6 +386,28 @@ test("the main agent is called by its name in its own chat only, and knows what 
   t.turnList.push(turn(4, { via: "round" })); expect(desks.unheard(t)).toEqual({ fresh: [], reads: 0, spoke: 1 });
 });
 
+test("agents that talk in a chat go on by themselves, up to a limit; an agent's page only counts what was said there", async () => {
+  const { HOST } = await import("../shared/persona.ts"), desks = await import("./desks.ts"), base = thread("5e5e5e5e5e5e5e5e").turnList[0] as any, now = 10_000_000;
+  let n = 0; const turn = (over: object = {}) => ({ ...base, id: `t${++n}`, prompt: "", startedAt: now - 1000 + n * 10, endedAt: now - 995 + n * 10, state: "done", blocks: [{ k: "text", text: "said " + n }], ...over });
+  const by = (id: string, over = {}) => turn({ guest: true, via: "round", persona: { id, name: id }, ...over }), chatOf = (turnList: any[], over = {}) => thread("5e5e5e5e5e5e5e5e", { turnList, ...over }) as any;
+  const ask = () => turn({ prompt: "talk it over", blocks: [], guest: true, persona: { id: "ada", name: "ada" }, via: undefined, state: "done" });
+  const ids = (turns: any[], over = {}) => desks.talkers(chatOf(turns, over), now).ids;
+  expect(ids([by("ada"), by("bo")])).toEqual(["ada"]); // not the one who just spoke
+  expect(ids([by("ada")])).toEqual([]); // nobody to talk with
+  const saw = (id: string, at: number, over = {}) => ({ id, name: id, at, ...over }), lurk = (...seen: any[][]) => { const x = desks.talkers(chatOf([...seen.map((s) => by("ada", { seen: s })), by("ada")]), now); return [x.lurk, x.gone]; };
+  expect(lurk([saw("bo", 1), saw(HOST, 1)])).toEqual([["bo"], []]); // whoever reads along is in it as well
+  expect(lurk([saw("bo", 1)], [saw("bo", 2)], [saw("bo", 3)])).toEqual([[], ["bo"]]); expect(lurk([saw("bo", 1)], [saw("bo", 2, { mark: "agree" })], [saw("bo", 3)])).toEqual([["bo"], []]); // until it had enough
+  expect(lurk([saw("bo", 1, { moved: true })])).toEqual([[], ["bo"]]);
+  expect(ids([by("ada"), by("cy"), by("bo"), by("ada", { quiet: true, blocks: [] })])).toEqual(["cy"]); // ada had nothing to add to that
+  expect(ids([by("ada", { endedAt: 5 }), by("bo")])).toEqual([]); // long ago
+  expect(ids([turn({ prompt: "@Bo review", via: undefined }), by("bo")])).toEqual([HOST]);
+  const many = desks.talkers(chatOf([ask(), ...Array.from({ length: 6 }, (_, i) => by(i % 2 ? "ada" : "bo"))]), now); expect(many).toMatchObject({ spoken: 6, asked: "talk it over" });
+  const page = [turn({ prompt: "secret elsewhere", place: { thread: "x" } }), turn({ prompt: "what do you two think?" , via: undefined }), by("bo"), by("cy", { via: "agent", by: "ada", prompt: "just between us" })];
+  expect(ids(page, { desk: { persona: "ada" } })).toEqual(["ada"]); expect(desks.aired(chatOf(page, { desk: { persona: "ada" } }))).toHaveLength(2);
+  const said = [turn({ prompt: "debate this", via: undefined }), by("ada"), by("bo"), by("cy"), by("ada")];
+  expect([["ada", "cy", "bo"], ["ada", "cy"], [HOST, "bo"], []].map((l) => desks.inOrder(l, said))).toEqual([["bo", "cy", "ada"], ["cy", "ada"], [HOST, "bo"], []]); // the one silent the longest first
+});
+
 test("while the main agent is busy a call waits for it", () => {
   const t = thread("5f5f5f5f5f5f5f5f", { running: true }) as any; chat.kit.threads.set(t.id, t);
   chat.hostTurn({ info() {}, warn() {}, error() {} } as any, t, { by: "Ada", said: "fix it", left: 2 });
