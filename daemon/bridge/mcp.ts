@@ -16,7 +16,7 @@ const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "obj
 
 const TOOL = {
   name: "doroko",
-  description: "Doroko bridge (reach the person, screen/window/video capture, send media, notes, calendar, tools). No arguments: index. {path}: docs. {action, input}: run.",
+  description: "Doroko bridge (reach the person, screen/window/video capture, send media, chats, triggers, tools). No arguments: index. {path}: docs. {action, input}: run.",
   inputSchema: { type: "object", properties: { action: { type: "string" }, input: { type: "object" }, path: { type: "string" }, group: { type: "string" } }, required: [] },
 };
 

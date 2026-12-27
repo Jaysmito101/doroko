@@ -27,7 +27,7 @@ async function lookup(device: string) {
 }
 
 export const tunnel: Capability = {
-  id: "tunnel", base: "/tunnel", section: "The person's setup", title: "Port tunnels between devices",
+  id: "tunnel", base: "/tunnel", section: "Work", title: "Port tunnels between devices",
   summary: "Reach a web service or port on another of the person's devices through an end-to-end encrypted tunnel (a local port here), or expose a port on this device to them.",
   use: [
     "A service runs on another device (a dev server, an admin page, an API) and you need to call it: open a tunnel, then use http://localhost:<port> like any local service.",

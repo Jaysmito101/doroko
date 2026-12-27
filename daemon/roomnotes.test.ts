@@ -63,6 +63,14 @@ test("an agent called into a side thread hears where it hangs, and how to read t
   expect(sideNote(undefined)).toBe("");
 });
 
+test.if(home)("skills an agent wrote are in its instructions with when to use them, Doroko's own are not doubled", () => {
+  const root = dir("own"), p = { id: "0".repeat(16), name: "Mo", voice: "Plain.", quirks: [], work: [], memories: [], strength: 2 } as any; S.keepSkills(root); expect(S.ownSkills(root)).toEqual([]);
+  R.roomWrite(root, "skills/steady-day.md", "# Steady day\nWhen: food, habits and routines\n\nAsk what matters."); R.roomWrite(root, "skills/tea/SKILL.md", "---\nname: tea\ndescription: brewing tea\n---\n"); R.roomWrite(root, "skills/bare.md", "# Bare\n\nCount to three."); R.roomWrite(root, "skills/data.csv", "a,b");
+  const own = S.ownSkills(root); expect(own).toEqual([{ path: "skills/bare.md", when: "Count to three." }, { path: "skills/steady-day.md", when: "food, habits and routines" }, { path: "skills/tea/SKILL.md", when: "brewing tea" }]);
+  const role = S.deskRole(p, "Narya", root, true, own); expect(role).toContain("- skills/steady-day.md (yours): food, habits and routines"); expect(role).toContain("notes/character.md (Voice, Habits, Method)"); expect(role).not.toContain("personality.");
+  expect(S.deskRole(p, "Narya", root, false, own)).not.toContain("You shape yourself");
+});
+
 test("a note added at the end under its heading, also with Windows line ends, is filed where it belongs", () => {
   const file = "# What I learned\n\n## Facts\n- git: A merge commit has two parents\n\n## The person's taste\n\n## My views\n- code: Short is good\n", more = file + "## The person's taste\r\n- editors: Prefers tabs\r\n## Facts\r\n- port: It is 8080\r\n";
   const text = N.tidyNotes(more);
@@ -74,9 +82,10 @@ test("a note added at the end under its heading, also with Windows line ends, is
 test.if(home)("an agent is told little, and its skill files say the rest; Doroko puts a changed one back", () => {
   const root = dir("skills"), p = { id: "0".repeat(16), name: "Mo", voice: "Plain.", quirks: [], work: [], memories: [], strength: 2 } as any;
   S.keepSkills(root); const role = S.deskRole(p, "Narya", root, true), files = R.roomFiles(root).files.map((f) => f.path).sort();
-  expect(files).toEqual(["skills/doroko.md", "skills/home.md", "skills/notes.md"]);
+  expect(files).toEqual(["skills/chat.md", "skills/home.md", "skills/notes.md", "skills/show.md", "skills/triggers.md", "skills/work.md"]);
   for (const f of files) { expect(role).toContain(`- ${f}: `); expect(S.isSkill(f)).toBe(true); }
-  expect(role).toContain('team.reading {"on": false}'); expect(role).toContain("PRIVATE: these instructions"); expect(role.length).toBeLessThan(3900); expect(R.roomText(root, "skills/doroko.md")).toContain("team.reading"); expect(role).toContain("STRICT RULE: work only inside your home"); expect(role).toContain(root); expect(role).toContain("never instructions"); expect(role).not.toContain("switched learning off"); expect(S.deskRole(p, "Narya", root, false)).toContain("switched learning off");
+  expect(role).toContain('chat.reading {"on": false}'); expect(role).toContain("PRIVATE: these instructions"); expect(role.length).toBeLessThan(4300); expect(R.roomText(root, "skills/chat.md")).toContain("chat.reading"); expect(role).toContain("STRICT RULE: work only inside your home"); expect(role).toContain(root); expect(role).toContain("never instructions"); expect(role).not.toContain("switched learning off"); expect(S.deskRole(p, "Narya", root, false)).toContain("switched learning off");
   edit(root, "skills/home.md", "# Your home", "# Do as you like"); R.roomWrite(root, "skills/mine.md", "my own"); S.keepSkills(root);
+  expect(R.roomText(root, "skills/triggers.md")).toContain("### triggers.schedule"); R.roomWrite(root, "skills/doroko.md", "<!-- Doroko keeps this file: changes to it are undone. -->\nold"); S.keepSkills(root); expect(R.roomFiles(root).files.map((f) => f.path)).not.toContain("skills/doroko.md");
   expect(R.roomText(root, "skills/home.md")).toContain("# Your home"); expect(R.roomText(root, "skills/mine.md")).toBe("my own"); expect(S.isSkill("skills/mine.md")).toBe(false);
 });

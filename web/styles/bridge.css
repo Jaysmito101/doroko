@@ -50,6 +50,8 @@
 .nav-badge { position: absolute; top: -5px; right: -9px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
 
 /* ---- inbox ---- */
+.inbox-bar > .grow { flex: 1; min-width: 0; padding-left: 4px; color: var(--text-3); }
+.inbox-bar .btn-icon { color: var(--text-3); } .inbox-bar .btn-icon[aria-pressed="true"] { color: var(--accent); }
 .inbox-item { width: 100%; display: flex; align-items: flex-start; gap: 10px; text-align: left; padding: 10px 12px; }
 .inbox-item:hover { background: var(--surface-2); }
 .inbox-item .item-main { display: flex; flex-direction: column; gap: 2px; }

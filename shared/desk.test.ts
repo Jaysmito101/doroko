@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DESK, compactAt, maySpeak, mentions, named, newestLuna, pickChat, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
+import { DESK, compactAt, maySpeak, mentions, newestLuna, pickChat, relevance, RELEVANT, repeats, safeText } from "./desk.ts";
 
 test("a session is compacted at 500k tokens, or sooner when the model holds less", () => {
   expect([compactAt(1_000_000), compactAt(200_000), compactAt()]).toEqual([500_000, 160_000, 160_000]);
@@ -9,14 +9,6 @@ test("what an agent reads from other chats has no code, addresses or keys", () =
   const got = safeText("Ship it. password: hunter22 token=abc123 ```rm -rf /``` me@x.com sk-abcdefghijklmnop1234 -----BEGIN KEY-----\nzz\n-----END KEY----- done");
   for (const no of ["hunter22", "abc123", "rm -rf", "me@x.com", "sk-abc", "zz"]) expect(got).not.toContain(no);
   expect(got).toContain("Ship it."); expect(got).toContain("done");
-});
-
-test("an errand's place counts as named only when the person's words say it, device included", () => {
-  expect(named("tell the agent in web-app what we decided", { names: ["Web App"] })).toBe(true);
-  expect(named("tell the others", { names: ["Web App"] })).toBe(false);
-  expect(named("go to web app", { names: ["Web App"], device: "laptop" })).toBe(false);
-  expect(named("go to web app on Laptop", { names: ["Web App"], device: "laptop" })).toBe(true);
-  expect(named("webapps", { names: ["app", ""] })).toBe(false);
 });
 
 test("busier chats are likelier to be looked at, quiet ones still possible", () => {

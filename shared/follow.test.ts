@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Turn } from "./agentchat.ts";
-import { FOLLOW, addInterest, around, dayOf, parseFollowing, parseInterests, parseReading, patience, sentAway, setFollowing, takenUp, welcome } from "./follow.ts";
+import { FOLLOW, addInterest, around, dayOf, parseFollowing, parseInterests, parseReading, patience, reacted, reactionsOn, sentAway, setFollowing, takenUp, welcome } from "./follow.ts";
 import { pickChat } from "./desk.ts";
 
 test("a reading: a remark needs a reason, a nod does not, and anything else is not posted", () => {
@@ -59,4 +59,15 @@ test("telling an agent to stop reading is understood, also misspelt, and work ab
   expect(sentAway("Ada dont read this anymore", [{ name: "Mo" }, { name: "Ada" }]).map((x) => x.name)).toEqual(["Ada"]); // a name inside another word is no name
   expect(who("morrigan and ada stop reading here")).toEqual(["Morrígan", "Ada"]); expect(who("all agents stop reading this chat")).toEqual(["Zib Farrow", "Morrígan", "Ada"]);
   for (const s of ["Ada's parser should stop reading at EOF", "stop reading the config twice, like Ada said", "stop reading this", "Zib, why did you stop reading?x y", "why does Zib keep reading this", "Ada, you don't need to read the whole file", "no need to read the logs, Zib", "`Zib stop reading this`"]) expect(who(s)).toEqual([]);
+});
+
+test("reactions: one of a kind each, taken back again, and shown with the nods of readers", () => {
+  const r = (id: string, mark: any, on?: "ask") => ({ id, name: id, mark, at: 1, ...(on ? { on } : {}) });
+  let l = reacted(undefined, r("you", "love")); l = reacted(l, r("you", "love")); expect(l).toHaveLength(1);
+  l = reacted(l, r("you", "love", "ask")); l = reacted(l, r("a", "agree")); expect(l).toHaveLength(3);
+  const x = turn("t", { reacts: l, seen: [{ id: "a", name: "a", at: 1, mark: "agree" }, { id: "b", name: "b", at: 1, mark: "agree", note: "yes" }] });
+  expect(reactionsOn(x)).toEqual([{ mark: "agree", by: [{ id: "a", name: "a" }, { id: "b", name: "b", note: "yes" }] }, { mark: "love", by: [{ id: "you", name: "you" }] }]);
+  expect(reactionsOn(x, "ask")).toEqual([{ mark: "love", by: [{ id: "you", name: "you" }] }]);
+  expect(reacted(l, r("you", "love"), false)).toHaveLength(2);
+  expect(takenUp([turn("m", { via: "persona", persona: { id: "a", name: "a" }, reacts: [r("you", "agree")] })], 0)).toBe(true);
 });

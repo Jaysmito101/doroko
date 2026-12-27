@@ -8,7 +8,7 @@ import { postStructured } from "./ask.ts";
  * learns that it was saved, and where. It travels from the dashboard over the end-to-end encrypted channel to this device.
  */
 export const secret: Capability = {
-  id: "secret", base: "/secret", section: "Reach the person", title: "Ask for a secret",
+  id: "secret", base: "/secret", section: "Show and ask", title: "Ask for a secret",
   summary: "Ask the person for an API key or other secret; it is written into an env file (.env) in the workspace without ever passing through you.",
   modes: ["chat"],
   use: ["The work needs a credential the person has (an API key, a token, a database password) and it belongs in an env file."],

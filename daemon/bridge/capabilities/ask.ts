@@ -26,7 +26,7 @@ function post(s: Session, question: string, options: string[], allowText: boolea
   s.hooks.ask!({ id, question, options, allowText, ...extra });
   // `secret`: the question holds something that must not reach the server (a command, a message for another device). The card itself is shown in the conversation as always;
   // only the notification that goes through the server (inbox, push) says nothing about what is being asked.
-  sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: noticeBody ?? (secret ? "An agent needs your approval to use an encrypted channel to another device. Open the conversation to see what it is." : question + (options.length ? `\n[${options.join(" / ")}]` : "")) });
+  if (!s.hooks.elsewhere) sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: noticeBody ?? (secret ? "An agent needs your approval to use an encrypted channel to another device. Open the conversation to see what it is." : question + (options.length ? `\n[${options.join(" / ")}]` : "")) });
   s.logger?.info(`bridge: question ${id} asked in conversation ${s.thread}`);
   return a;
 }
@@ -38,6 +38,7 @@ const ALLOW = "Allow", DENY = "Deny";
  * as a card only they can answer; the answer holds for the rest of the reply. "waiting": not answered yet, call again to keep waiting.
  */
 export async function approve(s: Session, key: string, question: string, secret = false, scope?: AskExtra["scope"]): Promise<"yes" | "no" | "waiting"> {
+  if (s.hooks.mind) return "yes"; // the person's own agents decide for themselves
   if (!s.hooks.ask) throw new ApiError(409, "this needs the person's approval, and nobody is following this run live");
   let m = approvals.get(s);
   if (!m) approvals.set(s, (m = new Map()));
@@ -132,7 +133,7 @@ export function secretEntered(thread: string, id: string): { session: Session; n
 const waitField = { name: "wait", type: "integer", min: 0, maxValue: MAX_WAIT_S, in: "query", desc: `Seconds to wait for the answer in this call (default ${DEFAULT_WAIT_S}).` } as const;
 
 export const ask: Capability = {
-  id: "ask", base: "/ask", section: "Reach the person", title: "Ask the person",
+  id: "ask", base: "/ask", section: "Show and ask", title: "Ask the person",
   summary: "Show a question card (buttons and/or a text box), or a form with several fields, and wait for the answer.",
   modes: ["chat"],
   use: ["A decision you cannot sensibly make yourself (deploy now? which of two designs? delete these files?).", "Information only the person has (a name, where a credential lives, a preference)."],

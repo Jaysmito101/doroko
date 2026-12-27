@@ -13,7 +13,7 @@ const one = (s: string) => s.replace(/[\r\n"]+/g, " ").slice(0, 80);
 const fail = (e: unknown) => { if (e instanceof ApiError) throw e; throw bad((e as Error).message); };
 
 export const checkpoint: Capability = {
-  id: "checkpoint", base: "/checkpoint", section: "Where you are", title: "Checkpoints",
+  id: "checkpoint", base: "/checkpoint", section: "Work", title: "Checkpoints",
   modes: ["chat"],
   summary: "Save the workspace as a named checkpoint before a risky step, and put it back if the step goes wrong (the person approves that).",
   use: [

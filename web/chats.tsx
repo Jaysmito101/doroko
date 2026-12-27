@@ -163,7 +163,7 @@ export function ChatsPage({ route }: { route: Route }) {
               </> : <strong>Direct messages</strong>}
             </BarHeader>
             {selected && profile === selected.p.id && <ProfileSheet p={selected.p} dir={people} onClose={() => setProfile("")} onDeleted={() => { setProfile(""); go([], { view: "dms" }); }} />}
-            {selected ? <DeskChat key={dm} desk={selected.desk} name={selected.p.name} onChange={sessions.reload} /> :
+            {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} onChange={sessions.reload} /> :
               loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
           </> : open
             ? (agents.length || !dir.loading

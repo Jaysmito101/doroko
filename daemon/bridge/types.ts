@@ -5,13 +5,13 @@ import type { Logger } from "../log.ts";
 /**
  * The shapes everything in the bridge is built from.
  *
- * A Capability is one area of the bridge (ask, notify, calendar, the person's tools, ...), defined in one file under capabilities/.
+ * A Capability is one area of the bridge (ask, notify, triggers, the person's tools, ...), defined in one file under capabilities/.
  * It declares its actions (each an HTTP route and a callable address), their inputs, and its documentation. Everything an agent sees is
  * derived from these declarations: HTTP routes, MCP tools, the skills at /skill, the catalog, the prompt preamble, and the skill links
  * on answers and errors. Adding a capability is writing one module and listing it in capabilities/index.ts.
  *
  * The tree an agent browses:  section → capability → action, plus runtime children (the person's tools and skills) → group → child.
- * Addresses: "<capability>.<action>" for actions (calendar.create), "<capability>/<child>" for children (tools/deploy).
+ * Addresses: "<capability>.<action>" for actions (triggers.schedule), "<capability>/<child>" for children (tools/deploy).
  */
 
 export type BridgeMode = "chat" | "run" | "continuous";
@@ -27,7 +27,7 @@ export type SelfUsage = {
 };
 
 /** What an agent without file access works through (capabilities/mind.ts). */
-export type PlanInput = { task: string; thread?: string; device?: string; reply?: string; replyDevice?: string; afterSec?: number; at?: string; durationSec?: number; until?: string };
+export type PlanInput = { task: string; thread?: string; device?: string; reply?: string; replyDevice?: string; afterSec?: number; at?: string; every?: number; durationSec?: number; until?: string };
 export type RoomHooks = {
   /** Something the person attached to this message. */ keep(name: string | undefined, path: string, about?: string): unknown; show(path: string, caption?: string): unknown;
 };
@@ -46,6 +46,7 @@ export type TeamHooks = {
   list(): Promise<string>; ask(q: { agent: string; message: string; where?: string; sec: number }): Promise<unknown>;
   wait(id: string, sec: number): Promise<unknown>; post(m: { message: string; where: string }): Promise<unknown>;
   /** Whether one reads along in this chat. Without a name: the one that asks. */ reading(q: { agent?: string; on: boolean }): Promise<unknown>;
+  /** `to`: "message", "answer" or "@name". */ react(q: { mark: string; to?: string; note?: string }): Promise<unknown>;
 };
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {
@@ -54,9 +55,9 @@ export type BridgeHooks = {
   /** Set while there are agents to call into this conversation. */
   team?: TeamHooks;
   mentor?: { status(): unknown; record(input: Record<string, unknown>): unknown };
-  /** Only while personalities are on. */
-  persona?: { current(): unknown; skill(): string; remember(text: string): unknown; learn(note: string): unknown; recall(about: string): string; note(v: { kind: string; topic: string; text: string }): unknown; judge(id: string, held: boolean): unknown; update(v: Record<string, unknown>): unknown; use(id: string): unknown; create(v: Record<string, unknown>): unknown };
   ask?(a: AskBlock): void;
+  /** The chat is on another device, which tells the person about questions itself. */
+  elsewhere?: true;
   /** "open": the reply ended but the card stays answerable (its answer then starts the next message). */
   settle?(id: string, state: "answered" | "expired" | "cancelled" | "open", answer?: string, extra?: Partial<AskBlock>): void;
   notice?(n: { level: NoticeLevel; title: string; body: string }): void;
@@ -150,10 +151,10 @@ export type Child = {
 
 export type Capability = {
   id: string;
-  /** HTTP base path, e.g. "/calendar". */
+  /** HTTP base path, e.g. "/triggers". */
   base: string;
   /** Index heading it is listed under. */
-  section: "Reach the person" | "Plan ahead" | "The person's setup" | "Where you are";
+  section: "Chat" | "Triggers" | "Show and ask" | "Devices and setup" | "Work";
   title: string;
   summary: string;
   /** Only in these modes (default: all). Elsewhere its actions answer 409 and its skill says why. */

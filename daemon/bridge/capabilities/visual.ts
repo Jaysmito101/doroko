@@ -61,7 +61,7 @@ export function visualPage(player: "dorokoVisual" | "dorokoCode", input: object)
 }
 
 export const visual: Capability = {
-  id: "visual", base: "/visual", section: "Reach the person", title: "Interactive explanations and animations",
+  id: "visual", base: "/visual", section: "Show and ask", title: "Interactive explanations and animations",
   summary: "Explain with an interactive algorithm trace, function graph, pixel comparison or custom D3 scene. Includes playback, scrubbing, probes and sliders.",
   modes: ["chat"],
   use: [

@@ -23,7 +23,7 @@ async function run(s: Session, q: NotesQuery, dev: string | undefined): Promise<
 }
 
 export const notes: Capability = {
-  id: "notes", base: "/notes", section: "The person's setup", title: "Notes",
+  id: "notes", base: "/notes", section: "Devices and setup", title: "Notes",
   summary: "The person's workspace notes: search them or read a few lines, rather than loading them whole.",
   use: ["When a note named in your prompt looks relevant: search for the term you need, then read only around the hits."],
   avoid: ["Reading every note in full.", "Another device's notes unless the task needs them (it interrupts the person)."],

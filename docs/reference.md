@@ -237,7 +237,7 @@ what it needs:
 /skill.json                     the same tree for programs
 ```
 
-Every action has an address: `<capability>.<action>` (`calendar.create`, `progress.set`) or `<capability>/<name>` for the person's tools and skills
+Every action has an address: `<capability>.<action>` (`triggers.schedule`, `progress.set`) or `<capability>/<name>` for the person's tools and skills
 (`tools/deploy`). Over MCP an agent uses the `doroko` tool with no arguments for the index, `{"path":"code"}` for a capability's rules
 or `{"action":"code.flow","input":{...}}` to run an action. The bridge lists the available capabilities during MCP initialization.
 
@@ -252,11 +252,16 @@ with images. Add “text only” to skip the suggestion. A function trace shows 
 | `progress` | `POST /progress` | One live progress bar per reply |
 | `visual` (chat only) | `POST /visual` | Interactive explanations with D3, including array traces, graphs, pixel comparisons, sliders and playback. |
 | `code` (chat only) | `POST /code/patch`, `/code/struct`, `/code/function`, `/code/flow` | Explore an annotated git diff, inspect typed fields, step through a source excerpt with example values, or follow a branching flowchart. Read `GET /skill/code` for examples. The agent supplies the source and annotations. Navigation stays inside the widget. |
-| `widget` (chat only) | `POST /widget`, `POST /widget/<id>`, `GET /widget/<id>/events` | An interactive page the agent writes (HTML, CSS, JS: charts, tables, forms, previews) shown in its reply. It runs in a sandboxed frame (`/widget-frame`: opaque origin, no network, no access to Doroko); `doroko.send()` sends events back, which the agent reads while it runs or which start the next message after, and the agent can push new data (`doroko.onData`). |
-| `calendar` | `POST/GET /calendar`, `GET /calendar/queue`, `DELETE /calendar/<id>` | Plans a follow-up for itself, or work for another agent or workspace on the same device (see *The calendar and agent queues*) |
+| `widget` (chat only) | `POST /widget`, `POST /widget/<id>`, `GET /widget/<id>/events` | An interactive page the agent writes (HTML, CSS, JS: charts, tables, forms, previews) shown in its reply. It runs in a sandboxed frame (`/widget-frame`: opaque origin, no network, no access to Doroko); `doroko.send()` sends events back, which the agent reads while it runs or which start the next message after, and the agent can push new data (`doroko.onData`). An agent that answers from another device shows them too: that device sends each page once, apart from the reply, and events go back to it. Its questions, forms and plans work the same way: the card and its notification appear where the chat is, and the answer goes to the agent. |
+| `chat` | `GET /chat`, `GET /chat/<id>`, `POST /chat/send`, `GET /chat/wait/<id>`, `/chat/threads`, `/chat/people` | Every conversation, side thread and named agent, here and on other devices: list, read, message (`to`: a chat id, `main`, `thread` or `@name`), wait, stop, rename |
+| `triggers` | `POST/GET /triggers`, `POST /triggers/wait`, `GET /triggers/queue`, `POST /triggers/<id>/cancel` | Work at a time, after a delay or repeatedly, for itself, another agent or another workspace (see *The calendar and agent queues*), and waiting for a process, port, URL or file |
 | `tools` | `GET /tools[?group=]`, `POST /tools/<name>` | The person's scripts and web requests |
 | `skills` | `GET /skills[?group=]`, `GET /skills/<name>` | The person's markdown skills |
 | `context` | `GET /context` | Device, workspace, working folder, conversation, notes, counts |
+
+**Named agents** have the same `chat` and `triggers` (their own versions, which add watching a chat, searching their earlier conversations and `chat.react`, a reaction on a message or reply, like the ones you can add yourself), the same ways to show and
+ask, and a `helper` for work in a workspace. They decide for themselves: only a chat's main coding agent asks the person to approve messages to other chats and devices. A device still
+accepts messages from other devices only when its owner allowed that there (`agents.remoteMessages`), and chats closed to agents stay closed. Their guides are files in their home (`skills/`).
 
 **Code layout** (`daemon/bridge/`): `index.ts` (sessions, tokens, MCP config), `types.ts` (the `Capability`, `Action`, `Child` and `Field` declarations),
 `capabilities/` (one module per capability, listed in `capabilities/index.ts`), `registry.ts` (addresses, routes, invocation), `input.ts` (validation, MCP
@@ -284,7 +289,7 @@ reads the daemon's config folder. Inbox notices need protocol 17 on both ends.
 target: device, workspace, agent and model. It either continues a conversation or starts a new one, and can **share another conversation as context**: its
 transcript (up to 40,000 characters, newest messages first to be kept) is copied when the task is saved and given to the agent as a private file. *Agenda*
 shows what runs now and the week ahead, *Month* also shows what already ran, and *Queue* shows each agent's queue. In a conversation, *Schedule a follow-up*
-plans the next step there. Agents plan work through the bridge (`calendar` above), only for the device they run on, at most 30 tasks an hour.
+plans the next step there. Agents plan work through the bridge (`triggers` above), only for the device they run on, at most 30 tasks an hour.
 
 When a task comes due, the server puts it in its agent's queue and delivers it when the device is online and its agent is free, one at a time per device, in
 order (*Run next* moves one to the front). A busy agent or an offline device makes it wait, for up to 24 hours. A failed delivery is retried after 30 seconds,

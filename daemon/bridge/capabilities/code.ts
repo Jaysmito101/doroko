@@ -89,7 +89,7 @@ const flow = guide("flow", "Map a system or follow a request through branches, j
 });
 
 export const code: Capability = {
-  id: "code", base: "/code", section: "Reach the person", title: "Interactive code walkthroughs",
+  id: "code", base: "/code", section: "Show and ask", title: "Interactive code walkthroughs",
   summary: "Show an annotated patch, field inspector, function trace or branching flowchart in chat.",
   modes: ["chat"],
   use: [

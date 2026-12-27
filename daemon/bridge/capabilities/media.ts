@@ -140,7 +140,7 @@ const SEND_FIELDS = [
 export const media: Capability = {
   id: "media",
   base: "/media",
-  section: "Reach the person",
+  section: "Show and ask",
   title: "Screenshots, window capture, video & media",
   summary: "List displays/windows, capture screenshots or specific windows, record screen/window videos, inspect images, and send documents, images or videos straight to Doroko.",
   use: [

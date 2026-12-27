@@ -8,7 +8,7 @@ import { postStructured } from "./ask.ts";
  * answer then starts the next message, so the agent can propose and end its reply instead of waiting.
  */
 export const plan: Capability = {
-  id: "plan", base: "/plan", section: "Reach the person", title: "Plan sign-off",
+  id: "plan", base: "/plan", section: "Show and ask", title: "Plan sign-off",
   summary: "Show your plan as a markdown document the person can comment on, paragraph by paragraph, then approve or send back.",
   modes: ["chat"],
   use: [

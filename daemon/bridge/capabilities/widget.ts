@@ -51,7 +51,7 @@ export function showWidget(s: Session, i: Record<string, any>) {
 }
 
 export const widget: Capability = {
-  id: "widget", base: "/widget", section: "Reach the person", title: "Show an interactive widget",
+  id: "widget", base: "/widget", section: "Show and ask", title: "Show an interactive widget",
   summary: "Write a small page (HTML, CSS, JS) that shows in your reply: charts, tables, forms, calculators, previews. What the person does in it comes back to you.",
   modes: ["chat"],
   use: [

@@ -82,7 +82,7 @@ async function waitIn(w: W, seconds: number) {
   if (w.state !== "waiting") w.seen = true;
   return {
     id: w.id, status: w.state, what: w.what, ...(w.detail ? { detail: w.detail } : {}),
-    ...(w.state === "waiting" ? { hint: w.resume ? "Still waiting. Call wait.check to keep waiting, or end your reply: the conversation continues by itself when it happens." : "Still waiting: call wait.check (GET /wait/{id}) to keep waiting." } : {}),
+    ...(w.state === "waiting" ? { hint: w.resume ? "Still waiting. Call triggers.check to keep waiting, or end your reply: the conversation continues by itself when it happens." : "Still waiting: call triggers.check (GET /triggers/wait/{id}) to keep waiting." } : {}),
   };
 }
 
@@ -90,8 +90,11 @@ const ID = { name: "id", type: "id", required: true, in: "path", desc: "The wait
 const WAIT = { name: "wait", type: "integer", min: 0, maxValue: MAX_WAIT_S, in: "query", desc: `Seconds to wait in this call (default ${DEFAULT_WAIT_S}).` } as const;
 const mine = (s: Session, id: string) => { const w = waits.get(id); if (!w || w.owner !== owner(s)) throw new ApiError(404, "no wait with that id in this conversation"); return w; };
 
+/** Is this one of this conversation's waits? */
+export const isWait = (s: Session, id: string) => waits.get(id)?.owner === owner(s);
+
 export const wait: Capability = {
-  id: "wait", base: "/wait", section: "Plan ahead", title: "Wait for something",
+  id: "wait", base: "/wait", section: "Triggers", title: "Wait for something",
   summary: "Wait for a process to end or print a line, a port to open, a URL to answer, a file to change, or a delay, without polling; optionally end your reply and continue when it happens.",
   use: [
     "A server you started should come up (wait for its port or a \"ready\" line) before you test it.",
@@ -101,15 +104,15 @@ export const wait: Capability = {
   avoid: ["sleep loops and repeated checks in your shell: they cost tokens and block the reply.", "Waiting on the person: use ask."],
   rules: [
     "Give exactly one of: process (an id from process.start; with output, a regular expression a line must match, otherwise it waits for the process to end), port (on this machine), url (https, or http on this machine; any answer below 500 counts), file (in the workspace: changes, appears or disappears), or minutes (a delay).",
-    "wait.for waits up to ~100 s in the call; wait.check keeps waiting. timeoutMinutes ends the wait (default 30, at most 1440).",
+    "triggers.wait waits up to ~100 s in the call; triggers.check keeps waiting. timeoutMinutes ends the wait (default 30, at most 1440).",
     "resume: true lets you end your reply while it waits: when it happens or times out, the conversation continues with a message saying so (in chat; a wait you already saw finish sends nothing). Say in your reply what you are waiting for.",
     `At most ${MAX_ACTIVE} waits at once per conversation. Waits do not survive a restart of Doroko on this device.`,
   ],
-  related: ["process", "calendar"],
-  example: { action: "wait.for", input: { port: 5173, timeoutMinutes: 2 } },
+  related: ["process", "triggers"],
+  example: { action: "triggers.wait", input: { port: 5173, timeoutMinutes: 2 } },
   actions: [
     {
-      name: "for", method: "POST", path: "",
+      name: "wait", method: "POST", path: "/wait",
       summary: "Start waiting for one thing, and wait up to ~100 s in this call.",
       input: [
         { name: "process", type: "id", desc: "A background process (process.start)." },
@@ -129,7 +132,7 @@ export const wait: Capability = {
         if (i.output && !i.process) throw bad("output goes with process");
         if (i.resume && (s.mode !== "chat" || !s.hooks.resume)) throw bad("resume only works in a chat");
         const active = [...waits.values()].filter((w) => w.owner === owner(s) && w.state === "waiting");
-        if (active.length >= MAX_ACTIVE) throw new ApiError(429, `at most ${MAX_ACTIVE} waits at once: cancel one (wait.cancel) or let one finish`);
+        if (active.length >= MAX_ACTIVE) throw new ApiError(429, `at most ${MAX_ACTIVE} waits at once: cancel one (triggers.cancel) or let one finish`);
         spend(s, "waits", 20, "waits");
         const now = Date.now(), timeout = (i.minutes ?? i.timeoutMinutes ?? 30) * 60_000;
         const w: W = { id: randomBytes(8).toString("hex"), session: s, owner: owner(s), what: "", resume: i.resume === true, at: now, until: now + timeout, state: "waiting", seen: false, sessionOpen: true, waiters: new Set(), stop: () => {} };
@@ -175,10 +178,10 @@ export const wait: Capability = {
       },
     },
     {
-      name: "check", method: "GET", path: "/{id}",
+      name: "check", method: "GET", path: "/wait/{id}",
       summary: "Keep waiting (up to ~100 s per call) for an earlier wait.",
       input: [ID, WAIT],
-      answer: "Same as wait.for.",
+      answer: "Same as triggers.wait.",
       run(s, i) { return waitIn(mine(s, i.id), i.wait ?? DEFAULT_WAIT_S); },
     },
     {

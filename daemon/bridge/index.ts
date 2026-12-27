@@ -9,7 +9,7 @@ import { handle } from "./server.ts";
 import type { BridgeHooks, BridgeMode, Session } from "./types.ts";
 
 /**
- * The Doroko bridge: how an agent Doroko started talks back to Doroko and the person (ask, notify, progress, calendar, their tools and
+ * The Doroko bridge: how an agent Doroko started talks back to Doroko and the person (chat, triggers, ask, notify, progress, their tools and
  * skills, its context), over a small HTTP API on loopback and the same API as an MCP server.
  *
  * Layout:
@@ -28,6 +28,7 @@ import type { BridgeHooks, BridgeMode, Session } from "./types.ts";
  * capability that can bother the person has a per-reply budget.
  */
 export type { BridgeHooks, BridgeMode, AskBlock } from "./types.ts";
+export { minds } from "./registry.ts";
 export { answer, waiting, deliverWidgetEvent, secretEntered, cancelWait } from "./capabilities/index.ts";
 
 const sessions = new Map<string, Session>(); // sha256(token) -> session

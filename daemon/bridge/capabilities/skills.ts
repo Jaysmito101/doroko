@@ -3,7 +3,7 @@ import type { Capability } from "../types.ts";
 import { groupOf } from "./tools.ts";
 
 export const skills: Capability = {
-  id: "skills", base: "/skills", section: "The person's setup", title: "Read the person's skills",
+  id: "skills", base: "/skills", section: "Devices and setup", title: "Read the person's skills",
   summary: "Markdown instructions the person wrote for recurring tasks, listed by group.",
   use: ["Before a task whose skill description matches it."],
   avoid: [],

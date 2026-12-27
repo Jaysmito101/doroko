@@ -3,7 +3,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
 import type { Block, Turn } from "../shared/agentchat.ts";
 import { DESK_WS, type DeskPlace, type DeskView, type Speak } from "../shared/desk.ts";
-import type { Persona } from "../shared/persona.ts";
+import { refOf, type Persona } from "../shared/persona.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Composer } from "./chat/composer.tsx";
@@ -110,7 +110,7 @@ export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: Ses
       {desk && <SessionOptions key={desk.thread} p={p} desk={desk} devices={devices} nameOf={nameOf} onChange={onChange} />}
     </header>
     {desk && call && <DeskStrip desk={desk} device={nameOf(desk.dev)} call={call} onFiles={onProfile} />}
-    {desk ? <DeskChat key={desk.thread} desk={desk} name={p.name} onChange={onChange} />
+    {desk ? <DeskChat key={desk.thread} desk={desk} p={p} onChange={onChange} />
       : <Empty icon="smile" title={home ? `Its session is on ${home}` : "Not started"}>{home ? "Bring that device online to see it or hand it over." : "Start its session to call it into your chats with @. It has one memory for all of them, and works through helpers: it never touches your files itself."}
         {devices.length > 0 && <Button primary onClick={() => setStarting(true)}>{home ? "Start a new session here" : "Start session"}</Button>}</Empty>}
     {starting && <EngineSheet title={`Start ${p.name}`} action="Start" devices={devices} hint="Fixed until you change it. Helpers use the agent and model of the chat they work for." onClose={() => setStarting(false)} onGo={async (dev, e) => { await rpc(dev, "persona.put", { persona: p }); await rpc(dev, "desk.start", { persona: p.id, ...e }); onChange(); }} />}
@@ -132,19 +132,20 @@ function DeskStrip({ desk, device, call, onFiles }: { desk: DeskOn; device: stri
     {desk.plans?.map((plan) => <span class="desk-pill desk-plan" key={plan.id} title={plan.task}>
       <Icon name={plan.kind === "watch" ? "eye" : "history"} size={12} />
       <span class="truncate">{plan.kind === "watch" ? "Watching" : "Scheduled"} · {plan.task}</span>
-      <span>{plan.at ? new Date(plan.at).toLocaleString() : plan.until ? "Until " + new Date(plan.until).toLocaleString() : "Until stopped"} · {plan.reply ? "Thread" : "DM"}{plan.last ? ` · read ${new Date(plan.last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}</span>
+      <span>{plan.at ? new Date(plan.at).toLocaleString() + (plan.every ? `, then every ${plan.every % 1440 === 0 ? `${plan.every / 1440} d` : plan.every % 60 === 0 ? `${plan.every / 60} h` : `${plan.every} min`}` : "") : plan.until ? "Until " + new Date(plan.until).toLocaleString() : "Until stopped"} · {plan.reply ? "Thread" : "DM"}{plan.last ? ` · read ${new Date(plan.last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}</span>
       <IconButton icon="x" label={plan.kind === "watch" ? "Stop watching" : "Cancel scheduled task"} onClick={() => void call("desk.cancelPlan", { id: plan.id })} />
     </span>)}
     {desk.errands.map((e) => <span class="desk-pill" key={e.id}><Icon name="share" size={12} />Waiting for {e.device}<IconButton icon="x" label="Cancel this errand" onClick={() => void call("desk.cancel", { id: e.id })} /></span>)}
   </section>;
 }
-export function DeskChat({ desk, name, onChange }: { desk: DeskOn; name: string; onChange: () => void }) {
+export function DeskChat({ desk, p, onChange }: { desk: DeskOn; p: Persona; onChange: () => void }) {
+  const name = p.name;
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
   const discussion = useDiscussion(desk.dev, meta, turns, usePeople(desk.dev, !!meta?.agents), refresh);
   return <div class="chat desk-chat"><div class="chat-body">
     {discussion.sheet}{discussion.bar}
     {error && <Notice tone="danger">{error}</Notice>}
-    {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} />}
+    {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} />}
     {discussion.composer ?? <Composer tools={discussion.button} more={discussion.menu} dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const start = discussion.startFromText(o); if (start) return start; const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread }); if (!t) return false; void refresh(); onChange(); return true; }} />}
   </div></div>;
 }

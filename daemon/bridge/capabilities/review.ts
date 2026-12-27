@@ -33,7 +33,7 @@ function cut(diff: string, max: number): { diff: string; cut: boolean } {
 }
 
 export const review: Capability = {
-  id: "review", base: "/review", section: "Reach the person", title: "Ask for a review",
+  id: "review", base: "/review", section: "Show and ask", title: "Ask for a review",
   summary: "Show the person your changes as a diff (with syntax colours) to comment on line by line, then approve or ask for changes.",
   modes: ["chat"],
   use: [

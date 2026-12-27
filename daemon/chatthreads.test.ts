@@ -334,3 +334,37 @@ test("a question left open is answered to the agent that asked, in the chat it w
   chat.answer(log, PAGE, ids[1], "Yes"); expect(card(CHAT, 1).state).toBe("answered"); expect(card(PAGE, 1).state).toBe("answered"); expect(jobs()[1]).toMatchObject({ kind: "call", thread: CHAT }); // from its own page
   chat.answer(log, PAGE, ids[2], "ok"); expect(jobs()[2]).toMatchObject({ kind: "talk", thread: PAGE });
 });
+
+test("reactions: the person's and an agent's, here or from another device, and who hears of them", async () => {
+  const personas = await import("./persona.ts"); await import("./desks.ts"); const { team, asked } = await import("./team.ts");
+  const p = personas.create({ name: "Ria", voice: "You nod.", work: ["ui"], field: "ui" }, "you"); personas.setSettings({ enabled: true, updatedAt: Date.now() });
+  const ID = "7e7e7e7e7e7e7e7e", base = thread(ID).turnList[0];
+  chat.kit.threads.set(ID, thread(ID, { turnList: [{ ...base, id: "aaaaaaaaaad1", prompt: "is it safe?" }, { ...base, id: "aaaaaaaaaad2", prompt: "", via: "round", guest: true, state: "running", persona: { id: p.id, name: "Ria" } }] }) as any);
+  const turn = () => (chat.kit.threads.get(ID) as any).turnList[0], h = team(log, chat.kit.threads.get(ID)!, () => "aaaaaaaaaad2", { persona: p.id, name: "Ria", left: 0 });
+  await h.react({ mark: "agree" }); expect(turn().reacts).toMatchObject([{ id: p.id, mark: "agree", on: "ask" }]);
+  await asked(h, { do: "react", input: { mark: "done", to: "answer", note: "tested" } }); expect(turn().reacts[1]).toMatchObject({ mark: "done", note: "tested" }); expect(turn().reacts[1].on).toBeUndefined();
+  await expect(asked(h, { do: "react", input: { mark: "<b>" } })).rejects.toThrow("a reaction is one of"); await expect(h.react({ mark: "agree", to: "@Nobody" })).rejects.toThrow("no agent");
+  await expect(team(log, chat.kit.threads.get(ID)!, () => "", { name: "Claude", left: 0 }).react({ mark: "agree" })).rejects.toThrow("only for agents");
+  const rev = turn().rev; chat.react(ID, "aaaaaaaaaad1", "love", undefined, true); expect(turn().rev).toBeGreaterThan(rev);
+  expect(chat.nods(turn(), 0, p.id)).toBe("(The person ❤️)"); expect(chat.nods(turn())).toContain('Ria 👍 on "is it safe?"');
+  chat.react(ID, "aaaaaaaaaad1", "love", undefined, false); expect(turn().reacts).toHaveLength(2); expect(() => chat.react(ID, "aaaaaaaaaaff", "love", undefined, true)).toThrow("unknown message");
+});
+
+test("a question of an agent on another device: the answer goes there, or starts its next message once that reply is over", async () => {
+  const personas = await import("./persona.ts"), desks = await import("./desks.ts"), { hooks } = await import("./chatstate.ts");
+  const p = personas.create({ name: "Zed", voice: "You ask.", work: ["x"], field: "x" }, "you"); personas.setSettings({ enabled: true, updatedAt: Date.now() }); personas.setHome(p.id, "Far");
+  const ID = "8e8e8e8e8e8e8e8e", A = "00000000000000b1", base = thread(ID).turnList[0], card = (state: string) => ({ k: "ask", id: A, question: "Tea?", options: ["Yes", "No"], allowText: false, later: true, state, at: 1 });
+  const put = (state: string) => chat.kit.threads.set(ID, thread(ID, { turnList: [{ ...base, id: "aaaaaaaaaae1", guest: true, persona: { id: p.id, name: "Zed" }, blocks: [card(state)] }] }) as any), b = () => (chat.kit.threads.get(ID) as any).turnList[0].blocks[0];
+  const real = hooks.desks!, sent: any[] = [], calls: any[] = []; let taken = true;
+  hooks.desks = { ...real, answerAway: async (...a: any[]) => { sent.push(a); return taken; }, call: (_l: any, _t: any, who: string, c: any) => { calls.push([who, c.prompt]); return {} as any; } } as any;
+  try {
+    put("waiting"); expect(() => chat.answer(log, ID, A, "Maybe")).toThrow("pick one"); await chat.answer(log, ID, A, "Yes"); expect(sent).toEqual([[p.id, A, "Yes"]]); expect(calls).toHaveLength(0);
+    taken = false; await chat.answer(log, ID, A, "No"); expect(b().state).toBe("answered"); expect(calls).toHaveLength(1); expect(calls[0][1]).toContain("No"); expect(sent.at(-1)).toEqual([p.id, A, "No", true]);
+  } finally { hooks.desks = real; }
+  // the other side: only the device that asked may answer, and a late answer closes the card on the agent's page
+  personas.setHome(p.id, undefined as any); const PAGE = "9e9e9e9e9e9e9e9e";
+  chat.kit.threads.set(PAGE, thread(PAGE, { ws: "", turnList: [{ ...base, id: "aaaaaaaaaae2", place: { thread: ID, title: "Tea", ws: "", wsName: "w", device: "Near" }, blocks: [card("open")] }], desk: { persona: p.id, jobs: [], workspaces: [], heard: {} } }) as any);
+  const op = { op: "desk", q: "answer", persona: p.id, ask: A, answer: "Yes" } as any;
+  expect(() => desks.serve(log, "Other", op)).toThrow("no such question"); expect(desks.serve(log, "Near", op)).toEqual({ taken: false }); expect(() => chat.answer(log, PAGE, A, "Yes")).toThrow('answer this in "Tea" on Near');
+  desks.serve(log, "Near", { ...op, late: true }); expect((chat.kit.threads.get(PAGE) as any).turnList[0].blocks[0]).toMatchObject({ state: "answered", answer: "Yes" }); expect(() => desks.serve(log, "Near", op)).toThrow("already answered");
+});

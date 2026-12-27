@@ -16,14 +16,17 @@ import { useSmoothText } from "./smooth.ts";
 import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
-import { AskVoice, SeenBy, SpokenBy } from "../persona.tsx";
+import { AskVoice, ReactButton, Reactions, RefAvatar } from "../persona.tsx";
+import type { PersonaRef } from "../../shared/persona.ts";
+import { AgentMark } from "./threadlist.tsx";
 import { type HelperBlock, useHelperTurn } from "../agents.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
 import { ProcessCard } from "./processcard.tsx";
 import { CheckpointCard, WaitCard } from "./runcards.tsx";
 
 /** Where a conversation lives: what its messages need to fetch images, answer questions and link to files. `root` is the workspace's folder. */
-export type Place = { devId: string; wsId: string; threadId: string; root?: string };
+export type Place = { devId: string; wsId: string; threadId: string; root?: string; /** Whose conversation it is: who speaks where no other agent does. */ who?: Speaker };
+export type Speaker = { name: string; agent?: string; persona?: PersonaRef };
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : undefined);
 export const fileHref = (at: Place, p: string, line?: number) => href(["d", at.devId, "w", at.wsId, "files"], { view: "file", path: p, dir: dirOf(p), ...(line ? { line: String(line) } : {}) });
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -50,26 +53,37 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
   </>;
 }
 
+/** Above everything anyone says, the same for all: a face, a name, the time, and what you can do with it. */
+const Head = ({ face, name, more, time, children }: { face: ComponentChildren; name: string; more?: ComponentChildren; time?: number; children?: ComponentChildren }) => <div class="msg-head">
+  {face}<b class="truncate">{name}</b>{more && <span class="msg-more truncate">{more}</span>}
+  {!!time && <time class="faint" dateTime={new Date(time).toISOString()} title={new Date(time).toLocaleString()}>{clock(time)}</time>}{children}
+</div>;
+const Face = ({ icon, you }: { icon: IconName; you?: boolean }) => <span class={"mark" + (you ? " mark-you" : "")} aria-hidden="true"><Icon name={icon} size={13} /></span>;
+
 const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona" | "round" | "call">, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
-export function UserMessage({ turn, devId, onEdit }: { turn: Turn; devId: string; onEdit?: (text: string) => void }) {
+export function UserMessage({ turn, at, onEdit }: { turn: Turn; at: Place; onEdit?: (text: string) => void }) {
+  const devId = at.devId;
   const asked = turn.via === "agent", long = asked ? turn.prompt.length > 160 || turn.prompt.split("\n").length > 2 : turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
   const [open, setOpen] = useState(false);
   const via = turn.via && turn.via !== "persona" && turn.via !== "round" && turn.via !== "call" && VIA[turn.via];
+  const auto = !!turn.via && ["resume", "schedule", "handover", "widget", "compact", "event"].includes(turn.via), spot = { dev: devId, thread: at.threadId, turn, on: "ask" as const }; // nobody typed those
   return (
-    <div class={"msg-user" + (asked ? " asked" : "")}>
-      {via && <div class="via"><Icon name={via[0]} size={12} />{asked && turn.by ? turn.persona ? `${turn.by} asked ${turn.persona.name}` : `${turn.by} asked` : via[1]}</div>}
+    <div class={"msg msg-user" + (asked ? " asked" : "")}>
+      <Head face={<Face icon={auto && via ? via[0] : asked ? "agent" : "user"} you={!auto && !asked} />} name={asked ? turn.by ?? "An agent" : auto && via ? via[1] : "You"} more={asked ? turn.persona && `asked ${turn.persona.name}` : !auto && via && via[1]} time={turn.startedAt}>
+        <div class="msg-tools">
+          {at.who && <ReactButton {...spot} />}
+          <CopyButton text={turn.prompt} label="Copy message" />
+          {onEdit && <IconButton icon="pencil" label="Edit and send again" onClick={() => onEdit(turn.prompt)} />}
+        </div>
+      </Head>
       {turn.attachments.length > 0 && <div class="atts">{turn.attachments.map((a) => a.file ? <span key={a.id} class="chip"><Icon name="file" size={12} />{a.name} · {fmtSize(a.size)}</span> : <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>}
       <div class="bubble">
         <p class={long && !open ? "clamped" : ""}>{turn.prompt.split(/(@[^\s@]+)/g).map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
         {long && <button type="button" class="more-text" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}
       </div>
-      <div class="msg-tools">
-        <time class="faint xs" dateTime={new Date(turn.startedAt).toISOString()} title={new Date(turn.startedAt).toLocaleString()}>{clock(turn.startedAt)}</time>
-        <CopyButton text={turn.prompt} label="Copy message" />
-        {onEdit && <IconButton icon="pencil" label="Edit and send again" onClick={() => onEdit(turn.prompt)} />}
-      </div>
+      <Reactions {...spot} can={!!at.who} />
     </div>
   );
 }
@@ -200,7 +214,7 @@ function HelperCard({ b, at }: { b: HelperBlock; at: Place }) {
   return <div class="helper-card">
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="chevron-right" size={14} class={"chev" + (open ? " open" : "")} />
       <b class={asks ? "warn-text" : b.state === "running" ? "live-text" : ""}>{asks ? "Helper needs your answer" : HELPER[b.state]}</b><span class="faint small truncate">{b.task}</span></button>
-    {open && <div class="helper-body"><p class="small">{b.task}</p>{turn ? <Reply turn={turn} at={{ ...at, threadId: b.thread }} latest={false} /> : <p class="faint small">{b.thread ? "Loading its steps…" : "Its steps are on the device the chat is on."}</p>}</div>}
+    {open && <div class="helper-body"><p class="small">{b.task}</p>{turn ? <Reply turn={turn} at={{ ...at, threadId: b.thread, who: undefined }} latest={false} /> : <p class="faint small">{b.thread ? "Loading its steps…" : "Its steps are on the device the chat is on."}</p>}</div>}
   </div>;
 }
 type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
@@ -247,10 +261,10 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
   const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n\n").trim();
   const asking = turn.blocks.some((b) => b.k === "ask" && b.state === "waiting");
   const now = last?.k === "tool" && last.status === "running" ? describe(last, at.root) : null;
-  const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? 0 : turn.endedAt, /* (one that wrote by itself has its time above) */ failed = steps.filter((s) => s.status === "error").length;
+  const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? turn.startedAt : turn.endedAt, speaker: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, failed = steps.filter((s) => s.status === "error").length;
   return (
-    <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
-      {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} first={turn.via === "persona" ? clock(turn.startedAt) : undefined} />}
+    <div class={"msg reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
+      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} more={turn.via === "persona" && "out of the blue"} time={turn.state === "running" ? 0 : ended} />}
       {turn.state === "running" && turn.held && <div class="agent-wait" role="status"><i aria-hidden="true" /><span>{turn.held}</span>{stopIt("x", "Never mind: take it out of the queue")}</div>}
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
@@ -269,7 +283,9 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
       {!running && !turn.held && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
-      {!running && (text || onRetry || usage || ended || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
+      <Reactions dev={at.devId} thread={at.threadId} turn={turn} can={!!at.who} />
+      {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
+        {at.who && text && <ReactButton dev={at.devId} thread={at.threadId} turn={turn} />}
         {text && <CopyButton text={text} label="Copy reply" />}
         {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
         {onSendBack && text && <Menu icon="arrow-left" label="Send this reply back to where the thread was opened" title="Send back to where it was opened" items={[
@@ -277,9 +293,8 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
           { icon: "pencil", label: "Edit in its message box first", onClick: () => onSendBack(false) },
         ]} />}
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
-        {(ended || usage) && <span class="usage faint xs">{!!ended && <time dateTime={new Date(ended).toISOString()} title={`Answered ${new Date(ended).toLocaleString()}`}>{clock(ended)}</time>}{!!ended && usage && " · "}{usage && <span title="Time taken and what the agent reported using">{usage}</span>}</span>}
+        {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}
-      {!!turn.seen?.length && <SeenBy dev={at.devId} seen={turn.seen} />}
       {latest && !running && <AskVoice dev={at.devId} thread={at.threadId} turn={turn} />}
     </div>
   );

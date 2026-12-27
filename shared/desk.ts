@@ -31,7 +31,7 @@ export type DeskErrand = { id: string; device: string; to: string; at: number; o
 export type DeskTarget = { thread: string; device?: string };
 export type DeskPlan = {
   id: string; kind: "watch" | "later"; task: string; source?: DeskTarget; reply?: DeskTarget;
-  at?: number; until?: number; cursor?: string; pending?: { id: string; text: string; /** Where it read what this is about. */ thread?: string };
+  at?: number; /** Minutes between runs, for one that repeats. */ every?: number; until?: number; cursor?: string; pending?: { id: string; text: string; /** Where it read what this is about. */ thread?: string };
   /** A watch covers the side threads too: how far it is in each. */ children?: Record<string, string>;
   /** What it read last. */ last?: { thread: string; title: string; at: number; said: string };
 };
@@ -39,7 +39,7 @@ export type Desk = {
   plans?: DeskPlan[];
   /** The message it is answering now, so that a restart does not lose it. */ active?: DeskJob;
   persona: string; jobs: DeskJob[]; /** When it last heard each chat. */ heard: Record<string, number>; workspaces: { id: string; name: string; at: number }[];
-  speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;
+  speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** Which daemon version its session began under. */ daemon?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;
 };
 export type DeskView = {
   updatedAt: number; preview?: string; /** What it keeps in its own folder. */ room?: { files: number; bytes: number }; /** What it likes to read about, and how many chats it follows. */ drawn?: string[]; following?: number;
@@ -48,7 +48,7 @@ export type DeskView = {
   now?: DeskPlace; queue: { id: string; title: string; prompt: string; at: number }[]; workspaces: Desk["workspaces"]; helpers: { thread: string; wsName: string; running: boolean; at: number }[]; errands: { id: string; device: string; to: string; at: number }[];
 };
 /** What a device tells another about a reply its agent is writing for it. `want`: a helper the asking device should run, or (`team`) something to do with the other agents there. */
-export type DeskProgress = { state: Turn["state"]; held?: string; blocks: Block[]; want?: { id: string; task: string; team?: { do: string; input: Record<string, unknown> } } };
+export type DeskProgress = { state: Turn["state"]; held?: string; blocks: Block[]; /** The page of one widget among them, which the asking device does not have yet (daemon/deskfollow.ts). */ page?: { key: string; html: string; data?: string }; want?: { id: string; task: string; team?: { do: string; input: Record<string, unknown> } } };
 
 export const compactAt = (window?: number) => Math.min(DESK.compactAt, Math.round((window ?? DESK.window) * DESK.compactPart));
 
@@ -57,11 +57,6 @@ export function safeText(s: string): string {
   return s.replace(/```[\s\S]*?(```|$)/g, " [code] ").replace(/-----BEGIN[\s\S]*?(-----END[^-]*-----|$)/g, "[key]").replace(/\S+@\S+\.\w+/g, "[email]")
     .replace(/\b(pass(?:word|wd|phrase)?|secret|token|api[_-]?key|authorization|bearer)\b(\s*(?:[:=]|\bis\b)\s*|\s+(?=\S*\d))("[^"\n]*"|'[^'\n]*'|\S+)/gi, "$1 [hidden]")
     .replace(/\b(?:sk|pk|ghp|gho|ghs|xox[abprs]|AKIA|AIza|glpat|npm)[-_A-Za-z0-9]{12,}/g, "[key]").replace(/[A-Za-z0-9_\-+/=.]{32,}/g, "[…]");
-}
-/** Whether the person's own words name this place: the workspace or chat title, and the device when it is another one. */
-export function named(said: string, to: { names: string[]; device?: string }): boolean {
-  const flat = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `, text = flat(said), has = (n: string) => flat(n).trim().length > 1 && text.includes(flat(n));
-  return to.names.some(has) && (!to.device || has(to.device));
 }
 const plain = (s: string) => s.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase();
 const wordsOf = (s: string) => plain(s).match(/[\p{L}\p{N}+#]{3,}/gu) ?? [];

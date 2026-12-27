@@ -10,7 +10,7 @@ import { wsName } from "./util.ts";
 
 
 export const calendar: Capability = {
-  id: "calendar", base: "/calendar", section: "Plan ahead", title: "Schedule work on the calendar",
+  id: "calendar", base: "/calendar", section: "Triggers", title: "Schedule work on the calendar",
   summary: "Put a task on this device's calendar for yourself or another agent here, or on another of the person's devices; it runs when that agent is free.",
   use: [
     "Waiting on something slow (a deploy, CI, a review): schedule a check instead of sleeping.",
@@ -27,13 +27,13 @@ export const calendar: Capability = {
     "By default it continues this conversation; with newThread, or another agent, it starts a fresh one and gets this conversation's transcript (shareContext) unless you turn that off.",
   ],
   related: ["notify", "ask"],
-  example: { action: "calendar.create", input: { prompt: "Check whether the deploy finished and report the result.", inMinutes: 30 } },
+  example: { action: "triggers.schedule", input: { task: "Check whether the deploy finished and report the result.", inMinutes: 30 } },
   actions: [
     {
-      name: "create", method: "POST", path: "", mcp: "doroko_schedule",
+      name: "schedule", method: "POST", path: "", mcp: "doroko_schedule",
       summary: "Put a task on the calendar.",
       input: [
-        { name: "prompt", type: "text", required: true, max: CAL_LIMITS.prompt, desc: "What the run should do, written to make sense on its own later." },
+        { name: "task", type: "text", required: true, max: CAL_LIMITS.prompt, desc: "What the run should do, written to make sense on its own later." },
         { name: "inMinutes", type: "number", min: 0, maxValue: 30 * 24 * 60, desc: `Run this many minutes from now (0: as soon as the agent is free). Give this or "at".` },
         { name: "at", type: "string", max: 40, desc: "ISO date-time, within 30 days." },
         { name: "every", type: "integer", min: CAL_LIMITS.minEvery, maxValue: CAL_LIMITS.maxEvery, desc: "Repeat every N minutes; omit for once." },
@@ -58,15 +58,15 @@ export const calendar: Capability = {
         if (i.device && i.device.toLowerCase() !== (await import("node:os")).hostname().toLowerCase()) { // another device: over the encrypted channel, to its own calendar
           if (!i.workspace || !i.agent) throw bad(`for another device give "workspace" (its id there, from devices.list) and "agent"`);
           const ch = await openChannel(i.device);
-          const op = { op: "schedule" as const, prompt: i.prompt, at, ...(i.every ? { every: i.every } : {}), ...(i.title ? { title: i.title } : {}), ws: i.workspace, agent: i.agent, ...(i.model ? { model: i.model } : {}), ...(i.effort ? { effort: i.effort } : {}) };
+          const op = { op: "schedule" as const, prompt: i.task, at, ...(i.every ? { every: i.every } : {}), ...(i.title ? { title: i.title } : {}), ws: i.workspace, agent: i.agent, ...(i.model ? { model: i.model } : {}), ...(i.effort ? { effort: i.effort } : {}) };
           const where = await ask<{ device: string; workspace: string; agent: string }>(ch, { ...op, dry: true }); // that device describes the target (and refuses early)
           const when = at - Date.now() < 90_000 ? "as soon as it is free" : `at ${new Date(at).toLocaleString()}`;
-          await requireApproval(s, `calendar-remote:${i.device.toLowerCase()}:${digest(`${i.prompt}\0${at}\0${i.every ?? ""}\0${i.workspace}\0${i.agent}`)}`,
-            `Let this ${s.agent} agent schedule a task for ${where.agent} in "${where.workspace}" on ${where.device}, ${when}${i.every ? `, repeating every ${i.every} min` : ""}?\n\n"${preview(i.prompt)}"\n\n${trustLine(ch.contact)}`,
+          await requireApproval(s, `calendar-remote:${i.device.toLowerCase()}:${digest(`${i.task}\0${at}\0${i.every ?? ""}\0${i.workspace}\0${i.agent}`)}`,
+            `Let this ${s.agent} agent schedule a task for ${where.agent} in "${where.workspace}" on ${where.device}, ${when}${i.every ? `, repeating every ${i.every} min` : ""}?\n\n"${preview(i.task)}"\n\n${trustLine(ch.contact)}`,
             "The person did not allow scheduling that task on the other device. Continue without it.");
           spend(s, "calendar", L.schedulesPerTurn, "calendar tasks");
           const r = await ask<{ id: string; at: number; every: number | null }>(ch, op);
-          s.hooks.scheduled?.({ id: r.id, title: i.title ?? i.prompt.split("\n")[0]!.slice(0, 60), at: r.at, ...(r.every ? { every: r.every } : {}) });
+          s.hooks.scheduled?.({ id: r.id, title: i.title ?? i.task.split("\n")[0]!.slice(0, 60), at: r.at, ...(r.every ? { every: r.every } : {}) });
           return { id: r.id, at: new Date(r.at).toISOString(), every: r.every, device: where.device, target: { ws: i.workspace, agent: i.agent }, context: false };
         }
         const agent = i.agent ?? s.agent, ws = i.workspace ?? s.ws;
@@ -82,8 +82,8 @@ export const calendar: Capability = {
         }
         if (agent !== s.agent || ws !== s.ws) { // work for someone else's conversation space: the person decides
           const when = at - Date.now() < 90_000 ? "as soon as it is free" : `at ${new Date(at).toLocaleString()}`;
-          await requireApproval(s, `calendar-handoff:${agent}:${ws}:${digest(`${i.prompt}\0${at}\0${i.every ?? ""}\0${i.model ?? ""}\0${i.effort ?? ""}`)}`,
-            `Let this ${s.agent} agent hand a task to ${agent}${i.model ? ` (${i.model}${i.effort ? `, ${i.effort}` : ""})` : ""} in "${wsName(ws)}", ${when}${i.every ? `, repeating every ${i.every} min` : ""}?\n\n"${preview(i.prompt)}"`,
+          await requireApproval(s, `calendar-handoff:${agent}:${ws}:${digest(`${i.task}\0${at}\0${i.every ?? ""}\0${i.model ?? ""}\0${i.effort ?? ""}`)}`,
+            `Let this ${s.agent} agent hand a task to ${agent}${i.model ? ` (${i.model}${i.effort ? `, ${i.effort}` : ""})` : ""} in "${wsName(ws)}", ${when}${i.every ? `, repeating every ${i.every} min` : ""}?\n\n"${preview(i.task)}"`,
             "The person did not allow handing that task to another agent. Continue without it.");
         }
         spend(s, "calendar", L.schedulesPerTurn, "calendar tasks");
@@ -95,7 +95,7 @@ export const calendar: Capability = {
           context = { dev: "self", thread: s.thread, title: t.title.slice(0, 120), text: t.text.slice(0, CAL_LIMITS.context) };
         }
         const ev: CalEvent = schedule.saveEvent({
-          title: i.title ?? "", notes: "", prompt: i.prompt, at, ...(i.every ? { every: i.every } : {}), enabled: true, createdBy: "agent",
+          title: i.title ?? "", notes: "", prompt: i.task, at, ...(i.every ? { every: i.every } : {}), enabled: true, createdBy: "agent",
           target: { ws, agent, ...(i.model ? { model: i.model } : same && s.model && !i.effort ? { model: s.model } : {}), ...(i.effort ? { effort: i.effort } : same && s.effort && !i.model ? { effort: s.effort } : {}), ...(!fresh ? { thread: s.thread } : {}) },
           ...(context ? { context } : {}),
         });
@@ -117,12 +117,12 @@ export const calendar: Capability = {
       run: () => schedule.list().jobs.map(({ prompt, ...j }: Job) => ({ ...j, prompt: prompt.slice(0, 200) })),
     },
     {
-      name: "cancel", method: "DELETE", path: "/{id}",
+      name: "cancel", method: "POST", path: "/{id}/cancel",
       summary: "Cancel a task (and its queued runs).",
       input: [{ name: "id", type: "id", required: true, in: "path", desc: "The task's id." }],
       answer: `{"ok": true}`,
       run: (_s, i) => {
-        if (!schedule.list().events.some((e) => e.id === i.id)) throw new ApiError(404, "unknown task on this device (calendar.list shows them)");
+        if (!schedule.list().events.some((e) => e.id === i.id)) throw new ApiError(404, "unknown task on this device (triggers.list shows them)");
         return schedule.deleteEvent(i.id);
       },
     },

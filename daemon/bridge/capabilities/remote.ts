@@ -58,7 +58,7 @@ function mapPeerError(e: unknown): never {
 export const remote: Capability = {
   id: "remote",
   base: "/remote",
-  section: "The person's setup",
+  section: "Work",
   title: "Remote workspace files (P2P)",
   summary: "Browse, search, read, pull files from, or push files to a workspace on another of your online devices over fast P2P WebRTC DataChannels.",
   use: [
@@ -77,7 +77,7 @@ export const remote: Capability = {
     `At most ${MAX_REMOTE_CALLS_PER_TURN} remote workspace requests per reply; P2P transfers have no file size limit (relay fallback up to ${Math.round(p2p.MAX_RELAY_FILE / (1024 * 1024))} MB).`,
     "The person approves once per target device per reply (only in chat mode).",
   ],
-  related: ["devices", "notes", "conversations"],
+  related: ["devices", "notes", "chat"],
   example: { action: "remote.pull", input: { device: "build-box", ws: "doroko", path: "dist/report.json", savePath: "tmp/report.json" } },
   actions: [
     {

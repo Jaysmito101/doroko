@@ -96,8 +96,8 @@ test("profiles combine across conversations without counting a fork twice", () =
 
 test("a mentor can read other conversations but never act on them", async () => {
   const s = { mode: "chat", hooks: { mentor: { status() {}, record() {} } } } as unknown as Session;
-  const full = capability("conversations")!;
-  expect(capabilities(s).find((c) => c.id === "conversations")!.actions.map((a) => a.name).sort()).toEqual(["list", "profile", "read", "shared", "threads"]);
+  const full = capability("chat")!;
+  expect(capabilities(s).find((c) => c.id === "chat")!.actions.map((a) => a.name).sort()).toEqual(["list", "profile", "read", "shared", "threads"]);
   for (const action of full.actions.filter((a) => !["list", "profile", "read", "shared", "threads"].includes(a.name))) {
     await expect(invoke(s, { cap: full, action }, {})).rejects.toThrow("not available");
   }

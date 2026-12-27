@@ -13,7 +13,7 @@ function time(now: number, seconds?: number, iso?: string) {
 
 export function makePlan(id: string, kind: DeskPlan["kind"], input: PlanInput, here: DeskTarget | undefined, host: string, now = Date.now()): DeskPlan {
   const target = (thread: string, device?: string): DeskTarget => {
-    if (!/^[a-f0-9]{16}$/.test(thread)) throw bad("use a chat ID from chats.list");
+    if (!/^[a-f0-9]{16}$/.test(thread)) throw bad("use a chat ID from chat.list");
     return { thread, ...(device && device.toLowerCase() !== host.toLowerCase() ? { device } : {}) };
   };
   const source = input.thread ? target(input.thread, input.device ?? here?.device) : here;
@@ -23,16 +23,26 @@ export function makePlan(id: string, kind: DeskPlan["kind"], input: PlanInput, h
   const task = input.task.trim();
   if (!task) throw bad("give the agent a task");
   if (kind === "watch") {
-    if (!source) throw bad("choose a chat to watch with chats.list");
+    if (!source) throw bad("choose a chat to watch with chat.list");
     return { id, kind, task, source, reply, until: time(now, input.durationSec, input.until) };
   }
-  const at = time(now, input.afterSec, input.at);
-  if (!at) throw bad("give afterSec or at");
-  return { id, kind, task, source, reply, at };
+  const at = time(now, input.afterSec ?? (input.at === undefined && input.every ? input.every * 60 : undefined), input.at);
+  if (!at) throw bad("give inMinutes, at or every");
+  if (input.until && !input.every) throw bad("until goes with every");
+  const until = time(now, undefined, input.until);
+  if (until && until < at) throw bad("until is before the first run");
+  return { id, kind, task, source, reply, at, ...(input.every ? { every: input.every } : {}), ...(until ? { until } : {}) };
 }
 
-export function describePlan({ id, kind, task, source, reply, at, until }: DeskPlan) {
-  return { id, kind, task, source, reply: reply ?? "dm", at: at && new Date(at).toISOString(), until: until && new Date(until).toISOString() };
+/** When a repeating task runs next: missed ones are skipped, not caught up. Undefined: it is over. */
+export function nextRun(plan: DeskPlan, now = Date.now()): number | undefined {
+  if (!plan.every || !plan.at) return undefined;
+  const step = plan.every * 60_000, at = plan.at + Math.max(1, Math.floor((now - plan.at) / step) + 1) * step;
+  return plan.until && at > plan.until ? undefined : at;
+}
+
+export function describePlan({ id, kind, task, source, reply, at, until, every }: DeskPlan) {
+  return { id, kind, task, source, reply: reply ?? "dm", at: at && new Date(at).toISOString(), ...(every ? { everyMinutes: every } : {}), until: until && new Date(until).toISOString() };
 }
 
 /** Only these end a request for good. A device that restarts, is offline or has agents switched off for now is asked again later. */

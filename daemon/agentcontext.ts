@@ -25,7 +25,7 @@ const ABOUT_IT = /\b(?:do|did|does|can|could|if|what|why|how|when|who|where) (?:
 /** Only when the person's words ask for one of the things agents tend to say and not do. They still do it themselves. */
 export function actionHint(said: string, name: string, learns: boolean): string {
   const text = said.replace(/```[\s\S]*?(```|$)|`[^`\n]*`/g, " "), out: string[] = [];
-  if (sentAway(text, [{ name }]).length) out.push('you are told to stop reading along here. Run the doroko action team.reading {"on": false} first');
+  if (sentAway(text, [{ name }]).length) out.push('you are told to stop reading along here. Run the doroko action chat.reading {"on": false} first');
   if (learns && REMEMBER.test(text) && !ABOUT_IT.test(text)) out.push(`you are asked to remember something. First append two lines to the END of notes/lessons.md in your home, with your shell or file tool (no doroko action does this; never insert or replace): "## The person's taste" for a liking or habit of theirs, else "## Facts", and below it "- topic: what holds"`);
   return out.length ? `[Private: ${out.join("; ")}. Then answer.]\n\n` : "";
 }
@@ -36,7 +36,7 @@ export function observerIdentity(name: string, host: string, mode: "spontaneous 
 
 /** Where a side thread hangs. The agent reads the rest itself when it needs it. */
 export function sideNote(parent?: { parent: string; title: string; n: number }): string {
-  return parent ? `[This is a side thread, opened from reply ${parent.n} of ${label(parent.title)} (chat ${parent.parent}); chats.read shows that chat.]\n\n` : "";
+  return parent ? `[This is a side thread, opened from reply ${parent.n} of ${label(parent.title)} (chat ${parent.parent}); chat.read shows that chat.]\n\n` : "";
 }
 
 /** Ignore progress narration before the last tool. Observers need a visible answer to react to. */

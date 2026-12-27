@@ -6,7 +6,7 @@ import * as store from "../toolstore.ts";
 import type { Capability } from "../types.ts";
 
 export const context: Capability = {
-  id: "context", base: "/context", section: "Where you are", title: "Where you are",
+  id: "context", base: "/context", section: "Devices and setup", title: "Where you are",
   summary: "Device, workspace, working folder, conversation, notes, and how many tools and skills there are.",
   use: ["At the start, if you need to know which workspace or conversation you are in."],
   avoid: [],

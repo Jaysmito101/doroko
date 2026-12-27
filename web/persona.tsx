@@ -1,9 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentPage, stateOf, useDesks } from "./agents.tsx";
 import { RoomFiles, TextFile } from "./room.tsx";
 import type { ThreadSummary, Turn } from "../shared/agentchat.ts";
 import { PERSONA, cleanPersona, mergePersonas, revised, revOf, type Persona, type PersonaEvent, type PersonaRef, type PersonaSettings, type PersonaState } from "../shared/persona.ts";
-import { MARKS, type Mark } from "../shared/follow.ts";
+import { EMOTES, REACTIONS, YOU, reactionsOn, type Emote } from "../shared/follow.ts";
 import { CHARACTER, characterEdit, characterText } from "../shared/character.ts";
 import { api, rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
@@ -33,7 +33,7 @@ export function Avatar({ p, svg, size = 24 }: { p: Pick<PersonaRef, "name" | "em
     {svg ? <img src={"data:image/svg+xml," + encodeURIComponent(svg)} alt="" /> : p.emoji}
   </span>;
 }
-function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number }) {
+export function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number }) {
   const [now, setNow] = useState<Persona>();
   useEffect(() => {
     let alive = true;
@@ -47,26 +47,41 @@ function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number
 }
 
 // ---------------- in a conversation ----------------
-/** Who is speaking, above a reply. */
-export const SpokenBy = ({ dev, p, first }: { dev: string; p: PersonaRef; /** It wrote by itself: when. */ first?: string }) => <div class="persona-by"><RefAvatar dev={dev} p={p} size={18} /><span>{p.name}</span>{first && <span class="faint xs">out of the blue · {first}</span>}</div>;
-
-const NODS: Record<Mark, string> = { agree: "agrees", look: "keeps an eye on it", warn: "sees a risk" };
-/** Under a reply: one quiet line with their reactions and who read it. Tapping either says who and in what words. */
-export function SeenBy({ dev, seen }: { dev: string; seen: NonNullable<Turn["seen"]> }) {
-  const [open, setOpen] = useState<Mark | "all">(), clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const toggle = (v: Mark | "all") => setOpen(open === v ? undefined : v), names = (l: typeof seen) => l.map((p) => p.name).join(", ");
-  const marks = (Object.keys(MARKS) as Mark[]).map((m) => ({ m, by: seen.filter((p) => p.mark === m) })).filter((x) => x.by.length);
-  const shown = open === "all" ? seen : seen.filter((p) => p.mark === open);
+const SAYS: Record<Emote, string> = { agree: "agrees", look: "keeps an eye on it", warn: "sees a risk", done: "done", love: "loves it", laugh: "laughs", party: "celebrates" };
+type On = { dev: string; thread: string; turn: Turn; /** On the message itself, not the reply. */ on?: "ask" };
+const setReaction = ({ dev, thread, turn, on }: On, mark: Emote, set: boolean) =>
+  rpc(dev, "chat.react", { thread, turn: turn.id, mark, set, ...(on ? { on } : {}) }).catch((e) => toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to react" : (e as Error).message, true));
+/** Under a message or a reply: one quiet line with the reactions, and under a reply who read it. Tap one to add or take back yours; the names say who and why. */
+export function Reactions({ can, ...at }: On & { /** Whether the person can react here. */ can: boolean }) {
+  const { dev, turn, on } = at, [open, setOpen] = useState(false), marks = reactionsOn(turn, on), readers = on ? [] : turn.seen ?? [];
+  if (!marks.length && !readers.length) return null;
+  const who = new Map<string, { name: string; marks: { mark: Emote; note?: string }[] }>(readers.map((p) => [p.id, { name: p.name, marks: [] }]));
+  for (const { mark, by } of marks) for (const p of by) { const x = who.get(p.id) ?? { name: p.name, marks: [] }; x.marks.push({ mark, note: p.note }); who.set(p.id, x); }
+  const others = [...who].filter(([id]) => id !== YOU).map(([, x]) => x.name), moved = new Set(readers.filter((p) => p.moved).map((p) => p.id));
+  const label = readers.length ? `${readers.length > 2 ? `${readers.length} agents` : readers.map((p) => p.name).join(" and ")} read this` : others.length > 2 ? `${others.length} agents` : others.join(" and ");
   return <div class="seen-box">
     <div class="seen-row">
-      {marks.map(({ m, by }) => <button type="button" key={m} class={`reaction ${m}`} aria-expanded={open === m} aria-label={`${names(by)}: ${NODS[m]}`} title={by.map((p) => `${p.name}: ${p.note || NODS[m]}`).join("\n")} onClick={() => toggle(m)}><span aria-hidden="true">{MARKS[m]}</span>{by.length > 1 && by.length}</button>)}
-      <button type="button" class="seen-by" aria-expanded={open === "all"} title={names(seen)} onClick={() => toggle("all")}>
-        <span class="faces">{seen.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}</span>
-        <span class="truncate">{seen.length > 2 ? `${seen.length} agents` : seen.map((p) => p.name).join(" and ")} read this</span>
-      </button>
+      {marks.map(({ mark, by }) => { const mine = by.some((p) => p.id === YOU); return <button type="button" key={mark} class={`reaction ${mark}${mine ? " mine" : ""}`} aria-pressed={mine} disabled={!can} aria-label={`${by.map((p) => p.name).join(", ")}: ${SAYS[mark]}`} title={by.map((p) => p.note ? `${p.name}: ${p.note}` : p.name).join("\n")} onClick={() => void setReaction(at, mark, !mine)}><span aria-hidden="true">{REACTIONS[mark]}</span>{by.length > 1 && by.length}</button>; })}
+      {label && <button type="button" class="seen-by" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {readers.length > 0 && <span class="faces">{readers.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}</span>}
+        <span class="truncate">{label}</span>
+      </button>}
     </div>
-    {open && <ul class="seen-list">{shown.map((p) => <li key={p.id}><b>{p.name}</b><span>{p.mark ? `${MARKS[p.mark]} ${p.note || NODS[p.mark]}` : p.moved ? "read this" : "read this and left it at that"}{p.moved && ", then went to read something else"}</span><time class="faint">{clock(p.at)}</time></li>)}</ul>}
+    {open && <ul class="seen-list">{[...who].map(([id, x]) => <li key={id}><b>{x.name}</b><span>{x.marks.map((m) => `${REACTIONS[m.mark]} ${m.note || SAYS[m.mark]}`).join(", ") || (moved.has(id) ? "read this" : "read this and left it at that")}{moved.has(id) && ", then went to read something else"}</span></li>)}</ul>}
   </div>;
+}
+/** Adds a reaction: the choices open in place of the button, so nothing covers the message. */
+export function ReactButton(at: On) {
+  const [open, setOpen] = useState(false), root = useRef<HTMLSpanElement>(null), had = reactionsOn(at.turn, at.on);
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector("button")?.focus({ preventScroll: true });
+    const away = (e: Event) => { if (!root.current?.contains(e.target as Node)) setOpen(false); }, key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
+    document.addEventListener("pointerdown", away); document.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", key, true); };
+  }, [open]);
+  if (!open) return <IconButton icon="smile" label="React" aria-expanded={false} onClick={() => setOpen(true)} />;
+  return <span class="emotes" role="group" aria-label="React" ref={root}>{EMOTES.map((m) => { const mine = !!had.find((x) => x.mark === m)?.by.some((p) => p.id === YOU); return <button type="button" key={m} class={mine ? "mine" : ""} aria-pressed={mine} aria-label={SAYS[m]} title={SAYS[m]} onClick={() => { setOpen(false); void setReaction(at, m, !mine); }}>{REACTIONS[m]}</button>; })}</span>;
 }
 /** Who reads along in one conversation: each can be asked to stop, without keeping it from answering when called. */
 export function ReadersSheet({ dev, meta, people, onClose, onChanged }: { dev: string; meta: ThreadSummary; people: Persona[]; onClose: () => void; onChanged: () => void }) {

@@ -195,7 +195,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     const quote = (v: string) => v.split("\n").map((l) => "> " + l).join("\n");
     const n = turns.indexOf(t) + 1;
     onSendBack([
-      `From the side thread on reply ${meta.branch?.n ?? "?"} (its reply ${n}; the whole thread is conversation ${meta.id}, read it with conversations.read only if you need more):`,
+      `From the side thread on reply ${meta.branch?.n ?? "?"} (its reply ${n}; the whole thread is conversation ${meta.id}, read it with chat.read only if you need more):`,
       `Asked there:\n${quote(clip(t.prompt.trim(), 600))}`,
       `Answer:\n${quote(clip(answer, 3000))}`,
     ].join("\n\n"), direct, meta);
@@ -391,7 +391,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
         {discussion.sheet}{discussion.bar}
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
-        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={moved ? undefined : (turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}

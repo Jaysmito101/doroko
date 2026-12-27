@@ -17,6 +17,25 @@ export const MARKS: Record<Mark, string> = { agree: "👍", look: "👀", warn: 
 export const isMark = (v: unknown): v is Mark => v === "agree" || v === "look" || v === "warn";
 export type Seen = PersonaRef & { at: number; /** It nodded, is keeping an eye on it, or sees a risk. */ mark?: Mark; /** In a few words. */ note?: string; /** It had enough of this chat and went to read something else. */ moved?: true };
 
+/** What anyone can put on a message or a reply: the person, and the agents called there. Readers keep to the first three. */
+export const REACTIONS = { ...MARKS, done: "✅", love: "❤️", laugh: "😄", party: "🎉" } as const;
+export type Emote = keyof typeof REACTIONS;
+export const EMOTES = Object.keys(REACTIONS) as Emote[];
+export const isEmote = (v: unknown): v is Emote => typeof v === "string" && Object.hasOwn(REACTIONS, v);
+/** The person, among those who reacted. */
+export const YOU = "you";
+export type Reaction = { /** A personality's id, or YOU. */ id: string; name: string; mark: Emote; at: number; /** On the message itself, not on the reply to it. */ on?: "ask"; note?: string };
+/** With one reaction set or taken back. The same one twice by the same one is still one. */
+export function reacted(list: readonly Reaction[] | undefined, r: Reaction, set = true): Reaction[] {
+  const rest = (list ?? []).filter((x) => x.id !== r.id || x.mark !== r.mark || x.on !== r.on);
+  return set ? [...rest, r].slice(-40) : rest;
+}
+/** What shows under a message ("ask") or under a reply, by kind: reactions, and the nods of those who only read it. */
+export function reactionsOn(turn: Pick<Turn, "seen" | "reacts">, on?: "ask"): { mark: Emote; by: { id: string; name: string; note?: string }[] }[] {
+  const all = [...(on ? [] : (turn.seen ?? []).flatMap((s) => s.mark ? [{ id: s.id, name: s.name, mark: s.mark as Emote, note: s.note }] : [])), ...(turn.reacts ?? []).filter((x) => x.on === on)];
+  return EMOTES.flatMap((mark) => { const by = new Map(all.filter((x) => x.mark === mark).map((x) => [x.id, { id: x.id, name: x.name, ...(x.note ? { note: x.note } : {}) }])); return by.size ? [{ mark, by: [...by.values()] }] : []; });
+}
+
 /** What came of one reading. */
 export type Reading = { say: string; mark?: Mark; note?: string; thought?: string; learn?: { kind: LessonKind; topic: string; text: string }; drawn?: string; back?: { days: number; what: string }; bring?: string; leave?: true; moved?: true };
 /** What a reading left, on the agent's own page. */
@@ -55,6 +74,7 @@ export function parseReading(raw: string, named = false): Reading {
 /** What the person made of a remark nobody asked for: they took it up, or went on without it. Undefined until they wrote again. */
 export function takenUp(turns: readonly Turn[], at: number): boolean | undefined {
   const x = turns[at]!, vote = x.persona?.vote; if (vote) return vote > 0;
+  if (x.reacts?.some((r) => r.id === YOU && r.mark !== "warn" && r.mark !== "look")) return true;
   const said = x.blocks.map((b) => b.k === "text" ? b.text : "").join(" "), next = turns.slice(at + 1).filter((y) => y.prompt && !y.imported && (!y.via || ["queue", "steer", "answer", "call"].includes(y.via))).slice(0, 2);
   return next.length ? next.some((y) => mentions(x.persona?.name ?? "", y.prompt) || touches(said, y.prompt)) : undefined;
 }

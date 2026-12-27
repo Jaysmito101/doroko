@@ -8,7 +8,7 @@ import { IconButton } from "../ui.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
 import { uploadFile, uploadImage } from "./images.ts";
-import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
+import { AssistantMessage, type Place, type Speaker, UserMessage } from "./message.tsx";
 import { PlaceLine } from "../agents.tsx";
 import { ReadingNow } from "../persona.tsx";
 import type { PersonaRef } from "../../shared/persona.ts";
@@ -173,18 +173,17 @@ export function useThread(devId: string, wsId: string, threadId: string) {
 function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread, onSendBack }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void;
   threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void; onSendBack?: (turn: Turn, direct: boolean) => void }) {
   const fn = useRef({ onRetry, onEdit, onThread, onSendBack }); fn.current = { onRetry, onEdit, onThread, onSendBack };
-  const called = turn.guest ? turn.persona : undefined; // agents have a look of their own
   const edit = !!onEdit && latest && turn.state !== "running";
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => turn.read ? <div class="turn"><PlaceLine dev={at.devId} turn={turn} /></div> : (
-    <div class={"turn" + (called ? " texting" : "")} style={called ? { "--close": "1", "--hue": String(called.hue) } : undefined}>
+    <div class="turn">
       <PlaceLine dev={at.devId} turn={turn} />
-      {!unprompted(turn) && <UserMessage turn={turn} devId={at.devId} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}
+      {!unprompted(turn) && <UserMessage turn={turn} at={at} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}
       <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
         threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
         onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
     </div>
-  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, tKey, !!onThread, !!onSendBack]);
+  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, at.who?.name, at.who?.persona?.v, tKey, !!onThread, !!onSendBack]);
 }
 
 const NEAR = 60;
@@ -215,11 +214,12 @@ export const jumpPending = (thread: string) => wanted?.thread === thread;
 const places = new Map<string, { reply: number; into: number }>();
 export function jumpTo(thread: string, reply: number) { wanted = { thread, reply }; for (const f of wantSubs) f(); }
 
-export function Transcript({ turns, at, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
+export function Transcript({ turns, at: place, who, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; who: Speaker; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
   /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
   onSendBack?: (turn: Turn, direct: boolean) => void;
   /** This conversation's side threads, and opening one (or a new one, without `open`) from a reply. */
   threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
+  const at: Place = { ...place, who };
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
   // "New since you left": the replies that arrived while this conversation was not open here
   // (only replies from while you were away: ones that start while it is open here, your own included, you watch arrive)

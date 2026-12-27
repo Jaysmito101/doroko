@@ -25,7 +25,7 @@ function asChild(t: CustomTool): Child {
 }
 
 export const tools: Capability = {
-  id: "tools", base: "/tools", section: "The person's setup", title: "Use the person's tools",
+  id: "tools", base: "/tools", section: "Devices and setup", title: "Use the person's tools",
   summary: "Scripts and web requests the person defined, listed by group.",
   use: ["Whenever a tool's description matches the task: it encodes how the person wants that done (and may hold keys you do not have)."],
   avoid: ["Re-implementing what a tool already does."],

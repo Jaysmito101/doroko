@@ -30,7 +30,7 @@ test("desk sessions identify both devices, the source chat and current helper av
 
 test("an agent is pointed to what it must do only when the person asks for that", () => {
   const hint = (s: string, learns = true) => actionHint(s, "Arue", learns);
-  expect(hint("@Arue dont need to read this anymore")).toContain('team.reading {"on": false}');
+  expect(hint("@Arue dont need to read this anymore")).toContain('chat.reading {"on": false}');
   for (const s of ["@Arue remember I like tabs", "Please note that we ship on Fridays", "don't forget: the port is 8080", "rember that I hate popups", "keep in mind that CI is slow"]) { expect(hint(s)).toContain("notes/lessons.md"); expect(hint(s)).toStartWith("[Private: "); expect(hint(s, false)).toBe(""); }
   for (const s of ["hello", "do you remember what I said?", "what do you remember about auth?", "remember when we fixed that?", "why did you stop reading?", "stop reading the config twice", "`remember` is a function", "is it in the README?"]) expect(hint(s)).toBe("");
 });

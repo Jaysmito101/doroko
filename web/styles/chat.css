@@ -99,32 +99,41 @@ h3 > .thread-fold { padding: 0; }
 .jump { position: absolute; z-index: 1; left: 50%; bottom: var(--sp-3); transform: translateX(-50%); display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); color: var(--text-2); font-size: var(--fs-sm); font-weight: 550; box-shadow: var(--shadow); animation: fade .14s ease-out; }
 .jump span { color: var(--accent); }
 
+/* anything anyone says: a face, a name and the time, then the words; on wide columns the face stands beside them */
+.msg { position: relative; min-width: 0; }
+.msg-head { display: flex; align-items: center; gap: 7px; min-height: 28px; min-width: 0; font-size: var(--fs-sm); }
+.msg-head > b { font-weight: 600; } .msg-head > time, .msg-more { flex: none; font-size: var(--fs-xs); color: var(--text-3); } .msg-more { flex: 0 1 auto; min-width: 0; }
+.msg-head > .mark { width: 22px; height: 22px; border-radius: 28%; font-size: 9px; } .mark-you { --m: var(--accent); }
+.msg-head > .msg-tools { flex: none; margin-left: auto; }
+.transcript { container-type: inline-size; }
+@container (min-width: 620px) {
+  .msg:has(> .msg-head) { padding-left: 32px; }
+  .msg-head > .mark, .msg-head > .persona-av { position: absolute; left: 0; top: 3px; }
+}
+
 /* your message */
-.msg-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.bubble { max-width: min(88%, 600px); padding: 9px 13px; border-radius: var(--r-3); background: var(--surface-2); border: 1px solid var(--border); }
+.msg-user { display: flex; flex-direction: column; gap: 4px; }
+.bubble { max-width: 100%; border-radius: var(--r-3); }
 .bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble p.clamped { max-height: 12.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 .more-text { margin-top: 4px; font-size: var(--fs-sm); font-weight: 550; color: var(--accent); }
-.via { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--text-3); }
 .mention { font-family: var(--font-mono); font-size: .92em; color: var(--accent); }
-.atts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.atts { display: flex; flex-wrap: wrap; gap: 6px; }
 .att { padding: 0; border: 1px solid var(--border); border-radius: var(--r-4); overflow: hidden; cursor: zoom-in; background: var(--surface); }
 .att img { display: block; max-width: min(220px, 60vw); max-height: 180px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--r-3); font-size: var(--fs-xs); background: var(--surface); }
 .msg-tools { display: flex; align-items: center; gap: 2px; min-height: 28px; color: var(--text-3); }
 .msg-tools .btn { min-height: 28px; width: 28px; border-color: transparent; background: transparent; color: var(--text-3); }
 .msg-tools .btn svg { width: 14px; height: 14px; }
-.msg-user .msg-tools { margin: -2px -4px -10px 0; }
-.msg-user .msg-tools time { margin-right: 4px; }
 
 /* the agent's reply */
-.reply { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.reply { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; } .reply > .msg-head { margin-bottom: -8px; }
 .reply-actions { margin: -6px 0 0 -7px; }
 .reply-actions .usage { margin-left: 6px; white-space: nowrap; }
 @media (hover: hover) and (min-width: 900px) {
   .msg-tools:not(.keep) { opacity: 0; transition: opacity .12s; margin-bottom: -26px; } /* shown in the space between messages, so hidden ones leave no hole */
-  .reply-actions:has(+ .seen-box) { margin-bottom: 0; } /* Reserve the hover row above read receipts. */
-  .turn:hover .msg-tools, .msg-tools:focus-within { opacity: 1; }
+  .msg-head > .msg-tools { margin-bottom: 0; }
+  .turn:hover .msg-tools, .msg-tools:focus-within, .msg-tools:has(.emotes) { opacity: 1; }
   .msg-tools .btn:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
 }
 @media (pointer: coarse) { .msg-tools .btn { min-height: 36px; width: 36px; } }

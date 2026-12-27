@@ -9,7 +9,7 @@ const CONTEXT_WARN = 150_000;
 const USAGE_TIMEOUT_MS = 8000;
 
 export const usage: Capability = {
-  id: "usage", base: "/usage", section: "Where you are", title: "Your own usage",
+  id: "usage", base: "/usage", section: "Devices and setup", title: "Your own usage",
   summary: "Your context size, the tokens and cost of this reply and the conversation so far, and your plan's usage limits.",
   use: ["Before a big read or a long loop, to see how much room is left.", "In long tasks, now and then, to decide whether to work leaner or suggest compacting."],
   avoid: ["Calling it after every step: the numbers move slowly."],

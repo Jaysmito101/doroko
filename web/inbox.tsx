@@ -6,7 +6,7 @@ import { Icon, type IconName } from "./icons.tsx";
 
 import { disableNotifications, enableNotifications, notificationsOn, notificationHelp, showBrowserNotification } from "./prefs.ts";
 import { href } from "./router.ts";
-import { Button, Card, Empty, ErrorBox, Spinner } from "./ui.tsx";
+import { Button, Card, Empty, ErrorBox, IconButton, Spinner } from "./ui.tsx";
 
 /**
  * Notifications: what agents sent you (questions waiting for an answer, notifications, schedules that could not run), from every device.
@@ -157,13 +157,19 @@ export function Notifications() {
   const open = (i: InboxItem) => { if (!i.read) void markRead([i.id]); location.hash = threadHref(i); };
   const clear = async () => { if (!confirm("Clear all notifications? This removes every item.")) return; await markRead(undefined, true); };
   const toggleNotif = async () => {
-    if (notif) { disableNotifications(); setNotif(false); return; }
+    if (notif) { disableNotifications(); setNotif(false); toast("Browser notifications are off"); return; }
     const on = await enableNotifications(); setNotif(on);
-    if (!on) toast(notificationHelp(), true);
+    toast(on ? "Browser notifications are on while Doroko is open in a tab" : notificationHelp(), !on);
   };
   return (
     <>
       <div class="stack">
+        <div class="chats-bar inbox-bar">
+          <span class="grow truncate small">{n > 0 ? `${n} unread` : list?.length ? "All read" : ""}</span>
+          {n > 0 && <Button sm ghost icon="check" onClick={() => void markRead()}>Mark all read</Button>}
+          <IconButton icon="bell" label={`Browser notifications: ${notif ? "on" : "off"}. They appear while Doroko is open in a tab, and say only that something arrived, never what.`} aria-pressed={notif} onClick={() => void toggleNotif()} />
+          {!!list?.length && <IconButton icon="trash" label="Clear all" onClick={() => void clear()} />}
+        </div>
         {err && <ErrorBox msg={err} retry={() => void loadInbox()} />}
         {!list && !err ? <Spinner /> : list && list.length === 0 ? <Card><Empty icon="message" title="Nothing yet">
           <p class="small">Questions and notifications from your agents show up here. Agents get the ability to send them automatically.</p>
@@ -176,12 +182,7 @@ export function Notifications() {
           </button>
         ))}</div>}
         {!!list && list.length > shown && <div class="row chats-more"><span class="faint xs">{shown} of {list.length}</span><Button sm onClick={() => setShown(shown + 20)}>Show more</Button></div>}
-        <div class="row wrap">
-          {n > 0 && <Button sm icon="check" onClick={() => void markRead()}>Mark all read</Button>}
-          <Button sm icon="info" onClick={() => void toggleNotif()}>{notif ? "Browser notifications: on" : "Turn on browser notifications"}</Button>
-          {!!list?.length && <Button sm ghost danger icon="trash" onClick={() => void clear()}>Clear all</Button>}
-        </div>
-        <p class="faint xs">Notifications appear while Doroko is open in a tab, and say only that something arrived, never what. Items are kept for 30 days.</p>
+        {!!list?.length && <p class="faint xs">Kept for 30 days.</p>}
       </div>
     </>
   );

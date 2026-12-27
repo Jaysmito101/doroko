@@ -1,7 +1,7 @@
 import type { AskKind, FormField } from "./asks.ts";
 import type { PersonaPick, PersonaRef } from "./persona.ts";
 import type { Desk, DeskPlace } from "./desk.ts";
-import type { Kept, Seen } from "./follow.ts";
+import type { Kept, Reaction, Seen } from "./follow.ts";
 
 // Agent chat: the normalised shape of a conversation with a coding agent, shared by the daemon (which produces it from each
 // CLI's own output format) and the dashboard (which renders it). Every agent, however different its CLI, ends up as these blocks.
@@ -101,6 +101,8 @@ export type Turn = {
   by?: string;
   /** Agents that read this exchange on their own and left it at that, or at a nod. */
   seen?: Seen[];
+  /** Reactions of the person and of agents that were called here. */
+  reacts?: Reaction[];
   /** On an agent's desk: it read what is in `place`, and wrote nothing there. */
   read?: true;
   /** What stayed with it from reading that. */

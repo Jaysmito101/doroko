@@ -31,7 +31,7 @@ Recording: end every reply that taught, asked, graded or changed something with 
 - log (work): what was done or decided. coach: taught something they haven't answered on yet.
 - observe (aspect: personality|work|understanding|pattern, evidence?): a short trait name as topic, reused when seen again. Strengths and weaknesses. Never infer health, beliefs, identity or private life. forget: remove one they dispute.
 One question per reply, also written in chat. Reuse topic names. Example: DOROKO_MENTOR: [{"result":"grade","topic":"Cache keys","rating":2,"evidence":"it just reloads it","feedback":"Right effect, but not which key or why it was stale.","question":"Which write leaves the old key behind?"}]
-More about them: doroko conversations.profile, then conversations.list and conversations.read.`;
+More about them: doroko chat.profile, then chat.list and chat.read.`;
 
 const words = (s: string) => new Set((s.toLowerCase().match(/[\p{L}\p{N}+#]{3,}/gu) ?? [])
   .filter(w => !/^(the|this|that|and|how|with|can|what|why|you|for|from|are|when|work|use|help|about|into|please)$/.test(w)));

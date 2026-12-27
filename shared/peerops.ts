@@ -2,9 +2,11 @@
  * What one of the person's devices may ask another over the end-to-end encrypted peer channel (daemon/peer.ts). The server relays only
  * ciphertext, so it cannot check any of this: the RECEIVING device validates every request itself, after decrypting it.
  */
+import { ASK_LIMITS } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
 import { relPath, validNotesQuery, validateRpc } from "./rpc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
+import { validWidgetEvent } from "./widget.ts";
 import { validIceServers, type RtcIceServer } from "./rtcrpc.ts";
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -47,7 +49,12 @@ export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "observe"; thread: string; cursor?: string; /** Of its own accord, not because the person asked for a watch. */ follow?: true }
   | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
   | { q: "call"; delegated?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
-  | { q: "poll" | "stop"; job: string }
+  | { q: "poll"; job: string; /** The widget pages it has. */ have?: string[] }
+  | { q: "stop"; job: string }
+  /** What the person did in a widget of the reply it follows. */
+  | { q: "event"; job: string; widget: string; data: string }
+  /** The person answered a question the agent asked in a chat of the sending device. `late`: after that reply ended, so its next message there tells it. */
+  | { q: "answer"; ask: string; answer: string; late?: true }
   /** One small question about the last exchange in a chat of the sending device, answered at once; `posted` says that what came of it is in that chat. */
   | { q: "look"; /** An agent that read it first thought this one should, too. */ brought?: string; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true }
   | { q: "posted"; job: string; text: string }
@@ -65,6 +72,8 @@ export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/, EFFORT_ID 
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
+/** A widget's page as devices name it to each other: the widget and a hash of what is in it. */
+export const PAGE_KEY = /^[0-9a-f]{16}:[0-9a-z]{1,16}$/, PAGES = 20;
 export function validPeerOp(v: unknown): PeerOp | null {
   if (!isObj(v)) return null;
   if (v.dry !== undefined && typeof v.dry !== "boolean") return null;
@@ -114,7 +123,10 @@ export function validPeerOp(v: unknown): PeerOp | null {
       const thread = id(v.thread), key = id(v.id), body = text(v.text, 6000, false);
       return thread && key && body && (v.kind === "watch" || v.kind === "later") ? { op: "desk", q: "deliver", persona, thread, id: key, kind: v.kind, text: body } : null;
     }
-    if (v.q === "poll" || v.q === "stop") return job ? { op: "desk", q: v.q, persona, job } : null;
+    if (v.q === "stop") return job ? { op: "desk", q: "stop", persona, job } : null;
+    if (v.q === "poll") { const have = v.have === undefined ? [] : Array.isArray(v.have) && v.have.length <= PAGES && v.have.every((x) => typeof x === "string" && PAGE_KEY.test(x)) ? v.have as string[] : null; return job && have ? { op: "desk", q: "poll", persona, job, ...(have.length ? { have } : {}) } : null; }
+    if (v.q === "answer") { const ask = id(v.ask), answer = text(v.answer, ASK_LIMITS.answer, false); return ask && answer ? { op: "desk", q: "answer", persona, ask, answer, ...(v.late === true ? { late: true as const } : {}) } : null; }
+    if (v.q === "event") { const e = validWidgetEvent({ thread: v.job, widget: v.widget, data: v.data }); return e ? { op: "desk", q: "event", persona, job: e.thread, widget: e.widget, data: e.data } : null; }
     if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
     if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}), ...(typeof v.brought === "string" && text(v.brought, 60) ? { brought: v.brought } : {}) } : null; }
     if (v.q === "forget") { const l = Array.isArray(v.threads) && v.threads.length <= 200 ? v.threads.map(id) : []; return l.length && l.every(Boolean) ? { op: "desk", q: "forget", persona, threads: l as string[] } : null; }

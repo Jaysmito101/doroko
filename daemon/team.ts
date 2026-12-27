@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import type { Block, Thread, Turn } from "../shared/agentchat.ts";
+import { EMOTES, FOLLOW, REACTIONS, isEmote, reacted } from "../shared/follow.ts";
+import { line } from "../shared/lessons.ts";
 import { handleOf, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
 import * as agentlock from "./agentlock.ts";
@@ -46,7 +48,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     if (turn.state === "running") return { status: sec ? "working" : "sent", ...base, note: turn.held ?? "It is writing its answer." };
     const said = turn.blocks.flatMap((b: Block) => b.k === "text" ? [b.text] : b.k === "error" || b.k === "notice" ? [`(${b.k === "error" ? b.text : `${b.title}${b.body ? `: ${b.body}` : ""}`})`] : []).join("\n").trim();
     const calls = at.desk || who.left <= 0 ? [] : chat.nextSeats(said, [], turn.persona?.id, undefined, others()).map((id) => personas.get(id)?.name).filter(Boolean);
-    return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use team.wait with the name if you need what they say.` } : {}) };
+    return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use chat.wait with the name if you need what they say.` } : {}) };
   };
   /** Its latest reply here since the one that is asking began. */
   const lately = (persona: string) => { const from = t.turnList.find((x) => x.id === turnId())?.startedAt ?? 0; return t.turnList.findLast((x) => x.guest && x.persona?.id === persona && x.startedAt >= from); };
@@ -62,7 +64,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       const all = others(), p = known(agent);
       if (!p) throw new ApiError(404, `no agent by that name can be called; there are: ${all.map((x) => x.name).join(", ") || "none"}`);
       const at = place(where, `${p.name}: ${message}`);
-      if (at === t && !t.desk && (lately(p.id)?.state === "running" || desks.awaited(t, p.id))) return { status: "already", note: `${p.name} was called on here already and is about to answer. Nothing was sent. Use team.wait with its name, and ask only if something is still open then.` };
+      if (at === t && !t.desk && (lately(p.id)?.state === "running" || desks.awaited(t, p.id))) return { status: "already", note: `${p.name} was called on here already and is about to answer. Nothing was sent. Use chat.wait with its name, and ask only if something is still open then.` };
       try { return await answer(at, desks.call(logger, at, p.id, { prompt: message, from: who.name, said: "", left: who.left }), sec); }
       catch (e) { throw e instanceof ApiError ? e : new ApiError(409, (e as Error).message); }
     },
@@ -85,10 +87,27 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       for (const p of all) chat.setReads(t.id, p.id, on);
       return { ok: true, agents: all.map((p) => p.name), reading: on, note: on ? "They read along here again." : "They no longer read along here or in its side threads. They still answer when called with @." };
     },
+    react: async ({ mark, to = "message", note }) => {
+      open(); const p = who.persona ? personas.get(who.persona) : undefined;
+      if (!p) throw new ApiError(403, "only for agents");
+      if (!isEmote(mark)) throw new ApiError(400, `a reaction is one of: ${EMOTES.join(", ")}`);
+      const i = t.turnList.findIndex((x) => x.id === turnId()), now = t.turnList[i], before = i < 0 ? t.turnList : t.turnList.slice(0, i);
+      let turn: Turn | undefined, on: "ask" | undefined;
+      if (to === "message") { turn = now?.prompt ? now : before.findLast((x) => x.prompt && !x.imported && x.via !== "agent" && x.via !== "compact"); on = "ask"; }
+      else if (t.desk) throw new ApiError(400, 'on your own page you can only react to the message: leave "to" out');
+      else if (to === "answer") turn = before.findLast((x) => !x.guest && !x.imported && x.via !== "persona" && x.via !== "compact" && x.state !== "running");
+      else if (to.startsWith("@")) { const other = known(to); if (!other) throw new ApiError(404, "no agent by that name"); turn = before.findLast((x) => x.guest && x.persona?.id === other.id && x.state !== "running"); }
+      else throw new ApiError(400, '"to" is "message", "answer" or "@name"');
+      if (!turn) throw new ApiError(404, "there is nothing like that here to react to");
+      const why = line(note, FOLLOW.note);
+      turn.reacts = reacted(turn.reacts, { id: p.id, name: p.name, mark, at: Date.now(), ...(on ? { on } : {}), ...(why ? { note: why } : {}) });
+      turn.rev = ++t.rev; chat.kit.save(t); notify(t.ws, "chat");
+      return { ok: true, reaction: REACTIONS[mark] };
+    },
     post: async ({ message, where }) => {
       open();
       if (where === "here") throw new ApiError(400, "your reply is shown here anyway");
-      if (where === "private") throw new ApiError(400, "use team.ask to write to another agent");
+      if (where === "private") throw new ApiError(400, 'use chat.send with to: "@name" and where: "private" to write to another agent');
       const at = place(where, message), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
       if (at === t) throw new ApiError(400, "that is this conversation: just reply");
       at.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: ++at.rev, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
@@ -105,6 +124,7 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   const sec = typeof i.sec === "number" && i.sec >= 0 ? Math.min(100, i.sec) : 0, where = i.where === undefined ? undefined : text(i.where, 16);
   if (v.do === "list") return h.list();
   if (v.do === "reading" && typeof i.on === "boolean") return h.reading({ on: i.on, ...(i.agent === undefined ? {} : { agent: text(i.agent, 60) }) });
+  if (v.do === "react") return h.react({ mark: text(i.mark, 16), ...(i.to === undefined ? {} : { to: text(i.to, 61) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });
   if (v.do === "ask") return h.ask({ agent: text(i.agent, 60), message: text(i.message, 6000), where, sec });
   if (v.do === "wait") return h.wait(text(i.id, 60), sec);
   if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread" });

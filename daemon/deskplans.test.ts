@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { validPeerOp } from "../shared/peerops.ts";
 import { validateRpc } from "../shared/rpc.ts";
-import { GONE, makePlan, describePlan, nextRead } from "./deskplans.ts";
+import { GONE, makePlan, describePlan, nextRead, nextRun } from "./deskplans.ts";
 
 const id = "1122334455667788", thread = "aaaaaaaaaaaaaaaa", here = { thread, device: "Other" };
 const now = Date.parse("2026-12-27T00:00:00Z");
@@ -54,4 +54,14 @@ test("a watch covers the side threads: from where they are when it begins, and n
 test("only a chat that is gone or closed ends a watch, never a device that is away or restarting", () => {
   for (const m of ["that chat does not exist any more, or was handed over", "this chat keeps agents out: the person can change that in its menu"]) expect(GONE.test(m)).toBe(true);
   for (const m of ["the other device could not be reached", "not connected", "channel is closed"]) expect(GONE.test(m)).toBe(false);
+});
+
+test("a repeating task runs an interval at a time, skips what it missed and ends when told", () => {
+  const p = makePlan(id, "later", { task: "Stretch", every: 60 }, undefined, "Home", now), h = 3600_000;
+  expect(p).toMatchObject({ at: now + h, every: 60 }); expect(describePlan(p)).toMatchObject({ everyMinutes: 60 });
+  expect(nextRun(p, now + h + 5)).toBe(now + 2 * h);
+  expect(nextRun(p, now + 5.5 * h)).toBe(now + 6 * h); // was off for hours: once, not five times
+  expect(nextRun({ ...p, until: now + 1.5 * h }, now + h)).toBeUndefined();
+  expect(nextRun({ ...p, every: undefined }, now + h)).toBeUndefined();
+  expect(() => makePlan(id, "later", { task: "x", afterSec: 60, until: "2027-01-01T00:00:00Z" }, undefined, "Home", now)).toThrow(/every/);
 });

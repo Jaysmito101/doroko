@@ -15,7 +15,7 @@ export const assessmentFields: Field[] = [
 ];
 
 export const mentor: Capability = {
-  id: "mentor", base: "/mentor", section: "Reach the person", title: "Mentor Mode", modes: ["chat"],
+  id: "mentor", base: "/mentor", section: "Show and ask", title: "Mentor Mode", modes: ["chat"],
   summary: "Coach across related work and topics using this conversation's shared learner profile.",
   use: ["Work together, connect earlier ideas, check reasoning and review independent attempts."],
   avoid: ["Routine logistics, automated messages and status requests."],
@@ -25,7 +25,7 @@ export const mentor: Capability = {
     "Review a demonstrated topic with a new scenario.",
     "Up to three distinct topics per reply, with separate quotes. Rate only direct learner work. Never give credit for a forwarded answer.",
   ],
-  related: ["conversations", "code", "visual"],
+  related: ["chat", "code", "visual"],
   example: { action: "mentor.record", input: { result: "coach", topic: "Cache invalidation", work: "Chat rename", feedback: "Trace the cache key at both the reader and the writer." } },
   actions: [
     { name: "status", method: "GET", path: "", summary: "Read the profile, open work, evidence and review history across Mentor Mode threads.", run: s => s.hooks.mentor!.status() },

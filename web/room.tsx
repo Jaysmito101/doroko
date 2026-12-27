@@ -3,6 +3,7 @@ import { ROOM, type RoomFile } from "../shared/desk.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { Markdown } from "./chat/Markdown.tsx";
 import { Icon } from "./icons.tsx";
+import { treeRows } from "./roomtree.ts";
 import { Button, Empty, ErrorBox, IconButton, Notice, Spinner } from "./ui.tsx";
 
 /** What an agent keeps in its own folder on a device (daemon/rooms.ts): looking at it, editing it, saving a copy, deleting. */
@@ -82,6 +83,7 @@ function RoomFileView({ dev, persona, file, check, onSaved }: { dev: string; per
 export function RoomFiles({ dev, device, persona, name, first, check, onSaved }: { dev: string; device: string; persona: string; name: string; first?: string; check?: (path: string, text: string) => void; onSaved?: () => void }) {
   const list = useLoad<Listing>(() => rpc(dev, "desk.room", { persona }), [dev, persona]), [open, setOpen] = useState<RoomFile | null>(null), [begun, setBegun] = useState(!first);
   useEffect(() => { if (begun || !list.data) return; setBegun(true); setOpen(list.data.files.find((f) => f.path === first) ?? null); }, [list.data, begun]);
+  const [flipped, setFlipped] = useState<Record<string, boolean>>({}), isOpen = (folder: string) => flipped[folder] ?? (list.data?.files.length ?? 0) <= 40; // many files: folders start closed
   const save = async (f: RoomFile) => {
     try {
       const url = URL.createObjectURL(new Blob(await whole(dev, persona, f.path) as BlobPart[])), a = document.createElement("a");
@@ -101,7 +103,9 @@ export function RoomFiles({ dev, device, persona, name, first, check, onSaved }:
   return <>
     {list.error ? <ErrorBox msg={list.error} retry={list.reload} /> : !l || !begun ? <Spinner /> : !l.files.length
       ? <Empty icon="folder" title="Nothing here yet">Lists, tables, documents and pictures {name} keeps for itself show up here. Ask it to keep track of something.</Empty>
-      : <><ul class="room-list">{l.files.map((f) => <li key={f.path}><button type="button" onClick={() => setOpen(f)}><Icon name={IMAGE[endOf(f.path)] ? "image" : "file"} size={15} /><span class="truncate">{f.path}</span><span class="faint xs">{sizeText(f.size)}</span></button></li>)}</ul>
+      : <><ul class="room-list">{treeRows(l.files, isOpen).map((r) => <li key={r.path} style={{ "--depth": String(r.depth) }}>{"file" in r
+          ? <button type="button" title={r.path} onClick={() => setOpen(r.file)}><Icon name={IMAGE[endOf(r.path)] ? "image" : "file"} size={15} /><span class="truncate">{r.name}</span><span class="faint xs">{sizeText(r.file.size)}</span></button>
+          : <button type="button" class="room-folder" aria-expanded={r.open} onClick={() => setFlipped((m) => ({ ...m, [r.path]: !r.open }))}><Icon name={r.open ? "folder-open" : "folder"} size={15} /><span class="truncate">{r.name}</span><span class="faint xs">{r.count}</span><Icon name={r.open ? "chevron-down" : "chevron-right"} size={13} /></button>}</li>)}</ul>
         <p class="faint small">{l.files.length}{l.more ? "+" : ""} files, {sizeText(l.bytes)} of {ROOM.bytes / 1024 / 1024} MB, on {device}. Separate from all your workspaces.</p></>}
   </>;
 }

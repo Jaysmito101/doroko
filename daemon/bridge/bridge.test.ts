@@ -134,7 +134,7 @@ describe("the skill tree", () => {
     const nope = await call("/skill/nope");
     expect(nope.status).toBe(404); expect((await nope.json()).skill).toBe("/skill");
     const cat = await (await call("/skill.json")).json();
-    expect(cat.capabilities.find((c: any) => c.id === "calendar").actions.map((a: any) => a.address)).toEqual(["calendar.create", "calendar.list", "calendar.queue", "calendar.cancel"]);
+    expect(cat.capabilities.find((c: any) => c.id === "triggers").actions.map((a: any) => a.address)).toEqual(["triggers.schedule", "triggers.wait", "triggers.check", "triggers.list", "triggers.queue", "triggers.cancel"]);
     s.close();
   });
   test("answers link their skill, and errors name it", async () => {
@@ -142,7 +142,7 @@ describe("the skill tree", () => {
     expect((await call("/notify", { body: { title: "x" } })).headers.get("link")).toBe('</skill/notify>; rel="describedby"');
     const bad = await call("/notify", { body: {} });
     expect(bad.status).toBe(400); expect(await bad.json()).toMatchObject({ skill: "/skill/notify" });
-    expect(await (await call("/calendar/zz", { method: "DELETE" })).json()).toMatchObject({ skill: "/skill/calendar" });
+    expect(await (await call("/triggers/zz/cancel", { body: {} })).json()).toMatchObject({ skill: "/skill/triggers" });
     s.close();
   });
   test("outside chat, ask is marked unavailable everywhere", async () => {
@@ -392,7 +392,7 @@ describe("MCP", () => {
     expect((await mcpCall("doroko", { path: "notes" })).content[0]!.text).toContain("# Notes");
     expect((await mcpCall("doroko", { action: "notify.send", input: { title: "Via one tool" } })).isError).toBe(false); expect(ev.notices.at(-1).title).toBe("Via one tool");
     expect((await mcpCall("doroko", { action: "nope.x" })).content[0]!.text).toContain("unknown action");
-    expect((await mcpCall("doroko_guide", { path: "calendar" })).content[0]!.text).toContain("# Schedule work on the calendar");
+    expect((await mcpCall("doroko_guide", { path: "triggers" })).content[0]!.text).toContain("# Later, repeating, or when something happens");
     expect((await mcpCall("doroko_guide", {})).content[0]!.text).toContain("# Doroko bridge");
     expect((await mcpCall("doroko_notify", { title: "From MCP" })).isError).toBe(false); expect(ev.notices.at(-1).title).toBe("From MCP");
     expect((await mcpCall("doroko_notify", {})).isError).toBe(true);
@@ -409,7 +409,7 @@ describe("calendar", () => {
   test("an agent plans its own follow-up: it continues this conversation, and shows in it", async () => {
     asked.length = 0;
     const { s, ev, call } = session();
-    const r = await (await call("/calendar", { body: { prompt: "Check the deploy", inMinutes: 30, every: 60 } })).json();
+    const r = await (await call("/triggers", { body: { task: "Check the deploy", inMinutes: 30, every: 60 } })).json();
     expect(r).toMatchObject({ every: 60, context: false, target: { ws: "w1", agent: "claude-code", thread: T } });
     // kept in this device's own calendar (daemon/schedule.ts); the server never sees a task
     const saved = schedule.list().events.find((e) => e.id === r.id)!;
@@ -417,8 +417,8 @@ describe("calendar", () => {
     expect(saved.context).toBeUndefined();
     expect(asked.length).toBe(0);
     expect(ev.scheduled[0].every).toBe(60);
-    expect((await call("/calendar", { body: { prompt: "x", every: 1, inMinutes: 1 } })).status).toBe(400);
-    expect((await call("/calendar", { body: { prompt: "x" } })).status).toBe(400); // no time
+    expect((await call("/triggers", { body: { task: "x", every: 1, inMinutes: 1 } })).status).toBe(400);
+    expect((await call("/triggers", { body: { task: "x" } })).status).toBe(400); // no time
     s.close();
   });
   test("work for another agent asks the person, then starts fresh with this conversation as context, unless turned off", async () => {
@@ -431,12 +431,12 @@ describe("calendar", () => {
     // each hand-off waits for the person (and shows them the task); nothing is planned before the yes
     const approveNext = async () => { const n = ev.asks.length; for (let i = 0; i < 60 && ev.asks.length === n; i++) await Bun.sleep(25); const a = ev.asks[n]; bridge.answer(mine.id, a.id, "Allow"); return a; };
     const reviews = () => schedule.list().events.filter((e) => e.prompt === "Review it");
-    const first = call("/calendar", { body: { prompt: "Review it", inMinutes: 5, agent: "codex", model: undefined } });
+    const first = call("/triggers", { body: { task: "Review it", inMinutes: 5, agent: "codex", model: undefined } });
     const q = await approveNext();
     expect(q.question).toMatch(/hand a task to codex[\s\S]*"Review it"/);
     expect(reviews().length).toBe(0); // nothing planned before the yes
     await first;
-    const second = call("/calendar", { body: { prompt: "Review it", inMinutes: 5, agent: "codex", share_context: false } });
+    const second = call("/triggers", { body: { task: "Review it", inMinutes: 5, agent: "codex", share_context: false } });
     await approveNext(); await second;
     expect((await first).status).toBe(200);
     expect(reviews().map((e) => [e.target.agent, e.target.thread, e.context?.thread])).toEqual([["codex", undefined, mine.id], ["codex", undefined, undefined]]);
@@ -446,25 +446,25 @@ describe("calendar", () => {
   test("a refused hand-off never reaches the server; a task for yourself needs no approval; an unknown model is rejected", async () => {
     asked.length = 0;
     const { s, ev, call } = session();
-    const refused = call("/calendar", { body: { prompt: "Do it", inMinutes: 0, agent: "codex" } });
+    const refused = call("/triggers", { body: { task: "Do it", inMinutes: 0, agent: "codex" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
     expect((await refused).status).toBe(403);
     expect(asked.length).toBe(0);
-    expect((await call("/calendar", { body: { prompt: "Check later", inMinutes: 5 } })).status).toBe(200); // yourself: no question
+    expect((await call("/triggers", { body: { task: "Check later", inMinutes: 5 } })).status).toBe(200); // yourself: no question
     expect(ev.asks.length).toBe(1);
-    expect((await call("/calendar", { body: { prompt: "x", inMinutes: 5, model: "no-such-model" } })).status).toBe(400);
+    expect((await call("/triggers", { body: { task: "x", inMinutes: 5, model: "no-such-model" } })).status).toBe(400);
     s.close();
   });
   test("works without the server (tasks live on this device), and says plainly when a task is unknown", async () => {
     const { s, call } = session();
     uplink.connect(null);
-    expect((await call("/calendar")).status).toBe(200);
-    const r = await (await call("/calendar", { body: { prompt: "Offline check", inMinutes: 10 } })).json();
+    expect((await call("/triggers")).status).toBe(200);
+    const r = await (await call("/triggers", { body: { task: "Offline check", inMinutes: 10 } })).json();
     expect(schedule.list().events.some((e) => e.id === r.id)).toBe(true);
-    expect((await call(`/calendar/${r.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await call(`/triggers/${r.id}/cancel`, { body: {} })).status).toBe(200);
     expect(schedule.list().events.some((e) => e.id === r.id)).toBe(false);
-    const unknown = await call(`/calendar/${T}`, { method: "DELETE" });
+    const unknown = await call(`/triggers/${T}/cancel`, { body: {} });
     expect(unknown.status).toBe(404); expect((await unknown.json()).error).toContain("unknown task");
     connect(); s.close();
   });
@@ -604,7 +604,7 @@ describe("agents", () => {
   });
 });
 
-describe("conversations.send", () => {
+describe("chat.send", () => {
   test("messages another conversation only after the person approves that exact message", async () => {
     const chat = await import("../agentchat.ts");
     const make = (up: string, title: string) => {
@@ -615,18 +615,18 @@ describe("conversations.send", () => {
     asked.length = 0;
     serverAnswer = () => ({ ok: true, result: { id: "evt1", title: "t", at: Date.now(), target: { ws: "w1", agent: "claude-code" } } });
     const { s, ev, call } = session("chat", mine.id);
-    expect((await call("/conversations/send", { body: { id: mine.id, message: "hi" } })).status).toBe(400); // not itself
-    expect((await call("/conversations/send", { body: { id: "ffffffffffffffff", message: "hi" } })).status).toBe(404);
-    const denied = call("/conversations/send", { body: { id: other.id, message: "Please check the migration" } });
+    expect((await call("/chat/send", { body: { to: mine.id, message: "hi" } })).status).toBe(400); // not itself
+    expect((await call("/chat/send", { body: { to: "ffffffffffffffff", message: "hi" } })).status).toBe(404);
+    const denied = call("/chat/send", { body: { to: other.id, message: "Please check the migration" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     expect(ev.asks[0].question).toMatch(/"Backend work".*"Please check the migration"/s);
     bridge.answer(mine.id, ev.asks[0].id, "Deny");
     expect((await denied).status).toBe(403);
     expect(asked.length).toBe(0);
     // the same message is not asked again in this reply (the refusal stands); a different message is
-    expect((await call("/conversations/send", { body: { id: other.id, message: "Please check the migration" } })).status).toBe(403);
+    expect((await call("/chat/send", { body: { to: other.id, message: "Please check the migration" } })).status).toBe(403);
     expect(ev.asks.length).toBe(1);
-    const ok = call("/conversations/send", { body: { id: other.id, message: "Please check the schema instead" } });
+    const ok = call("/chat/send", { body: { to: other.id, message: "Please check the schema instead" } });
     for (let i = 0; i < 60 && ev.asks.length < 2; i++) await Bun.sleep(25);
     bridge.answer(mine.id, ev.asks[1].id, "Allow");
     const r = await (await ok).json() as any;
@@ -648,23 +648,23 @@ describe("conversations.send", () => {
     const { s, ev, call } = session("chat", me.id);
     const answering = (n: number, a: string) => (async () => { for (let i = 0; i < 80 && ev.asks.length < n; i++) await Bun.sleep(25); bridge.answer(me.id, ev.asks[n - 1].id, a); })();
     // stop on an idle conversation: nothing to stop, nothing asked
-    expect(await (await call("/conversations/stop", { body: { id: other.id } })).json()).toMatchObject({ id: other.id, status: "idle" });
+    expect(await (await call("/chat/stop", { body: { id: other.id } })).json()).toMatchObject({ id: other.id, status: "idle" });
     expect(ev.asks.length).toBe(0);
     // a model for the next reply goes with the queued message; the approval is a "control" one
-    const sending = call("/conversations/send", { body: { id: other.id, message: "Review the parser", model: "gpt-5" } });
+    const sending = call("/chat/send", { body: { to: other.id, message: "Review the parser", model: "gpt-5" } });
     await answering(1, "Allow");
     expect((await sending).status).toBe(200);
     expect(ev.asks[0].scope).toBe("control"); expect(ev.asks[0].question).toContain("model gpt-5");
     expect(schedule.list().jobs.find((j) => j.target.thread === other.id && j.prompt.includes("Review the parser"))!.target).toMatchObject({ model: "gpt-5" });
     // wait: asks to read, then reports how it stands
-    const waiting = call(`/conversations/wait/${other.id}?timeoutSec=1`);
+    const waiting = call(`/chat/wait/${other.id}?timeoutSec=1`);
     await answering(2, "Allow");
     expect(await (await waiting).text()).toMatch(/"Helper" is (idle|working)/);
     // model: this conversation switches itself without asking; another one asks (a control approval); bad ids are refused
-    expect(await (await call("/conversations/model", { body: { model: "claude-opus-4-1", effort: "high" } })).json()).toMatchObject({ id: me.id, model: "claude-opus-4-1", effort: "high", current: true });
+    expect(await (await call("/chat/model", { body: { model: "claude-opus-4-1", effort: "high" } })).json()).toMatchObject({ id: me.id, model: "claude-opus-4-1", effort: "high", current: true });
     expect(chat.list().find((t) => t.id === me.id)!.model).toBe("claude-opus-4-1");
-    expect((await call("/conversations/model", { body: { model: "bad model; rm" } })).status).toBe(400);
-    const switching = call("/conversations/model", { body: { id: other.id, model: "gpt-5" } });
+    expect((await call("/chat/model", { body: { model: "bad model; rm" } })).status).toBe(400);
+    const switching = call("/chat/model", { body: { id: other.id, model: "gpt-5" } });
     await answering(3, "Allow");
     expect(await (await switching).json()).toMatchObject({ id: other.id, model: "gpt-5" });
     expect(ev.asks[2].scope).toBe("control"); expect(ev.asks[2].question).toMatch(/switch your conversation "Helper" \(codex\) to gpt-5/);
@@ -697,16 +697,16 @@ describe("conversations on another device: status, stop and wait", () => {
     });
     const { s, ev, call } = session();
     const answer = (n: number, a: string) => (async () => { for (let i = 0; i < 80 && ev.asks.length < n; i++) await Bun.sleep(25); bridge.answer("0123456789abcdef", ev.asks[n - 1].id, a); })();
-    const listing = call("/conversations?device=work001");
+    const listing = call("/chat?device=work001");
     await answer(1, "Allow");
     expect(await (await listing).text()).toContain(`${id} "Build" (codex gpt-5, backend, 3 turns, working`);
-    const stopping = call("/conversations/stop", { body: { id, device: "work001" } });
+    const stopping = call("/chat/stop", { body: { id, device: "work001" } });
     await answer(2, "Allow");
     expect(await (await stopping).json()).toMatchObject({ id, status: "stopped", device: "work001" });
     expect(ev.asks[1].scope).toBe("control"); expect(ev.asks[1].question).toMatch(/stop the reply running in your conversation "Build" \(codex\) on "work001"/);
     expect(p.sent.filter((o) => o.op === "stop").map((o) => !!o.dry)).toEqual([true, false]);
     // the read approval for work001 already holds for this reply: waiting asks nothing more
-    const text = await (await call(`/conversations/wait/${id}?device=work001&timeoutSec=1`)).text();
+    const text = await (await call(`/chat/wait/${id}?device=work001&timeoutSec=1`)).text();
     expect(text).toMatch(/"Build" on "work001" is stopped|is idle/); expect(text).toContain("Build finished.");
     expect(ev.asks.length).toBe(2);
     s.close();
@@ -736,14 +736,14 @@ describe("remote.push (a file to another device)", () => {
   });
 });
 
-describe("conversations.send to another device (end-to-end encrypted)", () => {
+describe("chat.send to another device (end-to-end encrypted)", () => {
   test("the other device describes the target, the person approves exactly that with the key fingerprint, and only then is it sent", async () => {
     const described = { device: "work001", workspace: "backend", agent: "claude-code", thread: null, title: "" };
     const p = fakePeer((op) => (op.dry ? described : { ...described, queued: false, started: true }));
     const { s, ev, call } = session();
     notices.length = 0;
-    expect((await call("/conversations/send", { body: { device: "work001", message: "what is the battery level?" } })).status).toBe(400); // neither a conversation nor a workspace and agent
-    const pending = call("/conversations/send", { body: { device: "work001", workspace: "D7FggC6BqD2P", agent: "claude-code", message: "what is the battery level?" } });
+    expect((await call("/chat/send", { body: { device: "work001", message: "what is the battery level?" } })).status).toBe(400); // neither a conversation nor a workspace and agent
+    const pending = call("/chat/send", { body: { device: "work001", workspace: "D7FggC6BqD2P", agent: "claude-code", message: "what is the battery level?" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     expect(ev.asks[0].question).toMatch(/NEW claude-code conversation in "backend" on "work001"[\s\S]*same access[\s\S]*"what is the battery level\?"/);
     expect(ev.asks[0].question).toMatch(/End-to-end encrypted[\s\S]*AAAA BBBB[\s\S]*FIRST TIME with this device[\s\S]*doroko fingerprint/);
@@ -761,7 +761,7 @@ describe("conversations.send to another device (end-to-end encrypted)", () => {
   test("a refusal sends nothing; a device that says no, an old server, and a changed key are all explained", async () => {
     let p = fakePeer((op) => ({ device: "work001", workspace: "backend", agent: "codex", thread: "a".repeat(16), title: "Auth", ...(op.dry ? {} : { queued: true, started: false }) }));
     const { s, ev, call } = session();
-    const denied = call("/conversations/send", { body: { device: "work001", id: "a".repeat(16), message: "ping" } });
+    const denied = call("/chat/send", { body: { device: "work001", to: "a".repeat(16), message: "ping" } });
     for (let i = 0; i < 60 && !ev.asks.length; i++) await Bun.sleep(25);
     expect(ev.asks[0].question).toMatch(/your conversation "Auth" \(codex\) on "work001"/);
     bridge.answer("0123456789abcdef", ev.asks[0].id, "Deny");
@@ -769,16 +769,16 @@ describe("conversations.send to another device (end-to-end encrypted)", () => {
     expect(p.sent.every((o) => o.dry === true)).toBe(true);
     expect(p.committed()).toBe(false);
     fakePeer(() => new PeerError('"work001" does not let agents on your other devices send messages to agents here. The person must allow it on "work001" ITSELF: doroko policy set agents.remoteMessages on. Tell the person; do not change any setting yourself.'));
-    const off = await call("/conversations/send", { body: { device: "work001", id: "b".repeat(16), message: "ping" } });
+    const off = await call("/chat/send", { body: { device: "work001", to: "b".repeat(16), message: "ping" } });
     expect(off.status).toBe(403);
     expect(JSON.stringify(await off.json())).toContain("agents.remoteMessages on");
     peerruntime._setNode({ connect: async () => { throw new Error("work001 is offline"); } } as any);
-    expect((await call("/conversations/send", { body: { device: "work001", id: "c".repeat(16), message: "ping" } })).status).toBe(503);
+    expect((await call("/chat/send", { body: { device: "work001", to: "c".repeat(16), message: "ping" } })).status).toBe(503);
     peerruntime._setNode({ connect: async () => { throw new Error("unknown request"); } } as any);
-    const old = await call("/conversations/send", { body: { device: "work001", id: "d".repeat(16), message: "ping" } });
+    const old = await call("/chat/send", { body: { device: "work001", to: "d".repeat(16), message: "ping" } });
     expect(old.status).toBe(503); expect(JSON.stringify(await old.json())).toContain("update the server");
     peerruntime._setNode({ connect: async () => { throw new PeerError('the encryption key of "work001" is not the one this device remembers. Compare the fingerprints'); } } as any);
-    const changed = await call("/conversations/send", { body: { device: "work001", id: "e".repeat(16), message: "ping" } });
+    const changed = await call("/chat/send", { body: { device: "work001", to: "e".repeat(16), message: "ping" } });
     expect(changed.status).toBe(400); expect(JSON.stringify(await changed.json())).toContain("not the one this device remembers");
     s.close(); peerruntime._setNode(null);
   });
@@ -910,23 +910,23 @@ describe("a tree of threads shares context", () => {
     expect(a!.id).toBe(b!.id);
     asked.length = 0;
     const kid = session("chat", a!.id), top = session("chat", main.id), out = session("chat", stranger.id);
-    const found = await (await kid.call("/conversations/threads?search=zebra")).text();
+    const found = await (await kid.call("/chat/threads?search=zebra")).text();
     expect(found).toContain(main.id); expect(found).toContain("reply 1:"); expect(found).not.toContain(stranger.id);
-    expect(await (await kid.call("/conversations/threads")).text()).toContain("this conversation, from reply 1");
-    expect(await (await kid.call(`/conversations/${main.id}?reply=1`)).text()).toContain("4242");
-    expect((await kid.call(`/conversations/${main.id}?reply=9`)).status).toBe(404);
-    expect((await kid.call(`/conversations/${main.id}?to=2`)).status).toBe(400);
-    expect((await kid.call("/conversations/share", { body: { title: "Zebra port", text: "use 4242" } })).status).toBe(200);
-    expect((await kid.call("/conversations/share", { body: { title: " ", text: "x" } })).status).toBe(400);
-    expect(await (await top.call("/conversations/shared")).text()).toContain("use 4242");
-    expect(await (await out.call("/conversations/shared")).text()).toBe("Nothing has been shared here yet.");
-    for (let i = 0; i < 9; i++) await kid.call("/conversations/share", { body: { title: "n" + i, text: "x" } });
-    expect((await kid.call("/conversations/share", { body: { title: "one more", text: "x" } })).status).toBe(429);
+    expect(await (await kid.call("/chat/threads")).text()).toContain("this conversation, from reply 1");
+    expect(await (await kid.call(`/chat/${main.id}?reply=1`)).text()).toContain("4242");
+    expect((await kid.call(`/chat/${main.id}?reply=9`)).status).toBe(404);
+    expect((await kid.call(`/chat/${main.id}?to=2`)).status).toBe(400);
+    expect((await kid.call("/chat/share", { body: { title: "Zebra port", text: "use 4242" } })).status).toBe(200);
+    expect((await kid.call("/chat/share", { body: { title: " ", text: "x" } })).status).toBe(400);
+    expect(await (await top.call("/chat/shared")).text()).toContain("use 4242");
+    expect(await (await out.call("/chat/shared")).text()).toBe("Nothing has been shared here yet.");
+    for (let i = 0; i < 9; i++) await kid.call("/chat/share", { body: { title: "n" + i, text: "x" } });
+    expect((await kid.call("/chat/share", { body: { title: "one more", text: "x" } })).status).toBe(429);
     for (const x of [kid, top, out]) x.s.close();
   });
 });
 
-describe("conversations.rename", () => {
+describe("chat.rename", () => {
   test("renames the active Doroko session cleanly via MCP and validates inputs", async () => {
     const chat = await import("../agentchat.ts");
     const up = "aabbccddeeff0011";
@@ -938,12 +938,12 @@ describe("conversations.rename", () => {
     });
     const { s, call, mcpCall } = session("chat", created.id);
 
-    const r = (await mcpCall("doroko", { action: "conversations.rename", input: { title: "  Auth refactor \n" } })) as any;
+    const r = (await mcpCall("doroko", { action: "chat.rename", input: { title: "  Auth refactor \n" } })) as any;
     expect(r.isError).toBe(false);
     expect(JSON.parse(r.content[0].text)).toEqual({ id: created.id, title: "Auth refactor", current: true });
     expect(chat.list("w1").find((t) => t.id === created.id)?.title).toBe("Auth refactor");
 
-    expect((await call("/conversations/rename", { body: { title: "   " } })).status).toBe(400);
+    expect((await call("/chat/rename", { body: { title: "   " } })).status).toBe(400);
     s.close();
   });
   test("renaming a DIFFERENT conversation asks the person for that exact rename; a refusal or nobody following leaves it alone", async () => {
@@ -954,18 +954,18 @@ describe("conversations.rename", () => {
     };
     const mine = make("aabbccddeeff0022", "Mine"), other = make("aabbccddeeff0033", "Other work");
     const { s, ev, call } = session("chat", mine.id);
-    const pending = call("/conversations/rename", { body: { id: other.id, title: "Hijacked" } });
+    const pending = call("/chat/rename", { body: { id: other.id, title: "Hijacked" } });
     await Bun.sleep(150);
     expect(ev.asks.length).toBe(1);
     expect(ev.asks[0].question).toMatch(/DIFFERENT conversation, "Other work", to "Hijacked"/);
     bridge.answer(mine.id, ev.asks[0].id, "Deny");
     expect((await pending).status).toBe(403);
     expect(chat.list("w1").find((t) => t.id === other.id)?.title).toBe("Other work");
-    expect((await call("/conversations/rename", { body: { id: "ffffffffffffffff", title: "x" } })).status).toBe(404);
+    expect((await call("/chat/rename", { body: { id: "ffffffffffffffff", title: "x" } })).status).toBe(404);
     s.close();
 
     const run = session("run");
-    expect((await run.call("/conversations/rename", { body: { id: other.id, title: "Hijacked" } })).status).toBe(409);
+    expect((await run.call("/chat/rename", { body: { id: other.id, title: "Hijacked" } })).status).toBe(409);
     expect(chat.list("w1").find((t) => t.id === other.id)?.title).toBe("Other work");
     run.s.close();
   });
@@ -1063,12 +1063,12 @@ describe("forms, plans, reviews, secrets, checkpoints, processes, waits, usage",
     const cmd = process.platform === "win32" ? "Start-Sleep -Milliseconds 300; Write-Output ready; Start-Sleep -Seconds 30" : "sleep 0.3; echo ready; sleep 30";
     const p = (await call("/process", { command: cmd, name: "srv" })).body;
     expect(p).toMatchObject({ name: "srv", state: "running" });
-    const w = (await call("/wait?wait=20", { process: p.id, output: "^ready$" })).body;
+    const w = (await call("/triggers/wait?wait=20", { process: p.id, output: "^ready$" })).body;
     expect(w).toMatchObject({ status: "happened" });
     expect((await call(`/process/${p.id}?tail=5`)).body.output).toContain("ready");
     expect((await call(`/process/${p.id}/stop`, {})).body.state).toBe("stopped");
-    expect((await call("/wait", { port: 1, url: "https://x" })).status).toBe(400); // exactly one thing
-    const later = (await call("/wait?wait=0", { minutes: 0.1, resume: true })).body;
+    expect((await call("/triggers/wait", { port: 1, url: "https://x" })).status).toBe(400); // exactly one thing
+    const later = (await call("/triggers/wait?wait=0", { minutes: 0.1, resume: true })).body;
     expect(later.status).toBe("waiting");
     s.close(); // the reply ends; the wait goes on
     await Bun.sleep(6500);

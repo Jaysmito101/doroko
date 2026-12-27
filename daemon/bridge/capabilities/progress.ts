@@ -1,7 +1,7 @@
 import { bad, type Capability } from "../types.ts";
 
 export const progress: Capability = {
-  id: "progress", base: "/progress", section: "Reach the person", title: "Show progress",
+  id: "progress", base: "/progress", section: "Show and ask", title: "Show progress",
   summary: "One progress bar under your reply, updated in place.",
   use: ["Long multi-step work where seeing how far along you are helps."],
   avoid: ["Short tasks: the bar would flicker by unseen."],

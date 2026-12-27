@@ -52,7 +52,7 @@ Read only the page you need: each capability below links its own short skill.
 - bash: \`${curl("GET", example)}\`
 - PowerShell: \`${pwsh("GET", example)}\` (in Windows PowerShell \`curl\` is not curl: use \`curl.exe\`)
 - Bodies and answers are JSON. Errors are \`{"error", "skill"}\` with a 4xx status: the skill has the rule you hit. Every answer also has a \`Link: <skill>; rel="describedby"\` header.
-- MCP server "doroko": one tool, \`doroko\`. \`{path}\` reads any page here; \`{action, input}\` runs any action by address (\`calendar.create\`, \`tools/<name>\`).
+- MCP server "doroko": one tool, \`doroko\`. \`{path}\` reads any page here; \`{action, input}\` runs any action by address (\`triggers.schedule\`, \`tools/<name>\`).
 
 ${[...sections].map(([title, lines]) => `## ${title}\n${lines.join("\n")}`).join("\n\n")}
 ${direct.length ? `\n## Ready to use\n${direct.join("\n")}\n` : ""}
@@ -137,10 +137,10 @@ export function catalog(s: Session) {
 const CUES: [string, RegExp, string][] = [
   ["media", /\b(attach|send|deliver)\b.{0,60}\b(documents?|docs?|pdfs?|docx|reports?|images?|pictures?|screenshots?|markdown|md)\b/i, "media: use media.send with a workspace path to attach a document or image to this reply"],
   ["media", /\b(take a screenshot|screenshot of|screen ?shots? (of|from)|record (the|my) screen|screen recording|capture (the|my) (screen|window|display))\b/i, "media: capture the screen or a window and show it"],
-  ["calendar", /\b(remind me|every (morning|evening|night|day|week|hour) at|tomorrow (morning|at)|schedule (it|this|that|a run)|in \d+ (minutes|hours|days)\b(?! ago))/i, "calendar: run work later or on a schedule"],
+  ["triggers", /\b(remind me|every (morning|evening|night|day|week|hour) at|tomorrow (morning|at)|schedule (it|this|that|a run)|in \d+ (minutes|hours|days)\b(?! ago))/i, "triggers: run work later or on a schedule"],
   ["notify", /\b(notify me|ping me when|let me know when|tell me when (it'?s|you'?re|it is) done|alert me when)\b/i, "notify: tell the person when it is done"],
   ["devices", /\b(on my (laptop|desktop|pc|server|mac|other (device|machine|computer))|on (the|my) other (device|machine|computer))\b/i, "devices, shell, remote: reach the person's other devices"],
-  ["conversations", /\b(the other (agent|chat|conversation)|another (agent|chat|conversation)|(previous|earlier|other) (chat|conversation)s?)\b/i, "conversations: read, message, start or stop other conversations"],
+  ["chat", /\b(the other (agent|chat|conversation)|another (agent|chat|conversation)|(previous|earlier|other) (chat|conversation)s?)\b/i, "chat: read, message, start or stop other conversations"],
   ["process", /\b(start|run|keep) (the |a )?dev server\b|\b(keep it running|run it in the background)\b/i, "process: a background process that outlives a command"],
   ["tunnel", /\b(port forward(ing)?|tunnel (the|a) port)\b/i, "tunnel: forward a port between devices"],
 ];
