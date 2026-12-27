@@ -247,7 +247,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
   const text = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n\n").trim();
   const asking = turn.blocks.some((b) => b.k === "ask" && b.state === "waiting");
   const now = last?.k === "tool" && last.status === "running" ? describe(last, at.root) : null;
-  const usage = turn.via === "persona" ? "" : usageLine(turn), failed = steps.filter((s) => s.status === "error").length;
+  const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? 0 : turn.endedAt, /* (one that wrote by itself has its time above) */ failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
       {turn.persona && <SpokenBy dev={at.devId} p={turn.persona} first={turn.via === "persona" ? clock(turn.startedAt) : undefined} />}
@@ -269,7 +269,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
       {!running && !turn.held && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
-      {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
+      {!running && (text || onRetry || usage || ended || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {text && <CopyButton text={text} label="Copy reply" />}
         {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
         {onSendBack && text && <Menu icon="arrow-left" label="Send this reply back to where the thread was opened" title="Send back to where it was opened" items={[
@@ -277,7 +277,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
           { icon: "pencil", label: "Edit in its message box first", onClick: () => onSendBack(false) },
         ]} />}
         {onRetry && <IconButton icon="refresh" label="Try again" onClick={onRetry} />}
-        {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
+        {(ended || usage) && <span class="usage faint xs">{!!ended && <time dateTime={new Date(ended).toISOString()} title={`Answered ${new Date(ended).toLocaleString()}`}>{clock(ended)}</time>}{!!ended && usage && " · "}{usage && <span title="Time taken and what the agent reported using">{usage}</span>}</span>}
       </div>}
       {!!turn.seen?.length && <SeenBy dev={at.devId} seen={turn.seen} />}
       {latest && !running && <AskVoice dev={at.devId} thread={at.threadId} turn={turn} />}

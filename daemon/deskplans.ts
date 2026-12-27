@@ -34,3 +34,15 @@ export function makePlan(id: string, kind: DeskPlan["kind"], input: PlanInput, h
 export function describePlan({ id, kind, task, source, reply, at, until }: DeskPlan) {
   return { id, kind, task, source, reply: reply ?? "dm", at: at && new Date(at).toISOString(), until: until && new Date(until).toISOString() };
 }
+
+/** Only these end a request for good. A device that restarts, is offline or has agents switched off for now is asked again later. */
+export const GONE = /that chat does not exist any more|keeps agents out|messages from this device are disabled|no such device/i;
+
+/** The chat itself first, then the side threads with something new. A watch that never saw them starts where they are now; one opened later is read from its start. */
+export function nextRead(plan: DeskPlan, root: { cursor: string; text: string; children?: { id: string; last: string }[] }): { thread: string; more: boolean } | undefined {
+  const there = root.children ?? [];
+  const old = plan.children;
+  plan.children = Object.fromEntries(there.filter((c) => !old || old[c.id] !== undefined).map((c) => [c.id, old ? old[c.id]! : c.last]));
+  const l = [...(root.text && root.cursor !== plan.cursor ? [plan.source!.thread] : []), ...there.filter((c) => c.last && c.last !== plan.children![c.id]).map((c) => c.id)];
+  return l.length ? { thread: l[0]!, more: l.length > 1 } : undefined;
+}

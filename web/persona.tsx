@@ -50,10 +50,10 @@ export const SpokenBy = ({ dev, p, first }: { dev: string; p: PersonaRef; /** It
 
 /** Under a reply: agents that read it on their own and left it at that. */
 export const SeenBy = ({ dev, seen }: { dev: string; seen: NonNullable<Turn["seen"]> }) => <div class="seen-by" title={seen.map((p) => `${p.name} read this at ${new Date(p.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and had nothing to add`).join("\n")}>{seen.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}<span>{seen.length > 1 ? `${seen.length} agents` : seen[0]!.name} read this</span></div>;
-/** In a conversation's header while agents read along. */
+/** Under the latest reply while agents read along; "read this" takes its place. */
 export function ReadingNow({ dev, who }: { dev: string; who: PersonaRef[] }) {
   const names = who.map((p) => p.name), text = `${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)} are` : `${names[0]} is`} reading`;
-  return <span class="reading-now" role="status" aria-label={text} title={`${text} along. They may say something, or not.`}><span class="faces">{who.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={18} />)}</span><span class="truncate">{text}</span></span>;
+  return <span class="reading-now" role="status" aria-label={text} title={`${text} along. They may say something, or not.`}><span class="faces">{who.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={18} />)}</span><span class="truncate">{text}…</span></span>;
 }
 
 const vote = (dev: string, thread: string, v: 1 | 0 | -1, more: { turn?: string; how?: "tone" | "switch" } = {}) =>
@@ -305,7 +305,7 @@ function Detail({ p, busy, onClose, onSave, onDelete, onGrow }: { p: Persona; bu
         !busy && { icon: "arrow-up", label: "Develop further", hint: "a background run", onClick: () => onGrow("deepen") },
         !busy && { icon: "image", label: p.avatar ? "New portrait" : "Draw a portrait", hint: "a background run", onClick: () => onGrow("portrait") },
         { icon: "power", label: p.rested ? "Bring back" : "Let it rest", onClick: () => p.rested ? save({ rested: undefined }, "woken") : save({ rested: true }, "rested") },
-        { icon: "trash", label: "Delete", danger: true, onClick: () => { if (confirm(`Delete ${p.name}? This removes it from your devices.`)) onDelete(); } },
+        { icon: "trash", label: "Delete", danger: true, onClick: () => { if (confirm(`Delete ${p.name}? This removes it from your devices, with the files it kept for itself.`)) onDelete(); } },
       ]} /></div>
     <div class="persona-tabs"><Segmented label="Profile" value={tab} options={[["about", "About"], ["memory", "Memory", p.lessons?.length], ["history", "History"]] as ["about" | "memory" | "history", string, number?][]} onChange={setTab} /></div>
     {tab === "memory" ? <Memory p={p} onSave={(v, text) => save(v, "edited", text)} />

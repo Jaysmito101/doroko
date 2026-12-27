@@ -299,3 +299,19 @@ test("an agent is told whom it can call who was not there yet, but not on the la
   expect(chat.roundNote([], [], 3, [{ name: "Bo Reed" }])).toContain("not here yet: @Bo-Reed");
   expect(chat.roundNote([{ name: "Ada" }], [], 0, [{ name: "Bo Reed" }])).not.toContain("@Bo-Reed");
 });
+
+test("a chat says who is reading along: from when a watch gets new messages until it asks again or comments", async () => {
+  const desks = await import("./desks.ts"), personas = await import("./persona.ts");
+  const p = personas.create({ name: "Mo", voice: "You hum.", work: ["login"], field: "auth" }, "you"); personas.setSettings({ enabled: true, updatedAt: Date.now() }); personas.setHome(p.id, "Far");
+  const READ = "4d4d4d4d4d4d4d4d", said = (id: string, text: string) => ({ ...thread(READ).turnList[0], id, blocks: [{ k: "text", text }] });
+  chat.kit.threads.set(READ, thread(READ, { turns: 2, turnList: [said("aaaaaaaaaab1", "first answer"), said("aaaaaaaaaab2", "second answer")] }) as any);
+  const [one, two] = chat.poll(READ, 0).turns.map((x) => x.id), names = () => chat.poll(READ, 0).thread.reading?.map((x) => x.name);
+  const ask = (more: object) => desks.serve(log, "Far", { op: "desk", persona: p.id, thread: READ, ...more } as any) as any;
+  writeFileSync(join(configDir(), "policy.json"), JSON.stringify({ agents: { enabled: true, remoteMessages: true } })); await Bun.sleep(550); // (read at most twice a second)
+  ask({ q: "observe" }); expect(names()).toBeUndefined(); // the start of a watch reads nothing yet
+  expect(ask({ q: "observe", cursor: one }).text).toContain("second answer"); expect(names()).toEqual(["Mo"]);
+  ask({ q: "observe", cursor: two }); expect(names()).toBeUndefined();
+  expect(chat.poll(READ, 0).turns[1]!.seen?.map((x) => x.name)).toEqual(["Mo"]);
+  ask({ q: "observe", cursor: one }); expect(names()).toEqual(["Mo"]);
+  expect(ask({ q: "deliver", kind: "watch", id: "abababababababab", text: "Check the cookie." })).toEqual({ sent: true }); expect(names()).toBeUndefined();
+});

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as chat from "./agentchat.ts";
 import * as personas from "./persona.ts";
 import * as desks from "./desks.ts";
+import * as rooms from "./rooms.ts";
 import * as chatfiles from "./chatfiles.ts";
 import * as continuous from "./continuous.ts";
 import * as workspaceNotes from "./workspacenotes.ts";
@@ -52,7 +53,7 @@ const waitLane = (method: string, p: Record<string, unknown>): keyof typeof wait
 const CHANGES_THINGS = new Set([
   "local.action", "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
-  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "persona.settings", "persona.put", "persona.delete", "desk.start", "desk.end", "desk.set", "desk.stop", "desk.compact", "desk.restart", "desk.drop", "desk.cancel", "desk.cancelPlan", "chat.discussion", "chat.agentsOut", "chat.stopTurn", "persona.vote", "persona.scout", "persona.develop", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
+  "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "persona.settings", "persona.put", "persona.delete", "desk.start", "desk.end", "desk.set", "desk.stop", "desk.compact", "desk.restart", "desk.drop", "desk.cancel", "desk.cancelPlan", "desk.room.put", "desk.room.delete", "desk.room.leave", "chat.discussion", "chat.agentsOut", "chat.stopTurn", "persona.vote", "persona.scout", "persona.develop", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
   "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.secret", "chat.checkpoint.restore", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
@@ -62,8 +63,8 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["persona.list", "desk.list", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["chat.discussion", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "chat.discussion", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -270,8 +271,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.journal": return chat.journal(p);
     case "persona.list": { const v = personas.view(); return p.rev && p.rev === v.rev ? { same: true } : v; }
     case "persona.settings": return personas.setSettings(p.settings);
-    case "persona.put": return personas.put(p.persona as any);
-    case "persona.delete": if (desks.deskOf(p.id as string)) desks.end(logger, p.id as string); personas.remove(p.id as string); return { ok: true };
+    case "persona.put": { const kept = personas.put(p.persona as any); desks.syncOwnNotes(logger, kept.id); return kept; } // a note the person corrected goes into the agent's file
+    case "persona.delete": if (desks.deskOf(p.id as string)) desks.end(logger, p.id as string); personas.remove(p.id as string); rooms.roomGone(p.id as string); return { ok: true };
     case "desk.list": return desks.view();
     case "desk.start": return desks.start(logger, p as any);
     case "desk.end": return desks.end(logger, p.persona as string);
@@ -282,6 +283,11 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "desk.carry": return desks.carry(p.persona as string);
     case "desk.drop": return desks.drop(p.persona as string, p.id as string);
     case "desk.cancelPlan": return desks.cancelPlan(p.persona as string, p.id as string);
+    case "desk.room": return rooms.hasRoom(p.persona as string) ? rooms.roomFiles(rooms.roomOf(p.persona as string)) : { files: [], bytes: 0, more: false };
+    case "desk.room.read": return rooms.roomChunk(p.persona as string, p.path as string, p.offset as number);
+    case "desk.room.put": return rooms.roomPut(p.persona as string, p.path as string, p.offset as number, p.data as string, p.last as boolean);
+    case "desk.room.delete": return rooms.roomRemove(p.persona as string, p.path as string);
+    case "desk.room.leave": return rooms.roomLeave(p.persona as string);
     case "desk.cancel": return desks.cancelErrand(p.persona as string, p.id as string);
     case "chat.discussion": return desks.discuss(p as import("../shared/discussion.ts").DiscussionRequest);
     case "chat.stopTurn": return desks.stopTurn(logger, p.thread as string, p.turn as string);

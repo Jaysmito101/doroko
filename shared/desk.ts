@@ -10,6 +10,9 @@ export const DESK = {
   queue: 20, errands: 5, helperIdle: 24 * 3600_000, helperContext: 150_000, helperKeep: 7 * 24 * 3600_000, carry: 60_000,
   /** Looks of their own accord: all agents of a device together, a day, and how far apart. */ looks: 30, gap: 10 * 60_000,
 } as const;
+/** The folder an agent keeps for itself (daemon/rooms.ts). `text`: the biggest file it handles as text; `chunk`: one piece on the wire (a multiple of 3). */
+export const ROOM = { files: 1000, bytes: 100 * 1024 * 1024, text: 1024 * 1024, chunk: 3 * 256 * 1024 } as const;
+export type RoomFile = { path: string; size: number; at: number };
 /** How often it may go looking for something to say, a day: never (nor follow chats), rarely, sometimes, often. */
 export const SPEAK = [0, 3, 8, 20] as const;
 export type Speak = 0 | 1 | 2 | 3;
@@ -20,7 +23,7 @@ export type Looked = { day: string; n: number; tokens: number };
 export type DeskJob = {
   id: string; kind: "call" | "talk" | "compact"; /** The chat ("" for one on another device) and the reply there that shows the answer. */ thread: string; turn: string; at: number;
   prompt: string; /** What the person themselves wrote: only that can name an errand's destination. */ said: string;
-  images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Another agent asked, not the person: its name. */ from?: string;
+  images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Started again because the device restarted in the middle. */ restarts?: number; /** Another agent asked, not the person: its name. */ from?: string;
   /** A chat on another device: that device sent what was said there, and runs the helpers itself. */
   remote?: { delegated?: true; place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string };
 };
@@ -28,16 +31,19 @@ export type DeskErrand = { id: string; device: string; to: string; at: number; o
 export type DeskTarget = { thread: string; device?: string };
 export type DeskPlan = {
   id: string; kind: "watch" | "later"; task: string; source?: DeskTarget; reply?: DeskTarget;
-  at?: number; until?: number; cursor?: string; pending?: { id: string; text: string };
+  at?: number; until?: number; cursor?: string; pending?: { id: string; text: string; /** Where it read what this is about. */ thread?: string };
+  /** A watch covers the side threads too: how far it is in each. */ children?: Record<string, string>;
+  /** What it read last. */ last?: { thread: string; title: string; at: number; said: string };
 };
 export type Desk = {
   plans?: DeskPlan[];
+  /** The message it is answering now, so that a restart does not lose it. */ active?: DeskJob;
   persona: string; jobs: DeskJob[]; /** When it last heard each chat. */ heard: Record<string, number>; workspaces: { id: string; name: string; at: number }[];
   speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;
 };
 export type DeskView = {
-  updatedAt: number; preview?: string;
-  plans?: Omit<DeskPlan, "pending" | "cursor">[];
+  updatedAt: number; preview?: string; /** What it keeps in its own folder. */ room?: { files: number; bytes: number };
+  plans?: Omit<DeskPlan, "pending" | "cursor" | "children">[];
   id: string; thread: string; agent: string; model?: string; effort?: string; startedAt: number; state: "idle" | "working" | "helper" | "limit"; speak: Speak; looked?: Looked; turns: number; context?: number; compactAt: number; limitUntil?: number;
   now?: DeskPlace; queue: { id: string; title: string; prompt: string; at: number }[]; workspaces: Desk["workspaces"]; helpers: { thread: string; wsName: string; running: boolean; at: number }[]; errands: { id: string; device: string; to: string; at: number }[];
 };

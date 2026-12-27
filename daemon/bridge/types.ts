@@ -28,11 +28,18 @@ export type SelfUsage = {
 
 /** What an agent without file access works through (capabilities/mind.ts). */
 export type PlanInput = { task: string; thread?: string; device?: string; reply?: string; replyDevice?: string; afterSec?: number; at?: string; durationSec?: number; until?: string };
+export type RoomHooks = {
+  list(): unknown; search(text: string): unknown; /** `about`: what a new file is for. */ read(path: string, from?: number, max?: number): Promise<unknown>; write(path: string, text: string, about?: string): unknown; append(path: string, text: string, about?: string): unknown;
+  edit(path: string, find: string, replace: string): unknown; move(path: string, to: string): unknown; remove(path: string): unknown;
+  run(code: string): Promise<unknown>; sql(db: string, sql: string, params?: string[], about?: string): Promise<unknown>;
+  /** Something the person attached to this message. */ keep(name: string | undefined, path: string, about?: string): unknown; show(path: string, caption?: string): unknown;
+};
 export type MindHooks = {
   plan(kind: "watch" | "later", input: PlanInput): Promise<unknown>;
   plans(): unknown;
   cancelPlan(id: string): unknown;
   helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperStop(): unknown;
+  /** Its own folder (daemon/rooms.ts). */ room: RoomHooks;
   /** Its own earlier conversations. */ recollect(about: string): string; recollected(id: string): string;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number): Promise<string>;
   errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number): Promise<string>;

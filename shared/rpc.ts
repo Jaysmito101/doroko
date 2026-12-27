@@ -3,7 +3,7 @@
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
 import { PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
-import { DESK } from "./desk.ts";
+import { DESK, ROOM } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
 import { discussionRequest } from "./discussion.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
@@ -498,6 +498,16 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { persona: p.persona, ...(p.agent ? { agent: p.agent } : {}), ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.speak !== undefined ? { speak: p.speak } : {}), ...(p.carry ? { carry: p.carry } : {}) };
     }
     case "desk.end": case "desk.stop": case "desk.compact": case "desk.restart": case "desk.carry": return typeof p.persona === "string" && HEX16.test(p.persona) ? { persona: p.persona } : null;
+    case "desk.room": case "desk.room.leave": return typeof p.persona === "string" && HEX16.test(p.persona) ? { persona: p.persona } : null;
+    case "desk.room.read": case "desk.room.delete": case "desk.room.put": { // a file in an agent's own folder
+      const path = relPath(p.path), offset = p.offset === undefined ? 0 : p.offset;
+      if (typeof p.persona !== "string" || !HEX16.test(p.persona) || !path || path.includes(":") || path.split("/").some((x) => x.startsWith("."))) return null;
+      if (method === "desk.room.delete") return { persona: p.persona, path };
+      if (!Number.isSafeInteger(offset) || (offset as number) < 0 || (offset as number) > ROOM.bytes) return null;
+      if (method === "desk.room.read") return { persona: p.persona, path, offset };
+      if (typeof p.data !== "string" || p.data.length > ROOM.chunk / 3 * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(p.data) || typeof p.last !== "boolean") return null;
+      return { persona: p.persona, path, offset, data: p.data, last: p.last };
+    }
     case "desk.drop": case "desk.cancelPlan": case "desk.cancel": return typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.id === "string" && HEX16.test(p.id) ? { persona: p.persona, id: p.id } : null;
     case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
     case "chat.discussion": return discussionRequest(p);

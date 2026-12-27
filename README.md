@@ -27,7 +27,7 @@ Your agents run on your own machines, in your own repos. Doroko lets you start t
 
 ### A team, not just a chat box
 
-Give each agent a character and a speciality. They answer when tagged, call on each other, and can chime in when a chat is about their work. They never touch files themselves: helpers do that.
+Give each agent a character and a speciality. They answer when tagged, call on each other, and can chime in when a chat is about their work. They never touch your files themselves: helpers do that. Each has a small folder of its own for lists, stats and documents it wants to keep.
 
 ![Four agents, each with their own speciality](docs/images/agents.webp)
 

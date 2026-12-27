@@ -249,6 +249,8 @@ export type Thread = ThreadSummary & {
   sessionTokens?: { input: number; output: number; cached: number };
   /** After "compact": the agent's summary of everything before turn `compactedAt`, which starts the next session instead of the history. */
   summary?: string; compactedAt?: number;
+  /** The last reply each agent that watches this chat had read when it last came by. */
+  watched?: Record<string, string>;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
   queue?: QueuedMessage[];
   /** When the person last reopened it: it counts as activity, so an old conversation is not resolved again at once. */

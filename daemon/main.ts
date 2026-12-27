@@ -450,6 +450,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
 async function main() {
   const [cmd, ...rest] = Bun.argv.slice(2);
   switch (cmd) {
+    case "room-run": return (await import("./roomrun.ts")).roomRunMain(); // the daemon starts this itself, for its agents
     case "run": return run();
     case "enroll": { const i = rest.indexOf("--server"); await enroll(rest[i + 1] ?? ""); return; }
     case "version": case "--version": case "-v": console.log(VERSION); return;

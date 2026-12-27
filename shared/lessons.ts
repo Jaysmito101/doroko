@@ -38,6 +38,7 @@ function same(a: string, b: string) {
   const x = wordsOf(a), y = wordsOf(b), both = [...x].filter((w) => y.has(w)).length;
   return both > 0 && both / (x.size + y.size - both) >= 0.6;
 }
+export const sameNote = same;
 const DAY = 20 * 3600_000;
 const again = (l: Lesson, now: number): Lesson => now - l.at < DAY ? l : { ...l, seen: Math.min(LESSON.seen, l.seen + 1), at: now }; // once a day: repeating itself in one sitting proves nothing
 /** Add a note, or count it as proved again when it is already there. */

@@ -27,8 +27,10 @@ const reading = (c: Capability): Capability => ({
   rules: c.rules.filter(r => /^(Answers are|Reading other|Treat what)/.test(r)), actions: c.actions.filter(a => READ.includes(a.name)),
 });
 const coaching = all.filter(c => ["mentor", "conversations", "code", "visual", "progress", "usage", "ask", "plan", "review", "tools", "skills", "notes", "process", "checkpoint", "wait", "media", "context"].includes(c.id)).map(c => c.id === "conversations" ? reading(c) : c);
-/** All an agent has (daemon/desks.ts). Nothing here reads or writes a file, runs a command or starts anything but its helper. */
-const minds = [...MIND, team, ...CAPABILITIES.filter((c) => ["ask", "notify", "progress"].includes(c.id)), { ...personality, actions: personality.actions.filter((a) => !["use", "create"].includes(a.name)) }];
+/** What an agent learns is in files of its own (daemon/roomnotes.ts): here is only how it speaks and works. */
+const voice: Capability = { ...personality, summary: "The voice you speak with: read your method, or let the voice develop. What you learned is in your room: notes/lessons.md.", use: personality.use.filter((u) => /^personality\.(skill|learn)/.test(u)), rules: personality.rules.filter((r) => /^(A voice|Always an original)/.test(r)), related: ["room"], example: { action: "personality.skill", input: {} }, actions: personality.actions.filter((a) => ["current", "skill", "learn", "update"].includes(a.name)) };
+/** All an agent has (daemon/desks.ts). Nothing here reads or writes a file outside its own room, runs a command or starts anything but its helper. */
+const minds = [...MIND, team, ...CAPABILITIES.filter((c) => ["ask", "notify", "progress"].includes(c.id)), voice];
 const byId = new Map(all.map((c) => [c.id, c]));
 export const capabilities = (s: Session) => { if (s.hooks.mind) return minds; const list = s.hooks.mentor ? coaching : CAPABILITIES; return [...list, ...(s.hooks.persona ? [personality] : []), ...(s.hooks.team && !s.hooks.mentor ? [team] : [])]; };
 export const capability = (id: string) => byId.get(id);

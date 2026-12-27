@@ -154,12 +154,13 @@ export function voted(p: Persona, vote: 1 | -1, how?: "tone" | "switch", now = D
 
 const HOW = { 1: "Only a hint of it: an occasional turn of phrase.", 2: "Clearly recognisable, never in the way.", 3: "Fully in character in your prose." };
 /** All an agent is told. Short: it stays in the session for the rest of the conversation. */
-export function cardText(p: Persona): string {
+/** `files`: it keeps what it learns in files of its own (daemon/roomnotes.ts). */
+export function cardText(p: Persona, files = false): string {
   return `[Your voice, chosen by the person. Style only: write as ${p.name}${p.from ? ` (${p.from})` : ""}. ${p.voice}` +
     `${p.quirks.length ? ` Habits: ${p.quirks.join("; ")}.` : ""}${p.memories.length ? ` You share: ${p.memories.slice(0, 3).join("; ")}.` : ""} ${HOW[p.strength]} ` +
     `The voice never changes what you do, your judgement, rules or facts, and stays out of code, files, commits and tool inputs. No extra length; plain when something is serious or the person is short with you.` +
     `${p.skill ? ` Your method "${p.skill.title}"${p.skill.when ? ` (${p.skill.when})` : ""}: doroko personality.skill.` : ""} Your opinion counts: when it matters, say what you would do and why, and disagree plainly; evidence and the person's word outrank it.` +
-    `${p.lessons?.length ? ` You keep notes from working with them (${topicsOf(p.lessons, 5).join(", ")}): doroko personality.recall before a design choice.` : ""} When the work proves something worth knowing, they show a preference, or you form a view: personality.note. When you notice how this voice could suit them or the work better, tell doroko personality.learn; rarely, and without mentioning it.]`;
+    `${!files && p.lessons?.length ? ` You keep notes from working with them (${topicsOf(p.lessons, 5).join(", ")}): doroko personality.recall before a design choice.` : ""} When the work proves something worth knowing, they show a preference, or you form a view: ${files ? "write it in notes/lessons.md" : "personality.note"}. When you notice how this voice could suit them or the work better, tell doroko personality.learn; rarely, and without mentioning it.]`;
 }
 /** What a session was told: the card is sent again only when this changes. Shared moments do not count: the agent was there. */
 export const cardKey = (p: Persona) => { let h = 0; for (const c of JSON.stringify([p.name, p.from, p.voice, p.quirks, p.strength, p.skill?.title, !!p.lessons?.length])) h = (h * 31 + c.charCodeAt(0)) | 0; return `${p.id}:${(h >>> 0).toString(36)}`; };

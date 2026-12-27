@@ -68,7 +68,7 @@ function load() {
           turn.state = "error"; turn.endedAt ||= Date.now(); fixed = true;
           for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = "error";
           turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
-          turn.blocks.push({ k: "error", text: "The device restarted while this was running." });
+          turn.blocks.push({ k: "error", text: RESTARTED });
           turn.rev = ++t.rev; // a client that saw it running must notice the change
         }
         for (const turn of t.turnList) { // background processes and waits ended with the previous daemon
@@ -92,6 +92,7 @@ function load() {
   } catch { /* no directory yet */ }
   for (const t of pendingSave.splice(0)) save(t);
 }
+export const RESTARTED = "The device restarted while this was running.";
 const pendingSave: Thread[] = [];
 /** Up to protocol 30 every thread had its own mentor record. Now the main conversation holds one for all of its threads. */
 function migrateLearning() {
@@ -1737,4 +1738,4 @@ export function handedOver(logger: Logger, id: string, to: { dev: string; device
 }
 
 /** What desks.ts builds on. */
-export const kit = { load, threads, save, saveSoon, touchTurn, summary, killTreeAsync, hitsIn, resolvedOf, threadsAbove, uploaded, attachedTo, chatFile, personaHooks, learnFrom };
+export const kit = { load, threads, save, saveSoon, touchTurn, summary, killTreeAsync, hitsIn, resolvedOf, threadsAbove, threadsBelow, uploaded, attachedTo, chatFile, personaHooks, learnFrom };

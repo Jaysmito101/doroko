@@ -10,6 +10,8 @@ import { type Outgoing } from "./composer.tsx";
 import { uploadFile, uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, UserMessage } from "./message.tsx";
 import { PlaceLine } from "../agents.tsx";
+import { ReadingNow } from "../persona.tsx";
+import type { PersonaRef } from "../../shared/persona.ts";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
 export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean; /** Personalities to answer here too; `only`: them alone. */ tag?: string[]; only?: boolean }): Promise<ThreadSummary | null> {
@@ -213,7 +215,7 @@ export const jumpPending = (thread: string) => wanted?.thread === thread;
 const places = new Map<string, { reply: number; into: number }>();
 export function jumpTo(thread: string, reply: number) { wanted = { thread, reply }; for (const f of wantSubs) f(); }
 
-export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
+export function Transcript({ turns, at, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
   /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
   onSendBack?: (turn: Turn, direct: boolean) => void;
   /** This conversation's side threads, and opening one (or a new one, without `open`) from a reply. */
@@ -300,6 +302,7 @@ export function Transcript({ turns, at, from, onRetry, onEdit, onQuote, threads,
               </div>
             );
           })}
+          {!!reading?.length && <ReadingNow dev={at.devId} who={reading} />}
         </div>
       </div>
       {away && <button type="button" class="jump" onClick={jump} aria-label="Go to the latest message"><Icon name="arrow-down" size={16} />{fresh && <span>New</span>}</button>}

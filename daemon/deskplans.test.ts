@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { validPeerOp } from "../shared/peerops.ts";
 import { validateRpc } from "../shared/rpc.ts";
-import { makePlan, describePlan } from "./deskplans.ts";
+import { GONE, makePlan, describePlan, nextRead } from "./deskplans.ts";
 
 const id = "1122334455667788", thread = "aaaaaaaaaaaaaaaa", here = { thread, device: "Other" };
 const now = Date.parse("2026-12-27T00:00:00Z");
@@ -36,4 +36,22 @@ test("remote plans require valid thread and delivery IDs, and cancellation is sc
   expect(validPeerOp({ ...delivery, id: "" })).toBeNull();
   expect(validateRpc("desk.cancelPlan", { persona: id, id })).toEqual({ persona: id, id });
   expect(validateRpc("desk.cancelPlan", { id })).toBeNull();
+});
+
+test("a watch covers the side threads: from where they are when it begins, and new ones from their start", () => {
+  const plan = { ...makePlan(id, "watch", { task: "Watch" }, here, "Home", now), cursor: "r1" };
+  const root = (cursor: string, children: [string, string][]) => ({ cursor, text: cursor === "r1" ? "" : "new", children: children.map(([id, last]) => ({ id, last })) });
+  expect(nextRead(plan, root("r1", [["a", "a1"], ["b", ""]]))).toBeUndefined();
+  expect(plan.children).toEqual({ a: "a1", b: "" });
+  expect(nextRead(plan, root("r2", [["a", "a2"], ["b", ""]]))).toEqual({ thread, more: true }); // the chat itself first
+  expect(nextRead(plan, root("r1", [["a", "a2"], ["b", ""]]))).toEqual({ thread: "a", more: false });
+  expect(nextRead(plan, root("r1", [["a", "a1"], ["b", ""], ["c", "c1"]]))).toEqual({ thread: "c", more: false });
+  expect(nextRead(plan, root("r1", [["b", "b1"]]))?.thread).toBe("b");
+  expect(plan.children).toEqual({ b: "" }); // a deleted one is dropped
+  expect(nextRead(plan, { cursor: "r1", text: "" })).toBeUndefined(); // an older device names none
+});
+
+test("only a chat that is gone or closed ends a watch, never a device that is away or restarting", () => {
+  for (const m of ["that chat does not exist any more, or was handed over", "this chat keeps agents out: the person can change that in its menu"]) expect(GONE.test(m)).toBe(true);
+  for (const m of ["the other device could not be reached", "not connected", "channel is closed"]) expect(GONE.test(m)).toBe(false);
 });
