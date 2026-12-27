@@ -10,9 +10,9 @@ import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.t
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
 import * as bridge from "./bridge/index.ts";
 import * as personas from "./persona.ts";
-import { handleOf, hostNames, taggedIn, HOST, ROUND } from "../shared/persona.ts";
+import { handleOf, hostNames, refOf, taggedIn, HOST, ROUND, type PersonaRef } from "../shared/persona.ts";
 import { mentions as namesAgent } from "../shared/desk.ts";
-import { QUIET, REACTIONS, YOU, quiet, reacted, sentAway, type Emote } from "../shared/follow.ts";
+import { QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
@@ -458,7 +458,8 @@ export async function tagged(logger: Logger, a: SendArgs & { thread: string; tag
   const missing = tag.find((id) => !ids.includes(id));
   if (missing) throw new Error(`${personas.get(missing)?.name ?? "That agent"} has no session yet: start it on the Agents page`);
   if (hooks.desks.closed(t)) throw new Error("this conversation keeps agents out (change that in its menu)");
-  const left = Math.max(ROUND, ids.length + 2);
+  const left = Math.max(ROUND, ids.length + 2), off = sentAway(a.prompt, can);
+  if (!t.desk) for (const id of ids) if (!off.some((p) => p.id === id) && [t, ...threadsAbove(t.id)].some((x) => x.notReading?.some((y) => y.id === id))) setReads(t.id, id, true); // called by the person again: it is welcome again
   if (t.desk) { // on an agent's page the others join in: it answers first, unless the message starts with someone else
     const me = t.desk.persona, d = t as Thread & { desk: NonNullable<Thread["desk"]> }, msg = { prompt: a.prompt, images: a.images, files: a.files };
     if (!only || ids[0] === me) return hooks.desks.talk(logger, d, { ...msg, next: ids.filter((id) => id !== me), left });
@@ -483,6 +484,19 @@ export function setAgentsOut(id: string, out: boolean): ThreadSummary {
   return summary(t);
 }
 
+export const markLeft = (turn: Turn, who: PersonaRef[]) => { turn.left = [...(turn.left ?? []).filter((x) => !who.some((y) => y.id === x.id)), ...who.map(({ id, name, emoji, hue, v }) => ({ id, name, emoji, hue, v }))].slice(-40); };
+/** "Tom, go away" and nothing else: they go at once, also in the middle of a reply, and nobody is started to answer that. Undefined: it is an ordinary message. */
+export function dismiss(logger: Logger, a: SendArgs): (ThreadSummary & { turn: string }) | undefined {
+  load(); const t = a.thread ? threads.get(a.thread) : undefined;
+  if (!t || t.desk || t.helper || t.mentor || t.handedOver || t.ws !== a.ws || a.via || a.images?.length || a.files?.length || a.mentions?.length || !personas.enabled() || !hooks.desks || hooks.desks.closed(t)) return;
+  const who = onlySentAway(a.prompt, hooks.desks.reachable()); if (!who.length) return;
+  for (const x of t.turnList) if (x.state === "running" && x.guest && who.some((p) => p.id === x.persona?.id)) hooks.desks.stopTurn(logger, t.id, x.id);
+  for (const p of who) setReads(t.id, p.id, false);
+  const now = Date.now(), turn: Turn = { id: randomBytes(6).toString("hex"), prompt: a.prompt, attachments: [], startedAt: now, endedAt: now, state: "done", blocks: [], rev: ++t.rev, guest: true, quiet: true, persona: refOf(who[0]!) };
+  markLeft(turn, who.map(refOf)); t.turnList.push(turn); t.turns = t.turnList.length; t.updatedAt = now; save(t); notify(t.ws, "chat");
+  logger.info(`agent thread ${t.id}: ${who.length} left`);
+  return { ...summary(t), turn: turn.id };
+}
 /** One agent no longer reads along here and in the side threads, or does again. It still answers when called. */
 export function setReads(id: string, persona: string, on: boolean): ThreadSummary {
   const t = own(id), p = personas.get(persona);
@@ -1357,6 +1371,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (mates.length && (mine || via === "queue" || via === "steer")) {
     const away = sentAway(a.prompt, mates), meant = mates.filter((p) => !away.includes(p) && namesAgent(p.name, a.prompt)).slice(0, 4);
     for (const p of away) setReads(t.id, p.id, false);
+    if (away.length) markLeft(turn, away.map(refOf));
     if (away.length) brief += `[The person told ${away.map((p) => p.name).join(" and ")} to stop reading along here. That was not said to you: you go on reading and working as usual. Doroko has already done it, so only confirm it in a few words, and do the rest of the message if there is any. If they plainly meant something else, undo it with team.reading.]\n\n`;
     if (meant.length) brief += `[${meant.map((p) => p.name).join(" and ")}: the person's own agents, who read this chat themselves. What the message says to one of them is for that agent, not for you: do not answer in its place or apply it to yourself. Do what is left for you.]\n\n`;
   }

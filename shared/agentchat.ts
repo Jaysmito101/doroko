@@ -105,6 +105,8 @@ export type Turn = {
   reacts?: Reaction[];
   /** It had nothing to say, and at most left a reaction. */
   quiet?: true;
+  /** Agents that left the chat because of this message of the person. */
+  left?: PersonaRef[];
   /** On an agent's desk: it read what is in `place`, and wrote nothing there. */
   read?: true;
   /** What stayed with it from reading that. */

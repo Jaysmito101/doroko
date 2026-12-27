@@ -49,7 +49,8 @@ export function reactionsOn(turn: Pick<Turn, "seen" | "reacts">, on?: "ask"): { 
 }
 
 /** What the main agent makes of what others wrote in its chat: nothing, a reaction, or it answers. */
-export function parseHeard(raw: string): { answer: boolean; mark?: Emote } {
+export function parseHeard(raw: string): { answer: boolean; mark?: Emote; leave?: true } {
+  if (/^\W*LEAVE\b/i.test(raw)) return { answer: false, leave: true };
   const m = /^\W*(NOTHING|REACT|ANSWER)\b\W*(\w*)/im.exec(raw), mark = m?.[2]?.toLowerCase();
   return { answer: m?.[1]?.toUpperCase() === "ANSWER", ...(m?.[1]?.toUpperCase() === "REACT" && isEmote(mark) ? { mark } : {}) };
 }
@@ -125,18 +126,27 @@ export function around(turns: readonly Turn[], last: Turn): Map<string, { said: 
 
 const STOP = /\b(?:stop|sop|stpo|sotp|stopp|quit|don'?t|do not|doesn'?t|does not|need ?n'?t|no need|no longer|no more)\b/i, READING = /\b(?:read(?:ing|in|ign)?|reding|raeding|readng|lurk(?:ing|ign)?|listening|eavesdropping)\b/i;
 const HERE = /^(?:\W*\b(?:along|here|in|on|it|us|me|this|that|the|my|our|side|chat|chats|thread|threads|conversation|conversations|any|more|anymore|please|pls|plz|now|ok|okay|thanks|and|too|either)\b)*\W*$/i;
-/** Which agents a message tells to stop reading along ("Zib, stop reading this"). Only plain words to that effect: "stop reading the file" is work. */
+const GO = /\b(?:go(?:ing)? away|get out|get lost|step out|leave(?=\W*$|\s+(?:us|now|please|(?:this|the)\s+(?:chat|thread|conversation|talk))\b))\b/i, NOT = /\b(?:not|never|don'?t|no need to)\b/i;
+/** Which agents a message tells to stop reading along or to go ("Zib, stop reading this", "Tom, go away"). Only plain words to that effect: "stop reading the file" is work. */
 export function sentAway<T extends { name: string }>(text: string, agents: T[]): T[] {
   const out = new Set<T>();
   for (const s of text.replace(/```[\s\S]*?(```|$)|`[^`\n]*`/g, " ").split(/[.!?;\n]+/)) {
-    const stop = STOP.exec(s), rest = stop && s.slice(stop.index), verb = rest && READING.exec(rest);
+    const go = GO.exec(s), stop = go && !NOT.test(s.slice(0, go.index)) ? go : STOP.exec(s), rest = stop && s.slice(stop.index), verb = rest && (stop === go ? go && GO.exec(rest) : READING.exec(rest));
     if (stop && /\b(?:why|did|does|has|when|how|if)\b/i.test(s.slice(0, stop.index))) continue; // about it, not a wish
     if (!verb || s.trim().split(/\s+/).length > 16) continue;
     const after = rest.slice(verb.index + verb[0].length), bare = agents.reduce((x, a) => x.replace(new RegExp(`(?<![\\p{L}\\p{N}])@?${a.name.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, ".")).join("[\\s-]")}(?![\\p{L}\\p{N}])`, "iu"), " ").replace(new RegExp(`(^|\\W)@?${a.name.split(/\s+/)[0]!.replace(/[^\p{L}\p{N}]/gu, ".")}(?=\\W|$)`, "iu"), " "), after);
     if (!HERE.test(bare)) continue;
-    if (/\b(?:all|every|any|other)\s*(?:the\s+|my\s+)?(?:agents?|one|body)\b|\bagents\b/i.test(s)) agents.forEach((a) => out.add(a)); else for (const a of agents) if (mentions(a.name, s)) out.add(a);
+    if (/\b(?:all|every|any|other)\s*(?:the\s+|my\s+)?(?:agents?|one|body)\b|\bagents\b|\ball of you\b/i.test(s)) agents.forEach((a) => out.add(a)); else for (const a of agents) if (mentions(a.name, s)) out.add(a);
   }
   return [...out];
+}
+
+const FILLER = /^(?:hey|hi|ok|okay|and|or|please|pls|plz|now|thanks|thank|you|u|can|could|should|just|all|of|every|any|everyone|everybody|agents?|the|my|this|that|it|here|in|on|to|have|has|need|nt|me|us|be|for|along|chat|chats|thread|threads|conversation|any|more|anymore|longer|no|too|also|both|with|so|well|go|goes)$/i;
+/** The same, but only when the message says nothing else: then nobody has to answer it. */
+export function onlySentAway<T extends { name: string }>(text: string, agents: T[]): T[] {
+  const who = sentAway(text, agents), own = new Set(who.flatMap((a) => a.name.toLowerCase().split(/[^\p{L}\p{N}]+/u)));
+  const rest = text.replace(new RegExp(GO.source, "gi"), " ").replace(new RegExp(STOP.source, "gi"), " ").replace(new RegExp(READING.source, "gi"), " ").match(/[\p{L}\p{N}]+/gu) ?? [];
+  return rest.every((w) => FILLER.test(w) || own.has(w.toLowerCase()) || who.some((a) => mentions(a.name, w))) ? who : [];
 }
 
 // ---------------- in its own room ----------------

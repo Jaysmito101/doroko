@@ -89,6 +89,24 @@ export function relevance(p: { name: string; words: string[] }, asked: string, r
   for (const w of stems(p.words.join(" "))) if (!DULL.has(w) && !EVERYDAY.has(w)) { if (has(said, w)) mine += 2; else if (has(heard, w) || has(past, w)) rest += 1; }
   return (mentions(p.name, asked) ? 100 : 0) + (mine ? mine + rest : 0);
 }
+/** Words that say little about what someone is good at: they turn up in any long message. */
+const GENERIC = stems("test tests testing build building feature features fix fixes bug bugs debug theme design review extract tool tools tooling plan planning system systems long term run running write writing read reading reply replies replying workspace track tracking watching reminders scheduling history document documents documentation support quality data list check checks release risk ui creative technical");
+/** The words that set one agent apart: those that three or more of them list are nobody's own field. */
+export function ownWords(words: string[], everyone: string[][]): string[] {
+  const all = everyone.map((l) => stems(l.join(" ")));
+  return [...stems(words.join(" "))].filter((w) => !DULL.has(w) && !EVERYDAY.has(w) && !GENERIC.has(w) && !COMMON.has(w) && all.filter((l) => l.has(w)).length < 3);
+}
+/**
+ * Whether a chat is plainly about an agent's own field, so that it may come in without being called. Much stricter than `relevance`: only different words of
+ * `ownWords` count, written out. Talking with just the chat's agent, the person must have used two of them, and the reply more; where several agents
+ * talk (`group`) the talk itself counts too. 0: no.
+ */
+export function expertise(own: string[], asked: string, talk: string, group = false): number {
+  const said = stems(asked), heard = stems(talk), uses = (all: Set<string>, w: string) => all.has(w) || w.length >= 6 && [...all].some((x) => x.length >= 6 && (x.startsWith(w) || w.startsWith(x)));
+  let mine = 0, rest = 0; for (const w of own) if (uses(said, w)) mine++; else if (uses(heard, w)) rest++;
+  const score = 2 * mine + rest;
+  return (group ? mine + rest >= 3 && score >= 4 : mine >= 2 && score >= 6) ? score : 0;
+}
 /** Whether one remark mostly says what another already did: most of its words are in there. */
 export function repeats(a: string, b: string): boolean {
   const said = stems(b), mine = [...stems(a)].filter((w) => !COMMON.has(w) && !DULL.has(w));

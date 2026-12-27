@@ -18,7 +18,7 @@ import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
 import { createPortal } from "preact/compat";
 import { AskVoice, ProfileOf, ReactButton, Reactions, RefAvatar, usePeople } from "../persona.tsx";
-import { type PersonaRef, refOf } from "../../shared/persona.ts";
+import { handleOf, type PersonaRef, refOf } from "../../shared/persona.ts";
 import { AgentMark } from "./threadlist.tsx";
 import { isNew, useUnread } from "../unread.ts";
 import { type HelperBlock, useHelperTurn } from "../agents.tsx";
@@ -231,8 +231,10 @@ type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void
 export function AssistantMessage(p: ReplyProps) {
   const { turn, threads, onThread } = p;
   if (turn.discussion && !turn.persona) return null;
-  if (turn.quiet && !turn.blocks.length && !threads?.length && !turn.seen?.length) return null; // its reaction is on the message
-  if (turn.via !== "call") return <Reply {...p} />;
+  const left = !!turn.left?.length && <p class="left-note"><span class="faces">{turn.left.slice(0, 6).map((x) => <RefAvatar key={x.id} dev={p.at.devId} p={x} size={16} />)}</span><span>{turn.left.length > 3 ? `${turn.left.length} agents` : turn.left.map((x) => x.name).join(" and ")} left this chat. Tag {turn.left.length > 1 ? "them" : `@${handleOf(turn.left[0]!.name)}`} to bring {turn.left.length > 1 ? "them " : ""}back.</span></p>;
+  // Nothing was said: its reaction is on the message, and who read it is one line, without an empty reply around it.
+  if (turn.quiet && !turn.blocks.length && !threads?.length) return left || turn.seen?.length ? <div class="quiet-reply">{left}<Reactions dev={p.at.devId} thread={p.at.threadId} turn={turn} can={!!p.at.who} /></div> : null;
+  if (turn.via !== "call") return left ? <>{left}<Reply {...p} /></> : <Reply {...p} />;
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }
 function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: ReplyProps) {

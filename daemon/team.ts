@@ -85,6 +85,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       const all = name?.toLowerCase() === "all" ? desks.reachable() : it ? [it] : [];
       if (!all.length) throw new ApiError(404, `say which agent, or "all": ${desks.reachable().map((x) => x.name).join(", ") || "there are none"}`);
       for (const p of all) chat.setReads(t.id, p.id, on);
+      const now = t.turnList.find((x) => x.id === turnId()); if (now && !on) { chat.markLeft(now, all.map(refOf)); now.rev = ++t.rev; }
       return { ok: true, agents: all.map((p) => p.name), reading: on, note: on ? "They read along here again." : "They no longer read along here or in its side threads. They still answer when called with @." };
     },
     react: async ({ mark, to = "message", note }) => {

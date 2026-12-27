@@ -414,6 +414,31 @@ test("while the main agent is busy a call waits for it", () => {
   expect(t.asked).toEqual({ by: "Ada", said: "fix it", left: 2 }); chat.kit.threads.delete(t.id);
 });
 
+test("\"Tom, go away\" sends Tom off at once, stops what it was answering, and starts nobody", async () => {
+  const { hooks } = await import("./chatstate.ts"), real = hooks.desks!, id = "8c8c8c8c8c8c8c8c", log = { info() {}, warn() {}, error() {} } as any, stopped: string[] = [], P = await import("./persona.ts"), had = P.enabled();
+  P.setSettings({ enabled: true, updatedAt: Date.now() } as any); const tom = P.create({ name: "Tomkin", voice: "calm", work: ["tests"], field: "tests" }, "you");
+  const base = thread(id).turnList[0] as any; chat.kit.threads.set(id, thread(id, { turnList: [{ ...base, state: "running", id: "busy", guest: true, persona: { id: tom.id, name: tom.name } }] }) as any);
+  hooks.desks = { ...real, reachable: () => [tom], closed: () => false, stopTurn: (_l: any, _t: any, x: string) => { stopped.push(x); return { ok: true }; }, forget() {} } as any;
+  try {
+    const t = chat.kit.threads.get(id)! as any, a = { ws: t.ws, agent: t.agent, thread: id };
+    expect(chat.dismiss(log, { ...a, prompt: "tomkin go away and fix it" } as any)).toBeUndefined(); expect(t.turnList).toHaveLength(1);
+    expect(chat.dismiss(log, { ...a, prompt: "tomkin go away" } as any)).toBeDefined(); expect(stopped).toEqual(["busy"]);
+    expect(t.turnList[1]).toMatchObject({ prompt: "tomkin go away", state: "done", quiet: true, blocks: [], left: [{ id: tom.id }] }); expect(t.notReading).toEqual([{ id: tom.id, name: "Tomkin" }]);
+  } finally { hooks.desks = real; chat.kit.threads.delete(id); P.setSettings({ enabled: had, updatedAt: Date.now() } as any); }
+});
+
+test("nobody comes in uncalled while the person talks with one agent; into a talk of several only who knows the field, or whom the person names", async () => {
+  const desks = await import("./desks.ts"), base = thread("7b7b7b7b7b7b7b7b").turnList[0] as any, now = Date.now(); let n = 0;
+  const turn = (text: string, over: object = {}) => ({ ...base, id: `t${++n}`, prompt: "", startedAt: now - 1000 + n * 10, endedAt: now - 995 + n * 10, state: "done", via: undefined, blocks: [{ k: "text", text }], ...over });
+  const by = (id: string, text: string) => turn(text, { guest: true, via: "round", persona: { id, name: id } }), can = [["ada", "refactor tests"], ["bo", "refactor review"], ["cy", "terrain erosion shader heightmap"], ["dee", "testing building refactor"]].map(([id, w]) => ({ id, name: id, work: w!.split(" "), field: "" })) as any[];
+  const drawn = (turnList: any[], over = {}) => { const t = thread("7b7b7b7b7b7b7b7b", { turnList, ...over }) as any; return desks.drawnTo(t, desks.talkers(t, now), can).map((x) => x.id); };
+  const ask = "a faster erosion shader for the terrain heightmap, with tests", talk = "building it needs testing and a review";
+  expect(drawn([turn(talk, { prompt: ask })])).toEqual([]); expect(drawn([turn("", { prompt: ask, blocks: [] }), by("ada", talk)])).toEqual([]);
+  const both = (q: string) => [turn("", { prompt: q, blocks: [] }), by("ada", talk), by("bo", talk)];
+  expect(drawn(both(ask))).toEqual(["cy"]); expect(drawn(both("tests and building"))).toEqual([]); expect(drawn(both("tests; what does dee say?"))).toEqual(["dee"]);
+  expect(drawn(both(ask), { notReading: [{ id: "cy", name: "cy" }] })).toEqual([]); expect(drawn(both(ask), { desk: { persona: "ada" } })).toEqual([]);
+});
+
 test("an agent can see what a reply ran, with the output, without keys", async () => {
   const desks = await import("./desks.ts"), id = "6a6a6a6a6a6a6a6a", base = thread(id).turnList[0] as any;
   const tool = (name: string, input: string, output: string, status = "ok") => ({ k: "tool", id: name + input, name, input, output, status });

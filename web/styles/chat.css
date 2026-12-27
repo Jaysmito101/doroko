@@ -110,7 +110,7 @@ h3 > .thread-fold { padding: 0; }
 .msg-head > .mark { width: 22px; height: 22px; border-radius: 28%; font-size: 9px; } .mark-you { --m: var(--accent); }
 .msg-head > .msg-tools { flex: none; margin-left: auto; }
 @media (min-width: 900px) {
-  .msg:has(> .msg-head) { padding-left: 32px; }
+  .msg:has(> .msg-head), .turn:has(.msg-head) > :is(.quiet-reply, .left-note) { padding-left: 32px; }
   .msg-head > .mark, .msg-head .persona-av { position: absolute; left: 0; top: 3px; }
 }
 

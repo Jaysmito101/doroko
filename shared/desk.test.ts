@@ -62,3 +62,13 @@ test("whether a message concerns an agent is told from its words, without a mode
   expect(relevance(z, "commit and push the agents chat release", "Committed the chat change")).toBe(0);
   expect(relevance(z, "fix the popup layout", "")).toBe(RELEVANT);
 });
+
+test("coming in uncalled takes words of one's own field, several of them", async () => {
+  const { expertise, ownWords } = await import("./desk.ts");
+  const terra = ["terrain", "erosion", "shader", "heightmap", "tests"], all = [terra, ["refactor", "tests", "legacy"], ["refactor", "review"], ["refactor", "logs"]], own = ownWords(terra, all), old = ownWords(all[1]!, all);
+  expect(own).not.toContain("test"); expect(old).toHaveLength(1); // everyday words and what three of them do are nobody's own field
+  const ask = "A faster erosion method for the heightmap, with tests; no refactoring of legacy code", reply = "The shader walks the terrain. Tests, workspace, review, building.";
+  expect(expertise(own, ask, reply)).toBe(6); expect(expertise(old, ask, reply)).toBe(0);
+  expect(expertise(own, "go on", `${reply} erosion heightmap`)).toBe(0); expect(expertise(own, "go on", `${reply} erosion heightmap`, true)).toBe(4); // among several the talk itself counts
+  expect(expertise(own, "fix the shader", reply)).toBe(0); expect(expertise(own, "fix the shader", reply, true)).toBe(0);
+});

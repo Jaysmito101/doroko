@@ -53,10 +53,19 @@ test("whoever was called or spoke stays for a while, and is gone when bored or m
   expect(parseReading("MARK agree\nMOVE")).toEqual({ say: "", mark: "agree", moved: true });
 });
 
+test("a message that only sends agents away needs no answer; one that says more does", async () => {
+  const { onlySentAway } = await import("./follow.ts"), l = [{ name: "Tom" }, { name: "Zib Farrow" }, { name: "The Emperor" }], who = (s: string) => onlySentAway(s, l).map((x) => x.name);
+  for (const s of ["tom go away", "Tom, go away please.", "ok tom you can go away now, thanks", "@Tom stop reading here"]) expect(who(s)).toEqual(["Tom"]);
+  expect(who("tom and zib farrow go away")).toEqual(["Tom", "Zib Farrow"]); expect(who("all agents go away")).toHaveLength(3);
+  for (const s of ["tom go away and fix the tests", "Commit it. Tom, go away", "fix the popup, tom go away", "go away", "tom", "why did tom go away"]) expect(who(s)).toEqual([]);
+});
+
 test("telling an agent to stop reading is understood, also misspelt, and work about reading is not", () => {
   const l = [{ name: "Zib Farrow" }, { name: "Morrígan" }, { name: "Ada" }], who = (s: string) => sentAway(s, l).map((x) => x.name);
   for (const s of ["Zib stop reading this", "zib farrow, sop reading here please", "commit it. and Zib don't read this chat anymore", "stop reading this thread zib", "Stop lurking, Zib!", "@Zib-Farrow dont need to read this anymore", "Zib, you don't have to read here", "zib no need to read this chat anymore", "Zib doesnt need to read this"]) expect(who(s)).toEqual(["Zib Farrow"]);
   expect(sentAway("Ada dont read this anymore", [{ name: "Mo" }, { name: "Ada" }]).map((x) => x.name)).toEqual(["Ada"]); // a name inside another word is no name
+  for (const s of ["Zib go away", "ok @Zib-Farrow please leave", "zib, leave this chat", "get out zib"]) expect(who(s)).toEqual(["Zib Farrow"]);
+  expect(who("everyone go away please")).toHaveLength(3); for (const s of ["Zib, leave the tests alone", "Zib don't go away", "zib make the popup go away when I click outside", "why did Zib leave?"]) expect(who(s)).toEqual([]);
   expect(who("morrigan and ada stop reading here")).toEqual(["Morrígan", "Ada"]); expect(who("all agents stop reading this chat")).toEqual(["Zib Farrow", "Morrígan", "Ada"]);
   for (const s of ["Ada's parser should stop reading at EOF", "stop reading the config twice, like Ada said", "stop reading this", "Zib, why did you stop reading?x y", "why does Zib keep reading this", "Ada, you don't need to read the whole file", "no need to read the logs, Zib", "`Zib stop reading this`"]) expect(who(s)).toEqual([]);
 });
@@ -84,6 +93,7 @@ test("the main agent hears others: nothing, a reaction, or it answers", async ()
   const { parseHeard, quiet } = await import("./follow.ts");
   expect(parseHeard("NOTHING")).toEqual({ answer: false }); expect(parseHeard("REACT look")).toEqual({ answer: false, mark: "look" });
   expect(parseHeard("**ANSWER**: Tom asks about the test")).toEqual({ answer: true }); expect(parseHeard("REACT constructor")).toEqual({ answer: false });
+  expect(parseHeard("LEAVE")).toEqual({ answer: false, leave: true });
   expect(parseHeard("I would answer this")).toEqual({ answer: false });
   const turn = (over: object) => ({ id: "a", prompt: "", attachments: [], startedAt: 1, endedAt: 1, state: "done", blocks: [], rev: 1, ...over }) as any;
   const to = turn({ guest: true }), mine = turn({ via: "round", blocks: [{ k: "text", text: "👀" }] });
