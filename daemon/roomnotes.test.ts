@@ -2,9 +2,8 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Turn } from "../shared/agentchat.ts";
 import type { Lesson } from "../shared/lessons.ts";
-import { workNote } from "./agentcontext.ts";
+import { sideNote } from "./agentcontext.ts";
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "doroko-notes-"))), KEYS = ["LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"] as const, saved = KEYS.map((k) => process.env[k]);
 for (const k of KEYS) process.env[k] = k === "HOME" || k === "USERPROFILE" ? top : join(top, "config");
@@ -57,10 +56,8 @@ test.if(home)("each file says what it is for, also after it was moved, and a new
   N.describeFile(root, "stats/a.csv"); expect(N.aboutFiles(root).has("stats/a.csv")).toBe(false);
 });
 
-test("a called agent hears where the chat hangs and which project files it changed, by name and only the project's", () => {
-  const tool = (name: string, input: unknown, status = "ok") => ({ k: "tool", id: "x", name, input: JSON.stringify(input), status, output: "" }), turn = (...blocks: unknown[]) => ({ blocks }) as unknown as Turn;
-  const said = workNote([turn(tool("Edit", { file_path: "C:\\work\\app\\src\\old.ts" })), turn(tool("Write", { file_path: "C:/work/app/web/new.tsx" }), tool("Read", { file_path: "C:/work/app/seen.ts" }), tool("Edit", { file_path: "C:/Users/me/.ssh/config" }), tool("Edit", { file_path: "bad.ts" }, "error"), tool("file_change", { changes: [{ path: "docs/a.md" }] }))], "C:\\work\\app", { title: "Fix ] login", n: 4 });
-  expect(said).toContain("docs/a.md, web/new.tsx, src/old.ts"); expect(said).toContain('side thread, opened from reply 4 of "Fix   login"');
-  for (const x of ["seen.ts", ".ssh", "bad.ts", "C:"]) expect(said).not.toContain(x);
-  expect(workNote([turn()], "C:/work/app")).toBe("");
+test("an agent called into a side thread hears where it hangs, and how to read that chat", () => {
+  const said = sideNote({ parent: "aaaaaaaaaaaaaaaa", title: "Fix ] login", n: 4 });
+  expect(said).toContain('opened from reply 4 of "Fix   login" (chat aaaaaaaaaaaaaaaa)'); expect(said.length).toBeLessThan(200);
+  expect(sideNote(undefined)).toBe("");
 });

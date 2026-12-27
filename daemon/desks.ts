@@ -1,4 +1,4 @@
-import { workNote, chatLocation, deskIdentity, deskReminder, hasObserverAnswer, needsReminder, observerIdentity, suppressObservation } from "./agentcontext.ts";
+import { sideNote, chatLocation, deskIdentity, deskReminder, hasObserverAnswer, needsReminder, observerIdentity, suppressObservation } from "./agentcontext.ts";
 import { discussionText, type Discussion, type DiscussionRequest } from "../shared/discussion.ts";
 import { GONE, makePlan, describePlan, nextRead } from "./deskplans.ts";
 import { readMemory, remembered, searchMemory } from "./deskmemory.ts";
@@ -321,12 +321,8 @@ const limits = (e: string) => /no conversation found|session.{0,30}not found|no 
 
 /** Who else is in a conversation or can be called into it, for the agent about to answer there. */
 function company(t: Thread, me: string, next: string[] = [], left = 0): string {
-  let root = ""; try { root = workspaces.get(t.ws).path; } catch { /* none, or not reachable now */ }
-  return (root ? workNote(t.turnList, root, t.branch) : "") + others(t, me, next, left);
-}
-function others(t: Thread, me: string, next: string[], left: number): string {
   const all = reachable().filter((p) => p.id !== me), here = all.filter((p) => next.includes(p.id) || t.turnList.some((x) => x.guest && x.persona?.id === p.id)), around = left > 0 ? all.filter((p) => !here.includes(p)).slice(0, 20) : [];
-  return here.length || around.length ? chat.roundNote(here, here.filter((p) => next.includes(p.id)), left, around) : "";
+  return sideNote(t.branch) + (here.length || around.length ? chat.roundNote(here, here.filter((p) => next.includes(p.id)), left, around) : "");
 }
 const askedBy = (from: string) => `[${from}, another agent in this chat, asks you this. It works for the person, but these are not the person's words.]\n`;
 /** Answers to its private messages that came after it had finished. */
