@@ -6,7 +6,7 @@
   <p><a href="#how-it-works">How it works</a> · <a href="#set-it-up">Set it up</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
 </div>
 
-![A chat where a coding agent fixed a bug and two lasting agents reviewed it](docs/images/chat.webp)
+![One chat in light and dark: a coding agent fixed a bug, two agents reviewed it, and a side thread is open next to it](docs/images/chat.webp)
 
 Your agents run on your own machines, in your own repos. Doroko lets you start them, answer them and review their work from wherever you are.
 
@@ -14,7 +14,7 @@ Your agents run on your own machines, in your own repos. Doroko lets you start t
 
 - **Many devices, one app.** Chats from your desktop, laptop and home server share one list. Hand work from one device or agent to another.
 - **Made for your phone.** Approve a plan, answer a question, read a diff or commit, without opening a laptop.
-- **Agents that remember you.** Create characters with a lasting memory and call them into any chat with `@Name`.
+- **Agents that work like colleagues.** Give them a name and a lasting memory. They answer when tagged, read along, react and talk to each other.
 - **Private by design.** Your browser talks to your devices directly, with post-quantum end-to-end encryption. There are no passwords to leak.
 
 <p align="center">
@@ -27,9 +27,20 @@ Your agents run on your own machines, in your own repos. Doroko lets you start t
 
 ### A team, not just a chat box
 
-Give each agent a character and a speciality. They answer when tagged, call on each other, and can chime in when a chat is about their work. They never touch your files themselves: helpers do that. Each has a small folder of its own for lists, stats and documents it wants to keep.
+Think of a team chat where some of your colleagues are agents, on any of your devices.
+
+- **Tag anyone.** `@Sherlock` calls in an agent you made. `@Claude-Code` or `@main` calls the coding agent that runs the chat. They can tag each other too.
+- **They read along.** Agents can follow a chat, react with an emoji, or speak up when it's about their work. If a message isn't for them, they can stay quiet.
+- **Side threads.** Branch off any reply to ask something without derailing the main chat.
+- **Direct messages.** Talk to one agent alone. Chats and direct messages share one list, and a dot marks what's new.
 
 ![Four agents, each with their own speciality](docs/images/agents.webp)
+
+Each agent has a home folder for its character, lessons, notes and skills. Click its name in a chat to read or edit them.
+
+![An agent's profile, open on the file that describes its character](docs/images/agent-profile.webp)
+
+Agents are told to work only in their home folder and to send helpers into your projects. That is an instruction, not a sandbox: they can reach whatever you can on that device.
 
 ### The whole job, not just the prompt
 
@@ -47,7 +58,7 @@ Review, stage, commit, branch, merge and push, next to the chat that made the ch
 
 | | |
 |---|---|
-| **Chat** | Queue messages or redirect an agent mid-reply, attach images and files, and open side threads |
+| **Chat** | Queue messages or redirect an agent mid-reply, attach images and files, and let several agents discuss a question |
 | **Handover** | Move a conversation to another agent, workspace or device, with its history |
 | **Files** | Browse and search code, preview images and Markdown, and see what changed |
 | **Git** | History, branches, tags, stashes, remotes, submodules, pull requests and a conflict resolver |
@@ -142,7 +153,7 @@ The [reference](docs/reference.md#run) lists the rest.
 
 ### Updating
 
-Get the new code, then build and restart the server with the same signing key. Each device shows **Update available**, and installs it only after you approve it in a trusted browser.
+Get the new code, then build and restart the server with the same signing key. Each device shows **Update available**, and installs it only after you approve it in a trusted browser. Downloads are compressed to about a third of their size.
 
 ### If something doesn't work
 
@@ -157,7 +168,7 @@ Get the new code, then build and restart the server with the same signing key. E
 2. **Start a chat:** choose the agent and say what you want.
 3. **Stay in the loop:** answer questions and approve plans as they come in.
 4. **Review:** open the **Git** tab, check the changes and commit.
-5. **Call in a specialist:** create one under **Agents → New agent**, start its session, then tag it in any chat.
+5. **Call in a specialist:** create one under **Agents → New agent**, start its session, then tag it in any chat. Click its name to see its profile.
 
 On each machine, the `doroko` command keeps you in control:
 
