@@ -513,12 +513,15 @@ export const nods = (x: Turn, since = 0, but?: string) => {
   const l = [...(x.reacts ?? []).map((r) => ({ ...r, name: r.id === YOU ? "The person" : r.name })), ...(x.seen ?? [])].filter((s) => s.mark && s.at > since && s.id !== but);
   return l.length ? `(${l.map((s) => `${s.name} ${REACTIONS[s.mark!]}${"on" in s && s.on ? ` on "${x.prompt.replace(/\s+/g, " ").slice(0, 60)}"` : ""}${s.note ? ` ${s.note}` : ""}`).join("; ")})` : "";
 };
-export function saidHere(turns: Turn[], max = 16_000): string {
+/** What the main agent of a conversation is called where others read it: only "the agent" would be read by a named agent as itself. */
+export const hostLabel = (t: Thread) => t.desk ? t.title : `${agentName(t.agent)} (the main agent)`;
+export function saidHere(turns: Turn[], max = 16_000, host = "The agent"): string {
+  const speaker = (x: Turn) => !x.persona ? host : x.guest || x.via === "persona" || host === "The agent" || host === x.persona.name ? x.persona.name : `${host}, in the voice of ${x.persona.name}`;
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s, out: string[] = [];
   for (const x of [...turns].reverse()) {
     if (x.via === "compact") continue;
     const text = x.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
-    const part = `${unprompted(x) || !x.prompt ? "" : `${x.via === "agent" ? "Another agent" : "The person"}: ${cut(x.prompt, 3000)}\n\n`}${x.via === "call" ? "(answered in a side thread)" : `${x.persona?.name ?? "The agent"}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
+    const part = `${unprompted(x) || !x.prompt ? "" : `${x.via === "agent" ? "Another agent" : "The person"}: ${cut(x.prompt, 3000)}\n\n`}${x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
     if ((max -= part.length) < 0 && out.length) break;
     out.unshift(part);
   }

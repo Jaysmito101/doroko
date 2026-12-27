@@ -293,6 +293,7 @@ test("what was said in a thread names who said it, keeps the newest, and shows a
   const turns = [turn(1, "tabs or spaces?", "Tabs."), turn(2, "", "Spaces, @Bo?", { via: "round", guest: true, persona: { id: "a", name: "Ada" } })];
   expect(chat.saidHere(turns)).toBe("The person: tabs or spaces?\n\nThe agent: Tabs.\n\nAda: Spaces, @Bo?");
   expect(chat.saidHere(turns, 20)).toBe("Ada: Spaces, @Bo?");
+  expect(chat.saidHere(turns, undefined, "Codex (the main agent)")).toContain("Codex (the main agent): Tabs.\n\nAda: Spaces"); // a named agent must not take its words for its own
 });
 
 test("an agent is told whom it can call who was not there yet, but not on the last reply of a round", () => {

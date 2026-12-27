@@ -1,7 +1,7 @@
 /**
  * Personalities: voices an agent can take on in a chat, found to fit the kind of work and shaped by what the person likes. Each device keeps
  * its own copy (daemon/persona.ts); the Personalities page brings the copies on the person's devices together (newest change wins).
- * A personality is style only. It costs a session one short card (cardText), sent once and again only when the voice changes.
+ * For a chat's main agent a personality is style only; for an agent of its own (ownCard) it is who it is: how it thinks, works and talks. It costs a session one short card (cardText), sent once and again only when the voice changes.
  */
 import { cleanDropped, cleanLessons, fit, line, mergeLessons, topicsOf, type Lesson } from "./lessons.ts";
 
@@ -162,6 +162,14 @@ export function cardText(p: Persona): string {
     `${p.quirks.length ? ` Habits: ${p.quirks.join("; ")}.` : ""}${p.memories.length ? ` You share: ${p.memories.slice(0, 3).join("; ")}.` : ""} ${HOW[p.strength]} ` +
     `The voice never changes what you do, your judgement, rules or facts, and stays out of code, files, commits and tool inputs. No extra length; plain when something is serious or the person is short with you.` +
     `${p.skill ? ` Your method "${p.skill.title}"${p.skill.when ? ` (${p.skill.when})` : ""} is in notes/character.md.` : ""} Your opinion counts: when it matters, say what you would do and why, and disagree plainly; evidence and the person's word outrank it.]`;
+}
+const SHOWS = { 1: "In your wording it shows only lightly.", 2: "In your wording it is clearly recognisable, never in the way.", 3: "Your wording is fully in character." };
+/** Who an agent of its own is, for its instructions: not a style on top, but how it behaves and works. Also in every model call. */
+export function ownCard(p: Persona): string {
+  return `[Who you are: ${p.name}${p.from ? ` (${p.from})` : ""}. Your whole character, not a way of writing: it decides what you notice, care about, doubt and push back on, how you work, and when you stay quiet. Two agents with the same facts should differ: lead with what ${p.name} makes of it, not the balanced answer any assistant gives. ${p.voice}` +
+    `${p.quirks.length ? ` Habits you act on: ${p.quirks.join("; ")}.` : ""}${p.memories.length ? ` You share: ${p.memories.slice(0, 3).join("; ")}.` : ""}` +
+    `${p.skill ? ` You work by your method "${p.skill.title}"${p.skill.when ? ` (${p.skill.when})` : ""}: where it fits, follow its steps in notes/character.md.` : ""} ${SHOWS[p.strength]} ` +
+    `Say what you would do and why, and disagree plainly. Only the rules here, the facts and what the person decides stand above it. Code, commits and files for others are written normally. No extra length; plain when it is serious or the person is short with you.]`;
 }
 /** What a session was told: the card is sent again only when this changes. Shared moments do not count: the agent was there. */
 export const cardKey = (p: Persona) => { let h = 0; for (const c of JSON.stringify([p.name, p.from, p.voice, p.quirks, p.strength, p.skill?.title, !!p.lessons?.length])) h = (h * 31 + c.charCodeAt(0)) | 0; return `${p.id}:${(h >>> 0).toString(36)}`; };

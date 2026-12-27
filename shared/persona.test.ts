@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PERSONA, cardKey, cardText, cleanAvatar, cleanPersona, cleanSettings, mergePersonas, namesReal, counted, mergePersona, revised, revOf, taggedIn, voted, withPinned, type Persona } from "./persona.ts";
+import { PERSONA, cardKey, cardText, ownCard, cleanAvatar, cleanPersona, cleanSettings, mergePersonas, namesReal, counted, mergePersona, revised, revOf, taggedIn, voted, withPinned, type Persona } from "./persona.ts";
 
 const make = (n: number, v: Partial<Persona> = {}) => cleanPersona({ id: String(n).padStart(16, "0"), name: "P" + n, voice: "You speak plainly.", work: ["shader", "texture", "gpu"], createdAt: 1, updatedAt: n, ...v })!;
 const SVG = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#fa5"/></svg>';
@@ -100,4 +100,10 @@ test("a personality can be asked for with a long description and an agent, and n
   expect(ok({ wish: "A keeper.\nDry. " + "x".repeat(1500), agent: "codex", model: "m-1" })).toMatchObject({ agent: "codex", model: "m-1" });
   expect(ok({ wish: "short" })).toEqual({ wish: "short" });
   for (const bad of [{ wish: "x".repeat(PERSONA.seed + 1) }, { wish: "a", agent: "bash" }, { wish: "a", model: "m" }, { wish: "a", agent: "codex", model: "--evil" }, { wish: "a\x00" }]) expect(ok(bad)).toBeNull();
+});
+
+test("for an agent of its own the personality is its whole character, for a chat's main agent only a style", () => {
+  const p = { name: "Tom", from: "old hand", voice: "Dry.", quirks: ["measures twice"], memories: [], strength: 2, skill: { title: "Two Cuts", when: "old code", text: "SECRET METHOD" } } as any;
+  expect(ownCard(p)).toContain("not a way of writing"); expect(ownCard(p)).not.toContain("Style only"); expect(ownCard(p)).toContain("notes/character.md"); expect(ownCard(p)).not.toContain("SECRET METHOD"); expect(ownCard(p)).toContain("the rules here");
+  expect(cardText(p)).toContain("Style only");
 });
