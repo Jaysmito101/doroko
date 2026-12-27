@@ -10,16 +10,19 @@ import { useAgentChoice } from "./chat/picker.tsx";
 import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { LocalMenu } from "./local.tsx";
-import { DeskChat, SessionOptions, stateOf, useDesks } from "./agents.tsx";
+import type { Persona } from "../shared/persona.ts";
+import { DeskChat, type DeskOn, SessionOptions, stateOf, useDesks } from "./agents.tsx";
 import { Avatar, ProfileSheet, useAgentDirectory } from "./persona.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
+import { chatIsNew, isNew, useUnread } from "./unread.ts";
 import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
 
-type Row = ThreadSummary & { dev: string; cached?: boolean };
+type Row = ThreadSummary & { dev: string; cached?: boolean; /** A direct message with an agent. */ dm?: { desk: DeskOn; p: Persona } };
+const isBusy = (d: DeskOn) => d.state === "working" || d.state === "helper";
 const PAGE = 25;
 const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"], ["resolved", RESOLVED]] as const;
 
@@ -79,7 +82,7 @@ function useAllChats(dir: Directory) {
 /**
  * Chats (#/): every conversation on every device and with every agent, in one window. The list is on the left; the open conversation, or a
  * new chat, on the right (on a phone, one at a time). It uses the same conversation view as a workspace's Agent tab; that tab stays where
- * it was, for when you go to a workspace yourself. DMs and notifications share the sidebar.
+ * it was, for when you go to a workspace yourself. Direct messages with agents are in the same list; notifications share the sidebar.
  */
 export function ChatsPage({ route }: { route: Route }) {
   usePageTitle("Chats");
@@ -90,18 +93,22 @@ export function ChatsPage({ route }: { route: Route }) {
   const open = a === "c" && !!dev && !!ws && !!thread;
   const fresh = route.q.get("new") === "1" || a === "new";
   const notes = route.q.get("view") === "notifications" || a === "inbox";
-  const dms = route.q.get("view") === "dms", dm = route.q.get("dm");
-  const people = useAgentDirectory(dir, dms || !!dm);
-  const sessions = useDesks(people.able);
+  const dm = route.q.get("dm");
+  const people = useAgentDirectory(dir);
+  const sessions = useDesks(people.able, dm ? 4000 : 10_000);
+  const all = useAllChats(dir), since = useUnread();
   const loading = people.loading || !sessions.ready;
   const contacts = people.settings?.enabled ? sessions.desks.flatMap((desk) => {
     const p = people.everyone.find((x) => x.id === desk.id);
     return p ? [{ desk, p, status: stateOf(desk), device: people.nameOf(desk.dev), at: desk.updatedAt ?? desk.startedAt }] : [];
   }).sort((a, b) => b.at - a.at || a.p.name.localeCompare(b.p.name)) : [];
+  // A direct message with an agent is a conversation like any other. It counts as working only while it answers there, not when it is busy in another chat.
+  const talks: Row[] = contacts.map(({ desk, p, at }) => ({ id: desk.thread, dev: desk.dev, ws: "", agent: desk.agent, title: p.name, createdAt: desk.startedAt, updatedAt: at, turns: desk.turns, running: isBusy(desk) && !desk.now, ...(desk.preview ? { preview: desk.preview } : {}), dm: { desk, p } }));
+  const rows = [...all.rows.filter((t) => !t.branch), ...talks]; // side threads live inside their conversation
+  const newChat = (t: Row) => t.dm ? newDm(t.dm.desk, t.updatedAt) : !t.branch && !t.resolved && !(open && t.id === thread) && chatIsNew(t, since);
+  const newDm = (d: DeskOn, at: number) => d.thread !== dm && isNew({ id: d.thread, updatedAt: at, turns: d.turns, running: isBusy(d) && !d.now }, since);
   const selected = contacts.find(({ desk }) => desk.thread === dm);
   const [profile, setProfile] = useState("");
-  const [query, setQuery] = useState("");
-  const matches = contacts.filter(({ p, device, desk }) => [p.name, device, desk.preview].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
   const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), view: v === "chats" ? undefined : v });
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
@@ -120,37 +127,14 @@ export function ChatsPage({ route }: { route: Route }) {
     <div class={"chatsplit"}>
       <div class={"agentview" + (open || fresh || dm ? " has-main" : "") + (side ? "" : " no-side")}>
         <aside class="agent-side" aria-label="Chats">
-          <div class="chats-tabs"><Segmented value={notes ? "notifications" : dms ? "dms" : "chats"} label="Conversation lists" onChange={showList}
-            options={[["chats", "Chats"], ["dms", "DMs"], ["notifications", "Notifications", unread]]} /></div>
-          <div class="agent-side-list">{notes ? <Notifications /> : dms ? (
-            <div class="stack">
-              <div class="chats-bar">
-                <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={query} placeholder="Search agents" aria-label="Search agents" onInput={(e) => setQuery(e.currentTarget.value)} /></div>
-                <IconButton icon="plus" label="Start or manage agents" class="chats-new" onClick={() => go(["personalities"])} />
-              </div>
-              {matches.length ? <ul class="threads">{matches.map(({ desk, p, status, device, at }) => (
-                <li key={desk.thread} class={"thread" + (dm === desk.thread ? " sel" : "")}>
-                  <a class="thread-link" href={href([], { view: "dms", dm: desk.thread })} aria-current={dm === desk.thread ? "page" : undefined}>
-                    <Avatar p={p} svg={p.avatar} size={34} />
-                    <span class="thread-main">
-                      <span class="thread-top"><span class="thread-title truncate">{p.name}</span><time class="thread-when" dateTime={new Date(at).toISOString()}>{shortWhen(at)}</time></span>
-                      <span class="thread-sub truncate">{desk.preview || "No messages yet"}</span>
-                      <span class="thread-meta">
-                        <Icon name="monitor" size={12} /><span class="truncate">{device}</span>
-                        {(desk.state !== "idle" || desk.queue.length > 0) && <span class={"truncate " + (status.tone === "ok" ? "live-text" : "warn-text")}>· {status.text}</span>}
-                      </span>
-                    </span>
-                  </a>
-                </li>
-              ))}</ul> : loading ? <Spinner /> : contacts.length ? <p class="muted">No matching agents</p> :
-                <Empty icon="message" title="No agents available">Connect their device or <a href={href(["personalities"])}>start an agent</a>.</Empty>}
-            </div>
-          ) : <AllChats dir={dir} current={open ? thread : ""} fresh={fresh} />}</div>
+          <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Conversation lists" onChange={showList}
+            options={[["chats", "Chats", rows.filter(newChat).length], ["notifications", "Notifications", unread]]} /></div>
+          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} current={open ? thread : dm ?? ""} fresh={fresh} />}</div>
         </aside>
         <section class="agent-main">
           {dm ? <>
             <BarHeader class="chat-head bare">
-              <IconButton icon="chevron-left" label="Back to DMs" class="chat-back" onClick={() => go([], { view: "dms" })} />{sideToggle}
+              <IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} />{sideToggle}
               {selected ? <>
                 <Avatar p={selected.p} svg={selected.p.avatar} size={30} />
                 <div class="grow truncate"><strong>{selected.p.name}</strong><div class="small faint truncate">{selected.status.text} · {selected.device}</div></div>
@@ -159,10 +143,10 @@ export function ChatsPage({ route }: { route: Route }) {
                 <SessionOptions key={selected.desk.thread} p={selected.p} desk={selected.desk}
                   devices={people.able.map((id) => ({ id, name: people.nameOf(id) }))} nameOf={people.nameOf}
                   onChange={() => { sessions.reload(); people.reload(); }}
-                  onNavigate={(thread) => go([], { view: "dms", dm: thread })} />
+                  onNavigate={(thread) => go([], { dm: thread })} />
               </> : <strong>Direct messages</strong>}
             </BarHeader>
-            {selected && profile === selected.p.id && <ProfileSheet p={selected.p} dir={people} onClose={() => setProfile("")} onDeleted={() => { setProfile(""); go([], { view: "dms" }); }} />}
+            {selected && profile === selected.p.id && <ProfileSheet p={selected.p} dir={people} onClose={() => setProfile("")} onDeleted={() => { setProfile(""); go([]); }} />}
             {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} onChange={sessions.reload} /> :
               loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
           </> : open
@@ -176,25 +160,24 @@ export function ChatsPage({ route }: { route: Route }) {
   );
 }
 
-function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fresh: boolean }) {
-  const all = useAllChats(dir);
-  const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
-  const rows = useMemo(() => all.rows.filter((t) => !t.branch), [all.rows]); // side threads live inside their conversation
+function AllChats({ dir, all, rows, isNew, current, fresh }: { dir: Directory; all: ReturnType<typeof useAllChats>; rows: Row[]; isNew: (t: Row) => boolean; current: string; fresh: boolean }) {
+  const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [kind, setKind] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
   const manyDevices = useMemo(() => new Set(rows.map((r) => r.dev)).size > 1, [rows]); // with one, its name says nothing
-  const agentsSeen = useMemo(() => [...new Set(rows.map((r) => r.agent))].sort(), [rows]);
+  const agentsSeen = useMemo(() => [...new Set(rows.filter((r) => !r.dm).map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return rows.filter((t) => {
       if (device && t.dev !== device) return false;
-      if (agent && t.agent !== agent) return false;
+      if (kind && (kind === "dms") !== !!t.dm) return false;
+      if (agent && (t.dm || t.agent !== agent)) return false;
       if (status === "active" && !busy(t)) return false;
       if (status === "waiting" && !asking(t)) return false;
       if (status === "resolved" ? !t.resolved : t.resolved && !q) return false; // put away: under its own filter, or found by searching
-      const text = `${t.title} ${t.preview ?? ""} ${workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? ""}`.toLowerCase();
+      const text = `${t.title} ${t.preview ?? ""} ${t.dm ? dir.devices.find((d) => d.id === t.dev)?.name ?? "" : workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? ""}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
-  }, [rows, q, device, agent, status, dir.devices.length]);
-  const picked = !!(device || agent || status), filtering = !!q || picked;
+  }, [rows, q, device, kind, agent, status, dir.devices.length]);
+  const picked = !!(device || kind || agent || status), filtering = !!q || picked;
   const resolved = rows.filter((t) => t.resolved).length;
   const sorted = [...filtered].sort((a, b) => Number(!!a.resolved) - Number(!!b.resolved) || Number(asking(b)) - Number(asking(a)) || b.updatedAt - a.updatedAt).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
@@ -211,16 +194,17 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
       </div>
       {(showFilters || picked) && <div class="chats-filters">
         <Select sm label="Device" value={device} onChange={reset(setDevice)} options={[{ value: "", label: "All devices" }, ...dir.devices.map((d) => ({ value: d.id, label: d.name, hint: d.online ? undefined : "offline" }))]} />
+        <Select sm label="Kind" value={kind} onChange={reset(setKind)} options={[{ value: "", label: "Chats and DMs" }, { value: "chats", label: "Chats only" }, { value: "dms", label: "DMs only" }]} />
         <Select sm label="Agent" value={agent} onChange={reset(setAgent)} options={[{ value: "", label: "All agents" }, ...agentsSeen.map((a) => ({ value: a, label: AGENT_LABEL[a] ?? a }))]} />
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
-        {picked && <Button sm ghost onClick={() => { setDevice(""); setAgent(""); setStatus(""); setShown(PAGE); setShowFilters(false); }}>Clear</Button>}
+        {picked && <Button sm ghost onClick={() => { setDevice(""); setKind(""); setAgent(""); setStatus(""); setShown(PAGE); setShowFilters(false); }}>Clear</Button>}
       </div>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No open chats."}</p> : <>
         {groupThreads(sorted).map(([title, list]) => (
           <section key={title}>
             <h2 class="thread-day">{title}</h2>
-            <ul class="threads">{list.map((t) => <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} devices={manyDevices} />)}</ul>
+            <ul class="threads">{list.map((t) => t.dm ? <DmRow key={t.dev + t.id} t={t} dm={t.dm} dir={dir} sel={t.id === current} fresh={isNew(t)} /> : <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} fresh={isNew(t)} devices={manyDevices} />)}</ul>
           </section>
         ))}
         <div class="row chats-more">
@@ -235,16 +219,35 @@ function AllChats({ dir, current, fresh }: { dir: Directory; current: string; fr
 
 const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity" };
 
-function ChatRow({ t, dir, sel, devices }: { t: Row; dir: Directory; sel: boolean; devices: boolean }) {
+const NewDot = () => <i class="new-dot" role="img" aria-label="New messages" title="New messages" />;
+
+/** A direct message: the agent's own face instead of a coding agent's mark. */
+function DmRow({ t, dm: { desk, p }, dir, sel, fresh }: { t: Row; dm: NonNullable<Row["dm"]>; dir: Directory; sel: boolean; fresh: boolean }) {
+  const status = stateOf(desk);
+  return (
+    <li class={"thread" + (sel ? " sel" : fresh ? " is-new" : "")}>
+      <a class="thread-link" href={href([], { dm: t.id })} aria-current={sel ? "true" : undefined}>
+        <Avatar p={p} svg={p.avatar} size={32} />
+        <span class="thread-main">
+          <span class="thread-top"><span class="thread-title truncate">{p.name}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time>{fresh && <NewDot />}</span>
+          <span class="thread-sub truncate">{t.preview || "No messages yet"}</span>
+          <span class="thread-meta"><Icon name="user" size={12} /><span class="truncate">DM · {dir.devices.find((d) => d.id === t.dev)?.name}</span>{(desk.state !== "idle" || desk.queue.length > 0) && <span class={"truncate " + (status.tone === "ok" ? "live-text" : "warn-text")}>· {status.text}</span>}</span>
+        </span>
+      </a>
+    </li>
+  );
+}
+
+function ChatRow({ t, dir, sel, fresh, devices }: { t: Row; dir: Directory; sel: boolean; /** Something new in it. */ fresh: boolean; devices: boolean }) {
   const where = [workspaceName(dir, { dev: t.dev, ws: t.ws }), devices && dir.devices.find((d) => d.id === t.dev)?.name, t.cached && "saved locally"].filter(Boolean).join(" · ");
   const threads = t.threads?.filter((k) => k.turns > 0 || k.running).length ?? 0;
   const name = AGENT_LABEL[t.agent] ?? t.agent;
   return (
-    <li class={"thread" + (sel ? " sel" : "")}>
+    <li class={"thread" + (sel ? " sel" : fresh ? " is-new" : "")}>
       <a class="thread-link" href={href(["c", t.dev, t.ws, t.id])} aria-current={sel ? "true" : undefined}>
         <ThreadMark t={t} name={name} />
         <span class="thread-main">
-          <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time></span>
+          <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time>{fresh && <NewDot />}</span>
           <span class="thread-sub truncate">{t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>
           <span class="thread-meta"><Icon name="folder" size={12} /><span class="truncate">{where}</span>{threads > 0 && <span class="thread-count" role="img" title={`${threads} side thread${threads === 1 ? "" : "s"}`} aria-label={`${threads} side thread${threads === 1 ? "" : "s"}`}><Icon name="thread" size={12} />{threads}</span>}</span>
         </span>

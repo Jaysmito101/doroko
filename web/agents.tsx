@@ -23,16 +23,16 @@ export type DeskOn = DeskView & { dev: string };
 const MINDS = ["claude-code", "codex", "opencode"];
 
 /** The sessions on every online device, looked at every few seconds while the page is open. */
-export function useDesks(devs: string[]): { desks: DeskOn[]; ready: boolean; reload: () => void } {
+export function useDesks(devs: string[], every = 4000): { desks: DeskOn[]; ready: boolean; reload: () => void } {
   const [got, setGot] = useState<Record<string, DeskOn[]>>({}), [n, setN] = useState(0), key = devs.join(",");
   useEffect(() => {
     let alive = true;
     if (!key) return;
     const run = () => { if (!document.hidden) for (const dev of key.split(",").filter(Boolean)) rpc<DeskView[]>(dev, "desk.list").then((l) => { if (alive) setGot((p) => ({ ...p, [dev]: l.map((d) => ({ ...d, dev })) })); }, () => { if (alive) setGot((p) => ({ ...p, [dev]: p[dev] ?? [] })); }); };
     run();
-    const t = setInterval(run, 4000);
+    const t = setInterval(run, every);
     return () => { alive = false; clearInterval(t); };
-  }, [key, n]);
+  }, [key, n, every]);
   return { desks: devs.flatMap((d) => got[d] ?? []), ready: devs.every((d) => d in got), reload: () => setN((v) => v + 1) };
 }
 export function stateOf(d: DeskView | undefined): { text: string; tone?: "ok" | "warn" } {

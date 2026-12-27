@@ -40,7 +40,7 @@ export type PersonaSettings = { enabled: boolean; /** Look up on the web what pe
 export type PersonaRun = { at: number; what: string; tokens: number; cost: number; ok: boolean; /** The model that answered, as the CLI reported it. */ model?: string; /** The person asked for it: outside the daily limit. */ asked?: true; /** Why nothing came of it. */ error?: string };
 export type PersonaState = { settings: PersonaSettings; personas: Persona[]; runs: PersonaRun[]; /** A background run is going on. */ busy?: string; /** Whether this device can run them (it needs a coding agent). */ scout: boolean; /** Changes with anything another device should hear about. */ rev?: string };
 /** A reply's or conversation's personality, as shown there. `v`: which version of it, for the portrait. */
-export type PersonaRef = { id: string; name: string; emoji: string; hue: number; v: number };
+export type PersonaRef = { id: string; name: string; emoji: string; hue: number; v: number; /** Not one of the person's agents but the chat's main one (HOST): which coding agent it is. */ agent?: string };
 export type PersonaPick = { id: string; by: "auto" | "you" };
 
 export const PERSONA = { max: 30, /** Ones the person asked for do not count towards that and are never cleared out; this only keeps the file sane. */ yours: 200, seed: 2000, voice: 360, quirk: 90, quirks: 4, memory: 120, memories: 12, skill: 1200, avatar: 5000, work: 12, history: 40, runs: 60, settle: 10, checkIn: 15 } as const;
@@ -127,6 +127,9 @@ export function namesReal(v: any, names: unknown): boolean {
 
 /** How one is tagged in a message: its name without spaces. */
 export const handleOf = (name: string) => name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+/** The main agent of a chat, among those who can be called there: by the name of its coding agent, or as @main. It has no seat anywhere else. */
+export const HOST = "agent";
+export const hostNames = (name: string) => [{ id: HOST, name }, { id: HOST, name: "main" }];
 export const MAX_TAGS = 3;
 /** The most replies one message can lead to, when the personalities there call on each other. */
 export const ROUND = 6;

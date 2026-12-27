@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { hasBuild, packBuild, readBuild } from "../server/builds.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION } from "../shared/version.ts";
 import {
   keyFingerprint, parsePublicKeys, signManifest, trustedReleaseKeys, verifySignedRelease,
@@ -128,9 +129,8 @@ export function signDaemonDir(opts: {
 
   const platforms: Record<string, ReleaseAsset> = {};
   for (const [plat, filename] of Object.entries(PLATFORMS)) {
-    const f = join(dir, filename);
-    if (!existsSync(f)) continue;
-    const buf = readFileSync(f);
+    if (!hasBuild(dir, filename)) continue;
+    const buf = readBuild(dir, filename);
     platforms[plat] = { sha256: createHash("sha256").update(buf).digest("hex"), size: buf.length };
   }
   if (!Object.keys(platforms).length) throw new Error(`no daemon binaries found in ${dir}`);
@@ -169,14 +169,20 @@ export function verifyDaemonDir(dir = defaultDaemonDir(), keys?: ReleasePublicKe
   const effectiveKeys = keys ?? (raw.manifest?.keys?.length ? raw.manifest.keys : trustedReleaseKeys());
   const m = verifySignedRelease(raw, { keys: effectiveKeys });
   for (const [plat, asset] of Object.entries(m.platforms)) {
-    const f = join(dir, PLATFORMS[plat]!);
-    if (!existsSync(f)) throw new Error(`missing asset ${f}`);
-    const st = statSync(f);
-    if (st.size !== asset.size) throw new Error(`size mismatch for ${plat}: expected ${asset.size}, got ${st.size}`);
-    const got = createHash("sha256").update(readFileSync(f)).digest("hex");
+    if (!hasBuild(dir, PLATFORMS[plat]!)) throw new Error(`missing asset ${join(dir, PLATFORMS[plat]!)}`);
+    const buf = readBuild(dir, PLATFORMS[plat]!);
+    if (buf.length !== asset.size) throw new Error(`size mismatch for ${plat}: expected ${asset.size}, got ${buf.length}`);
+    const got = createHash("sha256").update(buf).digest("hex");
     if (got !== asset.sha256) throw new Error(`sha256 mismatch for ${plat}`);
   }
   return { manifest: m, keyId: raw.keyId };
+}
+
+/** Pack every fresh build in `dir` (server/builds.ts). */
+export function packDaemonDir(dir = defaultDaemonDir()): { from: number; to: number } {
+  const all = { from: 0, to: 0 };
+  for (const f of Object.values(PLATFORMS)) if (existsSync(join(dir, f))) { const x = packBuild(dir, f); all.from += x.from; all.to += x.to; }
+  return all;
 }
 
 /** Scan compiled daemon binaries for accidentally bundled private keys or tokens. */
@@ -191,8 +197,8 @@ export function scanDaemonDir(dir = defaultDaemonDir(), forbiddenSecretHex?: str
   let checked = 0;
   for (const filename of Object.values(PLATFORMS)) {
     const f = join(dir, filename);
-    if (!existsSync(f)) continue;
-    const text = readFileSync(f).toString("latin1");
+    if (!hasBuild(dir, filename)) continue;
+    const text = readBuild(dir, filename).toString("latin1");
     for (const pat of FORBIDDEN) {
       if (pat.test(text)) throw new Error(`secret scan failed in ${f}: matched ${pat}`);
     }

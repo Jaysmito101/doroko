@@ -14,7 +14,7 @@ Built-in default development/rotation public keys in `shared/release.ts` (genera
 ### Production Frontrunner Setup
 1. Generate a production Ed25519 keypair: `bun scripts/release.ts keygen --id doroko-prod-1` (back up the secret key offline).
 2. Add `DOROKO_RELEASE_PRIVATE_KEY` as a secret environment variable on the Frontrunner app (and optionally `DOROKO_RELEASE_KEY_ID` / `DOROKO_RELEASE_PUBKEYS` when rotating keys).
-3. On deploy, `onbuild` (`bun run build`) automatically compiles daemons embedding the public key only, scans binaries, and signs `dist/daemon/manifest.sig.json` with an advancing monotonic sequence number (`DOROKO_DATA/release-seq` / epoch seconds).
+3. On deploy, `onbuild` (`bun run build`) automatically compiles daemons embedding the public key only, scans binaries, and signs `dist/daemon/manifest.sig.json` with an advancing monotonic sequence number (`DOROKO_DATA/release-seq` / epoch seconds). The builds are then packed (`.gz`); the signature always covers the unpacked program.
 4. Approve the signed update in a trusted browser. Devices must already trust the release key or receive it through a signed key rotation.
 
 A signing key on the server is convenient, but whoever takes over the server can then sign builds. Trusted browsers must still approve each one; signing on another machine or in CI (`bun scripts/release.ts`) removes the risk entirely from the server.

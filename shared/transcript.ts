@@ -9,6 +9,10 @@ export function toolField(input: string, keys: string[]): string {
       const m = new RegExp(`"${k}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(input);
       if (m) { try { return JSON.parse(m[1]!) as string; } catch { /* cut inside an escape */ } }
     }
+    for (const k of keys) { // or the field is the very one that was cut: what there is of it
+      const m = new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\["\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*)(?:\\\\(?:u[0-9a-fA-F]{0,3})?…?)?$`).exec(input);
+      if (m?.[1]) { try { return JSON.parse(`"${m[1]}"`) as string; } catch { /* not text after all */ } }
+    }
     return "";
   }
   if (!o || typeof o !== "object") return "";

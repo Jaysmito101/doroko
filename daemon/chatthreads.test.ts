@@ -324,6 +324,8 @@ test("a question left open is answered to the agent that asked, in the chat it w
   const own = { ...base, id: "aaaaaaaaaac1", blocks: [ask(ids[2])] }, asked = () => ({ ...base, blocks: [ask(ids[0]), ask(ids[1], { options: ["Yes", "No"], allowText: false })] });
   chat.kit.threads.set(CHAT, thread(CHAT, { turnList: [{ ...asked(), id: "aaaaaaaaaab1", guest: true, persona: { id: p.id, name: "Nan" } }] }) as any);
   chat.kit.threads.set(PAGE, thread(PAGE, { ws: "", turnList: [{ ...asked(), id: "aaaaaaaaaab2", place: { thread: CHAT, title: "t", ws: "w1", wsName: "w" } }, own], desk: { persona: p.id, jobs: [], workspaces: [], heard: {}, limitUntil: Date.now() + 3600_000 } }) as any);
+  own.endedAt = 7; own.prompt = "how tall?"; own.blocks.unshift({ k: "text", text: "Said on its page" } as any); chat.kit.threads.get(PAGE)!.turnList.push({ ...asked(), id: "aaaaaaaaaac9", endedAt: 9, place: { thread: CHAT, title: "t", ws: "w1", wsName: "w" }, blocks: [{ k: "text", text: "Said in the chat" }] } as any);
+  expect((await import("./desks.ts")).view().find((x) => x.id === p.id)).toMatchObject({ updatedAt: 7, preview: "Said on its page" }); chat.kit.threads.get(PAGE)!.turnList.pop(); own.blocks.shift(); // a DM moves only by what is said in it
   const at = (id: string) => (chat.kit.threads.get(id) as any), card = (id: string, i: number) => at(id).turnList[0].blocks[i], jobs = () => at(PAGE).desk.jobs;
   expect(() => chat.answer(log, CHAT, ids[1], "Maybe")).toThrow("pick one"); expect(() => chat.answer(log, CHAT, ids[0], " ")).toThrow("empty"); expect(jobs()).toHaveLength(0);
   chat.answer(log, CHAT, ids[0], "172 cm");
@@ -367,4 +369,34 @@ test("a question of an agent on another device: the answer goes there, or starts
   const op = { op: "desk", q: "answer", persona: p.id, ask: A, answer: "Yes" } as any;
   expect(() => desks.serve(log, "Other", op)).toThrow("no such question"); expect(desks.serve(log, "Near", op)).toEqual({ taken: false }); expect(() => chat.answer(log, PAGE, A, "Yes")).toThrow('answer this in "Tea" on Near');
   desks.serve(log, "Near", { ...op, late: true }); expect((chat.kit.threads.get(PAGE) as any).turnList[0].blocks[0]).toMatchObject({ state: "answered", answer: "Yes" }); expect(() => desks.serve(log, "Near", op)).toThrow("already answered");
+});
+
+test("the main agent is called by its name in its own chat only, and knows what it has not read", async () => {
+  const { HOST } = await import("../shared/persona.ts"), desks = await import("./desks.ts"), id = "5e5e5e5e5e5e5e5e";
+  const t = thread(id, { agent: "claude-code" }) as any, host = chat.hostIn(t), base = t.turnList[0];
+  for (const said of ["@Claude-Code, does it hold?", "@claude look", "@main?"]) expect(chat.nextSeats(said, [], "a", HOST, host)).toEqual([""]);
+  expect(chat.nextSeats("I am @Claude-Code", [], HOST, HOST, host)).toEqual([]);
+  for (const over of [{ desk: {} }, { helper: {} }, { mentor: true }, { handedOver: {} }]) expect(chat.hostIn({ ...t, ...over })).toEqual([]);
+  const turn = (n: number, over: object) => ({ ...base, id: "eeeeeeeeeee" + n, prompt: "", startedAt: n * 10, endedAt: n * 10 + 5, state: "done", blocks: [{ k: "text", text: "said " + n }], ...over });
+  const guest = { guest: true, persona: { id: "a", name: "Ada" } };
+  t.turnList = [turn(1, { prompt: "fix it", via: undefined }), turn(2, { ...guest, via: "persona" }), turn(3, { ...guest, prompt: "@Ada why?", via: undefined })];
+  expect(desks.unheard(t).fresh.map((x: any) => x.startedAt)).toEqual([20, 30]);
+  t.turnList[1].seen = [{ id: HOST, at: 99 }]; expect(desks.unheard(t).fresh.map((x: any) => x.startedAt)).toEqual([30]);
+  t.turnList.push(turn(4, { via: "round" })); expect(desks.unheard(t)).toEqual({ fresh: [], reads: 0, spoke: 1 });
+});
+
+test("while the main agent is busy a call waits for it", () => {
+  const t = thread("5f5f5f5f5f5f5f5f", { running: true }) as any; chat.kit.threads.set(t.id, t);
+  chat.hostTurn({ info() {}, warn() {}, error() {} } as any, t, { by: "Ada", said: "fix it", left: 2 });
+  expect(t.asked).toEqual({ by: "Ada", said: "fix it", left: 2 }); chat.kit.threads.delete(t.id);
+});
+
+test("an agent can see what a reply ran, with the output, without keys", async () => {
+  const desks = await import("./desks.ts"), id = "6a6a6a6a6a6a6a6a", base = thread(id).turnList[0] as any;
+  const tool = (name: string, input: string, output: string, status = "ok") => ({ k: "tool", id: name + input, name, input, output, status });
+  chat.kit.threads.set(id, thread(id, { turnList: [{ ...base, prompt: "run the tests", state: "done", via: undefined, blocks: [tool("Bash", "bun test", "3 pass\n1 fail", "error"), tool("Bash", "env", "API_KEY=sk-abcdefghijklmnopqrstuv"), { k: "text", text: "One fails." }] }] }) as any);
+  const got = desks.readable(id, 8000, {});
+  expect(got).toContain("bun test (failed)\n3 pass\n1 fail"); expect(got).toContain("One fails."); expect(got).not.toContain("abcdefghijkl");
+  expect(desks.readable(id, 8000)).not.toContain("3 pass"); expect(() => desks.readable(id, 8000, { reply: 9 })).toThrow("no finished reply 9");
+  expect(chat.workOf(chat.kit.threads.get(id)!.turnList[0]!, 60)).toContain("earlier calls left out"); chat.kit.threads.delete(id);
 });

@@ -195,3 +195,11 @@ describe("tool calls carry everything, for every agent", () => {
     expect(ev.filter((e) => e.t === "toolres")).toHaveLength(1);
   });
 });
+
+test("a long call is kept as whole JSON, with its description; a long edit is cut, never half shown", async () => {
+  const { json } = await import("./agentparse.ts"), long = 'echo "a\\b"\n'.repeat(900);
+  const kept = json({ command: long, description: "Echo a lot" }, 2000), o = JSON.parse(kept);
+  expect(kept.length).toBeLessThanOrEqual(2000); expect(o.description).toBe("Echo a lot"); expect(o.command.startsWith('echo "a\\b"')).toBe(true); expect(o.command.length).toBeGreaterThan(600);
+  expect(() => JSON.parse(json({ file_path: "a.ts", old_string: long, new_string: "x" }, 2000))).toThrow();
+  expect(json({ a: 1 }, 2000)).toBe('{"a":1}'); expect(json({ list: Array(3000).fill(1) }, 100).length).toBe(101);
+});

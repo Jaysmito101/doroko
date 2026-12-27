@@ -1,6 +1,7 @@
 import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { json } from "./agentparse.ts";
 import { LIMITS, blockBytes, type Block, type Turn } from "../shared/agentchat.ts";
 
 /**
@@ -110,8 +111,7 @@ export function readClaude(wsPath: string, session: string): NativeChat {
       for (const b of c) {
         if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) cur.blocks.push({ k: "text", text: text(b.text, 200_000) });
         else if (b?.type === "tool_use" && typeof b.id === "string") {
-          let input = ""; try { input = JSON.stringify(b.input ?? {}); } catch { /* left empty */ }
-          const t: Extract<Block, { k: "tool" }> = { k: "tool", id: text(b.id, 80), name: text(b.name, 80), input: input.slice(0, LIMITS.toolInput), status: "ok", output: "" };
+                    const t: Extract<Block, { k: "tool" }> = { k: "tool", id: text(b.id, 80), name: text(b.name, 80), input: json(b.input ?? {}, LIMITS.toolInput), status: "ok", output: "" };
           cur.blocks.push(t); tools.set(b.id, t);
         }
       }

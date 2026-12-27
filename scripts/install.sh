@@ -111,8 +111,22 @@ fi
 
 step "Downloading the Doroko daemon"
 tmp="$BIN.new"
-curl -fL --proto '=https,http' --progress-bar -o "$tmp" "$SERVER/dl/$plat" || die "download failed"
-ok "$(du -h "$tmp" | awk '{print $1}') downloaded"
+packed=0
+if command -v gzip >/dev/null 2>&1; then
+  code=$(curl -sIL --proto '=https,http' -o /dev/null -w '%{http_code}' "$SERVER/dl/$plat.gz" 2>/dev/null || true)
+  [ "$code" = 200 ] && packed=1   # otherwise a server without packed builds
+fi
+if [ "$packed" = 1 ]; then
+  curl -fL --proto '=https,http' --progress-bar -o "$tmp.gz" "$SERVER/dl/$plat.gz" || { rm -f "$tmp.gz"; die "download failed"; }
+  ok "$(du -h "$tmp.gz" | awk '{print $1}') downloaded"
+  # never more than the signed size (one byte over is enough to fail the check below)
+  if [ -n "${want_size:-}" ]; then gzip -dc "$tmp.gz" 2>/dev/null | head -c "$((want_size + 1))" > "$tmp" || true
+  else gzip -dc "$tmp.gz" > "$tmp" || { rm -f "$tmp" "$tmp.gz"; die "the download could not be unpacked"; }; fi
+  rm -f "$tmp.gz"
+else
+  curl -fL --proto '=https,http' --progress-bar -o "$tmp" "$SERVER/dl/$plat" || die "download failed"
+  ok "$(du -h "$tmp" | awk '{print $1}') downloaded"
+fi
 
 step "Verifying the download (SHA-256 and size)"
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$tmp" | awk '{print $1}'); else got=$(shasum -a 256 "$tmp" | awk '{print $1}'); fi

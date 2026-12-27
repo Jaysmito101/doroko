@@ -1,5 +1,6 @@
 import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { arch, platform } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
@@ -21,7 +22,7 @@ import { request, sendNotice } from "./uplink.ts";
  * Order of checks during an update (never runs an unverified download, even for a moment):
  *   0. Every update needs a trusted browser's signed approval of exactly this release.
  *   1. Verify the Ed25519 signature, expiry, and monotonic `releaseSeq` (anti-rollback / anti-replay).
- *   2. Download binary to `.new[.exe]`.
+ *   2. Download binary (packed, when the server has it so: unpacked to no more than its signed size) to `.new[.exe]`.
  *   3. Verify downloaded file's SHA-256 hash against signed manifest.
  *   4. Verify downloaded file's exact byte size against signed manifest.
  *   5. Run self-check (`<new> version`), back up the previous binary (`.prev[.exe]`) for recovery, and swap atomically.
@@ -31,6 +32,7 @@ export type Release = {
   protocol: number;
   minDaemonProtocol: number;
   platforms: Record<string, { sha256: string; size: number }>;
+  /** How large the packed (.gz) builds are, where the server has them. Not signed: see fetchBuild. */ packed?: Record<string, unknown>;
   signed?: SignedRelease;
 };
 
@@ -230,6 +232,19 @@ export async function requestCliApproval(cfg: Config, chk: UpdateCheck & { relea
   throw new Error("update approval timed out. Run doroko update to request it again.");
 }
 
+/** The program as the server has it. The packed size is the server's word only, and so is what comes: the caller checks the hash and size of the result. */
+export async function fetchBuild(url: string, dest: string, size: number, packed: unknown, log: (m: string) => void, what: string) {
+  const mb = (n: number) => (n / 1048576).toFixed(0), gz = dest + ".gz";
+  if (!Number.isSafeInteger(packed) || (packed as number) <= 0 || (packed as number) >= size) { log(`downloading ${what} (${mb(size)} MB)`); await downloadTo(url, dest, { size, log }); return; }
+  log(`downloading ${what} (${mb(packed as number)} MB, ${mb(size)} MB unpacked)`);
+  try {
+    await downloadTo(url + ".gz", gz, { size: packed as number, log });
+    let raw: Buffer;
+    try { raw = gunzipSync(readFileSync(gz), { maxOutputLength: size }); } catch { throw new Error("the download could not be unpacked: it is corrupt or was tampered with; not installing"); }
+    writeFileSync(dest, raw, { mode: 0o700 });
+  } finally { rmSync(gz, { force: true }); }
+}
+
 /** Download, verify (signature -> hash -> size -> self-check), back up current binary, and swap. Does NOT restart. */
 export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; force?: boolean; log?: (m: string) => void; logger?: Logger }): Promise<{ from: string; to: string } | null> {
   const log = opts.log ?? (() => {});
@@ -255,8 +270,7 @@ export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; forc
   const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new";
   const old = `${exe}.old-${Date.now()}`, prev = backupExePath();
   rmSync(next, { force: true });
-  log(`downloading ${chk.latest} for ${chk.platform} (${(asset.size / 1048576).toFixed(0)} MB)`);
-  await downloadTo(`${cfg.server}/dl/${chk.platform}`, next, { size: asset.size, log });
+  await fetchBuild(`${cfg.server}/dl/${chk.platform}`, next, asset.size, chk.release.packed?.[chk.platform], log, `${chk.latest} for ${chk.platform}`);
 
   // Step 2: verify SHA-256 hash
   const buf = readFileSync(next);

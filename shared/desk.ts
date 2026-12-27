@@ -55,7 +55,7 @@ export const compactAt = (window?: number) => Math.min(DESK.compactAt, Math.roun
 /** Text an agent reads from a chat it was not called into: no code, addresses, or anything that looks like a key. */
 export function safeText(s: string): string {
   return s.replace(/```[\s\S]*?(```|$)/g, " [code] ").replace(/-----BEGIN[\s\S]*?(-----END[^-]*-----|$)/g, "[key]").replace(/\S+@\S+\.\w+/g, "[email]")
-    .replace(/\b(pass(?:word|wd|phrase)?|secret|token|api[_-]?key|authorization|bearer)\b(\s*(?:[:=]|\bis\b)\s*|\s+(?=\S*\d))("[^"\n]*"|'[^'\n]*'|\S+)/gi, "$1 [hidden]")
+    .replace(/\b(pass(?:word|wd|phrase)|(?<!\d )pass|secret|token|api[_-]?key|authorization|bearer)\b(\s*(?:[:=]|\bis\b)\s*|\s+(?=\S*\d))("[^"\n]*"|'[^'\n]*'|\S+)/gi, "$1 [hidden]")
     .replace(/\b(?:sk|pk|ghp|gho|ghs|xox[abprs]|AKIA|AIza|glpat|npm)[-_A-Za-z0-9]{12,}/g, "[key]").replace(/[A-Za-z0-9_\-+/=.]{32,}/g, "[…]");
 }
 const plain = (s: string) => s.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase();

@@ -16,9 +16,11 @@ import { useSmoothText } from "./smooth.ts";
 import { useWord } from "./words.ts";
 import { PlanList, Steps } from "./steps.tsx";
 import { WidgetCard } from "./widget.tsx";
-import { AskVoice, ReactButton, Reactions, RefAvatar } from "../persona.tsx";
+import { createPortal } from "preact/compat";
+import { AskVoice, ProfileOf, ReactButton, Reactions, RefAvatar } from "../persona.tsx";
 import type { PersonaRef } from "../../shared/persona.ts";
 import { AgentMark } from "./threadlist.tsx";
+import { isNew, useUnread } from "../unread.ts";
 import { type HelperBlock, useHelperTurn } from "../agents.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
 import { ProcessCard } from "./processcard.tsx";
@@ -54,8 +56,8 @@ function Attached({ devId, id, name, size }: { devId: string; id: string; name: 
 }
 
 /** Above everything anyone says, the same for all: a face, a name, the time, and what you can do with it. */
-const Head = ({ face, name, more, time, children }: { face: ComponentChildren; name: string; more?: ComponentChildren; time?: number; children?: ComponentChildren }) => <div class="msg-head">
-  {face}<b class="truncate">{name}</b>{more && <span class="msg-more truncate">{more}</span>}
+const Head = ({ face, name, onWho, more, time, children }: { face: ComponentChildren; name: string; /** The face and the name open its profile. */ onWho?: () => void; more?: ComponentChildren; time?: number; children?: ComponentChildren }) => <div class="msg-head">
+  {onWho ? <button type="button" class="msg-who" title={`Open ${name}'s profile`} onClick={onWho}>{face}<b class="truncate">{name}</b></button> : <>{face}<b class="truncate">{name}</b></>}{more && <span class="msg-more truncate">{more}</span>}
   {!!time && <time class="faint" dateTime={new Date(time).toISOString()} title={new Date(time).toLocaleString()}>{clock(time)}</time>}{children}
 </div>;
 const Face = ({ icon, you }: { icon: IconName; you?: boolean }) => <span class={"mark" + (you ? " mark-you" : "")} aria-hidden="true"><Icon name={icon} size={13} /></span>;
@@ -189,7 +191,7 @@ function PlanCard({ turn, running }: { turn: Turn; running: boolean }) {
  */
 /** A reply's side threads: how many, how they stand, and the newest one's last words; opens the thread. */
 function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: string) => void }) {
-  const turns = threads.reduce((n, k) => n + k.turns, 0), live = threads.some((k) => k.running), open = useContext(OpenThread);
+  const turns = threads.reduce((n, k) => n + k.turns, 0), live = threads.some((k) => k.running), open = useContext(OpenThread), since = useUnread();
   const first = threads.slice(0, 3), more = open && threads.slice(3).find((k) => k.id === open.id); // the open one is always among those shown
   return (
     <div class="thread-chips">
@@ -197,6 +199,7 @@ function ThreadChip({ threads, onOpen }: { threads: BranchView[]; onOpen: (id: s
         <button type="button" key={k.id} class={"thread-chip" + (k.running ? " is-running" : "") + (k.id === open?.id ? " is-open " + levelClass(open.level) : "")} aria-current={k.id === open?.id ? "true" : undefined} onClick={() => onOpen(k.id)} title={k.title}>
           {k.id === open?.id ? <NestMark level={open.level} size={14} /> : <Icon name="thread" size={13} />}
           <span class="thread-chip-n">{k.turns} {k.turns === 1 ? "reply" : "replies"}</span>
+          {k.id !== open?.id && isNew(k, since) && <span class="new-tag">New</span>}
           {k.id === open?.id && <span class="thread-chip-open">open <Icon name="arrow-right" size={12} /></span>}
           {(k.waiting || k.running) && <span class={k.waiting ? "warn-text" : "faint"}>{k.waiting ? "needs your answer" : "working…"}</span>}
           {k.resolved && <span class="faint">resolved</span>}
@@ -222,12 +225,13 @@ type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void
 export function AssistantMessage(p: ReplyProps) {
   const { turn, threads, onThread } = p;
   if (turn.discussion && !turn.persona) return null;
+  if (turn.quiet && !turn.blocks.length && !threads?.length && !turn.seen?.length) return null; // its reaction is on the message
   if (turn.via !== "call") return <Reply {...p} />;
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }
 function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: ReplyProps) {
   const running = turn.state === "running" && !turn.held;
-  const watched = useRef(running);
+  const watched = useRef(running), [profile, setProfile] = useState(false);
   if (running) watched.current = true;
   const [picked, setPicked] = useState<boolean | null>(null);
   const parts = partsOf(turn.blocks), last = turn.blocks[turn.blocks.length - 1];
@@ -264,7 +268,8 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
   const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? turn.startedAt : turn.endedAt, speaker: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"msg reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
-      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} more={turn.via === "persona" && "out of the blue"} time={turn.state === "running" ? 0 : ended} />}
+      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" && "out of the blue"} time={turn.state === "running" ? 0 : ended} />}
+      {profile && speaker?.persona && createPortal(<ProfileOf who={speaker.persona} onClose={() => setProfile(false)} />, document.body)}
       {turn.state === "running" && turn.held && <div class="agent-wait" role="status"><i aria-hidden="true" /><span>{turn.held}</span>{stopIt("x", "Never mind: take it out of the queue")}</div>}
       <PlanCard turn={turn} running={running} />
       {work.length > 0 && <>
@@ -281,7 +286,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
         <Preview key={u} dev={at.devId} url={u} />
       ))}
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
-      {!running && !turn.held && turn.blocks.length === 0 && turn.state !== "stopped" && <p class="faint small">No reply.</p>}
+      {!running && !turn.held && turn.blocks.length === 0 && turn.state !== "stopped" && !turn.quiet && <p class="faint small">No reply.</p>}
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
       <Reactions dev={at.devId} thread={at.threadId} turn={turn} can={!!at.who} />
       {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>

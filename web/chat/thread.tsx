@@ -11,6 +11,7 @@ import { uploadFile, uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, type Speaker, UserMessage } from "./message.tsx";
 import { PlaceLine } from "../agents.tsx";
 import { ReadingNow } from "../persona.tsx";
+import { markSeen, seenAt } from "../unread.ts";
 import type { PersonaRef } from "../../shared/persona.ts";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
@@ -192,12 +193,11 @@ const NEAR = 60;
  * hold again when you return or send something. Following is tied to the content's real size, so images, opened steps, a growing message box and
  * an on-screen keyboard are all followed too.
  */
-const lastSeenKey = (thread: string) => "doroko-chat-seen-" + thread;
 /** When this browser last showed a conversation (a timestamp per conversation id, nothing else), and keep it current while it is open. */
 function useLastSeen(thread: string): number {
-  const [before] = useState(() => { try { return Number(localStorage.getItem(lastSeenKey(thread))) || 0; } catch { return 0; } });
+  const [before] = useState(() => seenAt(thread));
   useEffect(() => {
-    const save = () => { try { localStorage.setItem(lastSeenKey(thread), String(Date.now())); } catch { /* private mode */ } };
+    const save = () => markSeen(thread);
     save();
     const t = setInterval(() => { if (!document.hidden) save(); }, 15_000);
     addEventListener("pagehide", save);
@@ -223,11 +223,11 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
   // "New since you left": the replies that arrived while this conversation was not open here
   // (only replies from while you were away: ones that start while it is open here, your own included, you watch arrive)
-  const seenAt = useLastSeen(at.threadId);
+  const lastSeen = useLastSeen(at.threadId);
   const [openedAt] = useState(() => Date.now());
   // Messages that appear while this is open make an entrance (styles/effects.css). So does the first one of a chat you just started.
   const [known] = useState(() => new Set(turns.length === 1 && turns[0]!.state === "running" && Date.now() - turns[0]!.startedAt < 5000 ? [] : turns.map((t) => t.id)));
-  const firstNew = seenAt ? turns.findIndex((t, i) => i > 0 && t.startedAt > seenAt && t.startedAt <= openedAt && !t.imported) : -1;
+  const firstNew = lastSeen ? turns.findIndex((t, i) => i > 0 && t.startedAt > lastSeen && t.startedAt <= openedAt && !t.imported) : -1;
   const lastNew = firstNew > 0 ? turns.findLastIndex((t) => t.startedAt <= openedAt) : -1;
   const newCount = firstNew > 0 ? lastNew - firstNew + 1 : 0;
   const [newShown, setNewShown] = useState(true);

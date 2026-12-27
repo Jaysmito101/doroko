@@ -103,6 +103,8 @@ export type Turn = {
   seen?: Seen[];
   /** Reactions of the person and of agents that were called here. */
   reacts?: Reaction[];
+  /** It had nothing to say, and at most left a reaction. */
+  quiet?: true;
   /** On an agent's desk: it read what is in `place`, and wrote nothing there. */
   read?: true;
   /** What stayed with it from reading that. */
@@ -270,6 +272,8 @@ export type Thread = ThreadSummary & {
   /** On a main conversation: what the agents of its tree shared with each other. */
   shared?: SharedNote[];
   /** When this conversation's agent session was last told about shared notes. */
+  /** Its session knows it may react or stay silent (shared/follow.ts QUIET). */ quietTold?: true;
+  /** An agent called the main one while it was busy: it answers once it is done. */ asked?: { by: string; said: string } & RoundArgs;
   sharedSeen?: number;
   /** The running reply's agent process (pid and executable name), so a daemon that restarted can stop one it left behind. */
   proc?: { pid: number; bin: string };

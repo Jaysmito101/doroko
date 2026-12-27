@@ -24,7 +24,19 @@ export type LineParser = (line: string) => AgentEvent[];
 export const clean = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
-const json = (v: unknown, n: number) => { try { return cut(typeof v === "string" ? v : JSON.stringify(v) ?? "", n); } catch { return ""; } };
+/** Edits are left out below: half of a before and after would show changes that were never made. */
+const EDITS = ["old_string", "oldString", "new_string", "newString", "new_source", "content", "edits"];
+/** A call's input to keep, at most about `n` long. Its long texts are shortened first, so it stays whole JSON: a long command still shows, with its description. */
+export const json = (v: unknown, n: number) => {
+  try {
+    const all = typeof v === "string" ? v : JSON.stringify(v) ?? "";
+    if (all.length > n && v && typeof v === "object" && !EDITS.some((k) => k in v)) for (let most = n; most >= 60; most = Math.floor(most * 0.7)) {
+      const s = JSON.stringify(v, (_, x) => typeof x === "string" ? cut(x, most) : x);
+      if (s.length <= n) return s;
+    }
+    return cut(all, n);
+  } catch { return ""; }
+};
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
 /** A count from an agent's output: a finite, non-negative whole number, or nothing. */
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e12 ? Math.round(v) : 0);
@@ -126,7 +138,8 @@ export function codexParser(): LineParser {
       if (kind === "agent_message") { if (completed && str(it.text)) out.push({ t: "textstart" }, { t: "text", delta: clean(str(it.text)) }); }
       else if (kind === "reasoning" || !id) { /* thinking is not shown */ }
       else if (kind === "error") { // a non-fatal problem Codex reports along the way: an error line, not a tool
-        if (completed && !done.has(id)) { done.add(id); out.push({ t: "error", text: cut(clean(str(it.message) || "the agent reported an error"), 500) }); }
+        // (not the warning about a flag Doroko sets itself)
+        if (completed && !done.has(id) && !/^`?--dangerously-bypass-hook-trust`? is enabled/.test(str(it.message))) { done.add(id); out.push({ t: "error", text: cut(clean(str(it.message) || "the agent reported an error"), 500) }); }
       } else {
         let name = kind, input: string, output = "";
         const changes = Array.isArray(it.changes) ? it.changes.filter((c: any) => c && typeof c === "object" && typeof c.path === "string") : [];

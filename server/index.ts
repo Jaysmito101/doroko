@@ -1,5 +1,5 @@
 import { identity } from "./identity.ts";
-import { readdirSync, readFileSync, statSync, existsSync } from "node:fs";
+import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { isIP } from "node:net";
 import type { ServerWebSocket } from "bun";
@@ -7,6 +7,7 @@ import { config } from "./config.ts";
 import { db } from "./db.ts";
 import { sha256, token, safeEqual } from "./crypto.ts";
 import { hit, peek } from "./ratelimit.ts";
+import { hasBuild, packedSize, plainBuilds, readBuild } from "./builds.ts";
 import { respond, respondFile, json, err, readJson, dashboardPermissions } from "./http.ts";
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
@@ -277,10 +278,10 @@ const PLATFORMS = {
 type Platform = keyof typeof PLATFORMS;
 // Binaries are hashed and signature-checked once at startup (restart the server after rebuilding/signing the daemon).
 const hashes = new Map<Platform, string>();
-const sizes = new Map<Platform, number>();
+const sizes = new Map<Platform, number>(), packed = new Map<Platform, number>();
+const buildDir = join(config.distDir, "daemon"), plainBuild = plainBuilds(buildDir, join(config.dataDir, "dl-cache"));
 for (const [p, f] of Object.entries(PLATFORMS) as [Platform, string][]) {
-  const file = join(config.distDir, "daemon", f);
-  if (existsSync(file)) { const buf = readFileSync(file); hashes.set(p, new Bun.CryptoHasher("sha256").update(buf).digest("hex")); sizes.set(p, buf.length); }
+  if (hasBuild(buildDir, f)) { const buf = readBuild(buildDir, f), gz = packedSize(buildDir, f); if (gz) packed.set(p, gz); hashes.set(p, new Bun.CryptoHasher("sha256").update(buf).digest("hex")); sizes.set(p, buf.length); }
 }
 // Trusted Ed25519 release public keys: explicit DOROKO_RELEASE_PUBKEYS overrides defaults;
 // in single-server Frontrunner deploys setting only DOROKO_RELEASE_PRIVATE_KEY derives the public key here for verification/installers.
@@ -456,7 +457,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     }
     const platforms: Record<string, { sha256: string; size: number }> = {};
     for (const [p, h] of hashes) platforms[p] = { sha256: h, size: sizes.get(p) ?? 0 };
-    return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms, ...(signedRelease ? { signed: signedRelease } : {}) });
+    return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms, ...(packed.size ? { packed: Object.fromEntries(packed) } : {}), ...(signedRelease ? { signed: signedRelease } : {}) });
   }
 
   if (path === "/api/device/update-request" && method === "POST") {
@@ -651,12 +652,14 @@ const server = Bun.serve<WsData>({
         return s ? respond(s, 200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
                  : respond("signed daemon build not available", 503);
       }
-      const dl = /^\/dl\/([a-z0-9-]+)$/.exec(path);
+      const dl = /^\/dl\/([a-z0-9-]+)(\.gz)?$/.exec(path);
       if (dl && Object.hasOwn(PLATFORMS, dl[1]!)) {
         if (!hit(`dl:${ip}`, 120, 60_000)) /* a download comes in pieces, and a slow one is asked for again */ return respond("slow down", 429);
         if (!releaseAllowed()) return respond("signed daemon build not available", 503);
-        const f = join(config.distDir, "daemon", PLATFORMS[dl[1]! as keyof typeof PLATFORMS]);
-        if (!existsSync(f) || !statSync(f).isFile()) return respond("not found", 404);
+        const p = dl[1] as Platform;
+        if (dl[2] ? !packed.has(p) : !hashes.has(p)) return respond("not found", 404);
+        const f = dl[2] ? join(buildDir, PLATFORMS[p] + ".gz") : plainBuild(PLATFORMS[p]);
+        if (!existsSync(f)) return respond("not found", 404);
         return respondFile(req, f, { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" });
       }
 

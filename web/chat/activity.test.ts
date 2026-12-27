@@ -111,3 +111,11 @@ test("arguments by name, both ends of long output, and time taken", () => {
   expect(ends(l.slice(0, 33), 10, 20).skipped).toBe(0);
   expect([100, 1500, 65_000].map((ms) => took({ ...step("Read", {}), at: 1, endedAt: 1 + ms }))).toEqual(["", "1.5s", "1m 5s"]);
 });
+
+test("a command that was cut short still shows what there is of it", () => {
+  const command = 'cd /w; python - <<"EOF"\nprint("C:\\\\a\u0001")\nEOF', whole = JSON.stringify({ command, description: "Edit" });
+  for (let n = 14; n < whole.indexOf('","description'); n++) for (const end of ["", "…"]) {
+    const { kind, full } = say({ name: "Bash", input: whole.slice(0, n) + end } as Step, "/w");
+    expect(kind).toBe("run"); expect(full.length).toBeGreaterThan(0);
+  }
+});

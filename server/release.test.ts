@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
-  derivePublicKeyHex, nextReleaseSeq, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir,
+  derivePublicKeyHex, nextReleaseSeq, packDaemonDir, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir,
 } from "../scripts/release.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "doroko-relbuild-"));
@@ -52,6 +52,11 @@ describe("Frontrunner build-time release signing helpers", () => {
     expect(v1.manifest.releaseSeq).toBe(s1.manifest.releaseSeq);
     expect(v1.keyId).toBe("doroko-prod-1");
     expect(Number(readFileSync(join(dataDir, "release-seq"), "utf8").trim())).toBe(s1.manifest.releaseSeq);
+
+    // Packed for the server, it is still the same signed program
+    packDaemonDir(daemonDir);
+    expect(verifyDaemonDir(daemonDir, cfg.pubKeys).manifest.releaseSeq).toBe(s1.manifest.releaseSeq);
+    expect(scanDaemonDir(daemonDir, cfg.secretHex)).toBe(1);
 
     // Rapid second deploy within the same second still gets seq >= prev + 1
     const seq2 = nextReleaseSeq(daemonDir, env);

@@ -37,7 +37,7 @@
 .desk-pill button { width: 26px; min-width: 26px; height: 24px; min-height: 24px; padding: 0; }
 .desk-chat { flex: 1; min-height: 0; }
 .seen-by, .reading-now { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-3); }
-.seen-by .faces, .reading-now .faces { display: inline-flex; flex: none; } .faces > * + * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); }
+.seen-by .faces, .reading-now .faces { display: inline-flex; flex: none; } .faces .mark { width: 18px; height: 18px; border-radius: 28%; font-size: 8px; } .faces > * + * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); }
 .reading-now { min-width: 0; animation: arrive .18s ease-out; }
 button.seen-by { min-width: 0; min-height: 28px; padding: 2px 0; border: 0; background: none; font: inherit; font-size: var(--fs-xs); cursor: pointer; text-align: left; } button.seen-by:hover { color: var(--text-2); }
 .kept { margin: 0 0 6px; padding: 0 0 0 17px; list-style: none; font-size: var(--fs-sm); color: var(--text-2); } .kept li { padding: 1px 0; } .kept b { font-weight: 600; color: var(--text-3); font-size: var(--fs-xs); }

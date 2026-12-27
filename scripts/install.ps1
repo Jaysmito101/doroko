@@ -152,6 +152,23 @@ function ConvertTo-CanonicalManifest($m) {
     '},"protocol":' + [long]$m.protocol + ',"releaseSeq":' + [long]$m.releaseSeq + ',"version":"' + $m.version + '"}')
 }
 
+# Unpacks a .gz to no more than the signed size ($Max, 0: unknown). The result is checked against the signed hash afterwards.
+function Expand-Build([string]$From, [string]$To, [long]$Max) {
+  $in = [IO.File]::OpenRead($From)
+  try {
+    $z = New-Object IO.Compression.GZipStream($in, [IO.Compression.CompressionMode]::Decompress)
+    $out = [IO.File]::Create($To)
+    try {
+      $buf = New-Object byte[] 1048576; [long]$sum = 0
+      while (($r = $z.Read($buf, 0, $buf.Length)) -gt 0) {
+        $sum += $r
+        if ($Max -gt 0 -and $sum -gt $Max) { throw 'The download is larger than the signed release - aborting.' }
+        $out.Write($buf, 0, $r)
+      }
+    } finally { $out.Dispose(); $z.Dispose() }
+  } finally { $in.Dispose() }
+}
+
 function Register-DorokoDevice {
   $env:DOROKO_TOKEN = $Token
   $env:DOROKO_ACCOUNT = $AccountCode
@@ -219,7 +236,15 @@ function Install-Doroko {
 
   Step 'Downloading the Doroko daemon'
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  Invoke-WebRequest -UseBasicParsing -Uri "$Server/dl/windows-x64" -OutFile $New
+  $gz = "$New.gz"
+  $packed = $false
+  try { Invoke-WebRequest -UseBasicParsing -Uri "$Server/dl/windows-x64.gz" -OutFile $gz; $packed = $true }
+  catch { if ([int]$_.Exception.Response.StatusCode -ne 404) { throw } }   # a server without packed builds
+  if ($packed) {
+    $got = (Get-Item $gz).Length
+    try { Expand-Build $gz $New $wantSize } finally { Remove-Item -Force $gz -ErrorAction SilentlyContinue }
+    Ok ('{0:N1} MB received, {1:N1} MB unpacked' -f ($got / 1MB), ((Get-Item $New).Length / 1MB))
+  } else { Invoke-WebRequest -UseBasicParsing -Uri "$Server/dl/windows-x64" -OutFile $New }
   Ok ('{0:N1} MB in {1:N1}s' -f ((Get-Item $New).Length / 1MB), $sw.Elapsed.TotalSeconds)
 
   Step 'Verifying the download (SHA-256 and size)'

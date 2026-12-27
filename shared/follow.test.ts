@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Turn } from "./agentchat.ts";
-import { FOLLOW, addInterest, around, dayOf, parseFollowing, parseInterests, parseReading, patience, reacted, reactionsOn, sentAway, setFollowing, takenUp, welcome } from "./follow.ts";
+import { FOLLOW, addInterest, around, dayOf, parseFollowing, parseInterests, parseReading, patience, quiet, reacted, reactionsOn, sentAway, setFollowing, takenUp, welcome } from "./follow.ts";
 import { pickChat } from "./desk.ts";
 
 test("a reading: a remark needs a reason, a nod does not, and anything else is not posted", () => {
@@ -71,3 +71,23 @@ test("reactions: one of a kind each, taken back again, and shown with the nods o
   expect(reacted(l, r("you", "love"), false)).toHaveLength(2);
   expect(takenUp([turn("m", { via: "persona", persona: { id: "a", name: "a" }, reacts: [r("you", "agree")] })], 0)).toBe(true);
 });
+
+test("a reply that is only a reaction or a wish to stay silent leaves no reply; anything more stays", () => {
+  const t = (text: string, over = {}) => turn("q", { prompt: "it works", blocks: [{ k: "text", text }], ...over }), by = { id: "agent", name: "Claude Code" };
+  for (const s of ["👍", " ❤\n", "❤️"]) { const x = t(s); expect(quiet(x, by)).toBe(true); expect(x).toMatchObject({ quiet: true, blocks: [], reacts: [{ id: "agent", on: "ask" }] }); }
+  const none = t("(no reply)"); expect(quiet(none, by)).toBe(true); expect(none.reacts).toBeUndefined(); expect(quiet(t("(no reply)"), by, false)).toBe(false);
+  for (const s of ["👍 Done", "👍👍", "", "no reply"]) expect(quiet(t(s), by)).toBe(false);
+  expect(quiet(t("👍", { state: "error" }), by)).toBe(false); expect(quiet(t("👍", { prompt: "" }), by)).toBe(false);
+});
+
+test("the main agent hears others: nothing, a reaction, or it answers", async () => {
+  const { parseHeard, quiet } = await import("./follow.ts");
+  expect(parseHeard("NOTHING")).toEqual({ answer: false }); expect(parseHeard("REACT look")).toEqual({ answer: false, mark: "look" });
+  expect(parseHeard("**ANSWER**: Tom asks about the test")).toEqual({ answer: true }); expect(parseHeard("REACT constructor")).toEqual({ answer: false });
+  expect(parseHeard("I would answer this")).toEqual({ answer: false });
+  const turn = (over: object) => ({ id: "a", prompt: "", attachments: [], startedAt: 1, endedAt: 1, state: "done", blocks: [], rev: 1, ...over }) as any;
+  const to = turn({ guest: true }), mine = turn({ via: "round", blocks: [{ k: "text", text: "👀" }] });
+  expect(quiet(mine, { id: "agent", name: "Codex" }, true, to)).toBe(true);
+  expect(to.reacts).toEqual([expect.objectContaining({ id: "agent", mark: "look" })]); expect(to.reacts[0].on).toBeUndefined(); expect(mine.quiet).toBe(true);
+});
+test("a reader can ask to see the commands first", () => { expect(parseReading("OPEN")).toEqual({ say: "", open: true }); });

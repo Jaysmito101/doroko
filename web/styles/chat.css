@@ -62,6 +62,10 @@ h3 > .thread-fold { padding: 0; }
 .thread-title { flex: 1; font-size: var(--fs-sm); font-weight: 600; line-height: 1.4; color: var(--text); }
 .thread-when { flex: none; font: 400 11px var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text-3); }
 .thread-sub { font-size: var(--fs-xs); line-height: 1.45; color: var(--text-2); }
+/* something new since you last had it open */
+.new-dot { flex: none; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.is-new .thread-title { font-weight: 750; } .is-new .thread-when { color: var(--accent); font-weight: 600; } .is-new .thread-sub { color: var(--text); font-weight: 550; }
+.new-tag { padding: 0 5px; border-radius: var(--r-1); background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 600; }
 .thread-sub .err-text { color: color-mix(in srgb, var(--danger) 72%, var(--text-2)); }
 .thread-meta { display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 3px; font-size: 11px; color: var(--text-3); }
 .thread-meta svg { flex: none; opacity: .8; }
@@ -102,13 +106,12 @@ h3 > .thread-fold { padding: 0; }
 /* anything anyone says: a face, a name and the time, then the words; on wide columns the face stands beside them */
 .msg { position: relative; min-width: 0; }
 .msg-head { display: flex; align-items: center; gap: 7px; min-height: 28px; min-width: 0; font-size: var(--fs-sm); }
-.msg-head > b { font-weight: 600; } .msg-head > time, .msg-more { flex: none; font-size: var(--fs-xs); color: var(--text-3); } .msg-more { flex: 0 1 auto; min-width: 0; }
+.msg-head b { font-weight: 600; } .msg-who { display: inline-flex; align-items: center; gap: 7px; min-width: 0; min-height: 28px; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; } .msg-who:hover b { text-decoration: underline; } .msg-head > time, .msg-more { flex: none; font-size: var(--fs-xs); color: var(--text-3); } .msg-more { flex: 0 1 auto; min-width: 0; }
 .msg-head > .mark { width: 22px; height: 22px; border-radius: 28%; font-size: 9px; } .mark-you { --m: var(--accent); }
 .msg-head > .msg-tools { flex: none; margin-left: auto; }
-.transcript { container-type: inline-size; }
-@container (min-width: 620px) {
+@media (min-width: 900px) {
   .msg:has(> .msg-head) { padding-left: 32px; }
-  .msg-head > .mark, .msg-head > .persona-av { position: absolute; left: 0; top: 3px; }
+  .msg-head > .mark, .msg-head .persona-av { position: absolute; left: 0; top: 3px; }
 }
 
 /* your message */

@@ -25,7 +25,7 @@ export type SendOp = { op: "send"; message: string; thread?: string; ws?: string
 export type QueryOp = { op: "query"; dry?: boolean } & (
   | { q: "workspaces" }
   | { q: "conversations"; limit: number; /** Read by an agent on its own: without what the person keeps from agents, and stripped of anything like a key. */ agents?: true }
-  | { q: "transcript"; thread: string; max: number; agents?: true }
+  | { q: "transcript"; thread: string; max: number; agents?: true; /** For agents: with every command and its output, of the latest reply or of this one. An older daemon leaves it out. */ detail?: true; reply?: number }
   | { q: "status"; thread: string }
   | { q: "agents" }
   | { q: "models"; agent: string }
@@ -56,7 +56,7 @@ export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   /** The person answered a question the agent asked in a chat of the sending device. `late`: after that reply ended, so its next message there tells it. */
   | { q: "answer"; ask: string; answer: string; late?: true }
   /** One small question about the last exchange in a chat of the sending device, answered at once; `posted` says that what came of it is in that chat. */
-  | { q: "look"; /** An agent that read it first thought this one should, too. */ brought?: string; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true }
+  | { q: "look"; /** An agent that read it first thought this one should, too. */ brought?: string; prompt: string; heard: string; title: string; thread: string; wsName: string; named?: true; /** By chance, not because the words fit. */ random?: true; /** Again, now with what the coding agent ran: it asked for that (`open`). */ opened?: true }
   | { q: "posted"; job: string; text: string }
   /** It may not read these chats of the sending device any more, or they are gone: what it kept about them goes too. */
   | { q: "forget"; threads: string[] }
@@ -96,7 +96,7 @@ export function validPeerOp(v: unknown): PeerOp | null {
       case "conversations": { const limit = v.limit === undefined ? 20 : typeof v.limit === "number" && Number.isInteger(v.limit) && v.limit >= 1 && v.limit <= 50 ? v.limit : null; return limit === null ? null : { op: "query", q: "conversations", limit, ...(v.agents === true ? { agents: true as const } : {}), ...dry }; }
       case "transcript": {
         const max = typeof v.max === "number" && Number.isInteger(v.max) && v.max >= 1000 && v.max <= CAL_LIMITS.context ? v.max : null;
-        return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...(v.agents === true ? { agents: true as const } : {}), ...dry } : null;
+        return typeof v.thread === "string" && HEX16.test(v.thread) && max !== null ? { op: "query", q: "transcript", thread: v.thread, max, ...(v.agents === true ? { agents: true as const } : {}), ...(v.detail === true ? { detail: true as const } : {}), ...(typeof v.reply === "number" && Number.isInteger(v.reply) && v.reply >= 1 && v.reply <= 100_000 ? { reply: v.reply } : {}), ...dry } : null;
       }
       case "status": return typeof v.thread === "string" && HEX16.test(v.thread) ? { op: "query", q: "status", thread: v.thread, ...dry } : null;
       case "agents": return { op: "query", q: "agents", ...dry };
@@ -128,7 +128,7 @@ export function validPeerOp(v: unknown): PeerOp | null {
     if (v.q === "answer") { const ask = id(v.ask), answer = text(v.answer, ASK_LIMITS.answer, false); return ask && answer ? { op: "desk", q: "answer", persona, ask, answer, ...(v.late === true ? { late: true as const } : {}) } : null; }
     if (v.q === "event") { const e = validWidgetEvent({ thread: v.job, widget: v.widget, data: v.data }); return e ? { op: "desk", q: "event", persona, job: e.thread, widget: e.widget, data: e.data } : null; }
     if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
-    if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}), ...(typeof v.brought === "string" && text(v.brought, 60) ? { brought: v.brought } : {}) } : null; }
+    if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, v.opened === true ? 10_000 : 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}), ...(v.opened === true ? { opened: true as const } : {}), ...(typeof v.brought === "string" && text(v.brought, 60) ? { brought: v.brought } : {}) } : null; }
     if (v.q === "forget") { const l = Array.isArray(v.threads) && v.threads.length <= 200 ? v.threads.map(id) : []; return l.length && l.every(Boolean) ? { op: "desk", q: "forget", persona, threads: l as string[] } : null; }
     if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;

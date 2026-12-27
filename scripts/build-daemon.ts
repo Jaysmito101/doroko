@@ -2,7 +2,7 @@
 // plus automatic Ed25519 signing during on-server deploys when DOROKO_RELEASE_PRIVATE_KEY is configured.
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { defaultDaemonDir, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir } from "./release.ts";
+import { defaultDaemonDir, packDaemonDir, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir } from "./release.ts";
 
 const TARGETS = [
   ["windows-x64", "bun-windows-x64", "doroko-daemon-windows-x64.exe"],
@@ -63,4 +63,6 @@ if (import.meta.main) {
   } else {
     console.log("note: DOROKO_RELEASE_PRIVATE_KEY is not set — daemon binaries built unsigned (set it in production env to sign manifest.sig.json)");
   }
+  const { from, to } = packDaemonDir(outDir), mb = (n: number) => (n / 1048576).toFixed(0);
+  console.log(`ok   packed ${mb(from)} MB into ${mb(to)} MB`);
 }

@@ -41,6 +41,7 @@ export function sideNote(parent?: { parent: string; title: string; n: number }):
 
 /** Ignore progress narration before the last tool. Observers need a visible answer to react to. */
 export function hasObserverAnswer(turn: Turn): boolean {
+  if (turn.quiet) return true; // the message may be for one of them
   const start = turn.blocks.findLastIndex((b) => b.k === "tool" || b.k === "helper") + 1;
   const answer = turn.blocks.slice(start).flatMap((b) => b.k === "text" ? [b.text] : []).join("\n");
   return !!safeText(answer).replaceAll("[code]", "").trim();

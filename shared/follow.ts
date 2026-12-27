@@ -30,14 +30,32 @@ export function reacted(list: readonly Reaction[] | undefined, r: Reaction, set 
   const rest = (list ?? []).filter((x) => x.id !== r.id || x.mark !== r.mark || x.on !== r.on);
   return set ? [...rest, r].slice(-40) : rest;
 }
+/** Told to a chat's coding agent. quiet() below does what it says. */
+export const QUIET = `Be a colleague, not an answering machine. When the person's message leaves you nothing to do or say (thanks, "ok", "it works", a remark meant for someone else), do not write a reply. Send only one of ${["👍", "❤️", "😄", "🎉", "✅"].join(" ")} and nothing else: Doroko puts it on their message as your reaction. Or send exactly (no reply) to stay silent. This also holds when you had asked something and they did not answer it: "it works" after "Shall I commit?" gets a 👍, not the question again, a reminder, or word that you are still waiting. Your question stays open by itself. A question, a request, a decision you were waiting for or a go-ahead always gets work or words.`;
+const bare = (s: string) => s.replace(/\uFE0F/g, "").trim();
+/** A finished reply that is only a reaction, or a wish to stay silent, becomes just that. `silent`: whether it may be the second. `to`: the reply it answers, when that is no message of the person's. */
+export function quiet(turn: Turn, by: { id: string; name: string }, silent = true, to?: Turn): boolean {
+  if (turn.state !== "done" || !turn.prompt && !to) return false;
+  const said = bare(turn.blocks.map((b) => b.k === "text" ? b.text : "").join("")), mark = EMOTES.find((m) => bare(REACTIONS[m]) === said);
+  if (!mark && !(silent && /^\(no reply\)\.?$/i.test(said))) return false;
+  turn.blocks = turn.blocks.filter((b) => b.k !== "text"); turn.quiet = true;
+  if (mark) (to ?? turn).reacts = reacted((to ?? turn).reacts, { ...by, mark, at: Date.now(), ...(to ? {} : { on: "ask" as const }) });
+  return true;
+}
 /** What shows under a message ("ask") or under a reply, by kind: reactions, and the nods of those who only read it. */
 export function reactionsOn(turn: Pick<Turn, "seen" | "reacts">, on?: "ask"): { mark: Emote; by: { id: string; name: string; note?: string }[] }[] {
   const all = [...(on ? [] : (turn.seen ?? []).flatMap((s) => s.mark ? [{ id: s.id, name: s.name, mark: s.mark as Emote, note: s.note }] : [])), ...(turn.reacts ?? []).filter((x) => x.on === on)];
   return EMOTES.flatMap((mark) => { const by = new Map(all.filter((x) => x.mark === mark).map((x) => [x.id, { id: x.id, name: x.name, ...(x.note ? { note: x.note } : {}) }])); return by.size ? [{ mark, by: [...by.values()] }] : []; });
 }
 
+/** What the main agent makes of what others wrote in its chat: nothing, a reaction, or it answers. */
+export function parseHeard(raw: string): { answer: boolean; mark?: Emote } {
+  const m = /^\W*(NOTHING|REACT|ANSWER)\b\W*(\w*)/im.exec(raw), mark = m?.[2]?.toLowerCase();
+  return { answer: m?.[1]?.toUpperCase() === "ANSWER", ...(m?.[1]?.toUpperCase() === "REACT" && isEmote(mark) ? { mark } : {}) };
+}
+
 /** What came of one reading. */
-export type Reading = { say: string; mark?: Mark; note?: string; thought?: string; learn?: { kind: LessonKind; topic: string; text: string }; drawn?: string; back?: { days: number; what: string }; bring?: string; leave?: true; moved?: true };
+export type Reading = { say: string; mark?: Mark; note?: string; thought?: string; learn?: { kind: LessonKind; topic: string; text: string }; drawn?: string; back?: { days: number; what: string }; bring?: string; leave?: true; moved?: true; /** It wants to see what the coding agent ran before it makes up its mind. */ open?: true };
 /** What a reading left, on the agent's own page. */
 export type Kept = Pick<Reading, "mark" | "note" | "thought" | "learn" | "drawn" | "back" | "moved">;
 /** One plain line that may be kept: no addresses, nothing like a key. */
@@ -46,12 +64,13 @@ export const plainLine = (v: unknown, kind: LessonKind = "view") => cleanLesson(
 export function parseReading(raw: string, named = false): Reading {
   const out: Reading = { say: "" }, parts: { key: string; text: string }[] = [], loose: string[] = [];
   for (const row of raw.split("\n")) {
-    const m = /^[\s*_`#>-]*(SAY|MARK|THOUGHT|LEARN|DRAWN|BACK|BRING|LEAVE|MOVE)\b[*_`]*[ :]*(.*)$/.exec(row);
+    const m = /^[\s*_`#>-]*(SAY|MARK|THOUGHT|LEARN|DRAWN|BACK|BRING|LEAVE|MOVE|OPEN)\b[*_`]*[ :]*(.*)$/.exec(row);
     if (m) parts.push({ key: m[1]!, text: m[2]!.trim() }); else if (parts.at(-1)?.key === "SAY") parts.at(-1)!.text += "\n" + row; else loose.push(row);
   }
   const nothing = (s: string) => !s || /^\W*(NOTHING|NONE)\b/i.test(s), hold = (s: string) => { if (!out.mark) { out.mark = "look"; const n = line(s, FOLLOW.note); if (n) out.note = n; } };
   for (const { key, text } of parts) {
     if (key === "MOVE") { out.moved = true; continue; }
+    if (key === "OPEN") { out.open = true; continue; }
     if (key === "LEAVE") { if (named) out.leave = true; continue; }
     if (nothing(text)) continue;
     if (key === "SAY") {

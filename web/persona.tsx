@@ -7,6 +7,7 @@ import { EMOTES, REACTIONS, YOU, reactionsOn, type Emote } from "../shared/follo
 import { CHARACTER, characterEdit, characterText } from "../shared/character.ts";
 import { api, rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
+import { AgentMark } from "./chat/threadlist.tsx";
 import { useDirectory } from "./calendar/directory.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
@@ -36,6 +37,7 @@ export function Avatar({ p, svg, size = 24 }: { p: Pick<PersonaRef, "name" | "em
 export function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number }) {
   const [now, setNow] = useState<Persona>();
   useEffect(() => {
+    if (p.agent) return;
     let alive = true;
     const find = (s: PersonaState) => s.personas.find((x) => x.id === p.id);
     // an older reply names an older version: only a copy older than what is asked for is fetched again, and not over and over
@@ -43,6 +45,7 @@ export function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?:
       .then((x) => { if (alive) setNow(x); }, () => {});
     return () => { alive = false; };
   }, [dev, p.id, p.v]);
+  if (p.agent) return <AgentMark agent={p.agent} name={p.name} />; // the chat's main agent
   return <Avatar p={now ?? p} svg={now?.avatar} size={size} />;
 }
 
@@ -282,6 +285,12 @@ export function ProfileSheet({ p, dir, onClose, onDeleted }: { p: Persona; dir: 
   };
   return <Detail key={p.id} p={p} devs={dir.states.map((x) => x.dev)} busy={!!dir.busy || !able || !dir.settings?.enabled} onClose={onClose} onSave={(next) => dir.tell("persona.put", { persona: next })} onSaved={dir.reload}
     onDelete={async () => { await dir.tell("persona.delete", { id: p.id }); onDeleted(); }} onGrow={(how) => void grow(how)} />;
+}
+/** The same popup from anywhere an agent is shown: what it needs is only loaded once it opens. */
+export function ProfileOf({ who, onClose }: { who: PersonaRef; onClose: () => void }) {
+  const dir = useAgentDirectory(useDirectory()), p = dir.everyone.find((x) => x.id === who.id);
+  if (p) return <ProfileSheet p={p} dir={dir} onClose={onClose} onDeleted={onClose} />;
+  return <Sheet title={who.name} onClose={onClose}>{dir.loading || !dir.able.length ? <Spinner /> : <p class="small">This agent is not on any device that is online. It may have been deleted.</p>}</Sheet>;
 }
 /** Its files are its profile: the person edits them like any other, and the character file changes who it is. Without a folder at hand, that file is made from what this device knows. */
 function Files({ p, devs, onSave, onSaved }: { p: Persona; devs: string[]; onSave: (v: Partial<Persona>) => Promise<void>; onSaved: () => void }) {

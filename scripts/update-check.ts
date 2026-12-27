@@ -1,10 +1,11 @@
 // Hermetic check of approved updates: real server, real compiled daemons, throwaway homes. Run: bun scripts/update-check.ts (about a minute and a half)
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { credText, type AccountCred } from "../shared/account.ts";
 import { creationText, identityText, signedRequest } from "../shared/identity.ts";
+import { packBuild } from "../server/builds.ts";
 import { platformKey } from "../shared/platform.ts";
 import { signManifest, type SignedRelease } from "../shared/release.ts";
 import { releaseHash, updateApprovalText } from "../shared/updateapproval.ts";
@@ -79,6 +80,7 @@ try {
   const signed = signManifest({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: PROTOCOL_VERSION, releaseSeq: 2, issuedAt: Date.now(), expiresAt: Date.now() + 3600_000, platforms: { [plat]: { sha256, size: buf.length } } }, "check-key", Buffer.from(relSk).toString("hex"));
   const otherRelease = signManifest({ ...signed.manifest, releaseSeq: 3 }, "check-key", Buffer.from(relSk).toString("hex"));
   writeFileSync(join(dist, "daemon", "manifest.sig.json"), JSON.stringify(signed));
+  packBuild(join(dist, "daemon"), basename(curExe)); // as a deploy leaves it
   const port = 8900 + Math.floor(Math.random() * 90);
   const [strict, normal] = await Promise.all([startServer("d1", port, { DOROKO_MIN_DAEMON_PROTOCOL: String(PROTOCOL_VERSION + 1) }), startServer("d2", port + 100, {})]);
 
