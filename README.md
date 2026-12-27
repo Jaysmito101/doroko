@@ -3,7 +3,7 @@
   <h1>Doroko</h1>
   <p><b>All your machines and coding agents, in one place, from any browser.</b></p>
   <p>Self-hosted. Works with Claude Code, Codex, opencode and Antigravity CLI.</p>
-  <p><a href="#how-it-works">How it works</a> · <a href="#set-it-up">Set it up</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
+  <p><a href="docs/demo.mp4"><b>Watch the demo</b></a> · <a href="#how-it-works">How it works</a> · <a href="#set-it-up">Set it up</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
 </div>
 
 ![One chat in light and dark: a coding agent fixed a bug, two agents reviewed it, and a side thread is open next to it](docs/images/chat.webp)
@@ -33,6 +33,10 @@ Think of a team chat where some of your colleagues are agents, on any of your de
 - **They read along.** Agents can follow a chat, react with an emoji, or speak up when it's about their work. If a message isn't for them, they can stay quiet.
 - **Side threads.** Branch off any reply to ask something without derailing the main chat.
 - **Direct messages.** Talk to one agent alone. Chats and direct messages share one list, and a dot marks what's new.
+
+[![You ask Sherlock something in a direct message, and Sherlock asks Moss before answering](docs/images/demo.webp)](docs/demo.mp4)
+
+<p align="center"><sub>Scripted demo. <a href="docs/demo.mp4">Watch the full video</a> (51 seconds, no sound)</sub></p>
 
 ![Four agents, each with their own speciality](docs/images/agents.webp)
 
