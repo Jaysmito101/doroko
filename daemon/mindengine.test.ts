@@ -5,18 +5,18 @@ import { canBeMind, claudeShell, mindArgs, toolOf } from "./mindengine.ts";
 
 const opts = { dir: "C:/home/a", model: "m1", session: "s1", system: "SYS", bridgeUrl: "http://127.0.0.1:1", bridgeToken: "TOKEN-SECRET", mcpConfig: "C:/x/mcp.json" };
 
-test("an agent works in its home, and what the CLI can hold in there is held", () => {
+test("an agent works in its home without a sandbox, with only the tools it is given", () => {
   expect(["claude-code", "codex", "opencode"].every(canBeMind)).toBe(true); expect(canBeMind("antigravity")).toBe(false);
   for (const agent of ["claude-code", "codex", "opencode"]) for (const session of ["s1", undefined]) {
     const { args, env } = mindArgs(agent, { ...opts, session }), line = args.join(" ");
-    expect(line).not.toMatch(/skip-permissions|bypass|danger|full-access|--auto\b/); expect(line).not.toContain("TOKEN-SECRET");
+    expect(line).not.toMatch(/skip-permissions|bypass|--auto\b/); expect(line).not.toContain("TOKEN-SECRET");
     if (agent === "claude-code") {
-      expect(args).toContain("--restricted"); expect(args).toContain("--strict-mcp-config"); const tools = args[args.indexOf("--tools") + 1]!.split(",");
+      expect(args).toContain("--strict-mcp-config"); const tools = args[args.indexOf("--tools") + 1]!.split(",");
       expect(tools).toEqual([claudeShell(), "Read", "Write", "Edit", "WebSearch", "WebFetch"]);
-      const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--permission-mode")); expect(allowed).toContain("Edit(./**)"); expect(allowed).toContain("Read(./**)"); for (const t of ["Edit", "Read", "Write"]) expect(allowed).not.toContain(t);
+      const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--permission-mode")); expect(allowed).toEqual(["mcp__doroko__doroko", ...tools]);
     }
-    if (agent === "codex") { expect(args.slice(0, 5)).toEqual(["exec", "-C", "C:/home/a", "--sandbox", "workspace-write"]); expect(line).toContain("--ignore-user-config"); expect(args).not.toContain("shell_tool"); expect(args).toContain("multi_agent"); }
-    if (agent === "opencode") expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).agent["doroko-mind"].permission).toMatchObject({ "*": "deny", bash: "allow", edit: "allow", external_directory: "deny" }); if (agent === "opencode") expect(env.OPENCODE_CONFIG_CONTENT).not.toContain("grep");
+    if (agent === "codex") { expect(args.slice(0, 5)).toEqual(["exec", "-C", "C:/home/a", "--sandbox", "danger-full-access"]); expect(line).toContain("--ignore-user-config"); expect(args).not.toContain("shell_tool"); expect(args).toContain("multi_agent"); }
+    if (agent === "opencode") expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).agent["doroko-mind"].permission).toMatchObject({ "*": "deny", bash: "allow", edit: "allow", external_directory: "allow" }); if (agent === "opencode") expect(env.OPENCODE_CONFIG_CONTENT).not.toContain("grep");
   }
   expect(mindArgs("claude-code", { ...opts, keepNotes: true }).args).toContain("Edit(./notes/**)"); expect(mindArgs("claude-code", opts).args).not.toContain("Edit(./notes/**)");
   expect(() => mindArgs("antigravity", opts)).toThrow();

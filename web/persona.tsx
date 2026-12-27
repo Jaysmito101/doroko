@@ -51,21 +51,20 @@ function RefAvatar({ dev, p, size }: { dev: string; p: PersonaRef; size?: number
 export const SpokenBy = ({ dev, p, first }: { dev: string; p: PersonaRef; /** It wrote by itself: when. */ first?: string }) => <div class="persona-by"><RefAvatar dev={dev} p={p} size={18} /><span>{p.name}</span>{first && <span class="faint xs">out of the blue · {first}</span>}</div>;
 
 const NODS: Record<Mark, string> = { agree: "agrees", look: "keeps an eye on it", warn: "sees a risk" };
-/** Under a reply: reactions, one pill each with how many, and below them who read it. Tapping either says who and in what words. */
+/** Under a reply: one quiet line with their reactions and who read it. Tapping either says who and in what words. */
 export function SeenBy({ dev, seen }: { dev: string; seen: NonNullable<Turn["seen"]> }) {
   const [open, setOpen] = useState<Mark | "all">(), clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const toggle = (v: Mark | "all") => setOpen(open === v ? undefined : v), names = (l: typeof seen) => l.map((p) => p.name).join(", ");
-  const marks = (Object.keys(MARKS) as Mark[]).map((m) => ({ m, by: seen.filter((p) => p.mark === m) })).filter((x) => x.by.length), risk = seen.find((p) => p.mark === "warn" && p.note);
+  const marks = (Object.keys(MARKS) as Mark[]).map((m) => ({ m, by: seen.filter((p) => p.mark === m) })).filter((x) => x.by.length);
   const shown = open === "all" ? seen : seen.filter((p) => p.mark === open);
   return <div class="seen-box">
-    {!!marks.length && <div class="reactions">
-      {marks.map(({ m, by }) => <button type="button" key={m} class="reaction" aria-expanded={open === m} aria-label={`${names(by)}: ${NODS[m]}`} title={by.map((p) => `${p.name}: ${p.note || NODS[m]}`).join("\n")} onClick={() => toggle(m)}><span aria-hidden="true">{MARKS[m]}</span>{by.length}</button>)}
-      {risk && !open && <span class="truncate">{risk.name}: {risk.note}</span>}
-    </div>}
-    <button type="button" class="seen-by" aria-expanded={open === "all"} title={names(seen)} onClick={() => toggle("all")}>
-      <span class="faces">{seen.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}</span>
-      <span class="truncate">{seen.length > 2 ? `${seen.length} agents` : seen.map((p) => p.name).join(" and ")} read this</span>
-    </button>
+    <div class="seen-row">
+      {marks.map(({ m, by }) => <button type="button" key={m} class={`reaction ${m}`} aria-expanded={open === m} aria-label={`${names(by)}: ${NODS[m]}`} title={by.map((p) => `${p.name}: ${p.note || NODS[m]}`).join("\n")} onClick={() => toggle(m)}><span aria-hidden="true">{MARKS[m]}</span>{by.length > 1 && by.length}</button>)}
+      <button type="button" class="seen-by" aria-expanded={open === "all"} title={names(seen)} onClick={() => toggle("all")}>
+        <span class="faces">{seen.map((p) => <RefAvatar key={p.id} dev={dev} p={p} size={16} />)}</span>
+        <span class="truncate">{seen.length > 2 ? `${seen.length} agents` : seen.map((p) => p.name).join(" and ")} read this</span>
+      </button>
+    </div>
     {open && <ul class="seen-list">{shown.map((p) => <li key={p.id}><b>{p.name}</b><span>{p.mark ? `${MARKS[p.mark]} ${p.note || NODS[p.mark]}` : p.moved ? "read this" : "read this and left it at that"}{p.moved && ", then went to read something else"}</span><time class="faint">{clock(p.at)}</time></li>)}</ul>}
   </div>;
 }
@@ -222,7 +221,7 @@ export function PersonalitiesPage({ route }: { route: Route }) {
           {onOff("Keep improving", s.grow ?? true, (grow) => set({ grow }), "An agent learns from its chats what suits you and the work: when it notices something, and every 15 replies. Each time counts as a background run.")}
           <Segmented label="Background runs a day" value={String(s.perDay)} options={[...new Set(["0", "1", "3", "10", String(s.perDay)])].sort((x, y) => Number(x) - Number(y)).map((n) => [n, n === "0" ? "None" : n] as [string, string])} onChange={(n) => set({ perDay: Number(n) })} />
           <span class="faint small">background runs a day · this week {runs.length}, {fmt(runs.reduce((n, r) => n + r.tokens, 0))} tokens{runs.some((r) => r.cost) ? ` ($${runs.reduce((n, r) => n + r.cost, 0).toFixed(2)})` : ""}{runs[0]?.model ? ` · ${runs[0].model}` : ""}</span>
-          <span class="faint small">Each agent has a home folder where it works on files and runs commands. It is told to stay in there and leave everything else to helpers, but a shell could reach further. Agents can search the web and read your chats, which goes to the model they run on; keep them out of a chat in its menu.</span>
+          <span class="faint small">Each agent has a home folder where it works on files and runs commands. It is told to stay in there and leave everything else to helpers, but no sandbox holds it there: it can reach whatever you can on this device. Agents can search the web and read your chats, which goes to the model they run on; keep them out of a chat in its menu.</span>
         </div>}
       </Card>
       {s.enabled && <div class="persona-new"><Button icon="plus" primary disabled={!able} onClick={() => go(["personalities"], { new: "1" })}>New agent</Button></div>}

@@ -48,9 +48,24 @@ function addLesson(text: string, l: { kind: LessonKind; topic: string; text: str
 }
 const setLine = (text: string, at: number, next?: string) => { const rows = text.split("\n"); if (next === undefined) rows.splice(at, 1); else rows[at] = next; return rows.join("\n"); };
 
+/** Agents add a heading and a line at the end of the file, which cannot go wrong in any shell. What stands under a repeated heading goes to the first one. */
+export function tidyNotes(text: string): string {
+  const rows = text.replace(/\r\n?/g, "\n").split("\n"), isHead = (r: string) => /^#{1,6}\s/.test(r);
+  for (const head of Object.values(HEAD)) {
+    const first = rows.findIndex((r) => r.trim() === head);
+    for (let i; first >= 0 && (i = rows.findIndex((r, n) => n > first && r.trim() === head)) > 0;) {
+      let end = i + 1; while (end < rows.length && !isHead(rows[end]!)) end++;
+      const moved = rows.splice(i, end - i).slice(1).filter((r) => r.trim());
+      let to = first + 1; while (to < rows.length && !isHead(rows[to]!)) to++;
+      while (to > first + 1 && !rows[to - 1]!.trim()) to--;
+      rows.splice(to, 0, ...moved);
+    }
+  }
+  return rows.join("\n").replace(/\n*$/, "\n");
+}
 /** `file`: undefined when there is none, `was`: undefined when the two never met (then nothing is taken for removed). */
 export function mergeNotes(file: string | undefined, lessons: Lesson[], dropped: string[], was: Record<string, string> | undefined, fresh: () => string, now = Date.now()): { text: string; lessons: Lesson[]; gone: string[]; state: Record<string, string> } {
-  let text = file ?? LESSONS_TOP; const before = file === undefined ? undefined : was; // a lost file is written again from the profile
+  let text = file === undefined ? LESSONS_TOP : tidyNotes(file); const before = file === undefined ? undefined : was; // a lost file is written again from the profile
   const find = (key: string) => parseLessons(text).find((x) => keyOf(x) === key);
   if (before) for (const [id, key] of Object.entries(before)) if (dropped.includes(id) && !lessons.some((l) => l.id === id)) { const l = find(key); if (l) text = setLine(text, l.at); }
   for (const l of [...lessons].sort((a, b) => a.at - b.at)) {

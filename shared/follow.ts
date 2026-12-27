@@ -84,7 +84,7 @@ export function around(turns: readonly Turn[], last: Turn): Map<string, { said: 
   return here;
 }
 
-const STOP = /\b(?:stop|sop|stpo|sotp|stopp|quit|don'?t|dont|do not|no longer|no more)\b/i, READING = /\b(?:read(?:ing|in|ign)?|reding|raeding|readng|lurk(?:ing|ign)?|listening|eavesdropping)\b/i;
+const STOP = /\b(?:stop|sop|stpo|sotp|stopp|quit|don'?t|do not|doesn'?t|does not|need ?n'?t|no need|no longer|no more)\b/i, READING = /\b(?:read(?:ing|in|ign)?|reding|raeding|readng|lurk(?:ing|ign)?|listening|eavesdropping)\b/i;
 const HERE = /^(?:\W*\b(?:along|here|in|on|it|us|me|this|that|the|my|our|side|chat|chats|thread|threads|conversation|conversations|any|more|anymore|please|pls|plz|now|ok|okay|thanks|and|too|either)\b)*\W*$/i;
 /** Which agents a message tells to stop reading along ("Zib, stop reading this"). Only plain words to that effect: "stop reading the file" is work. */
 export function sentAway<T extends { name: string }>(text: string, agents: T[]): T[] {
@@ -93,7 +93,7 @@ export function sentAway<T extends { name: string }>(text: string, agents: T[]):
     const stop = STOP.exec(s), rest = stop && s.slice(stop.index), verb = rest && READING.exec(rest);
     if (stop && /\b(?:why|did|does|has|when|how|if)\b/i.test(s.slice(0, stop.index))) continue; // about it, not a wish
     if (!verb || s.trim().split(/\s+/).length > 16) continue;
-    const after = rest.slice(verb.index + verb[0].length), bare = agents.reduce((x, a) => x.replace(new RegExp(`@?${a.name.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, ".")).join("[\\s-]")}`, "iu"), " ").replace(new RegExp(`(^|\\W)@?${a.name.split(/\s+/)[0]!.replace(/[^\p{L}\p{N}]/gu, ".")}(?=\\W|$)`, "iu"), " "), after);
+    const after = rest.slice(verb.index + verb[0].length), bare = agents.reduce((x, a) => x.replace(new RegExp(`(?<![\\p{L}\\p{N}])@?${a.name.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, ".")).join("[\\s-]")}(?![\\p{L}\\p{N}])`, "iu"), " ").replace(new RegExp(`(^|\\W)@?${a.name.split(/\s+/)[0]!.replace(/[^\p{L}\p{N}]/gu, ".")}(?=\\W|$)`, "iu"), " "), after);
     if (!HERE.test(bare)) continue;
     if (/\b(?:all|every|any|other)\s*(?:the\s+|my\s+)?(?:agents?|one|body)\b|\bagents\b/i.test(s)) agents.forEach((a) => out.add(a)); else for (const a of agents) if (mentions(a.name, s)) out.add(a);
   }

@@ -55,7 +55,8 @@ test("whoever was called or spoke stays for a while, and is gone when bored or m
 
 test("telling an agent to stop reading is understood, also misspelt, and work about reading is not", () => {
   const l = [{ name: "Zib Farrow" }, { name: "Morrígan" }, { name: "Ada" }], who = (s: string) => sentAway(s, l).map((x) => x.name);
-  for (const s of ["Zib stop reading this", "zib farrow, sop reading here please", "commit it. and Zib don't read this chat anymore", "stop reading this thread zib", "Stop lurking, Zib!"]) expect(who(s)).toEqual(["Zib Farrow"]);
+  for (const s of ["Zib stop reading this", "zib farrow, sop reading here please", "commit it. and Zib don't read this chat anymore", "stop reading this thread zib", "Stop lurking, Zib!", "@Zib-Farrow dont need to read this anymore", "Zib, you don't have to read here", "zib no need to read this chat anymore", "Zib doesnt need to read this"]) expect(who(s)).toEqual(["Zib Farrow"]);
+  expect(sentAway("Ada dont read this anymore", [{ name: "Mo" }, { name: "Ada" }]).map((x) => x.name)).toEqual(["Ada"]); // a name inside another word is no name
   expect(who("morrigan and ada stop reading here")).toEqual(["Morrígan", "Ada"]); expect(who("all agents stop reading this chat")).toEqual(["Zib Farrow", "Morrígan", "Ada"]);
-  for (const s of ["Ada's parser should stop reading at EOF", "stop reading the config twice, like Ada said", "stop reading this", "Zib, why did you stop reading?x y", "why does Zib keep reading this", "`Zib stop reading this`"]) expect(who(s)).toEqual([]);
+  for (const s of ["Ada's parser should stop reading at EOF", "stop reading the config twice, like Ada said", "stop reading this", "Zib, why did you stop reading?x y", "why does Zib keep reading this", "Ada, you don't need to read the whole file", "no need to read the logs, Zib", "`Zib stop reading this`"]) expect(who(s)).toEqual([]);
 });

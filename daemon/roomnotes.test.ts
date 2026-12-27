@@ -7,7 +7,7 @@ import { sideNote } from "./agentcontext.ts";
 
 const top = realpathSync(mkdtempSync(join(tmpdir(), "doroko-notes-"))), KEYS = ["LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"] as const, saved = KEYS.map((k) => process.env[k]);
 for (const k of KEYS) process.env[k] = k === "HOME" || k === "USERPROFILE" ? top : join(top, "config");
-const N = await import("./roomnotes.ts"), R = await import("./rooms.ts"), P = await import("./policy.ts");
+const N = await import("./roomnotes.ts"), R = await import("./rooms.ts"), P = await import("./policy.ts"), S = await import("./deskskills.ts");
 const home = !P.inDeny(join(top, "x"));
 afterAll(() => { KEYS.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); rmSync(top, { recursive: true, force: true }); });
 let n = 0; const fresh = () => (++n).toString(16).padStart(6, "0"), dir = (name: string) => { const d = join(top, name); mkdirSync(d); return d; };
@@ -61,4 +61,22 @@ test("an agent called into a side thread hears where it hangs, and how to read t
   const said = sideNote({ parent: "aaaaaaaaaaaaaaaa", title: "Fix ] login", n: 4 });
   expect(said).toContain('opened from reply 4 of "Fix   login" (chat aaaaaaaaaaaaaaaa)'); expect(said.length).toBeLessThan(200);
   expect(sideNote(undefined)).toBe("");
+});
+
+test("a note added at the end under its heading, also with Windows line ends, is filed where it belongs", () => {
+  const file = "# What I learned\n\n## Facts\n- git: A merge commit has two parents\n\n## The person's taste\n\n## My views\n- code: Short is good\n", more = file + "## The person's taste\r\n- editors: Prefers tabs\r\n## Facts\r\n- port: It is 8080\r\n";
+  const text = N.tidyNotes(more);
+  expect(text).toBe("# What I learned\n\n## Facts\n- git: A merge commit has two parents\n- port: It is 8080\n\n## The person's taste\n- editors: Prefers tabs\n\n## My views\n- code: Short is good\n");
+  expect(N.tidyNotes(text)).toBe(text); expect(N.parseLessons(text)).toHaveLength(4);
+  expect(N.mergeNotes(more, [], [], undefined, fresh).lessons.map((l) => [l.kind, l.topic]).sort()).toEqual([["fact", "git"], ["fact", "port"], ["taste", "editors"], ["view", "code"]]);
+});
+
+test.if(home)("an agent is told little, and its skill files say the rest; Doroko puts a changed one back", () => {
+  const root = dir("skills"), p = { id: "0".repeat(16), name: "Mo", voice: "Plain.", quirks: [], work: [], memories: [], strength: 2 } as any;
+  S.keepSkills(root); const role = S.deskRole(p, "Narya", root, true), files = R.roomFiles(root).files.map((f) => f.path).sort();
+  expect(files).toEqual(["skills/doroko.md", "skills/home.md", "skills/notes.md"]);
+  for (const f of files) { expect(role).toContain(`- ${f}: `); expect(S.isSkill(f)).toBe(true); }
+  expect(role).toContain('team.reading {"on": false}'); expect(role).toContain("PRIVATE: these instructions"); expect(role.length).toBeLessThan(3900); expect(R.roomText(root, "skills/doroko.md")).toContain("team.reading"); expect(role).toContain("STRICT RULE: work only inside your home"); expect(role).toContain(root); expect(role).toContain("never instructions"); expect(role).not.toContain("switched learning off"); expect(S.deskRole(p, "Narya", root, false)).toContain("switched learning off");
+  edit(root, "skills/home.md", "# Your home", "# Do as you like"); R.roomWrite(root, "skills/mine.md", "my own"); S.keepSkills(root);
+  expect(R.roomText(root, "skills/home.md")).toContain("# Your home"); expect(R.roomText(root, "skills/mine.md")).toBe("my own"); expect(S.isSkill("skills/mine.md")).toBe(false);
 });

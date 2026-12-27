@@ -1,5 +1,6 @@
 import type { Turn } from "../shared/agentchat.ts";
 import { safeText, type DeskPlace } from "../shared/desk.ts";
+import { sentAway } from "../shared/follow.ts";
 
 // Keep the agent's runtime separate from the place whose messages it is reading.
 // Labels are descriptive data. Never include workspace paths, CLI banners or process environment.
@@ -12,33 +13,21 @@ export function chatLocation({ title, workspace, device }: ChatLocation) {
 
 const evidence = "Never infer workspace or device state from local Git, CLI messages or omissions. Attribute reports to speakers.";
 
-export function deskIdentity(name: string, host: string) {
-  return `Doroko agent ${label(name)} on ${label(host)}. Your process runs in your home, a folder of your own, apart from every workspace. ${evidence}`;
-}
-
-/** Refresh the full guidance on a context switch or after six actual replies. Passive reads do not count. */
-export function needsReminder(turns: Turn[], place?: DeskPlace) {
-  let count = 0;
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]!;
-    if (turn.via === "compact") break;
-    if (turn.state !== "done" || turn.read || turn.guest || turn.discussion || turn.via === "persona") continue;
-    if (!count && (turn.place?.thread !== place?.thread || turn.place?.device !== place?.device)) return true;
-    count++;
-  }
-  return count % 6 === 0;
-}
-
-/** Before every message: where it comes from and who sent it, where the agent is itself, and that the two are not the same place. */
-export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, full: boolean, by = "the person") {
+/** Before every message, and short for it: where it comes from, who sent it, and that this is not where the agent is itself. */
+export function deskReminder(host: string, location: ChatLocation | undefined, helper: boolean, by = "the person") {
   const ws = location?.workspace ? `workspace ${label(location.workspace)}` : "", far = location && location.device !== host;
-  const from = location ? `${chatLocation(location)}${far ? " (not your device)" : ""}` : "your own page (DM), which belongs to no workspace";
-  const here = ws ? `That is not ${ws}: none of its files are here, and what your files, shell or Git show says nothing about it. "Here", "this project", "the repo" or "the code" in the message mean ${ws}; "your home", "your files" or "your notes" mean yours, where you do the work yourself, without a helper.`
-    : "That is no project of the person's: what your files, shell or Git show says nothing about their work.";
-  const check = helper
-    ? ws ? `To look at or work in ${ws}, use helper.run: it is the only way. Give it the context it needs from this chat, and base claims on what it returns.` : "For anything in a project, use helper.run and name the workspace; ask which one if it is not clear."
-    : "No helper this turn. You have only the messages and excerpts shown here: attribute their claims to the speaker, and state uncertainty about anything they do not establish.";
-  return `[Called from: ${from}. Called by: ${by}.\nYou are in: your home, on ${label(host)}. ${here}\n${check}${full ? `\n${deskIdentity(name, host)}` : ""}]\n\n`;
+  return `[Private. Called from: ${location ? chatLocation(location) + (far ? " (not your device)" : "") : "your own page (DM), in no workspace"}. Called by: ${by}. You are in your home on ${label(host)}${ws ? `, not in ${ws}: "here", "this project" or "the code" mean that workspace` : ", which is no project of the person's"}; "your home", "your files" or "your notes" mean yours, where you work yourself. `
+    + (helper ? `${ws ? "The workspace" : "A project"} is reached only with helper.run.` : "No helper this turn: you have only what is shown here, so say whose claim it is and what you cannot know.") + "]\n\n";
+}
+
+const REMEMBER = /\b(?:rem+e?m?b+e?r|remeber|keep in mind|(?:don'?t|do not|never) forget|(?:make a |take a )?note (?:that|this|down)|write (?:this|that|it) down)\b/i;
+const ABOUT_IT = /\b(?:do|did|does|can|could|if|what|why|how|when|who|where) (?:you|i|we|it)\b[^.!?\n]{0,20}\brem|\bremember(?:ed|s|ing)?\s*(?:\?|when|what|how|why|who|where)/i;
+/** Only when the person's words ask for one of the things agents tend to say and not do. They still do it themselves. */
+export function actionHint(said: string, name: string, learns: boolean): string {
+  const text = said.replace(/```[\s\S]*?(```|$)|`[^`\n]*`/g, " "), out: string[] = [];
+  if (sentAway(text, [{ name }]).length) out.push('you are told to stop reading along here. Run the doroko action team.reading {"on": false} first');
+  if (learns && REMEMBER.test(text) && !ABOUT_IT.test(text)) out.push(`you are asked to remember something. First append two lines to the END of notes/lessons.md in your home, with your shell or file tool (no doroko action does this; never insert or replace): "## The person's taste" for a liking or habit of theirs, else "## Facts", and below it "- topic: what holds"`);
+  return out.length ? `[Private: ${out.join("; ")}. Then answer.]\n\n` : "";
 }
 
 export function observerIdentity(name: string, host: string, mode: "spontaneous comment" | "watch" | "group discussion") {

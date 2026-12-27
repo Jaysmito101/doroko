@@ -1,11 +1,7 @@
 import { expect, test } from "bun:test";
-import type { DeskPlace } from "../shared/desk.ts";
-import type { Turn } from "../shared/agentchat.ts";
-import { chatLocation, deskIdentity, deskReminder, needsReminder, observerIdentity } from "./agentcontext.ts";
+import { actionHint, chatLocation, deskReminder, observerIdentity } from "./agentcontext.ts";
 
 const chat = { title: "Review", workspace: "doroko", device: "Narya" };
-const place: DeskPlace = { title: chat.title, wsName: chat.workspace, device: chat.device, thread: "thread", ws: "workspace" };
-const turn: Turn = { id: "a", place, state: "done", prompt: "Is it committed?", attachments: [], blocks: [], startedAt: 1, endedAt: 2, rev: 0 };
 
 test("all isolated roles separate their process from the project and have no helper", () => {
   for (const mode of ["spontaneous comment", "watch", "group discussion"] as const) {
@@ -22,28 +18,21 @@ test("all isolated roles separate their process from the project and have no hel
 });
 
 test("desk sessions identify both devices, the source chat and current helper availability", () => {
-  const note = deskReminder("Tom", "Other", chat, true, true);
-  expect(note).toContain(deskIdentity("Tom", "Other"));
-  expect(note).toContain('Chat "Review", workspace "doroko", chat device "Narya"');
-  expect(note).toContain("helper.run"); expect(note).toContain("Called by: the person."); expect(note).toContain("(not your device)");
-  expect(note).toContain('That is not workspace "doroko"'); expect(note).toContain('"this project"');
-  expect(deskReminder("Tom", "Narya", chat, true, false, "Mo, another agent")).toContain('device "Narya". Called by: Mo, another agent.');
-  const restricted = deskReminder("Tom", "Other", chat, false, false);
-  expect(restricted).toContain("No helper");
-  expect(restricted).not.toContain("helper.run");
-  expect(deskReminder("Tom", "Other", undefined, true, false)).toContain("your own page (DM), which belongs to no workspace");
+  const note = deskReminder("Other", chat, true);
+  expect(note).toStartWith("[Private."); expect(note.length).toBeLessThan(480);
+  expect(note).toContain('Chat "Review", workspace "doroko", chat device "Narya" (not your device). Called by: the person.');
+  expect(note).toContain('You are in your home on "Other", not in workspace "doroko"'); expect(note).toContain("helper.run");
+  expect(deskReminder("Narya", chat, true, "Mo, another agent")).toContain('device "Narya". Called by: Mo, another agent.');
+  const restricted = deskReminder("Other", chat, false);
+  expect(restricted).toContain("No helper"); expect(restricted).not.toContain("helper.run");
+  expect(deskReminder("Other", undefined, true)).toContain("your own page (DM), in no workspace");
 });
 
-test("the full reminder follows session changes and six replies, ignoring reads and guest turns", () => {
-  expect(needsReminder([], place)).toBe(true);
-  expect(needsReminder([turn], place)).toBe(false);
-  expect(needsReminder([turn], { ...place, device: "Elsewhere" })).toBe(true);
-  expect(needsReminder([turn], { ...place, thread: "another" })).toBe(true);
-  expect(needsReminder([turn], undefined)).toBe(true);
-  const five = Array<Turn>(5).fill(turn);
-  expect(needsReminder([...five, { ...turn, read: true }, { ...turn, guest: true }], place)).toBe(false);
-  expect(needsReminder([...five, turn], place)).toBe(true);
-  expect(needsReminder([turn, { ...turn, via: "compact" }], place)).toBe(true);
+test("an agent is pointed to what it must do only when the person asks for that", () => {
+  const hint = (s: string, learns = true) => actionHint(s, "Arue", learns);
+  expect(hint("@Arue dont need to read this anymore")).toContain('team.reading {"on": false}');
+  for (const s of ["@Arue remember I like tabs", "Please note that we ship on Fridays", "don't forget: the port is 8080", "rember that I hate popups", "keep in mind that CI is slow"]) { expect(hint(s)).toContain("notes/lessons.md"); expect(hint(s)).toStartWith("[Private: "); expect(hint(s, false)).toBe(""); }
+  for (const s of ["hello", "do you remember what I said?", "what do you remember about auth?", "remember when we fixed that?", "why did you stop reading?", "stop reading the config twice", "`remember` is a function", "is it in the README?"]) expect(hint(s)).toBe("");
 });
 
 test("chat labels cannot break the reminder boundary or carry obvious secrets", () => {
