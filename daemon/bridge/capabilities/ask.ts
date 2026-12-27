@@ -1,14 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 import { BRIDGE_LIMITS as L } from "../../../shared/bridge.ts";
-import type { AskExtra } from "../../../shared/agentchat.ts";
+import { staysOpen, type AskExtra } from "../../../shared/agentchat.ts";
 import { ASK_LIMITS, checkStructured, describeAnswer, parseFormFields } from "../../../shared/asks.ts";
 import { sendNotice } from "../../uplink.ts";
 import { ApiError, bad, spend, type AskBlock, type Capability, type Session } from "../types.ts";
 import { wsName } from "./util.ts";
 
 type Ask = AskBlock & { session: Session; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; value?: unknown; waiters: Set<() => void>; timer: ReturnType<typeof setTimeout> };
-/** Kinds whose card stays answerable after the reply ends: the answer then starts the next message in the conversation. */
-const LASTING = new Set(["form", "plan", "review"]);
 const asks = new Map<string, Ask>();
 const MAX_WAIT_S = 100, DEFAULT_WAIT_S = 90, MAX_OPEN = 2;
 
@@ -100,7 +98,7 @@ async function waitFor(a: Ask, seconds: number) {
     });
   }
   const answered = a.state === "answered" ? (a.kind && a.kind !== "secret" ? { answer: a.value, summary: describeAnswer(a.kind, a.title ?? a.question, a.value) } : { answer: a.kind === "secret" ? a.value : a.answer }) : {};
-  const hint = a.state !== "waiting" ? {} : { hint: `Not answered yet: call ask.wait (GET /ask/${a.id}) to keep waiting.${a.kind && LASTING.has(a.kind) ? " Or end your reply saying what you are waiting for: when the person answers later, their answer arrives as the next message." : ""}` };
+  const hint = a.state !== "waiting" ? {} : { hint: `Not answered yet: call ask.wait (GET /ask/${a.id}) to keep waiting.${staysOpen(a) ? " Or end your reply saying what you are waiting for: when the person answers later, their answer arrives as the next message." : ""}` };
   return { id: a.id, status: a.state, ...answered, ...hint };
 }
 
@@ -139,7 +137,7 @@ export const ask: Capability = {
   modes: ["chat"],
   use: ["A decision you cannot sensibly make yourself (deploy now? which of two designs? delete these files?).", "Information only the person has (a name, where a credential lives, a preference)."],
   avoid: ["Confirming routine steps or asking permission for normal work.", "Questions the code or docs answer.", "Status updates: use notify."],
-  rules: [`At most ${L.asksPerTurn} questions per reply (forms, plans, reviews and secrets count too), and at most ${MAX_OPEN} waiting at once.`, "With options and no allowText, only one of the options is accepted.", "Several things to ask at once: one ask.form, not several questions.", "A form stays answerable after your reply ends: if you stop waiting, the answers arrive as the next message.", "Only in chat: elsewhere nobody is watching live, so it answers 409."],
+  rules: [`At most ${L.asksPerTurn} questions per reply (forms, plans, reviews and secrets count too), and at most ${MAX_OPEN} waiting at once.`, "With options and no allowText, only one of the options is accepted.", "Several things to ask at once: one ask.form, not several questions.", "A question or form stays answerable after your reply ends: if you stop waiting, the answer arrives as the next message. Do not ask it again.", "Only in chat: elsewhere nobody is watching live, so it answers 409."],
   related: ["plan", "review", "secret", "notify"],
   example: { action: "ask.create", input: { question: "Deploy to production now?", options: ["Deploy", "Wait"], timeoutMinutes: 60 } },
   actions: [
@@ -150,10 +148,10 @@ export const ask: Capability = {
         { name: "question", type: "text", required: true, max: L.question, desc: "Short and self-contained." },
         { name: "options", type: "string[]", maxItems: L.options, max: L.option, desc: "Buttons; put the recommended one first." },
         { name: "allowText", type: "boolean", desc: "Also offer a text box (always on when there are no options)." },
-        { name: "timeoutMinutes", type: "integer", min: 1, maxValue: 24 * 60, desc: "Give up after this long (default 60)." },
+        { name: "timeoutMinutes", type: "integer", min: 1, maxValue: 7 * 24 * 60, desc: "Stop waiting after this long (default 60)." },
         waitField,
       ],
-      answer: `{"id", "status": "answered" | "waiting" | "expired" | "cancelled", "answer"?}. On "waiting" call ask.wait until it changes; on "expired" continue with a safe default and say which; "cancelled" means the reply was stopped.`,
+      answer: `{"id", "status": "answered" | "waiting" | "expired" | "cancelled", "answer"?}. On "waiting" call ask.wait until it changes; on "expired" continue with a safe default and say which; "cancelled" means it was closed.`,
       async run(s, i) {
         if (!s.hooks.ask) throw new ApiError(409, "Asking is not available here: nobody is following this run live. Decide sensibly and explain your choice.");
         if ([...asks.values()].filter((a) => a.session === s && a.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
@@ -161,7 +159,7 @@ export const ask: Capability = {
         const options: string[] = i.options ?? [];
         const allowText = i.allowText === true || options.length === 0;
         const minutes = i.timeoutMinutes ?? 60;
-        return waitFor(post(s, i.question, options, allowText, minutes), i.wait ?? DEFAULT_WAIT_S);
+        return waitFor(post(s, i.question, options, allowText, minutes, false, { later: true }), i.wait ?? DEFAULT_WAIT_S);
       },
     },
     {
@@ -196,7 +194,7 @@ export const ask: Capability = {
   onClose(s) {
     for (const [id, a] of asks) {
       if (a.session !== s) continue;
-      if (a.state === "waiting" && a.kind && LASTING.has(a.kind)) { // still answerable from the conversation (daemon/agentchat.ts answer)
+      if (a.state === "waiting" && staysOpen(a)) { // still answerable from the conversation (daemon/agentchat.ts answer)
         a.state = "cancelled"; clearTimeout(a.timer);
         try { s.hooks.settle?.(a.id, "open"); } catch {}
         for (const w of a.waiters) w();

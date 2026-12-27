@@ -1,32 +1,30 @@
 import { expect, test } from "bun:test";
 import { validateRpc } from "../shared/rpc.ts";
 import { codexParser } from "./agentparse.ts";
-import { canBeMind, mindArgs, toolOf } from "./mindengine.ts";
+import { canBeMind, claudeShell, mindArgs, toolOf } from "./mindengine.ts";
 
-const opts = { model: "m1", session: "s1", system: "SYS", bridgeUrl: "http://127.0.0.1:1", bridgeToken: "TOKEN-SECRET", mcpConfig: "C:/x/mcp.json" };
+const opts = { dir: "C:/home/a", model: "m1", session: "s1", system: "SYS", bridgeUrl: "http://127.0.0.1:1", bridgeToken: "TOKEN-SECRET", mcpConfig: "C:/x/mcp.json" };
 
-test("an agent's session is started without any way to touch files or run things", () => {
+test("an agent works in its home, and what the CLI can hold in there is held", () => {
   expect(["claude-code", "codex", "opencode"].every(canBeMind)).toBe(true); expect(canBeMind("antigravity")).toBe(false);
   for (const agent of ["claude-code", "codex", "opencode"]) for (const session of ["s1", undefined]) {
-    const { args, env } = mindArgs(agent, { ...opts, session } as any) as any, line = args.join(" ");
-    expect(line).not.toMatch(/skip-permissions|bypass|danger|full-access|workspace-write|--auto\b/);
-    expect(line).not.toContain("TOKEN-SECRET");
-    if (agent === "claude-code") { expect(args[args.indexOf("--tools") + 1]).toBe("WebSearch"); expect(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--permission-mode"))).toEqual(["mcp__doroko__doroko", "WebSearch"]); expect(line).not.toContain("WebFetch"); expect(args).toContain("--strict-mcp-config"); }
-    if (agent === "codex") { expect(line).toContain("read-only"); expect(line).toContain("--ignore-user-config"); expect(line).toContain("shell_tool"); }
-    if (agent === "opencode") expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT).agent["doroko-mind"].permission).toEqual({ "*": "deny", doroko_doroko: "allow", websearch: "allow" });
+    const { args, env } = mindArgs(agent, { ...opts, session }), line = args.join(" ");
+    expect(line).not.toMatch(/skip-permissions|bypass|danger|full-access|--auto\b/); expect(line).not.toContain("TOKEN-SECRET");
+    if (agent === "claude-code") {
+      expect(args).toContain("--restricted"); expect(args).toContain("--strict-mcp-config"); const tools = args[args.indexOf("--tools") + 1]!.split(",");
+      expect(tools).toEqual([claudeShell(), "Read", "Write", "Edit", "WebSearch", "WebFetch"]);
+      const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--permission-mode")); expect(allowed).toContain("Edit(./**)"); expect(allowed).toContain("Read(./**)"); for (const t of ["Edit", "Read", "Write"]) expect(allowed).not.toContain(t);
+    }
+    if (agent === "codex") { expect(args.slice(0, 5)).toEqual(["exec", "-C", "C:/home/a", "--sandbox", "workspace-write"]); expect(line).toContain("--ignore-user-config"); expect(args).not.toContain("shell_tool"); expect(args).toContain("multi_agent"); }
+    if (agent === "opencode") expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).agent["doroko-mind"].permission).toMatchObject({ "*": "deny", bash: "allow", edit: "allow", external_directory: "deny" }); if (agent === "opencode") expect(env.OPENCODE_CONFIG_CONTENT).not.toContain("grep");
   }
-  expect(() => mindArgs("antigravity", opts as any)).toThrow();
+  expect(mindArgs("claude-code", { ...opts, keepNotes: true }).args).toContain("Edit(./notes/**)"); expect(mindArgs("claude-code", opts).args).not.toContain("Edit(./notes/**)");
+  expect(() => mindArgs("antigravity", opts)).toThrow();
 });
 
-test("Claude Code works in the agent's own folder and nowhere else", () => {
-  const line = (room: object) => mindArgs("claude-code", { ...opts, room }).args, args = line({}), tools = args[args.indexOf("--tools") + 1]!.split(",");
-  expect(tools.sort()).toEqual(["Edit", "Glob", "Grep", "Read", "WebSearch", "Write"]); expect(args).toContain("--restricted"); expect(args).toContain("Edit(./**/CLAUDE.md)"); expect(args).not.toContain("Edit(./notes/**)");
-  expect(line({ keepNotes: true })).toContain("Edit(./notes/**)"); expect(line({ full: true })[args.indexOf("--tools") + 1]).not.toContain("Write");
-  const root = process.platform === "win32" ? "C:\\r\\a" : "/r/a", of = (name: string, i: object, room: string | undefined = root, agent = "claude-code") => toolOf(agent, name, JSON.stringify(i), room);
-  expect(of("Read", { file_path: "notes/x.md" })).toBe("fine"); expect(of("Grep", { pattern: "a" })).toBe("fine"); expect(of("Write", { file_path: `${root}/b.md` })).toBe("fine");
-  for (const bad of [{ file_path: "../b/x" }, { file_path: `${root}b/x` }, { file_path: "/etc/passwd" }, { path: ".." }]) expect(of("Read", bad)).toBe("forbidden");
-  expect(of("Glob", { pattern: "../**" })).toBe("forbidden"); expect(of("Read", { file_path: "x" }, root, "codex")).toBe("forbidden"); expect(toolOf("claude-code", "Read", '{"file_path":"x"}')).toBe("forbidden");
-  expect(toolOf("claude-code", "WebFetch", "{}", root)).toBe("forbidden"); for (const [a, n] of [["claude-code", "WebSearch"], ["codex", "web_search"], ["opencode", "websearch"]]) expect(toolOf(a!, n!, "{}")).toBe("fine");
+test("Claude Code gets one shell: Bash, or PowerShell on a Windows device without Git's", () => {
+  expect(claudeShell(false, null, undefined)).toBe("Bash"); expect(claudeShell(true, null, import.meta.path)).toBe("Bash");
+  const had = process.env.ProgramFiles; process.env.ProgramFiles = "Z:/none"; try { expect(claudeShell(true, "Z:/none/cmd/git.exe", undefined)).toBe("PowerShell"); } finally { if (had === undefined) delete process.env.ProgramFiles; else process.env.ProgramFiles = had; }
 });
 
 test("the calls that control agents take only what they should", () => {
@@ -40,11 +38,12 @@ test("the calls that control agents take only what they should", () => {
   expect(v("chat.agentsOut", { thread: id, out: "yes" })).toBeNull();
 });
 
-test("Codex's script step around a bridge call is let through; a tool of its own is not", () => {
+test("Codex's script step around a bridge call is let through; a tool that starts agents or reaches further is not", () => {
   const seen = (item: object) => { const e = codexParser()(JSON.stringify({ type: "item.completed", item: { id: "i1", status: "completed", ...item } })).find((x) => x.t === "tool") as any; return toolOf("codex", e.name, e.input); };
   expect(seen({ type: "tool_call", tool: "exec" })).toBe("wrapper"); expect(seen({ type: "tool_call", tool: "wait" })).toBe("wrapper");
   expect(seen({ type: "mcp_tool_call", server: "doroko", tool: "doroko", arguments: {} })).toBe("fine");
-  for (const bad of [{ type: "tool_call", tool: "exec_command" }, { type: "tool_call", tool: "apply_patch" }, { type: "tool_call" }, { type: "command_execution", command: "ls doroko" }, { type: "file_change", changes: [{ path: "doroko", kind: "add" }] }, { type: "mcp_tool_call", server: "other", tool: "doroko" }]) expect(seen(bad)).toBe("forbidden");
-  expect(toolOf("claude-code", "tool_call", '{"tool":"exec"}')).toBe("forbidden"); expect(toolOf("claude-code", "Bash", "{}")).toBe("forbidden");
+  for (const bad of [{ type: "tool_call", tool: "exec_command" }, { type: "tool_call", tool: "apply_patch" }, { type: "tool_call" }, { type: "mcp_tool_call", server: "other", tool: "doroko" }]) expect(seen(bad)).toBe("forbidden");
+  expect(toolOf("claude-code", "tool_call", '{"tool":"exec"}')).toBe("forbidden"); expect(toolOf("claude-code", "Task", "{}")).toBe("forbidden"); expect(toolOf("claude-code", "Bash", "{}")).toBe("fine"); expect(toolOf("opencode", "task", "{}")).toBe("forbidden");
+  expect(seen({ type: "command_execution", command: "ls" })).toBe("fine"); expect(seen({ type: "file_change", changes: [{ path: "a", kind: "add" }] })).toBe("fine");
   expect(toolOf("claude-code", "mcp__doroko__doroko", "{}")).toBe("fine"); expect(toolOf("opencode", "doroko_doroko", "{}")).toBe("fine");
 });

@@ -31,7 +31,7 @@ function Head({ icon, label, b, done }: { icon: IconName; label: string; b: Ask;
     </div>
   );
 }
-const LaterNote = ({ b }: { b: Ask }) => b.state === "open" ? <p class="faint xs acard-later">The agent's reply has ended; your answer starts its next message.</p> : null;
+export const LaterNote = ({ b }: { b: Ask }) => b.state === "open" ? <p class="faint xs acard-later">The agent's reply has ended; your answer starts its next message.</p> : null;
 
 function useSend(p: P) {
   const [busy, setBusy] = useState("");

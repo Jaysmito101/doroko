@@ -34,13 +34,15 @@ export type Block =
   | { k: "helper"; id: string; /** On this device ("": not started yet). */ thread: string; task: string; state: "waiting" | "running" | "done" | "error" | "stopped"; at: number; endedAt?: number };
 
 /**
- * How a question stands. "open": the reply that asked has ended, but the card can still be answered (a plan, review or form): the answer
+ * How a question stands. "open": the reply that asked has ended, but the card can still be answered (staysOpen): the answer
  * then starts the next message in the conversation.
  */
 export type AskState = "waiting" | "open" | "answered" | "expired" | "cancelled";
 /** What a structured question carries besides its text (shared/asks.ts). `answer` is then JSON (a form, plan or review) or "saved" (a secret). */
 export type AskExtra = {
   kind?: AskKind; title?: string;
+  /** A plain question that can still be answered after the reply. Never set on an approval: that is only for the step it was asked for. */
+  later?: true;
   /** What an approval is for: "shell", a command on another device; "control", acting on another conversation. The dashboard can then offer to allow the rest of this reply's approvals of that kind (each one is still asked here and answered by that browser). */
   scope?: "shell" | "control";
   fields?: FormField[];
@@ -51,6 +53,9 @@ export type AskExtra = {
   /** A secret: the variable and the env file it is written to (the value itself is never stored here). */
   secret?: { name: string; file: string; ignored?: boolean };
 };
+
+/** Whether an unanswered card can still be answered once its reply has ended. */
+export const staysOpen = (a: AskExtra) => a.kind ? ["form", "plan", "review"].includes(a.kind) : !!a.later;
 
 export type Attachment = { name: string; mime: string; size: number; id: string; /** Not a picture: saved in the device's temporary folder. */ file?: true };
 

@@ -2,7 +2,7 @@ import { TOOL_NAME } from "../../shared/bridge.ts";
 import { mentor } from "./capabilities/mentor.ts";
 import { personality } from "./capabilities/personality.ts";
 import { team } from "./capabilities/team.ts";
-import { MIND, directRoom } from "./capabilities/mind.ts";
+import { MIND } from "./capabilities/mind.ts";
 import { CAPABILITIES } from "./capabilities/index.ts";
 import { parseInput } from "./input.ts";
 import { ApiError, type Action, type Capability, type Child, type Session } from "./types.ts";
@@ -32,8 +32,7 @@ const voice: Capability = { ...personality, summary: "The voice you speak with: 
 /** All an agent has (daemon/desks.ts). Nothing here reads or writes a file outside its own room, runs a command or starts anything but its helper. */
 const minds = [...MIND, team, ...CAPABILITIES.filter((c) => ["ask", "notify", "progress"].includes(c.id)), voice];
 const byId = new Map(all.map((c) => [c.id, c]));
-const direct = minds.map((c) => c.id === "room" ? directRoom : c);
-export const capabilities = (s: Session) => { if (s.hooks.mind) return s.hooks.mind.direct ? direct : minds; const list = s.hooks.mentor ? coaching : CAPABILITIES; return [...list, ...(s.hooks.persona ? [personality] : []), ...(s.hooks.team && !s.hooks.mentor ? [team] : [])]; };
+export const capabilities = (s: Session) => { if (s.hooks.mind) return minds; const list = s.hooks.mentor ? coaching : CAPABILITIES; return [...list, ...(s.hooks.persona ? [personality] : []), ...(s.hooks.team && !s.hooks.mentor ? [team] : [])]; };
 export const capability = (id: string) => byId.get(id);
 /** A capability as this session sees it. */
 export const seenBy = (id: string, s: Session) => capabilities(s).find((c) => c.id === id);

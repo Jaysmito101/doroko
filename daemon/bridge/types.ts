@@ -29,13 +29,9 @@ export type SelfUsage = {
 /** What an agent without file access works through (capabilities/mind.ts). */
 export type PlanInput = { task: string; thread?: string; device?: string; reply?: string; replyDevice?: string; afterSec?: number; at?: string; durationSec?: number; until?: string };
 export type RoomHooks = {
-  list(): unknown; search(text: string): unknown; /** `about`: what a new file is for. */ read(path: string, from?: number, max?: number): Promise<unknown>; write(path: string, text: string, about?: string): unknown; append(path: string, text: string, about?: string): unknown;
-  edit(path: string, find: string, replace: string): unknown; move(path: string, to: string): unknown; remove(path: string): unknown;
-  run(code: string): Promise<unknown>;
   /** Something the person attached to this message. */ keep(name: string | undefined, path: string, about?: string): unknown; show(path: string, caption?: string): unknown;
 };
 export type MindHooks = {
-  /** It has file tools of its own in its room. */ direct?: boolean;
   plan(kind: "watch" | "later", input: PlanInput): Promise<unknown>;
   plans(): unknown;
   cancelPlan(id: string): unknown;

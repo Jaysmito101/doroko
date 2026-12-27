@@ -123,7 +123,7 @@ h3 > .thread-fold { padding: 0; }
 .reply-actions .usage { margin-left: 6px; white-space: nowrap; }
 @media (hover: hover) and (min-width: 900px) {
   .msg-tools:not(.keep) { opacity: 0; transition: opacity .12s; margin-bottom: -26px; } /* shown in the space between messages, so hidden ones leave no hole */
-  .reply-actions:has(+ .seen-by) { margin-bottom: 0; } /* Reserve the hover row above read receipts. */
+  .reply-actions:has(+ .seen-box) { margin-bottom: 0; } /* Reserve the hover row above read receipts. */
   .turn:hover .msg-tools, .msg-tools:focus-within { opacity: 1; }
   .msg-tools .btn:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
 }

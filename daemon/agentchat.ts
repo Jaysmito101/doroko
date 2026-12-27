@@ -4,7 +4,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readF
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, lastReplied, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, lastReplied, staysOpen, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
@@ -38,6 +38,7 @@ import { hooks, live, threads, type Live } from "./chatstate.ts";
 import { exec as gitExec } from "./git.ts";
 import * as procs from "./procs.ts";
 import * as worktree from "./worktree.ts";
+import { BRIDGE_LIMITS } from "../shared/bridge.ts";
 import { checkStructured, describeAnswer, upsertEnv, validSecretValue, SECRET_FILE } from "../shared/asks.ts";
 
 /**
@@ -78,7 +79,7 @@ function load() {
           for (const b of turn.blocks) {
             if (b.k === "process" && b.state === "running") { b.state = "stopped"; b.code = null; b.endedAt = Date.now(); changed = true; }
             else if (b.k === "wait" && b.state === "waiting") { b.state = "cancelled"; b.detail = "Doroko restarted on this device."; changed = true; }
-            else if (b.k === "ask" && b.state === "waiting") { b.state = b.kind === "form" || b.kind === "plan" || b.kind === "review" ? "open" : "cancelled"; changed = true; }
+            else if (b.k === "ask" && b.state === "waiting") { b.state = staysOpen(b) ? "open" : "cancelled"; changed = true; }
           }
           if (changed) { turn.rev = ++t.rev; fixed = true; }
         }
@@ -256,17 +257,25 @@ export function answer(logger: Logger, id: string, ask: string, text: string) {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   const found = findBlock(t, "ask", ask);
+  const place = t.desk && found?.turn.place, at = place && !place.device && place.thread !== t.id && threads.has(place.thread);
+  if (at) return answer(logger, place.thread, ask, text); // answered on an agent's own page: it belongs to the chat it was asked in
   if (found?.b.state !== "open") return bridge.answer(id, ask, text);
-  // A form, plan or review whose reply has ended: the answer is checked here and starts the next message.
-  const { b, turn } = found;
-  const r = checkStructured(b, text);
-  b.state = "answered"; b.answer = r.json;
-  touchTurn(t, turn);
-  enqueue(logger, { ws: t.ws, agent: t.agent, thread: t.id, prompt: `[${describeAnswer(b.kind!, b.title ?? b.question, r.value)}]`, via: "answer" });
-  logger.info(`agent thread ${t.id}: ${b.kind} ${ask} answered after its reply ended`);
+  // A card whose reply has ended: the answer is checked here and starts the next message, to the agent that asked.
+  const { b, turn } = found, r = b.kind ? checkStructured(b, text) : { json: plainAnswer(b, text), value: undefined };
+  const prompt = `[${b.kind ? describeAnswer(b.kind, b.title ?? b.question, r.value) : `The person answered your question "${b.question}":\n${r.json}`}]`, asker = turn.guest ? turn.persona?.id : undefined;
+  if (asker) hooks.desks!.call(logger, t, asker, { prompt, said: prompt, answers: true });
+  else enqueue(logger, { ws: t.ws, agent: t.agent, thread: t.id, prompt, via: "answer" });
+  const mark = (x: Thread) => { const f = findBlock(x, "ask", ask); if (f) { f.b.state = "answered"; f.b.answer = r.json; touchTurn(x, f.turn); } };
+  mark(t); if (asker) for (const x of threads.values()) if (x.desk?.persona === asker) mark(x); // its own page shows the same card
+  logger.info(`agent thread ${t.id}: ${b.kind ?? "question"} ${ask} answered after its reply ended`);
   return { ok: true, sent: true };
 }
 
+function plainAnswer(b: { options: string[]; allowText: boolean }, text: string) {
+  if (!text.trim() || text.length > BRIDGE_LIMITS.answer) throw new Error("that answer is empty or too long");
+  if (!b.allowText && b.options.length && !b.options.includes(text)) throw new Error("pick one of the offered answers");
+  return text;
+}
 /** A block anywhere in a conversation (newest reply first), with its reply. */
 function findBlock<K extends Block["k"]>(t: Thread, k: K, id: string): { b: Extract<Block, { k: K }>; turn: Turn } | undefined {
   for (let i = t.turnList.length - 1; i >= 0; i--) {

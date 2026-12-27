@@ -7,9 +7,9 @@ import * as fsx from "./fs.ts";
 import { inDeny, isSecretName, resolveIn, resolveWriteTarget } from "./policy.ts";
 
 /**
- * A room: the folder one agent (daemon/desks.ts) keeps for itself, for lists, tables, pictures and small experiments. It is never one
- * of the person's workspaces: it is in no list of them, no name leads to it, and it lies outside every project. The agent reaches it only through
- * the few actions below and what it runs in roomrun.ts, none of which can leave the folder. Helpers work in the person's workspaces, never here.
+ * A room: the home of one agent (daemon/desks.ts), for lists, tables, pictures and small experiments. It is never one of the person's workspaces:
+ * it is in no list of them, no name leads to it, and it lies outside every project. The agent runs in it and works on it with its own tools; what
+ * is below is for Doroko itself, which keeps the agent's notes there, and for the person's page. None of that can leave the folder. Helpers never work here.
  */
 const ID = /^[0-9a-f]{16}$/;
 const base = () => join(homedir(), ".doroko-agents");
@@ -50,7 +50,6 @@ export function roomFiles(root: string): { files: RoomFile[]; bytes: number; mor
   walk(root, "", 1);
   return { files: files.sort((a, b) => b.at - a.at), bytes, more };
 }
-export const roomIsFull = (root: string) => { const { files, bytes } = roomFiles(root); return files.length >= ROOM.files || bytes >= ROOM.bytes; };
 function fits(root: string, adds: number) {
   const { files, bytes } = roomFiles(root);
   if (files.length >= ROOM.files || bytes + adds > ROOM.bytes) throw new Error(`the room is full (${ROOM.files} files, ${ROOM.bytes / 1024 / 1024} MB): delete what is no longer needed`);
@@ -68,54 +67,10 @@ const textIn = (root: string, raw: string) => {
   return { ...f, text: buf.toString("utf8") };
 };
 
-export function roomRead(root: string, raw: string, from = 1, max = 8000): { path: string; size: number; text: string; lines: string; nextLine?: number } {
-  const { path, size, text } = textIn(root, raw), all = text.split("\n");
-  const out: string[] = []; let used = 0, i = Math.max(0, from - 1);
-  for (; i < all.length; i++) {
-    const line = all[i]!;
-    if (out.length && used + line.length > max) break;
-    out.push(line.slice(0, max)); used += line.length + 1;
-  }
-  return { path, size, text: out.join("\n"), lines: `${Math.min(from, all.length)}-${i} of ${all.length}`, ...(i < all.length ? { nextLine: i + 1 } : {}) };
-}
-/** Matching lines, a few per file: finding something without reading it all. */
-export function roomSearch(root: string, text: string): { path: string; line: number; text: string }[] {
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean), hits: { path: string; line: number; text: string }[] = [];
-  if (!words.length) return hits;
-  for (const f of roomFiles(root).files) {
-    if (hits.length >= 20) break;
-    if (f.size > ROOM.text || IMAGE_MIME[extname(f.path).slice(1).toLowerCase()]) continue;
-    let got; try { got = textIn(root, f.path); } catch { continue; }
-    let n = 0;
-    for (const [i, line] of got.text.split("\n").entries()) {
-      const l = line.toLowerCase();
-      if (!words.every((w) => l.includes(w))) continue;
-      hits.push({ path: f.path, line: i + 1, text: line.trim().slice(0, 200) });
-      if (++n >= 5 || hits.length >= 20) break;
-    }
-  }
-  return hits;
-}
 export function roomWrite(root: string, raw: string, text: string) {
   const path = roomPath(raw); fits(root, Buffer.byteLength(text));
   const { size } = fsx.writeFile(root, path, text); return { path, size };
 }
-export function roomAppend(root: string, raw: string, text: string) {
-  const path = roomPath(raw), full = resolveWriteTarget(root, path);
-  if (!existsSync(full)) return roomWrite(root, path, text.replace(/\n?$/, "\n"));
-  const had = textIn(root, path);
-  if (had.size + Buffer.byteLength(text) > ROOM.text) throw new Error("that file is full: start another one");
-  fits(root, Buffer.byteLength(text));
-  appendFileSync(full, (had.text && !had.text.endsWith("\n") ? "\n" : "") + text.replace(/\n?$/, "\n"));
-  return { path, size: statSync(full).size };
-}
-export function roomEdit(root: string, raw: string, find: string, replace: string) {
-  const { path, text } = textIn(root, raw), n = find ? text.split(find).length - 1 : 0;
-  if (n !== 1) throw new Error(n ? `that text is there ${n} times: give more of it` : "that text is not in the file: read it first");
-  return roomWrite(root, path, text.replace(find, () => replace));
-}
-export function roomMove(root: string, from: string, to: string) { return fsx.renamePath(root, fileIn(root, from).path, roomPath(to)); }
-export function roomDelete(root: string, raw: string) { return fsx.deletePath(root, fileIn(root, raw).path); }
 /** Keep a copy of something that lies elsewhere on this device (a file the person attached). */
 export function roomKeep(root: string, source: string, raw: string) {
   const path = roomPath(raw), size = statSync(source).size; fits(root, size);

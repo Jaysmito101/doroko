@@ -6,6 +6,7 @@ import { everyText } from "../calendar/model.ts";
 import { loadChatMedia, type ChatMedia } from "../rawimage.ts";
 import { href } from "../router.ts";
 import { Badge } from "../ui.tsx";
+import { LaterNote } from "./askcards.tsx";
 import { Lightbox } from "./image.tsx";
 
 type Ask = Extract<Block, { k: "ask" }>;
@@ -39,7 +40,7 @@ export function AskCard({ b, devId, threadId, reply, live }: { b: Ask; devId: st
     catch (e) { toast((e as Error).message, true); }
     setBusy("");
   };
-  const waiting = b.state === "waiting" && !sent;
+  const waiting = (b.state === "waiting" || b.state === "open") && !sent;
   const key = reply && b.scope ? allowKey(devId, threadId, reply, b.scope) : "";
   const canAllowAll = waiting && !!key && !!live && b.options.includes("Allow");
   useEffect(() => { if (canAllowAll && allowAll.has(key)) void send("Allow"); }, [canAllowAll, key]);
@@ -47,7 +48,7 @@ export function AskCard({ b, devId, threadId, reply, live }: { b: Ask; devId: st
   return (
     <div class={"ask" + (waiting ? " ask-open" : "")} role="group" aria-label="Question from the agent">
       <div class="ask-head"><Icon name="message" size={14} /><span>{waiting ? "The agent is asking" : "The agent asked"}</span>
-        {b.state === "expired" && <Badge tone="warn">no answer in time</Badge>}{b.state === "cancelled" && <Badge>closed</Badge>}</div>
+        {b.state === "open" && waiting && <Badge tone="warn">waiting for you</Badge>}{b.state === "expired" && <Badge tone="warn">no answer in time</Badge>}{b.state === "cancelled" && <Badge>closed</Badge>}</div>
       <p class="ask-q">{b.question}</p>
       {waiting ? <>
         {b.options.length > 0 && <div class="ask-opts">{b.options.map((o, i) => (
@@ -58,6 +59,7 @@ export function AskCard({ b, devId, threadId, reply, live }: { b: Ask; devId: st
           <input class="input" value={text} maxLength={4000} placeholder={b.options.length ? "Or type an answer…" : "Type your answer…"} aria-label="Your answer" onInput={(e) => setText(e.currentTarget.value)} />
           <button type="submit" class="btn btn-sm btn-primary" disabled={!text.trim() || !!busy} aria-label="Send answer"><Icon name="send" size={14} /></button>
         </form>}
+        {b.state === "open" && <LaterNote b={b} />}
       </> : (b.answer || sent) ? <div class="ask-answer"><Icon name="check" size={14} /><span>{b.answer ?? sent}</span></div> : null}
     </div>
   );

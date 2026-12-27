@@ -25,11 +25,13 @@ test("desk sessions identify both devices, the source chat and current helper av
   const note = deskReminder("Tom", "Other", chat, true, true);
   expect(note).toContain(deskIdentity("Tom", "Other"));
   expect(note).toContain('Chat "Review", workspace "doroko", chat device "Narya"');
-  expect(note).toContain("helper.run");
+  expect(note).toContain("helper.run"); expect(note).toContain("Called by: the person."); expect(note).toContain("(not your device)");
+  expect(note).toContain('That is not workspace "doroko"'); expect(note).toContain('"this project"');
+  expect(deskReminder("Tom", "Narya", chat, true, false, "Mo, another agent")).toContain('device "Narya". Called by: Mo, another agent.');
   const restricted = deskReminder("Tom", "Other", chat, false, false);
   expect(restricted).toContain("No helper");
   expect(restricted).not.toContain("helper.run");
-  expect(deskReminder("Tom", "Other", undefined, true, false)).toContain("without a selected workspace");
+  expect(deskReminder("Tom", "Other", undefined, true, false)).toContain("your own page (DM), which belongs to no workspace");
 });
 
 test("the full reminder follows session changes and six replies, ignoring reads and guest turns", () => {

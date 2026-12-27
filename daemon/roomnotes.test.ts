@@ -16,6 +16,7 @@ type Who = { lessons?: Lesson[]; dropped?: string[]; memories: string[]; forgot?
 /** As personas.learned would. */
 const sync = (root: string, p: Who): Who => { const v = N.syncNotes(root, p, fresh); return v ? { ...p, ...(v.lessons ? { lessons: v.lessons } : {}), dropped: [...(p.dropped ?? []), ...(v.gone ?? [])], ...(v.memories ? { memories: v.memories } : {}) } : p; };
 
+const edit = (root: string, path: string, a: string, b: string) => { const t = R.roomText(root, path); expect(t).toContain(a); R.roomWrite(root, path, t.replace(a, () => b)); };
 test.if(home)("what an agent had learned moves into its files once, and nothing is lost or doubled", () => {
   const root = dir("move"), had: Who = { lessons: [note("aaaaaa", "fact", "git", "A merge commit has two parents", 3), note("bbbbbb", "taste", "layout", "Prefers compact pages")], memories: ["newer one", "older one"] };
   let p = sync(root, had); expect(p).toBe(had); // ids, counts and all
@@ -28,7 +29,7 @@ test.if(home)("what an agent had learned moves into its files once, and nothing 
 
 test.if(home)("the agent's edits reach its profile, and the person's reach the file", () => {
   const root = dir("both"); let p = sync(root, { lessons: [note("aaaaaa", "fact", "git", "A merge commit has two parents"), note("bbbbbb", "taste", "layout", "Prefers compact pages")], memories: ["the long night"] });
-  R.roomEdit(root, N.LESSONS, "has two parents", "has two or more parents"); R.roomAppend(root, N.LESSONS, "\n## My views\n- **tests**: Slow tests rot\nplain text is left alone");
+  edit(root, N.LESSONS, "has two parents", "has two or more parents"); R.roomWrite(root, N.LESSONS, R.roomText(root, N.LESSONS) + "\n## My views\n- **tests**: Slow tests rot\nplain text is left alone");
   p = sync(root, p);
   expect(p.lessons!.find((l) => l.id === "aaaaaa")!.text).toBe("A merge commit has two or more parents"); // reworded, the same note
   expect(p.lessons!.find((l) => l.kind === "view")).toMatchObject({ topic: "tests", text: "Slow tests rot" });
@@ -38,7 +39,7 @@ test.if(home)("the agent's edits reach its profile, and the person's reach the f
   p = sync(root, p); const text = R.roomText(root, N.LESSONS);
   expect(text).toContain("- layout: Prefers very compact pages (held up 4 times)"); expect(text).toContain("- tone: Short answers (held up 4 times)"); expect(text).toContain("plain text is left alone");
   expect(text).not.toContain("merge commit"); expect(R.roomText(root, N.MOMENTS)).not.toContain("the long night");
-  R.roomEdit(root, N.LESSONS, "- **tests**: Slow tests rot\n", ""); p = sync(root, p); expect(p.lessons!.map((l) => l.id).sort()).toEqual(["bbbbbb", "cccccc"]);
+  edit(root, N.LESSONS, "- **tests**: Slow tests rot\n", ""); p = sync(root, p); expect(p.lessons!.map((l) => l.id).sort()).toEqual(["bbbbbb", "cccccc"]);
   unlinkSync(join(root, N.LESSONS)); const kept = sync(root, p); expect(kept).toBe(p); expect(R.roomText(root, N.LESSONS)).toContain("Short answers"); // a lost file is not a wish to forget
 });
 
@@ -50,7 +51,7 @@ test.if(home)("a long file settles: the profile holds the best, and every line c
 
 test.if(home)("each file says what it is for, also after it was moved, and a new session is told", () => {
   const root = dir("about"); R.roomWrite(root, "a.csv", "x"); N.describeFile(root, "a.csv", "Every build I saw"); R.roomWrite(root, "b.md", "x");
-  R.roomMove(root, "a.csv", "stats/a.csv"); N.describeFile(root, "a.csv", undefined, "stats/a.csv");
+  R.roomWrite(root, "stats/a.csv", R.roomText(root, "a.csv")); unlinkSync(join(root, "a.csv")); N.describeFile(root, "a.csv", undefined, "stats/a.csv");
   const said = N.overview(R.roomFiles(root).files, N.aboutFiles(root));
   expect(said).toContain("- stats/a.csv: Every build I saw"); expect(said).toContain("- b.md: (not described yet"); expect(said.length).toBeLessThan(1800);
   N.describeFile(root, "stats/a.csv"); expect(N.aboutFiles(root).has("stats/a.csv")).toBe(false);

@@ -290,13 +290,14 @@ describe("questions, notices, progress", () => {
     expect(() => bridge.answer("0123456789abcdef", ev.asks[0].id, "Deploy")).toThrow();
     s.close();
   });
-  test("an unanswered question can be waited on again, and is cancelled when the reply ends", async () => {
+  test("an unanswered question can be waited on again, and stays open when the reply ends; an approval is closed", async () => {
     const { s, ev, call } = session();
     const r = await (await call("/ask?wait=0", { body: { question: "Name?" } })).json();
     expect(r.status).toBe("waiting"); expect(ev.asks[0].allowText).toBe(true);
     expect((await (await call(`/ask/${r.id}?wait=0`)).json()).status).toBe("waiting");
+    void (await import("./capabilities/ask.ts")).approve(s.session, "k", "Run it?"); const ok = ev.asks[1]; expect(ok.options).toEqual(["Allow", "Deny"]); expect(ok.later).toBeUndefined();
     s.close();
-    expect(ev.settled.at(-1)).toEqual([r.id, "cancelled", undefined]);
+    expect(ev.settled.map((x) => x.slice(0, 2))).toEqual([[r.id, "open"], [ok.id, "cancelled"]]);
     expect(bridge.waiting("0123456789abcdef")).toBe(false);
   });
   test("notify and progress reach the conversation; limits apply", async () => {

@@ -315,3 +315,22 @@ test("a chat says who is reading along: from when a watch gets new messages unti
   ask({ q: "observe", cursor: one }); expect(names()).toEqual(["Mo"]);
   expect(ask({ q: "deliver", kind: "watch", id: "abababababababab", text: "Check the cookie." })).toEqual({ sent: true }); expect(names()).toBeUndefined();
 });
+
+test("a question left open is answered to the agent that asked, in the chat it was asked in", async () => {
+  const personas = await import("./persona.ts"); await import("./desks.ts");
+  const p = personas.create({ name: "Nan", voice: "You count.", work: ["food"], field: "food" }, "you"); personas.setSettings({ enabled: true, updatedAt: Date.now() });
+  const CHAT = "5e5e5e5e5e5e5e5e", PAGE = "6e6e6e6e6e6e6e6e", ids = ["00000000000000a1", "00000000000000a2", "00000000000000a3"] as const;
+  const ask = (id: string, more = {}) => ({ k: "ask", id, question: "Your height?", options: [], allowText: true, state: "open", later: true, at: 1, ...more }), base = thread(CHAT).turnList[0];
+  const own = { ...base, id: "aaaaaaaaaac1", blocks: [ask(ids[2])] }, asked = () => ({ ...base, blocks: [ask(ids[0]), ask(ids[1], { options: ["Yes", "No"], allowText: false })] });
+  chat.kit.threads.set(CHAT, thread(CHAT, { turnList: [{ ...asked(), id: "aaaaaaaaaab1", guest: true, persona: { id: p.id, name: "Nan" } }] }) as any);
+  chat.kit.threads.set(PAGE, thread(PAGE, { ws: "", turnList: [{ ...asked(), id: "aaaaaaaaaab2", place: { thread: CHAT, title: "t", ws: "w1", wsName: "w" } }, own], desk: { persona: p.id, jobs: [], workspaces: [], heard: {}, limitUntil: Date.now() + 3600_000 } }) as any);
+  const at = (id: string) => (chat.kit.threads.get(id) as any), card = (id: string, i: number) => at(id).turnList[0].blocks[i], jobs = () => at(PAGE).desk.jobs;
+  expect(() => chat.answer(log, CHAT, ids[1], "Maybe")).toThrow("pick one"); expect(() => chat.answer(log, CHAT, ids[0], " ")).toThrow("empty"); expect(jobs()).toHaveLength(0);
+  chat.answer(log, CHAT, ids[0], "172 cm");
+  for (const t of [CHAT, PAGE]) expect(card(t, 0)).toMatchObject({ state: "answered", answer: "172 cm" });
+  expect(jobs()).toHaveLength(1); expect(jobs()[0]).toMatchObject({ kind: "call", thread: CHAT }); expect(jobs()[0].prompt).toContain('your question "Your height?":\n172 cm');
+  expect(at(CHAT).turnList.at(-1)).toMatchObject({ guest: true, via: "answer", persona: { id: p.id } });
+  expect(() => chat.answer(log, CHAT, ids[0], "again")).toThrow();
+  chat.answer(log, PAGE, ids[1], "Yes"); expect(card(CHAT, 1).state).toBe("answered"); expect(card(PAGE, 1).state).toBe("answered"); expect(jobs()[1]).toMatchObject({ kind: "call", thread: CHAT }); // from its own page
+  chat.answer(log, PAGE, ids[2], "ok"); expect(jobs()[2]).toMatchObject({ kind: "talk", thread: PAGE });
+});

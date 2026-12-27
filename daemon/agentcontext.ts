@@ -12,8 +12,8 @@ export function chatLocation({ title, workspace, device }: ChatLocation) {
 
 const evidence = "Never infer workspace or device state from local Git, CLI messages or omissions. Attribute reports to speakers.";
 
-export function deskIdentity(name: string, host: string, inRoom = false) {
-  return `Doroko agent ${label(name)} on ${label(host)}. Your process runs in ${inRoom ? "your own room, a folder apart from every workspace" : "a private directory, apart from every workspace and from your room"}. ${evidence}`;
+export function deskIdentity(name: string, host: string) {
+  return `Doroko agent ${label(name)} on ${label(host)}. Your process runs in your home, a folder of your own, apart from every workspace. ${evidence}`;
 }
 
 /** Refresh the full guidance on a context switch or after six actual replies. Passive reads do not count. */
@@ -29,13 +29,16 @@ export function needsReminder(turns: Turn[], place?: DeskPlace) {
   return count % 6 === 0;
 }
 
-export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, full: boolean, inRoom = false) {
-  const context = location ? chatLocation(location) : "DM without a selected workspace";
-  const who = full ? deskIdentity(name, host, inRoom) : `${label(name)} on ${label(host)}, isolated. No direct workspace access.`;
+/** Before every message: where it comes from and who sent it, where the agent is itself, and that the two are not the same place. */
+export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, full: boolean, by = "the person") {
+  const ws = location?.workspace ? `workspace ${label(location.workspace)}` : "", far = location && location.device !== host;
+  const from = location ? `${chatLocation(location)}${far ? " (not your device)" : ""}` : "your own page (DM), which belongs to no workspace";
+  const here = ws ? `That is not ${ws}: none of its files are here, and what your files, shell or Git show says nothing about it. "Here", "this project", "the repo" or "the code" in the message mean ${ws}; "your home", "your files" or "your notes" mean yours, where you do the work yourself, without a helper.`
+    : "That is no project of the person's: what your files, shell or Git show says nothing about their work.";
   const check = helper
-    ? "This chat's helper.run is the only way to check current workspace or command state. Include this chat's relevant context in the task, and base claims on its returned evidence."
+    ? ws ? `To look at or work in ${ws}, use helper.run: it is the only way. Give it the context it needs from this chat, and base claims on what it returns.` : "For anything in a project, use helper.run and name the workspace; ask which one if it is not clear."
     : "No helper this turn. You have only the messages and excerpts shown here: attribute their claims to the speaker, and state uncertainty about anything they do not establish.";
-  return `[Current source: ${context}. Your process runs separately from that workspace. ${who} ${check}]\n\n`;
+  return `[Called from: ${from}. Called by: ${by}.\nYou are in: your home, on ${label(host)}. ${here}\n${check}${full ? `\n${deskIdentity(name, host)}` : ""}]\n\n`;
 }
 
 export function observerIdentity(name: string, host: string, mode: "spontaneous comment" | "watch" | "group discussion") {

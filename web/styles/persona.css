@@ -49,11 +49,13 @@
 .desk-pill button { width: 26px; min-width: 26px; height: 24px; min-height: 24px; padding: 0; }
 .desk-chat { flex: 1; min-height: 0; }
 .seen-by, .reading-now { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-3); }
-.reading-now .faces { display: inline-flex; flex: none; } .reading-now .faces > * + * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); }
+.seen-by .faces, .reading-now .faces { display: inline-flex; flex: none; } .faces > * + * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); }
 .reading-now { min-width: 0; animation: arrive .18s ease-out; }
 button.seen-by { max-width: 100%; min-height: 28px; padding: 2px 0; border: 0; background: none; font: inherit; font-size: var(--fs-xs); cursor: pointer; text-align: left; } button.seen-by:hover { color: var(--text-2); }
 .kept { margin: 0 0 6px; padding: 0 0 0 17px; list-style: none; font-size: var(--fs-sm); color: var(--text-2); } .kept li { padding: 1px 0; } .kept b { font-weight: 600; color: var(--text-3); font-size: var(--fs-xs); }
-.seen-face { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; font-size: var(--fs-xs); color: var(--text-2); } .reactions .truncate { flex: 1; min-width: 0; margin-left: 2px; }
+.reaction { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--r-1); background: var(--surface-2); color: var(--text-2); font: inherit; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; cursor: pointer; }
+.reaction:hover, .reaction[aria-expanded="true"] { border-color: var(--text-3); color: var(--text); }
 .seen-list { margin: 2px 0 4px; padding: 0; list-style: none; font-size: var(--fs-xs); color: var(--text-2); } .seen-list li { display: flex; flex-wrap: wrap; gap: 2px 6px; padding: 2px 0; } .seen-list b { font-weight: 600; }
 .readers { margin: 8px 0 12px; padding: 0; list-style: none; } .readers li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); } .readers .truncate { flex: 1; min-width: 0; }
 /* what one agent asked another: not yours, so not on your side, and not in anyone's colour */
