@@ -55,8 +55,6 @@ for (const sql of [
   "ALTER TABLE enroll_tokens ADD COLUMN device_id TEXT",
   // the device's public identity key (Ed25519, hex), as it reports it: other devices use it to authenticate their end-to-end encrypted channel to it
   "ALTER TABLE devices ADD COLUMN idpk TEXT NOT NULL DEFAULT ''",
-  // the owner's signed approval of an update, waiting for the device to connect (shared/updateapproval.ts)
-  "ALTER TABLE devices ADD COLUMN update_approval TEXT NOT NULL DEFAULT ''",
 ]) { try { db.run(sql); } catch {} }
 db.run("CREATE INDEX IF NOT EXISTS devices_owner_hw ON devices (owner_id, hw)");
 

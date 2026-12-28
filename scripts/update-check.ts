@@ -3,7 +3,9 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { credText, type AccountCred } from "../shared/account.ts";
+import { clientProofText, credText, type AccountCred } from "../shared/account.ts";
+import { createEncryptedDashboardClient } from "./dashboard-client.ts";
+import { loadIdentity } from "../daemon/identity.ts";
 import { creationText, identityText, signedRequest } from "../shared/identity.ts";
 import { packBuild } from "../server/builds.ts";
 import { platformKey } from "../shared/platform.ts";
@@ -37,7 +39,7 @@ const sandbox = (name: string) => {
   const status = () => { try { return JSON.parse(readFileSync(join(dir, "status.json"), "utf8")); } catch { return {}; } };
   const stop = async () => { const pid = status().pid; if (pid) try { process.kill(pid); } catch {} await Bun.sleep(800); };
   stops.push(() => { const pid = status().pid; if (pid) try { process.kill(pid); } catch {} });
-  return { dir, exe, env, status, stop, start: () => { procs.push(Bun.spawn([exe, "run"], { env, cwd: tmp, stdout: "ignore", stderr: "ignore" })); },
+  return { dir, exe, env, status, stop, pub: () => loadIdentity(dir).publicHex, start: () => { procs.push(Bun.spawn([exe, "run"], { env, cwd: tmp, stdout: "ignore", stderr: "ignore" })); },
     version: () => Bun.spawnSync([exe, "version"], { env }).stdout.toString().trim(), log: () => { try { return readFileSync(join(dir, "daemon.log"), "utf8").split("\n").slice(-12).join("\n"); } catch { return ""; } } };
 };
 const sign = async (key: CryptoKey, text: string) => Buffer.from(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(text))).toString("hex");
@@ -63,7 +65,6 @@ async function startServer(name: string, port: number, extra: Record<string, str
     const dev = JSON.parse(readFileSync(join(sb.dir, "config.json"), "utf8")).deviceId as string;
     const pub = /[0-9a-f]{64}/;
     process.env.LOCALAPPDATA = sb.env.LOCALAPPDATA; process.env.XDG_CONFIG_HOME = sb.env.XDG_CONFIG_HOME; process.env.HOME = sb.env.HOME; process.env.USERPROFILE = sb.env.USERPROFILE;
-    const { loadIdentity } = await import("../daemon/identity.ts");
     const pk = loadIdentity(sb.dir).publicHex; if (!pub.test(pk)) throw new Error("no identity");
     const body = { v: 1 as const, acct: cred.acct, kind: "device" as const, pk, dev, label: "check", iat: Date.now() };
     const dc: AccountCred = { ...body, sig: await sign(rootKey, credText(body)) };
@@ -71,7 +72,9 @@ async function startServer(name: string, port: number, extra: Record<string, str
     return dev;
   };
   const device = async (id: string) => ((await call("/api/devices")).data as any[]).find((d) => d.id === id);
-  return { B, call, approve, enroll, device, signer };
+  /** A trusted browser of this account, over its own encrypted channel to the device. */
+  const dash = (pub: () => string) => createEncryptedDashboardClient(B, signer, pub, async (dev, offer) => ({ cred, sig: await sign(client.priv, clientProofText(dev, "rpc", offer)) }));
+  return { B, call, approve, enroll, device, signer, dash };
 }
 
 try {
@@ -99,21 +102,33 @@ try {
     const good = await strict.approve(id, signed), foreign = await normal.approve(id, signed);
     ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: foreign })).status === 400, "another account's approval is refused");
     ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: await strict.approve(id, otherRelease) })).status === 400, "an approval of another release is refused");
-    ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: good })).status === 200 && (await strict.device(id)).approved, "the owner's approval is kept");
+    ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: good })).status === 200 && (await strict.device(id)).approved, "the owner's approval waits for it");
     ok((await legacy()).status === 200, "older clients can fetch the approved release");
     ok(await until(() => sb.version() === DAEMON_VERSION, 90_000), "the device then updates by itself", sb.log());
   };
-  // 2: approved while switched off
+  // 2: approved from the browser, on the direct channel; the server keeps nothing for a device that is only switched off
   const later = async () => {
     const sb = sandbox("h2"), id = await normal.enroll(sb); sb.start();
     ok(await until(async () => (await normal.device(id))?.online, 20_000), "an older device with the same protocol still connects", sb.log());
     await Bun.sleep(3000);
     ok(sb.version() === "0.0.1", "and is not updated without approval");
+    const approval = await normal.approve(id, signed);
+    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409, "the server does not take an approval for a connected device");
     await sb.stop();
-    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval: await normal.approve(id, signed) })).status === 200, "an offline device can be approved");
+    await until(async () => !(await normal.device(id))?.online, 20_000);
+    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409 && !(await normal.device(id)).approved, "nor for one that is switched off");
     sb.start();
-    ok(await until(() => sb.version() === DAEMON_VERSION, 45_000), "it updates when it is back", sb.log());
-    ok(await until(async () => { const x = await normal.device(id); return x?.online && x.version === DAEMON_VERSION && !x.approved; }, 30_000), "and reconnects on the new version", sb.log());
+    ok(await until(async () => (await normal.device(id))?.online, 20_000), "it is back", sb.log());
+    const dash = normal.dash(() => sb.pub());
+    ok((await dash.rpc(id, "daemon.update", {})).status !== 200, "without an approval the device refuses");
+    const sent = await dash.rpc(id, "daemon.update", { force: false, approval });
+    ok(sent.status === 200 && sent.data.result?.updating === true, "the browser hands the approval it kept to the device itself", JSON.stringify(sent));
+    ok(await until(() => sb.version() === DAEMON_VERSION, 45_000), "and it updates", sb.log());
+    dash.close();
+    ok(await until(async () => { const x = await normal.device(id); return x?.online && x.version === DAEMON_VERSION; }, 30_000), "and reconnects on the new version", sb.log());
+    const again = normal.dash(() => sb.pub()), log = (await again.rpc(id, "activity.list", { limit: 50 })).data.result as { event: string }[];
+    ok(["browser_connected", "update_approved", "update_success"].every((e) => log?.some((r) => r.event === e)), "the device's own security log says what happened", JSON.stringify(log));
+    again.close();
   };
   // 3: a hostile server that holds the signing key: the release is validly signed, only the owner's yes is missing
   const hostile = async () => {
@@ -137,7 +152,7 @@ try {
     writeFileSync(join(sb.dir, "policy.json"), JSON.stringify({ updates: { auto: true, requireSignature: false } }));
     sb.start();
     ok(await until(() => answers.size === 4, 25_000) && [...answers.values()].every((a) => a.ok === false), "a hacked server with the signing key cannot start an update", JSON.stringify([...answers.values()]) + sb.log());
-    ok(/need approval/.test(answers.get("none")?.error) && /need approval/.test(answers.get("force")?.error) && /different release/.test(answers.get("bad")?.error), "and the device says why");
+    ok(["none", "force", "bad"].every((k) => /trusted browsers/.test(answers.get(k)?.error)), "and the device says why");
     ok(await until(() => conns >= 2, 25_000), "nor by calling the device too old");
     await Bun.sleep(4000);
     ok(sb.version() === "0.0.1" && downloads === 0, "nothing was downloaded or installed", sb.log());

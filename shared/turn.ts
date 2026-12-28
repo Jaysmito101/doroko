@@ -1,0 +1,36 @@
+import type { RtcIceServer } from "./rtcrpc.ts";
+
+/**
+ * TURN relays the owner set up (Account → Relay), for when a browser and a device, or two devices, cannot reach each other directly. TURN
+ * only forwards DTLS packets it cannot read, and Doroko encrypts again inside them. They are settings the devices share (daemon/replica.ts);
+ * the Doroko server never hears of them.
+ *
+ *   static  a fixed username and password (`key`)
+ *   secret  the TURN server's shared secret (`key`; coturn `use-auth-secret`, the "TURN REST API"): devices make short-lived credentials
+ *           from it, and browsers only ever get such a credential, never the secret
+ */
+export type TurnRelay = { kind: "static" | "secret"; urls: string[]; username?: string; key: string; at: number };
+/** What a browser is shown: never the password or secret. */
+export type TurnView = { id: string; kind: "static" | "secret"; urls: string[]; username?: string; at: number };
+/** `ice`: working credentials for this browser, which keeps a copy: it needs them before it reaches any device. */
+export type TurnSettings = { relays: TurnView[]; ice: RtcIceServer[] };
+export const MAX_RELAYS = 3;
+
+const URL_RE = /^(turn|turns):[A-Za-z0-9.\-[\]:]+(\?transport=(udp|tcp))?$/;
+const text = (v: unknown, min: number): v is string => typeof v === "string" && v.length >= min && v.length <= 256 && !/[\x00-\x1f\x7f]/.test(v);
+
+/** What is wrong with a relay as typed, in words, or null. */
+export function relayProblem(v: { kind?: unknown; urls?: unknown; username?: unknown; key?: unknown }): string | null {
+  if (!Array.isArray(v.urls) || !v.urls.length || v.urls.length > 4 || !v.urls.every((u) => typeof u === "string" && u.length <= 256 && URL_RE.test(u)))
+    return "Give 1 to 4 turn: or turns: URLs, like turn:relay.example.com:3478?transport=udp";
+  if (v.kind === "secret") return text(v.key, 16) ? null : "The shared secret must be 16 to 256 characters";
+  if (v.kind !== "static") return "Choose how to sign in to the relay";
+  return !text(v.username, 1) ? "Give the username" : !text(v.key, 1) ? "Give the password" : null;
+}
+/** Only the known fields of a valid relay, or null. */
+export function parseRelay(v: unknown): TurnRelay | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  if (relayProblem(r) || !Number.isSafeInteger(r.at) || Number(r.at) <= 0) return null;
+  return { kind: r.kind as TurnRelay["kind"], urls: [...r.urls as string[]], ...(r.kind === "static" ? { username: r.username as string } : {}), key: r.key as string, at: r.at as number };
+}

@@ -8,7 +8,7 @@ import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { anyOpen, browserRoutes, onRtcChange, closeAllChannels, configureRtc, introductions, reachable, rtcPairRequest, rtcRequest, rtcRoute, rtcWake, setWatch } from "./rtcrpc.ts";
 import { RelayPipe, type RelayIn } from "../shared/relay.ts";
 import { currentInbox, currentPqRoot, currentRevocations, proofFor } from "./accountkey.ts";
-import type { RtcIceServer } from "../shared/rtcrpc.ts";
+import { turnCopy } from "./turncopy.ts";
 
 /** Events pages use to reload device and workspace data. */
 export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "inbox_read" }>;
@@ -455,8 +455,10 @@ configureRtc({
   onChange: (dev, ws, kind) => { if (kind === "fs" || kind === "git" || kind === "chat" || kind === "continuous" || kind === "notes") listeners.forEach((f) => f({ t: "changed", dev, ws, ev: kind })); },
   signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
   ice: async () => {
-    const r = await dashboardApi<{ iceServers?: RtcIceServer[]; relay?: boolean }>("/api/ice", "GET", undefined);
-    return { servers: r.ok && Array.isArray(r.data?.iceServers) ? r.data.iceServers : [], relay: r.ok && r.data?.relay === true };
+    const { ice: servers } = await turnCopy();
+    // No answer in time: the server is away and could carry nothing, but the owner's own relays still work.
+    const r = await Promise.race([dashboardApi<{ on?: boolean }>("/api/account/relay", "GET", undefined).catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 5_000))]);
+    return { servers, relay: r?.ok === true && r.data?.on === true, sure: r?.ok === true };
   },
   relay: openPipe,
   busy: (dev) => [...owners.values()].includes(dev),

@@ -90,27 +90,19 @@ test("the zip is a valid archive whose files read back exactly", () => {
   expect(zip([]).length).toBe(22);
 });
 
-test("with public links, images point at their shared links and nothing is embedded", () => {
-  const links = new Map([["aaaaaaaaaaaaaaaa", "https://doroko.example/s/tok1/flow.svg"], ["cccccccccccccccc", "https://doroko.example/s/tok2/extra.png"]]);
-  const noBytes = loaded.map((l) => l.att.kind === "image" ? { ...l, base64: "" } : l);
-  const r = buildReport(task, proposal, revision, noBytes, { ...opts, images: "links", links });
-  expect(r.markdown).toContain("![Retry flow](https://doroko.example/s/tok1/flow.svg)");
-  expect(r.markdown).toContain("(https://doroko.example/s/tok2/extra.png)");
-  expect(r.markdown).not.toContain("data:image");
-  expect(r.html).toContain('<img src="https://doroko.example/s/tok1/flow.svg" alt="Retry flow"');
-  expect(r.html).not.toContain("data:image");
-  expect(r.files).toEqual([]);
-});
-test("a pull request body is the export without a title heading, with linked images and the tracker", () => {
-  const links = new Map([["aaaaaaaaaaaaaaaa", "https://doroko.example/s/tok1/flow.svg"]]);
-  const { body, dropped } = pullRequestBody(task, proposal, revision, loaded, { ...opts, images: "links", links, trackerUrl: "https://doroko.example/t/px.gif" });
+test("a pull request body is the export without a title heading and without images", () => {
+  const { body, dropped } = pullRequestBody(task, proposal, revision, loaded, { ...opts, images: "none" });
   expect(body).not.toMatch(/^# /m);
-  expect(body).toContain("![Retry flow](https://doroko.example/s/tok1/flow.svg)");
-  expect(body).not.toContain("doroko-image:"); // the image without a link is dropped, never left pointing at Doroko
+  expect(body).not.toContain("doroko-image:"); // dropped, never left pointing at Doroko
   expect(body).not.toContain("data:image");
-  expect(body).not.toMatch(/record|doroko(?!\.example)/i); // nothing visible about tracking, and no mention of the tool
-  expect(body.trimEnd().endsWith("![](https://doroko.example/t/px.gif)")).toBe(true);
+  expect(body).not.toMatch(/doroko/i); // no mention of the tool
   expect(dropped).toEqual([]);
+});
+
+test("images can be left out of an export, in the HTML too", () => {
+  const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "none" });
+  for (const out of [r.markdown, r.html]) { expect(out).not.toContain("data:image"); expect(out).not.toContain("doroko-image:"); expect(out).not.toContain("<img"); }
+  expect(r.files).toEqual([]);
 });
 
 test("a pull request body never embeds images, even when asked to", () => {
@@ -126,18 +118,10 @@ test("a pull request body fits GitHub's limit: diff first, then notes, then the 
   expect(one.body.length).toBeLessThanOrEqual(PR_BODY_LIMIT);
   expect(one.dropped).toEqual(["the diff"]);
   const huge = { ...big, explanation: "word ".repeat(20_000) };
-  const two = pullRequestBody(task, proposal, huge, loaded, { ...opts, images: "none", trackerUrl: "https://doroko.example/t/px.gif" });
+  const two = pullRequestBody(task, proposal, huge, loaded, { ...opts, images: "none" });
   expect(two.body.length).toBeLessThanOrEqual(PR_BODY_LIMIT);
   expect(two.dropped).toContain("the end of the explanation");
-  expect(two.body.trimEnd().endsWith("![](https://doroko.example/t/px.gif)")).toBe(true);
-});
-
-test("an export with view tracking shows nothing but an invisible pixel, and never names the tool", () => {
-  const r = buildReport(task, proposal, revision, loaded, { ...opts, images: "inline", trackerUrl: "https://share.example/t/px.gif" });
-  expect(r.markdown.trimEnd().endsWith("![](https://share.example/t/px.gif)")).toBe(true);
-  expect(r.markdown).not.toMatch(/record|track|doroko/i);
-  expect(r.html).toContain('width="1" height="1" alt=""');
-  expect(r.html.replace(/<[^>]+>/g, "")).not.toMatch(/record|track|doroko/i);
+  expect(two.body.trimEnd().endsWith("_… shortened to fit GitHub's limit._")).toBe(true);
 });
 
 const sectioned: PatchRevision = {

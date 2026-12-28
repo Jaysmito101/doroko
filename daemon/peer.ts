@@ -329,6 +329,8 @@ export class PeerNode {
   private running = new Map<string, Promise<{ ok: true; result: unknown } | { ok: false; error: string }>>();
   constructor(readonly opts: {
     id: string; identity: Identity; pins: PinStore; link: PeerLink; handlers: PeerHandlers; logger: Logger;
+    /** This device's own security log (daemon/activity.ts). */
+    activity?: Pick<typeof import("./activity.ts"), "deviceIn" | "deviceRefused" | "deviceKeyChanged">;
     /**
      * This device's account key state (daemon/account.ts). When given, a channel opens only between two devices that both hold a credential
      * under the same account root, for exactly the key and id they present: a device of another account, or a key the server swapped in,
@@ -482,6 +484,8 @@ export class PeerNode {
     const answered = answerMsg(me, info.id, hs.offer, r.answer);
     if (!verifySignature(info.idpk, answered, r.sig)) throw new PeerError(`the handshake with "${info.name}" is not signed by its key: it was altered on the way, or the key is not that device's. Nothing was sent`);
     if (!this.peerOk(acct, r.cred, info.id, info.idpk, answered, r.pq)) throw new PeerError(`"${info.name}" is not authorized for your account key (authorize it in the dashboard: Account → Account key). Nothing was sent`);
+    if (state === "changed") this.opts.activity?.deviceKeyChanged(info.name, info.idpk);
+    this.opts.activity?.deviceIn(info.idpk, info.name);
     if (acct && state !== "same") pins.pin(info.id, info.name, info.idpk); // the account key vouches for it: a reinstalled device's new key is fine
     const session = await hs.finish(r.answer);
     session.widenReplayWindow(RTC_REPLAY_WIDE);
@@ -497,10 +501,12 @@ export class PeerNode {
     const info = this.overlay.named(known ?? await link.lookup({ id: p.from }));
     if (info.id !== p.from || !/^[0-9a-f]{64}$/.test(info.idpk)) throw new PeerError("unknown device");
     const state = pins.check(p.from, info.idpk);
-    if (state === "changed" && !acct) { logger.warn(`peer channel refused: the key of "${info.name}" changed (doroko peers forget "${info.name}" if that is expected)`); throw new PeerError("your encryption key is not the one this device remembers for you"); }
+    if (state === "changed" && !acct) { this.opts.activity?.deviceRefused(info.name, "its key changed"); logger.warn(`peer channel refused: the key of "${info.name}" changed (doroko peers forget "${info.name}" if that is expected)`); throw new PeerError("your encryption key is not the one this device remembers for you"); }
     const opened = openMsg(p.from, me, p.offer);
-    if (!verifySignature(info.idpk, opened, p.sig)) { logger.warn(`peer channel refused: bad signature claiming to be "${info.name}"`); throw new PeerError("bad signature"); }
-    if (!this.peerOk(acct, p.cred, p.from, info.idpk, opened, p.pq)) { logger.warn(`peer channel refused: "${info.name}" has no credential under this device's account key`); throw new PeerError("you are not authorized for this device's account key"); }
+    if (!verifySignature(info.idpk, opened, p.sig)) { this.opts.activity?.deviceRefused(info.name, "not signed by its key"); logger.warn(`peer channel refused: bad signature claiming to be "${info.name}"`); throw new PeerError("bad signature"); }
+    if (!this.peerOk(acct, p.cred, p.from, info.idpk, opened, p.pq)) { this.opts.activity?.deviceRefused(info.name, "not authorized for this account key"); logger.warn(`peer channel refused: "${info.name}" has no credential under this device's account key`); throw new PeerError("you are not authorized for this device's account key"); }
+    if (state === "changed") this.opts.activity?.deviceKeyChanged(info.name, info.idpk);
+    this.opts.activity?.deviceIn(info.idpk, info.name);
     if (acct ? state !== "same" : state === "new") { pins.pin(p.from, info.name, info.idpk); if (!acct) logger.warn(`peer channel: remembered the key of "${info.name}" (${fingerprint(info.idpk)}); compare it with \`doroko fingerprint\` on that device`); }
     this.prune();
     const { answer, session } = await acceptKeyExchange(p.offer);

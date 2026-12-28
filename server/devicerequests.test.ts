@@ -41,16 +41,13 @@ describe("encrypted channels between devices (the server only relays)", () => {
     await expect(deviceRequest("cal-d1", "peer.key", { id: "cal-x" })).rejects.toThrow(/no such device/);
     await expect(deviceRequest("cal-d1", "peer.key", {})).rejects.toThrow(/no such device/);
   });
-  test("peer.open and peer.rpc forward opaque blobs to the target with the SERVER's word on who sent them, and keep a record that a channel was opened, never what is in it", async () => {
+  test("peer.open and peer.rpc forward opaque blobs to the target with the SERVER's word on who sent them", async () => {
     answer = (c) => c.method === "peer.open" ? { ok: true, result: { answer: "opaque", sig: "s" } } : c.method === "peer.rpc" ? { ok: true, result: { sid: "x", env: "reply" } } : { ok: true, result: null };
-    const before = (db.query("SELECT COUNT(*) AS n FROM audit WHERE event = 'peer_channel_opened'").get() as any).n;
     expect(await deviceRequest("cal-d1", "peer.open", { ...open, from: "cal-x" })).toEqual({ answer: "opaque", sig: "s" }); // a claimed "from" is ignored
     expect(await deviceRequest("cal-d1", "peer.rpc", { to: "cal-d2", env })).toEqual({ sid: "x", env: "reply" });
     const [o, r] = relayed();
     expect(o).toMatchObject({ dev: "cal-d2", method: "peer.open", params: { from: "cal-d1", offer: hs.offer, sig: "a".repeat(128) } });
     expect(r).toMatchObject({ dev: "cal-d2", method: "peer.rpc", params: { from: "cal-d1", env } });
-    expect((db.query("SELECT COUNT(*) AS n FROM audit WHERE event = 'peer_channel_opened'").get() as any).n).toBe(before + 1);
-    expect((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened' ORDER BY id DESC LIMIT 1").get() as any).detail).toBe("laptop opened an encrypted channel to server");
   });
   test("only the owner's OTHER online devices, only well-formed blobs, and limits", async () => {
     answer = () => ({ ok: true, result: {} });

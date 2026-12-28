@@ -6,8 +6,7 @@ import { FEATURES, MAX_USED, PAGES, pageOf, parseUsed } from "../shared/usage.ts
 
 process.env.DOROKO_DATA ??= mkdtempSync(join(tmpdir(), "doroko-usage-"));
 const { config } = await import("./config.ts");
-const { handleUsage, noteBrowser, sawDevice } = await import("./usage.ts");
-const { audit } = await import("./audit.ts");
+const { handleUsage, noteBrowser, sawActivity, sawDevice } = await import("./usage.ts");
 const USER = "a1b2c3d4e5f60718".repeat(4), WEBSITE = "00000000-0000-4000-8000-000000000000";
 const post = (body: unknown) => handleUsage(new Request("http://x/api/usage", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", "user-agent": "Browser/1" } }), USER, "203.0.113.5");
 
@@ -42,8 +41,8 @@ test("what Umami gets: one session per account, the names, and no detail", async
   try {
     noteBrowser(USER, "Browser/2");
     expect(await (await post({ events: [{ page: "/devices" }, { did: "chat.send", agent: "codex" }], screen: "1280x800", language: "en-GB" })).json()).toEqual({ on: true });
-    audit(USER, "device_enrolled", "Jay's laptop (win32/x64)", "203.0.113.5");
-    audit(USER, "device_key_changed", "Jay's laptop", "203.0.113.5"); // not usage
+    sawActivity(USER, "device_enrolled", "203.0.113.5");
+    sawActivity(USER, "device_key_changed", "203.0.113.5"); // not usage
     for (let i = 0; i < 2; i++) sawDevice(USER, "dev-usage", "203.0.113.9", { os: "win32", arch: "x64", version: "1.2.3" }); // once a day
     expect((await post({ events: [{ page: "/d/dev1" }] })).status).toBe(400);
     for (let i = 0; i < 100 && got.length < 4; i++) await Bun.sleep(10);

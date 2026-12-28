@@ -16,6 +16,8 @@ import { webrtcTransport } from "./peerrtc.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
 import { Replica } from "./replica.ts";
+import { DEVICE_TTL_S, turnServers } from "./turn.ts";
+import * as activity from "./activity.ts";
 import { inboxKey, state as accountState, revoke } from "./account.ts";
 
 /** This daemon's one peer node: its identity, the keys it remembers, and the server as the relay it talks through. */
@@ -87,14 +89,8 @@ const link: PeerLink = {
   frame: () => { throw new PeerError("the channel closed"); }, // streams travel on the channel itself, never through the server
 };
 
-/** TURN credentials from the server, for when the two devices cannot reach each other directly (cached for a while). */
-let iceCache: { at: number; list: RtcIceServer[] } | undefined;
-async function ice(): Promise<RtcIceServer[]> {
-  if (iceCache && Date.now() - iceCache.at < 10 * 60_000) return iceCache.list;
-  try { const list = await request<RtcIceServer[]>("ice", {}, 10_000); iceCache = { at: Date.now(), list: Array.isArray(list) ? list : [] }; }
-  catch { iceCache = { at: Date.now() - 9 * 60_000, list: [] }; }
-  return iceCache.list;
-}
+/** The owner's own relays, for when the two devices cannot reach each other directly. */
+const ice = async (): Promise<RtcIceServer[]> => { try { return turnServers(replica().turn(), DEVICE_TTL_S); } catch { return []; } };
 
 /** Whether the owner lets the server carry a channel that cannot be made any other way (Account → Relay). */
 let relayOn: { at: number; on: boolean } | undefined;
@@ -136,7 +132,7 @@ function openReplica() {
 
 export function node(): PeerNode {
   if (n) return n;
-  n = new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState, replica: replica(), transport: { ...webrtcTransport(ice), relay: serverRelay } });
+  n = new PeerNode({ id: loadConfig().deviceId, identity: identity(), pins: pinStore(), link, handlers: makeHandlers(() => log ?? ({ info() {}, warn() {}, error() {} } as any)), logger: log ?? ({ info() {}, warn() {}, error() {} } as any), account: accountState, replica: replica(), transport: { ...webrtcTransport(ice), relay: serverRelay }, activity });
   n.overlay.shelf = makeShelf(members);
   personas.onChange(() => n?.overlay.spread());
   const me = n;

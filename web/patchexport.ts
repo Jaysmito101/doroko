@@ -1,6 +1,6 @@
-// Exports of a continuous patch report: Markdown (images as public share links, inline as data URIs, or as files next to it),
+// Exports of a continuous patch report: Markdown (images inline as data URIs, or as files next to it),
 // HTML for pasting into docs and mail, and a .zip with the Markdown, its images and the patch. Pure functions, so they are easy to test.
-// Doroko itself is private: an export never links to the dashboard, and only the images you share become public (server/shares.ts).
+// Doroko itself is private: an export never links to the dashboard, and nothing in it is published anywhere.
 import type { ContinuousProposal, ContinuousTaskSummary, PatchRevision, ReviewAttachment } from "../shared/continuous.ts";
 import { parseMarkdown, type Block, type Inline } from "./chat/markdown.ts";
 import { embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.ts";
@@ -8,14 +8,10 @@ import { embedAttachments, splitDiff, withoutTitleHeading } from "./patchmodel.t
 /** An attachment with its bytes, as the device sends them (base64). */
 export type LoadedAttachment = { att: ReviewAttachment; mime: string; base64: string };
 export type ReportOptions = {
-  /** "links": images point at public share links (see `links`); "inline": data: URIs inside the Markdown (one self-contained file); "files": images/<name> (for the .zip); "none": images left out */
-  images: "inline" | "files" | "links" | "none";
+  /** "inline": data: URIs inside the Markdown (one self-contained file); "files": images/<name> (for the .zip); "none": images left out */
+  images: "inline" | "files" | "none";
   /** Start with the title as a heading (default). A pull request already shows its title, so its body leaves it out. */
   heading?: boolean;
-  /** attachment id -> public link, for images: "links" */
-  links?: Map<string, string>;
-  /** Unique public 1×1 image URL that counts views; invisible to readers. Hosts may proxy or cache this request. */
-  trackerUrl?: string;
   includeDiff: boolean;
   includeNotes: boolean;
   stateLabel: string;
@@ -99,7 +95,6 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   const imageUrl = new Map<string, string>();
   for (const l of loaded.filter((x) => x.att.kind === "image")) {
     if (opts.images === "none") continue;
-    if (opts.images === "links") { const u = opts.links?.get(l.att.id); if (u) imageUrl.set(l.att.id, u); continue; }
     if (opts.images === "inline") { imageUrl.set(l.att.id, `data:${l.mime};base64,${l.base64}`); continue; }
     let name = safeName(l.att.name, `image-${l.att.id.slice(0, 6)}`);
     if (taken.has(name.toLowerCase())) name = `${l.att.id.slice(0, 6)}-${name}`;
@@ -108,8 +103,8 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
     files.push({ path, bytes: decode64(l.base64), mime: l.mime });
     imageUrl.set(l.att.id, path.split("/").map(encodeURIComponent).join("/"));
   }
-  // HTML is pasted elsewhere: a public link when there is one, otherwise the image itself
-  const imageHtmlSrc = (id: string) => { if (opts.images === "links" && opts.links?.has(id)) return opts.links.get(id); const l = byId.get(id); return l ? `data:${l.mime};base64,${l.base64}` : undefined; };
+  // HTML is pasted elsewhere, so it carries the image itself
+  const imageHtmlSrc = (id: string) => { const l = opts.images === "none" ? undefined : byId.get(id); return l ? `data:${l.mime};base64,${l.base64}` : undefined; };
 
   const diffFiles = splitDiff(revision.diff, revision.files);
   const added = diffFiles.reduce((n, f) => n + f.added, 0), removed = diffFiles.reduce((n, f) => n + f.removed, 0);
@@ -137,7 +132,7 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   // ---- Markdown
   const md: string[] = [...(opts.heading === false ? [] : [`# ${proposal.title}`, ""]), ...(showSummary ? [meta, "", where, ""] : [])];
   const linked = body.replace(/\]\(doroko-image:attachment\/([0-9a-f]{16})/g, (whole, id: string) => imageUrl.has(id) ? `](${imageUrl.get(id)}` : whole);
-  // An image with no usable address (left out, or its link could not be made) goes away entirely rather than pointing at Doroko.
+  // An image with no usable address (left out) goes away entirely rather than pointing at Doroko.
   const finished = linked.replace(/!\[[^\]\n]*\]\(doroko-image:attachment\/[0-9a-f]{16}[^)\n]*\)\n?/g, "");
   if (body) md.push(finished.trim(), "");
   else if (placeholder && !omit.has("x:intro")) md.push("_This patch was saved before explanation documents existed._", "");
@@ -150,7 +145,6 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
     for (const f of diffFiles) md.push(`- \`${f.path}\` +${f.added} −${f.removed}`);
     md.push("", fence(revision.diff, "diff"), "");
   }
-  if (opts.trackerUrl) md.push(`![](${opts.trackerUrl})`, "");
   const markdown = md.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
 
   // ---- HTML (for pasting into a document, a wiki or an email: images always inline)
@@ -163,7 +157,6 @@ export function buildReport(task: ContinuousTaskSummary, proposal: ContinuousPro
   if (comments.length) h.push("<h2>Review comments</h2><ul>" + comments.map((c) => `<li><code>${esc(`${c.file}:${c.line}`)}</code> (${c.side}): ${esc(c.text)}</li>`).join("") + "</ul>");
   if (feedback) h.push("<h2>Feedback sent with the last rework</h2>" + markdownToHtml(feedback, () => undefined));
   if (includeDiff && revision.diff) h.push("<h2>Changes</h2><ul>" + diffFiles.map((f) => `<li><code>${esc(f.path)}</code> +${f.added} −${f.removed}</li>`).join("") + `</ul><pre>${esc(revision.diff)}</pre>`);
-  if (opts.trackerUrl) h.push(`<img src="${esc(opts.trackerUrl)}" width="1" height="1" alt="" aria-hidden="true" style="width:1px;height:1px;opacity:0;overflow:hidden">`);
   const html = h.join("\n");
 
   return { title: proposal.title, markdown, html, files, fileName: slug(proposal.title) };
@@ -175,19 +168,18 @@ export const PR_BODY_LIMIT = 65_000;
 /**
  * The export's Markdown, shaped for a pull request body: no title heading (the PR has its own), never embedded images (GitHub does not
  * show data: URIs), and kept under GitHub's size limit by dropping the bulkiest optional parts first: the diff (the PR shows it anyway),
- * then the notes, and only then shortening the text. The tracker, if any, always stays at the end.
+ * then the notes, and only then shortening the text.
  */
 export function pullRequestBody(task: ContinuousTaskSummary, proposal: ContinuousProposal, revision: PatchRevision, loaded: LoadedAttachment[], opts: ReportOptions): { body: string; dropped: string[] } {
-  const base: ReportOptions = { ...opts, heading: false, images: opts.images === "links" ? "links" : "none" };
+  const base: ReportOptions = { ...opts, heading: false, images: "none" };
   const dropped: string[] = [];
   let r = buildReport(task, proposal, revision, loaded, base);
   if (r.markdown.length > PR_BODY_LIMIT && base.includeDiff) { base.includeDiff = false; dropped.push("the diff"); r = buildReport(task, proposal, revision, loaded, base); }
   if (r.markdown.length > PR_BODY_LIMIT && base.includeNotes) { base.includeNotes = false; dropped.push("notes and CLI output"); r = buildReport(task, proposal, revision, loaded, base); }
   if (r.markdown.length <= PR_BODY_LIMIT) return { body: r.markdown, dropped };
-  const tracker = opts.trackerUrl ? `![](${opts.trackerUrl})` : "";
-  const keep = PR_BODY_LIMIT - tracker.length - 80;
+  const keep = PR_BODY_LIMIT - 80;
   dropped.push("the end of the explanation");
-  return { body: `${r.markdown.slice(0, keep).trimEnd()}\n\n_… shortened to fit GitHub's limit._\n\n${tracker}`.trimEnd() + "\n", dropped };
+  return { body: `${r.markdown.slice(0, keep).trimEnd()}\n\n_… shortened to fit GitHub's limit._\n`, dropped };
 }
 
 // ---------------------------------------------------------------- Markdown -> HTML, from the same safe tree the page renders

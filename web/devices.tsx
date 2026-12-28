@@ -8,6 +8,7 @@ import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
+import { approvalHeld, holdApproval, passThrough } from "./approvals.ts";
 import { SpeedLine } from "./topbar.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { approveUpdate, localState, myAccountCode } from "./accountkey.ts";
@@ -24,7 +25,7 @@ export type Device = {
   protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
   /** Turned away as too old: it looks offline, but updates as soon as it is approved. */
   refused?: boolean;
-  /** An approved update waits for it to connect. */
+  /** Its update is approved and waits for it: here in this browser, or (when it was turned away) at the server until it asks again. */
   approved?: boolean;
   /** A local update command waiting for this browser to approve its specific request. */
   cliRequest?: string;
@@ -169,7 +170,7 @@ export function DevicesPage() {
                 <div class="grow stack tight">
                   <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{d.favorite && "★ "}{d.name}{d.online && <LocalBadge dev={d.id} />}</span>{d.group && <Badge>{d.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : seen(d.last_seen)}</span>
-                    {d.cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">{d.approved ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
+                    {d.cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">{d.approved || approvalHeld(d) ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
                 <Icon name="chevron-right" class="faint" />
@@ -354,7 +355,8 @@ export function DevicePage({ id }: { id: string }) {
   const dev = useLoad(async () => {
     const r = await api<Device[]>("/api/devices");
     if (!r.ok) throw new Error("failed to load");
-    return r.data.find((d) => d.id === id) ?? null;
+    const d = r.data.find((x) => x.id === id);
+    return d ? { ...d, approved: d.approved || approvalHeld(d) } : null;
   }, [id], 5000, (e) => e.t === "online" && e.dev === id);
   const online = !!dev.data?.online;
   usePageTitle(dev.data?.name);
@@ -377,9 +379,9 @@ export function DevicePage({ id }: { id: string }) {
       if (signed.manifest.version !== dev.data?.latest) throw new Error("The release changed. Refresh the device page.");
       const approval = await approveUpdate(id, signed, cliRequest);
       if (cliRequest || !dev.data?.online) {
-        const saved = await api<{ error?: string }>(`/api/devices/${id}/update`, "POST", { approval, cliRequest });
-        if (!saved.ok) throw new Error(saved.data?.error ?? "Could not save the approval");
-        toast(cliRequest ? "Approved. Check the terminal for progress." : dev.data?.refused ? "Approved. The device updates within a minute or so." : "Approved. The device updates when it is back.");
+        if (cliRequest || dev.data?.refused) await passThrough(approval, cliRequest);
+        else holdApproval(approval);
+        toast(cliRequest ? "Approved. Check the terminal for progress." : dev.data?.refused ? "Approved. The device updates within a minute or so." : "Approved. This browser sends it when the device is back.");
         dev.reload();
         return;
       }
@@ -438,7 +440,7 @@ export function DevicePage({ id }: { id: string }) {
           <Notice tone="warn" action={canUpdateRemotely(d) && !d.approved && <Button sm primary disabled={!!updating} onClick={() => updateDaemon()}>{updating ? "Updating…" : `Approve v${d.latest}`}</Button>}>
             {updating ? <>Updating to v{d.latest}… the device will restart and reconnect.</> : <>This device runs daemon <b>v{d.version || "?"}</b>; <b>v{d.latest}</b> is available.</>}
             {!updating && !canUpdateRemotely(d) && <> This daemon is too old to update from here. It needs a fresh installation.</>}
-            {!updating && canUpdateRemotely(d) && (d.approved ? <> You approved it: the device installs it {d.refused ? "within a minute or so" : "when it is back"}.</>
+            {!updating && canUpdateRemotely(d) && (d.approved ? <> You approved it: the device installs it {d.refused ? "within a minute or so" : "when it is back and Doroko is open in this browser"}.</>
               : d.refused ? <> It must update before it can connect, and waits for your approval.</>
               : <> It installs only once you approve it here.</>)}
           </Notice>

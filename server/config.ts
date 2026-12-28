@@ -37,7 +37,6 @@ export const config = {
   // How many times one address may try to enroll a device per 15 minutes (a guard against guessing install tokens); raise it for a large rollout from one address.
   redeemLimit: Math.min(1000, Math.max(1, Math.floor(Number(process.env.DOROKO_REDEEM_LIMIT) || 10))),
   umami: umami(),
-  ipGeolocation: process.env.DOROKO_IP_GEOLOCATION !== "0",
   dataDir: resolve(process.env.DOROKO_DATA ?? "./data"),
   distDir: resolve(process.env.DOROKO_DIST ?? "./dist"),
   // Oldest daemon protocol accepted. Raise it (DOROKO_MIN_DAEMON_PROTOCOL) to force every daemon to update before it can connect.

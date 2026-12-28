@@ -8,6 +8,7 @@ import { DESK, ROOM } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
 import { isEmote } from "./follow.ts";
 import { isRule, parsePush, parseQuiet } from "./alerts.ts";
+import { parseRelay } from "./turn.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
@@ -127,7 +128,14 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { limit: p.limit, level: p.level, q: p.q, before: p.before, after: p.after };
     case "logs.clear":
       return [0, 1, 7].includes(Number(p.days)) && typeof p.days === "number" ? { days: p.days } : null;
-    case "inbox.list": case "alerts.get": return {};
+    case "inbox.list": case "alerts.get": case "turn.get": return {};
+    case "turn.set": { // add one relay, or remove one
+      if (Object.keys(p).length !== 1) return null;
+      if ("remove" in p) return typeof p.remove === "string" && HEX16.test(p.remove) ? { remove: p.remove } : null;
+      const add = parseRelay(p.add);
+      return add ? { add } : null;
+    }
+    case "activity.list": return Number.isInteger(p.limit) && Number(p.limit) >= 1 && Number(p.limit) <= 200 ? { limit: p.limit } : null;
     case "chat.seen": { // conversations up to when they were read, and since when this browser keeps track
       const at = p.at === undefined ? {} : p.at, ms = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
       return isObj(at) && Object.keys(at).length <= 400 && Object.entries(at).every(([id, v]) => HEX16.test(id) && ms(v)) && (p.since === undefined || ms(p.since)) ? { at, ...(p.since ? { since: p.since } : {}) } : null;

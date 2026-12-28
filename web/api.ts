@@ -3,6 +3,8 @@ import { configureUsage, didOnDevice } from "./usage.ts";
 import { noteDeviceNames } from "./devicekeys.ts";
 import { ServerAway, dashboardApi, dashboardRpc, deviceOnline, devicePairRpc, devicesChanged, noteDevices, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { openDevices } from "./rtcrpc.ts";
+import { renewTurn } from "./turn.ts";
+import { sendApprovals } from "./approvals.ts";
 import { differs, mergeDevices, type Listed, type Told } from "./devicelist.ts";
 import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -62,7 +64,7 @@ async function devices(): Promise<ApiResult<AnyDevice[]>> {
   }
   const now = Date.now();
   const list = mergeDevices(r.data, told, live, now).map((d) => { const online = deviceOnline(d.id); return { ...d, online, ...(online ? { last_seen: now } : {}) }; });
-  if (live) void writeCachedSchedule(DEVICES, list);
+  if (live) { void writeCachedSchedule(DEVICES, list); sendApprovals(list); }
   noteDeviceNames(list); // so a first-contact question can name the device
   return { ...r, data: list };
 }
@@ -73,7 +75,7 @@ let told: Told[] | undefined, askedAt = 0;
 async function askDevices() {
   askedAt = Date.now();
   for (const dev of openDevices()) {
-    try { return heard(await rpc<Told[]>(dev, "mesh.list")); } catch { /* the next one may answer */ }
+    try { heard(await rpc<Told[]>(dev, "mesh.list")); void renewTurn(dev); return; } catch { /* the next one may answer */ }
   }
 }
 function heard(list: Told[]) {

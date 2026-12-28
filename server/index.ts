@@ -10,11 +10,9 @@ import { hit, peek } from "./ratelimit.ts";
 import { hasBuild, packedSize, plainBuilds, readBuild } from "./builds.ts";
 import { respond, respondFile, json, err, readJson, dashboardPermissions } from "./http.ts";
 import { handleAccount } from "./account.ts";
-import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { VISUAL_FRAME_HTML, WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceRequest, initDeviceRequests } from "./devicerequests.ts";
-import { audit } from "./audit.ts";
-import { handleTurn, iceFor, relayOn } from "./turn.ts";
+import { handleRelayChoice, relayOn } from "./relaychoice.ts";
 import { handlePair } from "./pair.ts";
 import { handleAccountKey, pqRootOf } from "./accountkey.ts";
 import { slog } from "./slog.ts";
@@ -26,7 +24,7 @@ import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBE
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import { makeRelay } from "./relay.ts";
-import { handleUsage, noteBrowser, sawDevice } from "./usage.ts";
+import { handleUsage, noteBrowser, sawActivity, sawDevice } from "./usage.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
@@ -156,21 +154,13 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/devices" || pathname === "/api/network/browsers" || pathname === "/api/network/server") return method === "GET";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
-  if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
+  if (pathname === "/api/account") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
   if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox", "/api/account/key/pq"].includes(pathname)) return method === "POST";
-  if (pathname === "/api/ice") return method === "GET";
   if (pathname === "/api/usage") return method === "GET" || method === "POST";
-  if (pathname === "/api/shares") return method === "GET" || method === "POST";
-  if (pathname === "/api/shares/upload") return method === "POST";
   if (pathname === "/api/account/relay") return method === "GET" || method === "POST";
-  if (pathname === "/api/account/turn") return method === "GET" || method === "POST";
-  if (pathname === "/api/account/turn/delete") return method === "POST";
   if (pathname === "/api/account/pair/requests") return method === "GET";
   if (["/api/account/pair/request", "/api/account/pair/status", "/api/account/pair/challenge", "/api/account/pair/proof", "/api/account/pair/answer", "/api/account/pair/cancel"].includes(pathname)) return method === "POST";
-  if (pathname === "/api/shares/tracker") return method === "POST";
-  if (pathname === "/api/shares/revoke") return method === "POST";
-  if (/^\/api\/shares\/[0-9a-f]{16}$/.test(pathname)) return method === "GET";
   return false;
 }
 
@@ -261,7 +251,7 @@ function approvalRefusal(dev: string, a: unknown, cliRequest?: string): string |
   return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: k.root_pk, revoked: k.revoked ? JSON.parse(k.revoked) as Revocations : null, pqRoot: pqRootOf(k.pq) });
 }
 // A waiting CLI polls every three seconds. Expire abandoned requests and keep their approvals
-// separate from offline approvals so a reconnecting daemon never races the CLI to install.
+// separate from the others so a reconnecting daemon never races the CLI to install.
 type CliUpdate = { id: string; expires: number; approval?: UpdateApproval };
 const cliUpdates = new Map<string, CliUpdate>();
 function pendingCliUpdate(dev: string) {
@@ -270,20 +260,24 @@ function pendingCliUpdate(dev: string) {
   cliUpdates.delete(dev);
   return undefined;
 }
-setInterval(() => { for (const dev of cliUpdates.keys()) pendingCliUpdate(dev); }, 60_000).unref();
+setInterval(() => { for (const dev of cliUpdates.keys()) pendingCliUpdate(dev); for (const dev of waitingApprovals.keys()) approvalFor(dev); }, 60_000).unref();
 
-/** The approval stored for a device, while it still covers the release served now. */
+/**
+ * Approvals reach a device straight from the browser. A device turned away as too old is the exception: no browser can talk to it, so its
+ * approval waits here, in memory only, until it asks again (each minute or so). Nothing else is ever held: a device that is switched off
+ * hears it from the browser once it is back.
+ */
+const APPROVAL_WAIT_MS = 10 * 60_000;
+const waitingApprovals = new Map<string, { at: number; approval: UpdateApproval }>();
 function approvalFor(dev: string): UpdateApproval | undefined {
-  const raw = db.query<{ update_approval: string }, [string]>("SELECT update_approval FROM devices WHERE id = ?").get(dev)?.update_approval;
-  if (!raw) return undefined;
-  const a = JSON.parse(raw) as UpdateApproval;
-  if (!approvalRefusal(dev, a)) return a;
-  forgetApproval(dev);
+  const w = waitingApprovals.get(dev);
+  if (w && Date.now() - w.at < APPROVAL_WAIT_MS && !approvalRefusal(dev, w.approval)) return w.approval;
+  waitingApprovals.delete(dev);
   return undefined;
 }
-const forgetApproval = (dev: string) => { db.query("UPDATE devices SET update_approval = '' WHERE id = ?").run(dev); };
 /** Devices turned away as too old: they look offline, but ask again every minute and update once their owner approves. */
 const refused = new Map<string, number>();
+const turnedAway = (dev: string) => !conns.has(dev) && Date.now() - (refused.get(dev) ?? 0) < 150_000;
 const refuse = (dev: string) => {
   refused.set(dev, Date.now());
   const approval = approvalFor(dev);
@@ -370,7 +364,7 @@ async function handleApi(c: Ctx): Promise<Response> {
       return redeemed(deviceId, "new", secret);
     })();
     if (!out) return err(401, "invalid or expired token");
-    audit(out.userId, out.how === "new" ? "device_enrolled" : "device_reenrolled", `${b.name} (${b.os}/${b.arch})${out.how === "new" ? "" : `: ${out.how} existing device`}`, ip);
+    sawActivity(out.userId, out.how === "new" ? "device_enrolled" : "device_reenrolled", ip);
     return json(out.how === "kept" ? { deviceId: out.deviceId, kept: true } : { deviceId: out.deviceId, secret: out.secret, ...(out.how === "renewed" ? { renewed: true } : {}) });
   }
 
@@ -424,7 +418,7 @@ async function handleApi(c: Ctx): Promise<Response> {
     if (!id) return err(401, "unauthorized");
     const own = db.query<{ owner_id: string; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(id);
     db.query("DELETE FROM devices WHERE id = ?").run(id);
-    if (own) audit(own.owner_id, "device_uninstalled", `${own.name} removed itself (doroko uninstall)`, ip);
+    if (own) sawActivity(own.owner_id, "device_uninstalled", ip);
     conns.get(id)?.close(4001, "revoked");
     return json({ ok: true });
   }
@@ -432,25 +426,19 @@ async function handleApi(c: Ctx): Promise<Response> {
   const s = c.session ?? await authenticateRequest(req);
   if (!s) return err(401, "unauthorized");
 
-  // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
-  if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId), relay: relayOn(s.userId) });
   if (path.startsWith("/api/account/key")) {
     const r = await handleAccountKey(req, s, path, ip);
     if (r?.ok && path.endsWith("/revocations")) revalidate();
     if (r) return r;
   }
-  if (path === "/api/account/turn" || path === "/api/account/turn/delete" || path === "/api/account/relay") {
-    const r = await handleTurn(req, s, path, ip);
-    if (path === "/api/account/relay" && !relayOn(s.userId)) relay.dropAccount(s.userId);
-    if (r) return r;
+  if (path === "/api/account/relay") {
+    const r = await handleRelayChoice(req, s, ip);
+    if (!relayOn(s.userId)) relay.dropAccount(s.userId);
+    return r;
   }
   if (path.startsWith("/api/account/pair/")) { const r = await handlePair(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/account")) {
     const r = await handleAccount(req, s, path);
-    return r ?? err(404, "not found");
-  }
-  if (path === "/api/shares" || path.startsWith("/api/shares/")) {
-    const r = await handleShares(req, s, path, ip);
     return r ?? err(404, "not found");
   }
   if (path === "/api/usage" && (method === "GET" || method === "POST")) return handleUsage(req, s.userId, ip);
@@ -475,32 +463,33 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json(rows.map(({ idpk, ...d }) => ({
       ...d, cliRequest: pendingCliUpdate(d.id)?.id, ...(idpk ? { fingerprint: fingerprint(idpk) } : {}), online: conns.has(d.id), latest: DAEMON_VERSION,
       // the device is behind the server, or (rare) ahead of it: then it is the server that needs updating
-      ...(!conns.has(d.id) && Date.now() - (refused.get(d.id) ?? 0) < 150_000 ? { refused: true } : {}), ...(approvalFor(d.id) ? { approved: true } : {}),
+      ...(turnedAway(d.id) ? { refused: true } : {}), ...(approvalFor(d.id) ? { approved: true } : {}),
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: d.protocol > PROTOCOL_VERSION,
     })));
   }
   const upd = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/update$/.exec(path);
   if (upd && method === "POST") {
     if (!hit(`approve:${s.userId}`, 60, 3600_000)) return err(429, "too many requests");
-    const dev = db.query<{ name: string }, [string, string]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(upd[1]!, s.userId);
+    const dev = db.query("SELECT 1 FROM devices WHERE id = ? AND owner_id = ?").get(upd[1]!, s.userId);
     if (!dev) return err(404, "not found");
     const body = await readJson(req);
     const a = body?.approval, cliRequest = body?.cliRequest;
     const pending = pendingCliUpdate(upd[1]!);
     if (cliRequest !== pending?.id || pending?.approval) return err(409, "Update request changed. Refresh the device page.");
+    if (!pending && !turnedAway(upd[1]!)) return err(409, "Send the approval to the device itself.");
     const why = approvalRefusal(upd[1]!, a, cliRequest);
     if (why) return err(400, why);
     const approval = cleanApproval(a as UpdateApproval);
     if (pending) pending.approval = approval;
-    else db.query("UPDATE devices SET update_approval = ? WHERE id = ?").run(JSON.stringify(approval), upd[1]!);
-    audit(s.userId, "device_update_approved", `${dev.name}: ${pending ? "CLI " : ""}update to v${DAEMON_VERSION} approved`, ip);
+    else waitingApprovals.set(upd[1]!, { at: Date.now(), approval });
+    sawActivity(s.userId, "device_update_approved", ip);
     return json({ ok: true });
   }
   if (path === "/api/enroll" && method === "POST") {
     if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
     const t = token(32);
     const enrollment = sha256(t);
-    audit(s.userId, "enroll_token_created", "install command generated", ip);
+    sawActivity(s.userId, "enroll_token_created", ip);
     db.query("INSERT INTO enroll_tokens (hash, user_id, expires_at) VALUES (?,?,?)")
       .run(enrollment, s.userId, Date.now() + config.enrollTtlMs);
     const win = (await readJson(req))?.platform === "windows";
@@ -521,9 +510,8 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
   if (del && method === "DELETE") {
-    const gone = db.query<{ name: string }, [string, string]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(del[1]!, s.userId);
     const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
-    if (r.changes) audit(s.userId, "device_removed", `${gone?.name ?? "device"} removed from the server`, ip);
+    if (r.changes) sawActivity(s.userId, "device_removed", ip);
     if (r.changes) conns.get(del[1]!)?.close(4001, "revoked");
     return r.changes ? json({ ok: true }) : err(404, "not found");
   }
@@ -581,8 +569,7 @@ const server = Bun.serve<WsData>({
 
       // the sandbox agent widgets run in (server/widgetframe.ts): its own CSP, an opaque origin, no network, framable only by the dashboard
       if (path === "/widget-frame") return respond(url.searchParams.get("visual") === "1" ? VISUAL_FRAME_HTML : WIDGET_FRAME_HTML, 200, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": WIDGET_FRAME_CSP, "X-Frame-Options": "SAMEORIGIN", "Cache-Control": "no-cache" });
-      if (path.startsWith("/s/")) return serveShare(req, path, ip) ?? respond("not found", 404); // public links to images you shared
-      if (path.startsWith("/r/")) return serveTrackedOpen(req, path, ip) ?? respond("not found", 404); // direct report opens bypass image proxies
+
 
       if (path === "/release.sig.json") {
         if (!hit(`relsig:${ip}`, 30, 60_000)) return respond("slow down", 429);
@@ -746,10 +733,10 @@ const server = Bun.serve<WsData>({
         db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ? WHERE id = ?")
           .run(m.version, m.protocol, m.os, m.arch, ws.data.deviceId);
         if (m.idpk) { // its public identity key: a CHANGE is worth a record (a reinstall does it; so would a takeover), and the other devices will refuse the new key until their owner says yes
-          const was = db.query<{ idpk: string; owner_id: string; name: string }, [string]>("SELECT idpk, owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
+          const was = db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(ws.data.deviceId);
           if (was && was.idpk !== m.idpk) {
             db.query("UPDATE devices SET idpk = ? WHERE id = ?").run(m.idpk, ws.data.deviceId);
-            if (was.idpk) audit(was.owner_id, "device_key_changed", `${was.name}: its encryption key changed (other devices will ask you to confirm the new one)`, ws.data.ip);
+            if (was.idpk) slog("device_key_changed", { device: ws.data.deviceId, ip: ws.data.ip });
           }
         }
         if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
@@ -764,8 +751,6 @@ const server = Bun.serve<WsData>({
           });
           if (rejectReason) {
             slog("daemon_unsigned_rejected", { device: ws.data.deviceId, version: m.version, protocol: m.protocol, os: m.os, arch: m.arch, ip: ws.data.ip, reason: rejectReason });
-            const dev = db.query<{ owner_id: string; name: string }, [string]>("SELECT owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
-            if (dev) audit(dev.owner_id, "daemon_unsigned_rejected", `${dev.name}: ${rejectReason}`.slice(0, 200), ws.data.ip);
             ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: rejectReason, ...refuse(ws.data.deviceId) }));
             return ws.close(4002, "unsigned daemon rejected");
           }
@@ -774,14 +759,7 @@ const server = Bun.serve<WsData>({
         refused.delete(ws.data.deviceId);
         const owned = db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(ws.data.deviceId);
         if (owned) sawDevice(owned.owner_id, ws.data.deviceId, ws.data.ip, m);
-        const approval = approvalFor(ws.data.deviceId);
-        if (approval) { // approved while it was offline: passed on once (a failed update is approved again)
-          forgetApproval(ws.data.deviceId);
-          if (freshness(m.version, DAEMON_VERSION, m.protocol, PROTOCOL_VERSION) === "outdated") {
-            const p = validateRpc("daemon.update", { approval });
-            if (p) void callDevice(ws.data.deviceId, "daemon.update", p, RPC_DEFAULT_TIMEOUT_MS).catch(() => {});
-          }
-        }
+        waitingApprovals.delete(ws.data.deviceId); // it is in: anything more comes from the browser itself
       }
     },
     close(ws, code) {

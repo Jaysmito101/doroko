@@ -3,7 +3,7 @@ import { browserApprovalText, verifySig } from "../shared/account.ts";
 import { isInboxPublic, type InboxPublic } from "../shared/sealbox.ts";
 import { isPqPublic } from "../shared/pqsig.ts";
 import type { Session } from "./auth.ts";
-import { audit } from "./audit.ts";
+import { sawActivity } from "./usage.ts";
 import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { hit } from "./ratelimit.ts";
@@ -34,7 +34,6 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
     if ([...reqs.values()].filter((r) => r.userId === s.userId).length >= 3) return err(409, "too many browsers waiting; finish or cancel one first");
     const r: Req = { id: randomBytes(16).toString("hex"), userId: s.userId, session: s.principalId, pk: b.pk, pqpk: b.pqpk, box: { mlkem: b.box.mlkem, x25519: b.box.x25519 }, label: b.label, at: Date.now() };
     reqs.set(r.id, r);
-    audit(s.userId, "browser_pair_requested", b.label, ip);
     return json({ id: r.id });
   }
   if (path === "/api/account/pair/status") {
@@ -65,7 +64,7 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
       return err(403, "approval requires the account key");
     }
     r.answer = b.sealed;
-    audit(s.userId, "browser_pair_approved", r.label, ip);
+    sawActivity(s.userId, "browser_pair_approved", ip);
     return json({ ok: true });
   }
   if (path === "/api/account/pair/cancel") {

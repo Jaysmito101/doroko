@@ -6,6 +6,8 @@ import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type Si
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
 import { builtLibc, platformKey } from "../shared/platform.ts";
 import { releaseHash } from "../shared/updateapproval.ts";
+import type { ActivityEvent } from "../shared/activity.ts";
+import { note } from "./activity.ts";
 import { NOT_AUTHORIZED, pinned, requireUpdateApproval } from "./account.ts";
 import type { Config } from "./config.ts";
 import { downloadTo } from "./download.ts";
@@ -14,7 +16,7 @@ import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { bootExePath, installedExe, isDev, isInstalledBinary, restartProcess } from "./service.ts";
 import { patchStatus } from "./status.ts";
-import { request, sendNotice } from "./uplink.ts";
+import { sendNotice } from "./uplink.ts";
 
 /**
  * Signed self-update and runtime integrity verification.
@@ -79,11 +81,11 @@ function writeReleaseState(s: ReleaseState) {
   try { chmodSync(f, 0o600); } catch {}
 }
 
-function reportUpdateEvent(logger: Logger | undefined, event: string, title: string, body: string, level: "info" | "warn" | "error") {
+function reportUpdateEvent(logger: Logger | undefined, event: ActivityEvent, title: string, body: string, level: "info" | "warn" | "error") {
   try {
     sendNotice({ ws: "system", kind: "notify", level, title, body, page: "devices" });
   } catch {}
-  void request("device.audit", { event, detail: body.slice(0, 200) }).catch(() => {});
+  note(event, body);
   if (level === "error") logger?.error(body);
   else if (level === "warn") logger?.warn(body);
   else logger?.info(body);

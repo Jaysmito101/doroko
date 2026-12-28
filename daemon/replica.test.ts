@@ -51,6 +51,15 @@ test("notifications do not fill the store, and cleared ones stay cleared", () =>
     expect(open("b", ["e".repeat(64)]).alerts().push).toEqual([]); // that browser was signed out of the account
     b.alerts({ chat: { id: chat, rule: "all" } }); b.alerts({ quiet: null }); a.merge(b.snapshot());
     expect(a.alerts()).toMatchObject({ quiet: null, chats: {} });
+
+    const relay = { kind: "static" as const, urls: ["turn:a.example.com:3478"], username: "me", key: "pw", at: 5 };
+    const [id] = [...a.turn({ add: relay }).keys()];
+    b.merge(a.snapshot());
+    expect([...b.turn()]).toEqual([[id!, relay]]); // added on one, usable on the other
+    b.turn({ remove: id! }); a.merge(b.snapshot());
+    expect(a.turn().size).toBe(0);
+    for (let i = 0; i < 3; i++) a.turn({ add: relay });
+    expect(() => a.turn({ add: relay })).toThrow(/At most 3/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

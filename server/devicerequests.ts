@@ -1,12 +1,11 @@
-import { audit } from "./audit.ts";
 import { db } from "./db.ts";
 import { hit } from "./ratelimit.ts";
 import { validateRpc } from "../shared/rpc.ts";
-import { iceFor, relayOn } from "./turn.ts";
+import { relayOn } from "./relaychoice.ts";
 
 /**
  * What a device may ask of the server: to be introduced to another of the account's devices when they do not find each other themselves
- * (daemon/peer.ts), and the account's relay settings. Which devices there are, tasks and conversations are the devices' own business.
+ * (daemon/peer.ts), and whether this server may carry what they say. Which devices there are, tasks and conversations are the devices' own business.
  */
 export type RpcResult = { ok: boolean; result?: unknown; error?: string };
 type Deps = {
@@ -53,7 +52,6 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       if (!deps!.online(t.id)) throw new Error(`${t.name} is offline`);
       const valid = validateRpc("peer.open", { from: deviceId, offer: p.offer, sig: p.sig, pq: p.pq, cred: p.cred }); // its shape only: the device checks it
       if (!valid) throw new Error("invalid channel request");
-      audit(dev.owner_id, "peer_channel_opened", `${dev.name} opened an encrypted channel to ${t.name}`.slice(0, 200)); // that it happened, never what is in it
       const r = await deps!.call(t.id, "peer.open", valid, 30_000);
       if (!r.ok) throw new Error(r.error === "invalid request" ? `${t.name} runs an older Doroko without encrypted channels` : r.error ?? "failed");
       return r.result;
@@ -70,20 +68,9 @@ export async function deviceRequest(deviceId: string, method: string, params: un
       if (!r.ok) throw new Error(r.error ?? "failed");
       return r.result;
     }
-    case "ice": { // short-lived TURN credentials, for a channel to another of the owner's devices when no direct path exists (server/turn.ts)
-      if (!hit(`ice:${deviceId}`, 60, 60_000)) throw new Error("slow down");
-      return iceFor(dev.owner_id);
-    }
     case "relay": { // whether this server may carry a channel to another of the owner's devices (server/relay.ts)
       if (!hit(`relay:${deviceId}`, 30, 60_000)) throw new Error("slow down");
       return { on: relayOn(dev.owner_id) };
-    }
-    case "device.audit": { // update / integrity events reported by a device (allowlisted event names only)
-      const ALLOWED = new Set(["update_signature_failed", "update_success", "update_rollback", "release_key_changed"]);
-      if (typeof p.event !== "string" || !ALLOWED.has(p.event)) throw new Error("invalid audit event");
-      const detail = typeof p.detail === "string" ? p.detail.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 180) : "";
-      audit(dev.owner_id, p.event, `${dev.name}: ${detail}`.slice(0, 200));
-      return { ok: true };
     }
     default: throw new Error("unknown request");
   }

@@ -2,10 +2,10 @@ import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
 import { AlertSettingsForm } from "./inbox.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
-import { ago, api, toast, useLoad } from "./api.ts";
+import { ACTIVITY, type ActivityRow } from "../shared/activity.ts";
+import { ago, api, rpc, toast, useLoad } from "./api.ts";
 import { getEffects, setEffects, getTheme, setTheme, type Theme } from "./theme.ts";
-import { Badge, Button, Card, Disclosure, ErrorBox, Header, LinkButton, Section, Segmented, Spinner, type Tone } from "./ui.tsx";
-import { href } from "./router.ts";
+import { Badge, Button, Card, Disclosure, ErrorBox, Header, Section, Segmented, Spinner } from "./ui.tsx";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
 import { TurnRelays } from "./turnui.tsx";
@@ -15,62 +15,43 @@ type Account = { accountId: string };
 
 const clean = (s: string) => s.replace(/\s/g, "");
 
-const EVENTS: Record<string, [string, Tone]> = {
-  login: ["Signed in", "ok"], login_failed: ["Failed sign-in attempt", "danger"], logout: ["Signed out", "neutral"], agent_fork: ["Conversation forked", "neutral"],
-  password_changed: ["Password changed", "warn"], totp_enabled: ["Two-factor enabled", "ok"], totp_disabled: ["Two-factor disabled", "danger"],
-  password_setup_completed: ["Password setup completed", "ok"], user_created: ["User created", "neutral"], user_removed: ["User removed", "danger"], user_password_reset: ["Password reset link created", "warn"],
-  recovery_code_used: ["Recovery code used", "warn"], session_revoked: ["Session signed out", "neutral"],
-  enroll_token_created: ["Install command created", "neutral"], device_enrolled: ["Device enrolled", "ok"], device_reenrolled: ["Device re-installed", "ok"], agent_message_to_device: ["Agent message to another device", "neutral"], agent_shell_by_agent: ["Agent ran a command on a device", "warn"], device_renamed: ["Device renamed", "neutral"],
-  device_removed: ["Device removed", "danger"], device_uninstalled: ["Device uninstalled", "danger"], device_action: ["Device action", "neutral"],
-  update_signature_failed: ["Update signature rejected", "danger"], update_success: ["Daemon updated", "ok"],
-  update_rollback: ["Daemon rolled back", "warn"], release_key_changed: ["Release keys updated", "warn"],
-  share_created: ["Public link made", "warn"], share_revoked: ["Public link revoked", "neutral"],
-};
-type AuditRow = { id: number; ts: number; event: string; detail: string; ip: string };
-
-/** Everything security-relevant that happened on this account. Look here if something seems off. */
+type Line = ActivityRow & { id: string; device: string };
+/** What each device recorded about its own security, newest first. The devices keep it; the ones that are off cannot be asked. */
 function Activity() {
+  const [all, setAll] = useState(false);
   const { data, error } = useLoad(async () => {
-    const r = await api<AuditRow[]>("/api/account/audit");
-    if (!r.ok) throw new Error("failed to load activity");
-    return r.data;
+    const r = await api<{ id: string; name: string; online: boolean }[]>("/api/devices");
+    if (!r.ok) throw new Error("failed to load your devices");
+    const lines: Line[] = [], missing: string[] = [];
+    await Promise.all(r.data.map(async (d) => {
+      if (!d.online) return void missing.push(d.name);
+      try { for (const [i, row] of (await rpc<ActivityRow[]>(d.id, "activity.list", { limit: 100 })).entries()) lines.push({ ...row, id: `${d.id}:${row.ts}:${i}`, device: d.name }); }
+      catch { missing.push(d.name); }
+    }));
+    return { lines: lines.sort((a, b) => b.ts - a.ts), missing: missing.sort() };
   }, []);
   if (error) return <ErrorBox msg={error} />;
   if (!data) return <Spinner />;
-  if (!data.length) return <p class="faint small">Nothing recorded yet.</p>;
+  const shown = all ? data.lines : data.lines.slice(0, 30);
   return (
-    <div class="list">
-      {data.map((e) => {
-        const [label, tone] = EVENTS[e.event] ?? [e.event, "neutral" as Tone];
-        return (
-          <div class="item" key={e.id}>
-            <div class="item-main">
-              <div class="item-title cluster">{label}{tone !== "neutral" && tone !== "ok" && <Badge tone={tone}>Review</Badge>}</div>
-              {e.detail && <div class="item-sub">{e.detail}</div>}
+    <div class="stack">
+      {data.missing.length > 0 && <p class="faint small">Not reachable now, so not included: {data.missing.join(", ")}.</p>}
+      {!data.lines.length && <p class="faint small">Nothing recorded yet.</p>}
+      {shown.length > 0 && <div class="list">
+        {shown.map((e) => {
+          const [label, tone] = ACTIVITY[e.event] ?? [e.event, ""];
+          return (
+            <div class="item" key={e.id}>
+              <div class="item-main">
+                <div class="item-title cluster">{label}{tone === "warn" && <Badge tone="warn">Review</Badge>}</div>
+                <div class="item-sub">{e.device}{e.detail ? ` · ${e.detail}` : ""}</div>
+              </div>
+              <div class="item-end" title={new Date(e.ts).toLocaleString()}>{ago(e.ts) === "just now" ? "just now" : `${ago(e.ts)} ago`}</div>
             </div>
-            <div class="item-end" title={new Date(e.ts).toLocaleString()}>{ago(e.ts) === "just now" ? "just now" : `${ago(e.ts)} ago`}{e.ip ? ` · ${e.ip}` : ""}</div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/** Entry point to the dedicated view for previews, patch source and per-asset view history. */
-function SharedLinks() {
-  const { data, error, reload } = useLoad(async () => {
-    const r = await api<{ id: string; active: boolean }[]>("/api/shares");
-    if (!r.ok) throw new Error("failed to load shared links");
-    return r.data;
-  }, []);
-  const active = (data ?? []).filter((s) => s.active);
-  return (
-    <div id="shares">
-      <Section title="Shared assets">
-        {error ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : !data.length
-          ? <div class="stack"><p class="faint small">Nothing is shared. Linked images and report trackers will appear here.</p><LinkButton block href={href(["shares"])}>Open shared assets</LinkButton></div>
-          : <div class="stack"><p class="faint small">{data.length} asset{data.length === 1 ? "" : "s"} · {active.length} active public link{active.length === 1 ? "" : "s"}</p><LinkButton block href={href(["shares"])}>View shared assets</LinkButton></div>}
-      </Section>
+          );
+        })}
+      </div>}
+      {data.lines.length > shown.length && <Button sm ghost onClick={() => setAll(true)}>Show all {data.lines.length}</Button>}
     </div>
   );
 }
@@ -155,7 +136,6 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
     if (!r.ok) throw new Error("failed to load account");
     return r.data;
   }, []);
-  useEffect(() => { if (data && /[?&]v=shares/.test(location.hash)) document.getElementById("shares")?.scrollIntoView({ block: "start" }); }, [!!data]);
   return (
     <>
       <Header title="Account" sub={data?.accountId} />
@@ -171,9 +151,8 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <DeviceKeys />
           <Notifications />
           <UsageStatistics />
-          <SharedLinks />
           <Section title="Security">
-            <Disclosure icon="shield" title="Security activity" meta={<span class="small">last 100 events</span>}><Activity /></Disclosure>
+            <Disclosure icon="shield" title="Security activity" meta={<span class="small">kept by each device</span>}><Activity /></Disclosure>
           </Section>
           <Button block icon="logout" onClick={onLogout}>Sign out and forget this browser</Button>
         </>}

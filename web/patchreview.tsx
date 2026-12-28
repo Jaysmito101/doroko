@@ -200,22 +200,16 @@ async function copyLater(types: string[], produce: Promise<Record<string, string
 }
 
 // ---------------------------------------------------------------- report content: one source for Export and for pull requests
-type ImageChoice = "link" | "embed" | "none";
 /**
- * What goes into a report, remembered in this browser. Export and pull requests keep separate settings (a PR cannot embed images, and
- * GitHub already shows the diff), but they share the link lifetime.
+ * What goes into a report, remembered in this browser. Export and pull requests keep separate settings: GitHub already shows the diff, and
+ * it cannot show embedded images, so a pull request description never has any.
  */
 function useReportPrefs(scope: "export" | "pr") {
   const pre = scope === "export" ? "export" : "prBody";
   const [includeDiff, setIncludeDiff] = useFlag(`${pre}Diff`, scope === "export");
   const [includeNotes, setIncludeNotes] = useFlag(`${pre}Notes`, true);
-  const [trackViews, setTrackViews] = useFlag(`${pre}TrackViews`, true);
-  const [embedFlag, setEmbedFlag] = useFlag("exportEmbed", false);   // export: public links unless you choose to embed
-  const [prImages, setPrImages] = useFlag("prBodyImages", true);     // pull request: public links, or left out
-  const images: ImageChoice = scope === "export" ? (embedFlag ? "embed" : "link") : (prImages ? "link" : "none");
-  const setImages = (v: ImageChoice) => { if (scope === "export") setEmbedFlag(v === "embed"); else setPrImages(v === "link"); };
-  const [days, setDaysState] = useState(() => { try { return Number(localStorage.getItem("doroko:shareDays")) || 30; } catch { return 30; } });
-  const setDays = (v: number) => { setDaysState(v); try { localStorage.setItem("doroko:shareDays", String(v)); } catch { /* not remembered */ } };
+  const [withImages, setImages] = useFlag("exportImages", true);
+  const images = scope === "export" && withImages;
   // Other left-out sections are for this report only: explanation headings differ from patch to patch.
   const [omit, setOmit] = useState<string[]>([]);
   const keeps = (id: string) => id === "diff" ? includeDiff : id === "notes" ? includeNotes : !omit.includes(id);
@@ -224,68 +218,26 @@ function useReportPrefs(scope: "export" | "pr") {
     else if (id === "notes") setIncludeNotes(on);
     else setOmit((cur) => on ? cur.filter((x) => x !== id) : cur.includes(id) ? cur : [...cur, id]);
   };
-  return { scope, includeDiff, setIncludeDiff, includeNotes, setIncludeNotes, trackViews, setTrackViews, images, setImages, days, setDays, omit, setOmit, keeps, keep };
+  return { scope, includeDiff, setIncludeDiff, includeNotes, setIncludeNotes, images, setImages, omit, setOmit, keeps, keep };
 }
 type ReportPrefs = ReturnType<typeof useReportPrefs>;
 type ReportSource = { devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision };
 
-/** Talks to the device and the share service for one report: attachment bytes, public image links and the view counter. */
-function reportParts({ devId, task, proposal, revision }: ReportSource, days: number) {
-  const imageAtts = revision.attachments.filter((a) => a.kind === "image");
-  const owner = { dev: devId, workspace: task.ws, task: task.id, proposal: proposal.id, revision: revision.revision, label: proposal.title.slice(0, 160), baseBranch: task.baseBranch, branch: proposal.branch ?? "", days };
-  return {
-    /** Text notes always; image bytes only when they go into the report itself. */
-    load: (withImages: boolean) => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
-      if (att.kind === "image" && !withImages) return { att, mime: att.mime, base64: "" };
-      const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
-      return { att, mime: d.mime, base64: d.data };
-    })),
-    /** One public link per image (the server keeps a copy and reuses the link for the same image). */
-    links: async () => {
-      const out = new Map<string, string>();
-      for (const att of imageAtts) {
-        // the browser reads the image from the device over its encrypted channel and uploads only that image: the server never reaches into a device
-        const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
-        const upload = Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
-        const parts = Math.max(1, Math.ceil(d.data.length / 180_000));
-        for (let seq = 0; seq < parts; seq++) {
-          const u = await api<{ error?: string }>("/api/shares/upload", "POST", { upload, seq, total: parts, data: d.data.slice(seq * 180_000, (seq + 1) * 180_000) });
-          if (!u.ok) throw new Error(u.data?.error || "could not upload the image");
-        }
-        const r = await api<{ url?: string; error?: string }>("/api/shares", "POST", { ...owner, attachment: att.id, name: att.name, upload, mime: d.mime });
-        if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not make a shared link");
-        out.set(att.id, r.data.url);
-      }
-      return out;
-    },
-    /** The invisible view counter (a 1×1 image). */
-    tracker: async () => {
-      const r = await api<{ url?: string; error?: string }>("/api/shares/tracker", "POST", owner);
-      if (!r.ok || !r.data?.url) throw new Error(r.data?.error || "could not create the view counter");
-      return r.data.url;
-    },
-  };
-}
+/** The attachments of one revision, read from the device: text notes always, image bytes only when they go into the report. */
+const loadAttachments = ({ devId, task, proposal, revision }: ReportSource, withImages: boolean) => Promise.all(revision.attachments.map(async (att): Promise<LoadedAttachment> => {
+  if (att.kind === "image" && !withImages) return { att, mime: att.mime, base64: "" };
+  const d = await fetchAttachment(devId, task.id, proposal.id, revision.revision, att.id);
+  return { att, mime: d.mime, base64: d.data };
+}));
+const reportOptions = (src: ReportSource, prefs: Pick<ReportPrefs, "includeDiff" | "includeNotes" | "omit">) =>
+  ({ includeDiff: prefs.includeDiff, includeNotes: prefs.includeNotes, omit: prefs.omit, stateLabel: stateLabel(src.proposal.state) });
 
-async function exportReport(src: ReportSource, prefs: ReportPrefs, mode: "auto" | "files") {
-  const parts = reportParts(src, prefs.days);
-  const hasImages = src.revision.attachments.some((a) => a.kind === "image");
-  const links = mode === "auto" && prefs.images === "link" && hasImages ? await parts.links() : undefined;
-  const images = mode === "files" ? "files" : links ? "links" : "inline";
-  const loaded = await parts.load(images !== "links");
-  const trackerUrl = prefs.trackViews ? await parts.tracker() : undefined;
-  return buildReport(src.task, src.proposal, src.revision, loaded, { images, links, trackerUrl, includeDiff: prefs.includeDiff, includeNotes: prefs.includeNotes, omit: prefs.omit, stateLabel: stateLabel(src.proposal.state) });
-}
+const exportReport = async (src: ReportSource, prefs: ReportPrefs, mode: "auto" | "files") =>
+  buildReport(src.task, src.proposal, src.revision, await loadAttachments(src, prefs.images), { ...reportOptions(src, prefs), images: !prefs.images ? "none" : mode === "files" ? "files" : "inline" });
 
 /** The pull request description: the same content as the export, shaped for GitHub (see pullRequestBody). */
-async function pullRequestReport(src: ReportSource, prefs: Pick<ReportPrefs, "images" | "trackViews" | "includeDiff" | "includeNotes" | "days" | "omit">) {
-  const parts = reportParts(src, prefs.days);
-  const hasImages = src.revision.attachments.some((a) => a.kind === "image");
-  const links = prefs.images === "link" && hasImages ? await parts.links() : undefined;
-  const loaded = await parts.load(false);
-  const trackerUrl = prefs.trackViews ? await parts.tracker() : undefined;
-  return pullRequestBody(src.task, src.proposal, src.revision, loaded, { images: links ? "links" : "none", links, trackerUrl, includeDiff: prefs.includeDiff, includeNotes: prefs.includeNotes, omit: prefs.omit, stateLabel: stateLabel(src.proposal.state) });
-}
+const pullRequestReport = async (src: ReportSource, prefs: ReportPrefs) =>
+  pullRequestBody(src.task, src.proposal, src.revision, await loadAttachments(src, false), { ...reportOptions(src, prefs), images: "none" });
 
 /** Which sections go in: the report's own parts, and each heading of the agent's explanation. Folded away until needed. */
 function SectionPicker({ prefs, outline }: { prefs: ReportPrefs; outline: OutlineItem[] }) {
@@ -316,38 +268,22 @@ function SectionPicker({ prefs, outline }: { prefs: ReportPrefs; outline: Outlin
 }
 
 /** The options of a report, identical wherever a report is made (Export sheet, pull request description). */
-function ReportOptionsPanel({ prefs, imageCount, outline, onManage }: { prefs: ReportPrefs; imageCount: number; outline: OutlineItem[]; onManage?: () => void }) {
-  const pr = prefs.scope === "pr";
-  const linking = imageCount > 0 && prefs.images === "link";
+function ReportOptionsPanel({ prefs, imageCount, outline }: { prefs: ReportPrefs; imageCount: number; outline: OutlineItem[] }) {
   return (
     <div class="pr-export-opts">
-      {imageCount > 0 && <div class="seg pr-export-seg" role="group" aria-label="Images">
-        <button type="button" aria-pressed={prefs.images === "link"} onClick={() => prefs.setImages("link")}>Link images</button>
-        {pr ? <button type="button" aria-pressed={prefs.images === "none"} onClick={() => prefs.setImages("none")}>Leave out images</button>
-          : <button type="button" aria-pressed={prefs.images === "embed"} onClick={() => prefs.setImages("embed")}>Embed images</button>}
-      </div>}
-      <label class="pr-export-check"><input type="checkbox" checked={prefs.trackViews} onChange={(e) => prefs.setTrackViews((e.currentTarget as HTMLInputElement).checked)} />Track views</label>
-      {prefs.trackViews && <p class="pr-export-note small">Adds an invisible 1×1 image that counts views; nothing visible is added. GitHub proxies and caches images, so counts may show GitHub’s servers and undercount readers.</p>}
-      {linking && <p class="pr-export-note small">{pr ? "GitHub cannot show embedded images, so images go in as public links." : "Linked images add image fetches; sites such as GitHub may proxy or cache them."}</p>}
-      {(prefs.trackViews || linking) && <div class="pr-export-note small">
-        <span class="pr-export-days">Shared links expire after
-          <Select sm inline label="Shared link lifetime" value={String(prefs.days)} onChange={(raw) => prefs.setDays(Number(raw))}
-            options={[1, 7, 30, 90, 365].map((d) => ({ value: String(d), label: d === 1 ? "1 day" : d === 365 ? "1 year" : `${d} days` }))} />
-        </span>
-        <a href={href(["shares"])} onClick={onManage}>Manage shared assets and views</a>
-      </div>}
+      {imageCount > 0 && (prefs.scope === "pr"
+        ? <p class="pr-export-note small">Images are left out: GitHub cannot show images embedded in a description.</p>
+        : <label class="pr-export-check"><input type="checkbox" checked={prefs.images} onChange={(e) => prefs.setImages((e.currentTarget as HTMLInputElement).checked)} />Include images</label>)}
       <SectionPicker prefs={prefs} outline={outline} />
     </div>
   );
 }
-
 function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
   devId: string; task: ContinuousTaskSummary; proposal: ContinuousProposal; revision: PatchRevision; onClose: () => void; onPrint: () => void;
 }) {
   const prefs = useReportPrefs("export");
   const [busy, setBusy] = useState("");
   const images = revision.attachments.filter((a) => a.kind === "image").length;
-  const embed = prefs.images === "embed";
   const build = (mode: "auto" | "files") => exportReport({ devId, task, proposal, revision }, prefs, mode);
   const run = (id: string, done: string, work: () => Promise<unknown>) => async () => {
     setBusy(id);
@@ -356,7 +292,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
     finally { setBusy(""); }
   };
   const canShare = typeof navigator.share === "function";
-  const imageHint = !images ? "" : embed ? `${images} image${images === 1 ? "" : "s"} embedded` : `${images} image${images === 1 ? "" : "s"} as public links`;
+  const imageHint = !images || !prefs.images ? "" : `${images} image${images === 1 ? "" : "s"} embedded`;
   const Item = ({ id, icon, label, hint, onClick, disabled }: { id: string; icon: Parameters<typeof Icon>[0]["name"]; label: string; hint?: string; onClick: () => void; disabled?: boolean }) => (
     <button type="button" class="menu-item" disabled={!!busy || disabled} onClick={onClick}>
       {busy === id ? <Spinner /> : <Icon name={icon} size={16} />}<span>{label}{hint && <small class="faint">{hint}</small>}</span>
@@ -365,7 +301,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
   return (
     <Sheet title="Export this report" onClose={onClose}>
       <div class="menu-list">
-        <ReportOptionsPanel prefs={prefs} imageCount={images} outline={reportOutline(proposal, revision)} onManage={onClose} />
+        <ReportOptionsPanel prefs={prefs} imageCount={images} outline={reportOutline(proposal, revision)} />
         <div class="menu-label">Copy</div>
         <Item id="md" icon="copy" label="Copy as Markdown" hint={imageHint || "For a PR, an issue or notes"}
           onClick={run("md", "Report copied as Markdown", () => copyLater(["text/plain"], build("auto").then((r) => ({ "text/plain": r.markdown }))))} />
@@ -373,7 +309,7 @@ function ExportSheet({ devId, task, proposal, revision, onClose, onPrint }: {
           onClick={run("rich", "Report copied with formatting", () => copyLater(["text/html", "text/plain"], build("auto").then((r) => ({ "text/html": r.html, "text/plain": r.markdown }))))} />
         {revision.diff && <Item id="diff" icon="changes" label="Copy the diff" onClick={run("diff", "Diff copied", () => navigator.clipboard.writeText(revision.diff))} />}
         <div class="menu-label">Save</div>
-        <Item id="zip" icon="download" label="Download .zip" hint={`Markdown${images ? ", image files" : ""}${revision.diff ? " and the .patch" : ""}: ready for a repo or wiki`}
+        <Item id="zip" icon="download" label="Download .zip" hint={`Markdown${images && prefs.images ? ", image files" : ""}${revision.diff ? " and the .patch" : ""}: ready for a repo or wiki`}
           onClick={run("zip", "Report downloaded", async () => { const r = await build("files"); saveFile(`${r.fileName}.zip`, reportZip(r, prefs.includeDiff ? revision.diff : ""), "application/zip"); })} />
         <Item id="mdfile" icon="download" label="Download Markdown (.md)" hint={imageHint || undefined}
           onClick={run("mdfile", "Report downloaded", async () => { const r = await build("auto"); saveFile(`${r.fileName}.md`, r.markdown, "text/markdown"); })} />
@@ -511,8 +447,8 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
   const showRevision = (n: number) => { setRevisionsOpen(false); go(here, { v: tab === "overview" ? undefined : tab, ...(latest && n !== latest.revision ? { rev: String(n) } : {}) }); };
 
   /**
-   * The PR description: the same report as Export, with the options chosen under "Description". If public image links or the view counter
-   * cannot be made, the PR still opens with the text alone; if even the notes cannot be read from the device, with the summary.
+   * The PR description: the same report as Export, with the options chosen under "Description". If the notes cannot be read from the
+   * device, the PR still opens, with the summary alone.
    */
   const describePullRequest = async (approvedBranch: string) => {
     if (!task || !proposal || !latest) return "";
@@ -522,9 +458,8 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
       if (r.dropped.length) toast(`The description was too long for GitHub, so it leaves out ${r.dropped.join(" and ")}`);
       return r.body;
     } catch (error) {
-      toast(`Opening the PR without ${prPrefs.trackViews ? "the view counter or " : ""}image links: ${(error as Error).message}`, true);
-      try { return (await pullRequestReport(src, { ...prPrefs, images: "none", trackViews: false })).body; }
-      catch { return latest.summary || proposal.title; }
+      toast(`Opening the PR with the summary only: ${(error as Error).message}`, true);
+      return latest.summary || proposal.title;
     }
   };
   const action = async (name: "approve" | "publish" | "rework" | "reject" | "delete") => {

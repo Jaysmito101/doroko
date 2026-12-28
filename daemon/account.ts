@@ -1,12 +1,13 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, parseAccountCode, pqRootHash, pqRootValid, revocationsValid, type AccountCred, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, parseAccountCode, pqRootHash, pqRootValid, revocationsValid, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { newPairCode, deviceContext, respondPair } from "../shared/pairing.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 import type { SignedRelease } from "../shared/release.ts";
 import { approvalProblem } from "../shared/updateapproval.ts";
+import * as activity from "./activity.ts";
 import { loadConfig } from "./config.ts";
 import { configDir } from "./paths.ts";
 import { identity } from "./peerruntime.ts";
@@ -121,6 +122,7 @@ export function pin(cred: unknown, revoked?: unknown, inbox?: unknown, pqRoot?: 
   if (r?.revoked.includes(cred.pk)) throw new Error("this device's credential was revoked");
   const ib = inboxValid(inbox, cred.acct, pq) ? inbox : cur?.acct === cred.acct ? cur.inbox : undefined;
   save({ v: 1, acct: cred.acct, cred, ...(r ? { revoked: r } : {}), ...(ib ? { inbox: ib } : {}), ...(root ? { pqRoot: root } : {}) });
+  if (!cur) activity.note("device_authorized", `This device now belongs to account key ${fingerprint(cred.acct)}`);
   return { acct: cred.acct, fingerprint: fingerprint(cred.acct) };
 }
 
@@ -131,6 +133,8 @@ export function revoke(r: unknown): { seq: number } {
   if (!revocationsValid(r, cur.acct, pqOf(cur))) throw new Error("not a valid revocation list for this device's account");
   if (cur.revoked && r.seq <= cur.revoked.seq) return { seq: cur.revoked.seq };
   save({ ...cur, revoked: r });
+  const more = r.revoked.length - (cur.revoked?.revoked.length ?? 0);
+  if (more > 0) activity.note("access_revoked", `${more} more no longer trusted by this account`);
   return { seq: r.seq };
 }
 
@@ -142,6 +146,7 @@ export function setPqRoot(r: unknown) {
   const cur = state();
   if (!cur || cur.pqRoot || !pqRootValid(r, cur.acct)) return;
   save({ ...cur, pqRoot: r });
+  activity.note("account_pq_enabled");
 }
 
 /** The account's inbox key, signed by its root (ignored when it is not this device's account). */
@@ -173,7 +178,8 @@ export const NOT_AUTHORIZED = "This device is not authorized for its owner's acc
 export function requireClient(proof: unknown, scope: string, offer: Pick<PqOffer, "mlkemPk" | "x25519Pk" | "nonce">, unpinnedOk = false) {
   const s = state();
   if (!s) { if (unpinnedOk) return false; throw new Error(NOT_AUTHORIZED); }
-  if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientProofText(loadConfig().deviceId, scope, offer), pqOf(s))) throw new Error(REFUSED);
+  if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientProofText(loadConfig().deviceId, scope, offer), pqOf(s))) { activity.browserRefused(); throw new Error(REFUSED); }
+  if (scope === "rpc") activity.browserIn(proof);
   return true;
 }
 /** Gate for the desktop, whose session starts from a WebRTC offer. */
@@ -189,4 +195,5 @@ export function requireUpdateApproval(approval: unknown, signed: SignedRelease, 
   if (!s) throw new Error(NOT_AUTHORIZED);
   const why = approvalProblem(approval, { dev: loadConfig().deviceId, signed, acct: s.acct, revoked: s.revoked ?? null, pqRoot: pqOf(s), cliRequest });
   if (why) throw new Error(why);
+  activity.note("update_approved", `v${signed.manifest.version} by ${(approval as { client: ClientProof }).client.cred.label}`, { who: `${signed.manifest.version}:${(approval as { iat: number }).iat}`, quietMs: 86400_000 }); // checked more than once on its way
 }

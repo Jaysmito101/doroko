@@ -30,6 +30,7 @@ export type PqBundle = { record: PqRoot; wrapped: Wrapped };
 export type ServerKey = { pq?: PqBundle | null; rootPk: string | null; wrapped: { salt: string; iv: string; ct: string } | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null };
 
 import type { SignedRelease } from "../shared/release.ts";
+import { saveTurnCopy, turnCopy } from "./turncopy.ts";
 import { releaseHash, updateApprovalText, type UpdateApproval } from "../shared/updateapproval.ts";
 
 const DB = "doroko-account", STORE = "keys";
@@ -615,7 +616,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         }
         if (!st.data.answer) continue;
         const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
-          id?: string; cred?: unknown; pqRoot?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
+          id?: string; cred?: unknown; pqRoot?: unknown; ice?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
         };
         const fresh = invitedRoot ? null : await serverKey(true);
         // the post-quantum root the approving browser holds, which must be the one this browser already knows of
@@ -642,6 +643,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         const pq = pqRecord ? { pq: { root: pqRecord, ...await protectSeeds({ client: pqSeed }) } } : {};
         if (s.root && s.rootPk === rootPk && !pqRecord) await store({ ...s, client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
         else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...pq, ...inbox });
+        await saveTurnCopy(v.ice); // so it can reach a device that needs a relay
         return;
       }
       throw new Error("The request expired. Start a new one.");
@@ -688,7 +690,7 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
   }
   signal.throwIfAborted();
   const cred = await signCred(root, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() }, req.pqpk);
-  const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined }));
+  const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined, ice: (await turnCopy()).ice }));
   const sig = await sign(root.key, browserApprovalText(req.id, sealed));
   signal.throwIfAborted();
   const r = await api!("/api/account/pair/answer", "POST", { id: req.id, sealed, sig });

@@ -7,17 +7,17 @@ import { slog } from "./slog.ts";
 
 /**
  * Usage statistics in the operator's own Umami (DOROKO_UMAMI_URL and DOROKO_UMAMI_WEBSITE; off without them). The dashboard says which page
- * or feature was used (shared/usage.ts) and this server adds what happens here: sign-ins, devices, shares. "Who" is the start of the
- * account ID. Never sent: names, messages, paths, code, or the detail of an activity entry.
+ * or feature was used (shared/usage.ts) and this server adds what happens here: sign-ins and devices. "Who" is the start of the
+ * account ID. Never sent: names, messages, paths or code.
  */
 type Event = { user: string; ip: string; name?: string; url: string; title?: string; data?: Record<string, string>; ua?: string; os?: string; screen?: string; language?: string };
 
-/** Activity entries (server/audit.ts) that say someone used something, and what they are called in the statistics. */
+/** What happens on this server that says someone used something, and what it is called in the statistics. */
 const ACTIVITY: Record<string, string> = {
   account_key_created: "Account created", login: "Signed in", browser_pair_approved: "Browser paired", enroll_token_created: "Install command created",
   device_enrolled: "Device added", device_reenrolled: "Device reinstalled", device_removed: "Device removed", device_uninstalled: "Device uninstalled",
-  device_update_approved: "Update approved", share_created: "Public link created", share_revoked: "Public link revoked",
-  server_relay_on: "Server relay turned on", server_relay_off: "Server relay turned off", turn_relay_added: "TURN relay added",
+  device_update_approved: "Update approved",
+  server_relay_on: "Server relay turned on", server_relay_off: "Server relay turned off",
 };
 const MAX_WAITING = 500, WAIT_MS = 4000;
 export const whoIs = (user: string) => user.slice(0, 16);

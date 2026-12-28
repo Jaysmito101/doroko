@@ -31,7 +31,7 @@ const back: string[] = [], ran: string[] = [], asked: any[] = [], shell: any[] =
 const far = new Map<string, RelayPipe>();
 const later = (f: () => void) => { setTimeout(f, 1); };
 web.configureRtc({
-  ice: async () => ({ servers: [], relay: relayOn }),
+  ice: async () => ({ servers: [], relay: relayOn, sure: true }),
   relay: (_dev, ch) => {
     let near!: RelayPipe;
     const other = new RelayPipe(ch, (b: RelayBody) => { carried += JSON.stringify(b); later(() => near.receive(b)); });

@@ -488,7 +488,8 @@ try {
   ok(/peershell:200/.test(r1.text) && /exit code 0/.test(r1.text) && /peer-e2e-leakcheck/.test(r1.text), "after the person approves, the command runs on the other device and its output comes back", r1.text.slice(0, 400));
   const dataText = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
   ok(dataText.includes("peer-box") && !dataText.includes("peer-e2e-leakcheck"), "the server (database, logs, everything it stored) never saw the command or its output");
-  ok(((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened'").all() as any[]).map((x) => x.detail)).every((d) => /^[^\n]*opened an encrypted channel to [^\n]*$/.test(d) && !d.includes("leakcheck")), "when the server helped set a channel up, the account's audit log says so, and not what went through it");
+  const activityOf = (dir: string) => { try { return readFileSync(join(dir, "activity.jsonl"), "utf8"); } catch { return ""; } };
+  ok(/"device_connected"/.test(activityOf(peerCfgDir)) && !activityOf(peerCfgDir).includes("leakcheck"), "the other device's own security log says who connected, never what was sent");
   ok(readFileSync(join(peerCfgDir, "remote-commands.log"), "utf8").includes("peer-e2e-leakcheck") && !readFileSync(join(peerCfgDir, "daemon.log"), "utf8").includes("leakcheck"), "the device that ran it keeps the command in a local-only record, not in the log it ships to the server");
   ok(/peer-box\s+\S+/.test(cliAs(dEnv, "peers").stdout.toString()), "the sending device remembered the other device's key");
   // a second use: the key is remembered, so it is no longer a first contact
@@ -502,7 +503,7 @@ try {
   ok((await fpOf()) !== fp1, "the new key reaches the server at the next connect");
   const r3 = await peerRun(null);
   ok(r3.question === "" && /peershell:400/.test(r3.text) && /not the one this device remembers/.test(r3.text), "a device whose key changed is refused (nobody is asked, nothing is sent)", r3.text.slice(0, 300));
-  ok(((db.query("SELECT detail FROM audit WHERE event = 'device_key_changed'").all() as any[]).length) >= 1, "and the account's audit log records the key change");
+  ok(serverLog.includes("device_key_changed"), "and the server logs that the key changed");
   // the owner confirms it on purpose, and it works again as a first contact
   ok(/forgot 1/.test(cliAs(dEnv, "peers", "forget", "peer-box").stdout.toString()), "doroko peers forget makes the sender learn the new key");
   const r4 = await peerRun("Allow");
@@ -1060,15 +1061,10 @@ try {
   const secrets = [["the recovery code", owner.code], ["an enrollment token", tok]] as const;
   for (const [what, value] of secrets) ok(value.length > 8 && !serverLog.includes(value), `the server log never contains ${what}`);
 
-  // ---- security audit trail ----
-  const au = await call("/api/account/audit");
-  const ev = (au.data as { event: string; detail: string }[]).map((e) => e.event);
-  ok(au.status === 200 && ev.includes("login") && ev.includes("account_key_created"), "audit records identity creation and sign-in");
-  ok(ev.includes("device_enrolled") && ev.includes("enroll_token_created") && ev.includes("device_removed"), "audit log records device lifecycle events");
-  ok(!ev.includes("device_action"), "the server audit log does not reveal methods inside encrypted device RPCs");
-  ok(!(au.data as any[]).some((e) => /second commit|TOP_SECRET|correct-horse-battery|DOROKO_TOKEN/i.test(e.detail)), "audit log never contains commit messages, secrets or passwords");
-  const unauth = await fetch(B + "/api/account/audit");
-  ok(unauth.status === 401, "audit log requires a session");
+  // ---- the server keeps no record of what an account does; each device keeps its own ----
+  ok((await call("/api/account/audit")).status === 404 && !(db.query("SELECT name FROM sqlite_master WHERE name IN ('audit','shares','account_turn')").all() as any[]).length, "the server has no activity log, shared links or TURN settings");
+  const act = await call("/api/ice");
+  ok(act.status === 404, "and hands out no TURN credentials");
 
   // regression: a burst of logged operations must never get the device disconnected (it used to hit the log-upload rate limit)
   const burstStart = Date.now();

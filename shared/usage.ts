@@ -7,7 +7,7 @@ export const PAGES = {
   "/devices": "Devices", "/device": "Device", "/device/tools": "Tools", "/device/logs": "Logs",
   "/workspace/files": "Files", "/workspace/git": "Git", "/workspace/agent": "Workspace agent",
   "/terminal": "Remote shell", "/browser": "Remote browser", "/desktop": "Remote desktop",
-  "/calendar": "Calendar", "/learn": "Learn", "/agents": "Agents", "/shares": "Shared assets", "/account": "Account",
+  "/calendar": "Calendar", "/learn": "Learn", "/agents": "Agents", "/account": "Account",
 } as const;
 export type Page = keyof typeof PAGES;
 
@@ -19,7 +19,7 @@ export function pageOf(parts: string[], q: URLSearchParams = new URLSearchParams
     return c === "tools" ? "/device/tools" : c === "logs" ? "/device/logs" : "/device";
   }
   if (a === "personalities") return "/agents";
-  if (a && ["devices", "terminal", "browser", "desktop", "calendar", "learn", "shares", "account"].includes(a)) return ("/" + a) as Page;
+  if (a && ["devices", "terminal", "browser", "desktop", "calendar", "learn", "account"].includes(a)) return ("/" + a) as Page;
   if (a === "inbox" || q.get("view") === "notifications") return "/notifications";
   if (a === "c") return "/chats/conversation";
   if (q.get("dm")) return "/chats/agent";

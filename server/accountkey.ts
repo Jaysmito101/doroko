@@ -1,6 +1,5 @@
 import { credValid, inboxValid, isAccountCred, pqRootValid, revocationsValid, type AccountCred, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import type { Session } from "./auth.ts";
-import { audit } from "./audit.ts";
 import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { hit } from "./ratelimit.ts";
@@ -57,7 +56,6 @@ export async function handleAccountKey(req: Request, s: Session, path: string, i
         .run(JSON.stringify(pq), inbox ? JSON.stringify({ ...inbox, record }) : null, revoked ? JSON.stringify(x) : null, s.userId);
       db.query("UPDATE account_creds SET cred = ? WHERE user_id = ? AND pk = ?").run(JSON.stringify(c), s.userId, c.pk);
     })();
-    audit(s.userId, "account_pq_enabled", c.label, ip);
     return json({ ok: true });
   }
   if (path === "/api/account/key/creds") {
@@ -68,14 +66,12 @@ export async function handleAccountKey(req: Request, s: Session, path: string, i
       return err(409, `at most ${MAX_CREDS} credentials`);
     }
     db.query("INSERT OR REPLACE INTO account_creds (user_id, pk, cred, at) VALUES (?, ?, ?, ?)").run(s.userId, c.pk, JSON.stringify(c), Date.now());
-    audit(s.userId, c.kind === "device" ? "account_device_authorized" : "account_browser_trusted", c.label, ip);
     return json({ ok: true });
   }
   if (path === "/api/account/key/inbox") { // an account made before inbox keys gets one (once): signed by its root
     if (r.inbox) return err(409, "this account already has an inbox key");
     if (!isInbox(b?.inbox, r.root_pk, pqRoot)) return err(400, "invalid inbox key");
     db.query("UPDATE account_keys SET inbox = ? WHERE user_id = ?").run(JSON.stringify(b.inbox), s.userId);
-    audit(s.userId, "account_inbox_key_created", "", ip);
     return json({ ok: true });
   }
   if (path === "/api/account/key/revocations") {
@@ -84,7 +80,6 @@ export async function handleAccountKey(req: Request, s: Session, path: string, i
     if (revoked && x.seq <= revoked.seq) return err(409, "a newer revocation list is already stored");
     if (revoked?.revoked.some(pk => !x.revoked.includes(pk))) return err(409, "revocations are permanent");
     db.query("UPDATE account_keys SET revoked = ? WHERE user_id = ?").run(JSON.stringify(x), s.userId);
-    audit(s.userId, "account_key_revoked", `${x.revoked.length} revoked`, ip);
     return json({ ok: true });
   }
   return null;

@@ -22,7 +22,7 @@ import { makeShellOffer } from "./shellrtc.ts";
  */
 type Signal = (deviceId: string, params: { sdp?: string; relay?: string; offer: PqOffer; client: string; ice: RtcIceServer[]; wire?: number }) => Promise<unknown>;
 type Deps = {
-  signal: Signal; ice: () => Promise<{ servers: RtcIceServer[]; relay: boolean }>;
+  signal: Signal; ice: () => Promise<{ servers: RtcIceServer[]; relay: boolean; sure: boolean }>;
   /** This end of a channel through the server's relay; throws while the server is away. */
   relay: (deviceId: string, ch: string) => RelayPipe;
   /** A channel to this device is open again after it was lost: what changed meanwhile was not pushed to us. */
@@ -226,8 +226,8 @@ type Ice = { servers: RtcIceServer[]; relay: boolean };
 let iceCache: { at: number; v: Ice } | undefined;
 async function iceServers(): Promise<Ice> {
   if (iceCache && Date.now() - iceCache.at < 10 * 60_000) return iceCache.v;
-  try { iceCache = { at: Date.now(), v: await deps!.ice() }; }
-  catch { iceCache = { at: Date.now() - 9 * 60_000, v: iceCache?.v ?? { servers: [], relay: false } }; } // the server is away: what it last said, asked again in a minute
+  const { sure, ...v } = await deps!.ice();
+  iceCache = sure ? { at: Date.now(), v } : { at: Date.now() - 9 * 60_000, v: { ...v, relay: iceCache?.v.relay ?? false } }; // the server is away: what it last said, asked again in a minute
   return iceCache.v;
 }
 /** The account's relay settings changed: ask for them again. */

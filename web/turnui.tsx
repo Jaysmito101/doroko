@@ -1,16 +1,17 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, toast } from "./api.ts";
+import { relayProblem, type TurnRelay, type TurnView } from "../shared/turn.ts";
 import { forgetIce } from "./rtcrpc.ts";
+import { addRelay, removeRelay, turnSettings } from "./turn.ts";
 import { Button, Card, Field, Section, Segmented, Sheet } from "./ui.tsx";
 
-type Entry = { id: string; kind: "static" | "secret"; urls: string[]; username?: string; createdAt: number };
 
 /**
  * Account → Relay, for when a browser and a device (or two devices) cannot reach each other directly: the Doroko server itself, once you
  * turn that on, or your own TURN servers. Either only forwards encrypted packets it cannot read. Without one, such pairs cannot connect.
  */
 export function TurnRelays() {
-  const [list, setList] = useState<Entry[] | null>(null);
+  const [list, setList] = useState<TurnView[] | null>(null), [problem, setProblem] = useState("");
   const [adding, setAdding] = useState(false);
   const [own, setOwn] = useState<{ on: boolean; allowed: boolean } | null>(null), [busy, setBusy] = useState(false);
   useEffect(() => { void api<{ on: boolean; allowed: boolean }>("/api/account/relay").then((r) => { if (r.ok) setOwn(r.data); }, () => {}); }, []);
@@ -22,12 +23,11 @@ export function TurnRelays() {
     setOwn((o) => o && { ...o, on }); forgetIce();
     toast(on ? "Server relay on" : "Server relay off");
   };
-  const reload = async () => { const r = await api<Entry[]>("/api/account/turn"); setList(r.ok ? r.data : []); };
+  const reload = () => turnSettings().then((r) => { setList(r.relays); setProblem(""); }, (e: Error) => setProblem(e.message));
   useEffect(() => { void reload(); }, []);
-  const remove = async (e: Entry) => {
+  const remove = async (e: TurnView) => {
     if (!confirm(`Remove the relay ${e.urls[0]}? Connections that needed it will fail until another is set up.`)) return;
-    const r = await api<{ error?: string }>("/api/account/turn/delete", "POST", { id: e.id });
-    if (!r.ok) toast(r.data?.error ?? "Could not remove it", true); else { toast("Relay removed"); forgetIce(); void reload(); }
+    try { setList((await removeRelay(e.id)).relays); toast("Relay removed"); } catch (x) { toast((x as Error).message, true); }
   };
   return (
     <Section title="Relay" action={<Button sm icon="plus" onClick={() => setAdding(true)}>Add TURN</Button>}>
@@ -38,7 +38,8 @@ export function TurnRelays() {
             <div class="faint small">{own && !own.allowed ? "Turned off by whoever runs this server" : "Last resort when nothing else connects. Not for video or remote desktop. The server sees which devices talk, when and how much, never what."}</div></div>
           <Segmented label="Relay through the Doroko server" value={own?.on ? "on" : "off"} disabled={!own?.allowed || busy} onChange={(v) => void turnOwn(v === "on")} options={[["on", "On"], ["off", "Off"]]} />
         </div>
-        <p class="faint small">Or your own TURN servers, such as coturn on a small machine. Passwords and secrets are stored encrypted and never shown again.</p>
+        <p class="faint small">Or your own TURN servers, such as coturn on a small machine. Your devices keep them and share them with each other; the Doroko server never gets them.</p>
+        {problem && <p class="faint small">{problem}</p>}
         {list && !list.length && <p class="faint small">{own?.on ? "No TURN relay set up." : "No relay set up: only direct connections are possible."}</p>}
         {list && list.length > 0 && <div class="list">{list.map((e) => (
           <div class="item" key={e.id}>
@@ -48,22 +49,23 @@ export function TurnRelays() {
           </div>
         ))}</div>}
       </Card>
-      {adding && <AddRelay onClose={() => setAdding(false)} onDone={() => { setAdding(false); void reload(); }} />}
+      {adding && <AddRelay onClose={() => setAdding(false)} onDone={(relays) => { setAdding(false); setList(relays); }} />}
     </Section>
   );
 }
 
-function AddRelay({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function AddRelay({ onClose, onDone }: { onClose: () => void; onDone: (relays: TurnView[]) => void }) {
   const [kind, setKind] = useState<"static" | "secret">("static");
   const [urls, setUrls] = useState(""), [username, setUsername] = useState(""), [credential, setCredential] = useState(""), [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
-    setBusy(true);
     const list = urls.split(/[\s,]+/).map((u) => u.trim()).filter(Boolean);
-    const r = await api<{ error?: string }>("/api/account/turn", "POST", kind === "secret" ? { kind, urls: list, secret } : { kind, urls: list, username, credential });
+    const relay: TurnRelay = kind === "secret" ? { kind, urls: list, key: secret, at: Date.now() } : { kind, urls: list, username, key: credential, at: Date.now() };
+    const wrong = relayProblem(relay);
+    if (wrong) return toast(wrong, true);
+    setBusy(true);
+    try { const r = await addRelay(relay); toast("Relay added"); onDone(r.relays); } catch (e) { toast((e as Error).message, true); }
     setBusy(false);
-    if (!r.ok) { toast(r.data?.error ?? "Could not add the relay", true); return; }
-    toast("Relay added"); forgetIce(); onDone();
   };
   return (
     <Sheet title="Add a TURN relay" onClose={onClose}>
@@ -76,7 +78,7 @@ function AddRelay({ onClose, onDone }: { onClose: () => void; onDone: () => void
           <Field label="Username" id="turn-user"><input id="turn-user" autocomplete="off" value={username} onInput={(e) => setUsername(e.currentTarget.value)} /></Field>
           <Field label="Password" id="turn-pw"><input id="turn-pw" type="password" autocomplete="new-password" value={credential} onInput={(e) => setCredential(e.currentTarget.value)} /></Field>
         </> : (
-          <Field label="Shared secret" id="turn-secret" hint="The relay's use-auth-secret (coturn static-auth-secret). Doroko makes a credential valid for an hour for each connection.">
+          <Field label="Shared secret" id="turn-secret" hint="The relay's use-auth-secret (coturn static-auth-secret). Only your devices keep it. A browser gets a credential from it that lasts a week and is renewed when it connects.">
             <input id="turn-secret" type="password" autocomplete="off" value={secret} onInput={(e) => setSecret(e.currentTarget.value)} />
           </Field>
         )}

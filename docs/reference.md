@@ -31,9 +31,8 @@ For each previously paired machine, stop the daemon with `doroko stop`, run `dor
 | `DOROKO_PUBLIC_URL` | `http://localhost:8787` | Must be `https://` unless localhost; also the allowed `Origin`/`Host` |
 | `DOROKO_PORT` / `PORT` | `8787` | |
 | `DOROKO_HOST` | `127.0.0.1` | Binds loopback; put a TLS proxy in front |
-| `DOROKO_DATA` | `./data` | SQLite DB + `secret.key` (0600). Keep **outside** the repo/deploy dir |
+| `DOROKO_DATA` | `./data` | SQLite DB (0600). Keep **outside** the repo/deploy dir |
 | `DOROKO_TRUST_PROXY` | off | Trust visitor IP headers from the reverse proxy (`CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP`, or rightmost `X-Forwarded-For`). Enable only when the app can only be reached through your trusted proxy; otherwise clients can spoof these headers. |
-| `DOROKO_IP_GEOLOCATION` | on | Look up approximate locations for public IPs in shared asset history using ipwho.is; set to `0` to disable. Visitor IPs are sent to that provider, and lookups are capped at 900 per UTC day. GitHub image proxy requests may show GitHub's IP; exported reports also include an explicit direct tracking link. |
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
 | `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already requires older daemons to update; this can only raise it further). Raise it to keep every older daemon out until its update is approved |
 | `DOROKO_RELAY` | on | Lets accounts turn on *Account → Relay → Doroko server*, which forwards their sealed channels when no direct path exists (off for every account until its owner turns it on). Set to `0` to never relay |
@@ -56,7 +55,7 @@ See [SECURITY.md](../SECURITY.md) for Ed25519 release signing keys, out-of-band 
 ### Usage statistics
 
 Off unless both variables above are set. The dashboard tells the Doroko server which page was opened or which feature was used, and the server
-passes it on to Umami together with sign-ins, devices added or connected (once a day each) and shared links. Umami's script is not loaded: no
+passes it on to Umami together with sign-ins and devices added or connected (once a day each). Umami's script is not loaded: no
 outside code runs in the page that holds an account's keys.
 
 - **Who:** each account is one Umami session, whose distinct ID is the first 16 characters of the account ID (shown on the Account page).
@@ -114,7 +113,10 @@ The daemon verifies both signatures before downloading, checks the binary's SHA-
 - For clients before protocol 28, approve the upgrade on the device page first. The server withholds release details from those clients until approval, including for their old `--check` command.
 
 Every daemon update needs **both** a valid Ed25519 release signature **and** an approval of exactly that release for that
-device, signed by one of the account's trusted browsers (`shared/updateapproval.ts`). The server only carries the approval, so a
+device, signed by one of the account's trusted browsers (`shared/updateapproval.ts`). The browser hands the approval to the device over
+their encrypted channel. For a device that is switched off, the browser keeps it and sends it once the device is back and Doroko is open there.
+Two cases pass through the server, which holds the approval in memory only: a device turned away as too old, which no browser can reach (it asks
+again every minute or so; at most 10 minutes), and `doroko update` waiting in a terminal. The device checks every approval itself, so a
 compromised server cannot push a build, even with the signing key. It also serves the dashboard's code, though, so tampered dashboard code
 in a trusted browser could sign an approval: keep the release signing key off the server to close that (see SECURITY.md). Check with
 `bun scripts/update-check.ts`.
@@ -136,8 +138,9 @@ in a trusted browser could sign an approval: keep the release signing key off th
   - Secret-looking files (`.env*`, `*.pem`, `*.key`, `id_*`, `.npmrc`, ...) are hidden from trees/status and excluded from diffs; reads are refused.
 - **Git is hardened:** hooks disabled, `core.fsmonitor` off, no external diff/textconv, no prompts. Repos whose *local* config could execute programs (`core.sshCommand`, `credential.helper`, filters, ...) are refused.
 - **Audit trail:** every mutating call is written to the device's `daemon.log`, which stays on that device.
-- **Shared image links are the only public content.** Doroko itself is private: exports never link into the dashboard. When you export a patch report with *Link images* (the default), each image gets a link at `/s/<token>/<name>` that anyone holding it can open. To make one, the server copies the image from your device, so the link keeps working while the device is offline. The token is 192-bit and stored hashed for lookup and encrypted for display, never in plain form. Links expire after 1 day to 1 year (you choose), can be revoked one at a time or all at once, and revoking also deletes the server's copy. Only PNG, JPEG, GIF, WebP and SVG images up to 2 MiB can be shared, and an SVG with active content is refused. Responses are sent with a sandboxing CSP, `nosniff`, `no-store` and `noindex`. Every public view is logged with its time, IP address, user agent and referrer, and only you can see the log under *Shared assets*. The dashboard preview does not count as a public view. IP location estimates use ipwho.is, may be inaccurate, and are not GPS; disable them with `DOROKO_IP_GEOLOCATION=0`. Viewing is rate-limited per IP.
-- **Account audit trail:** the server records, per user, signed sign-ins, key changes, and device enrolment, removal and uninstall. Device RPCs are E2E encrypted, so their individual methods are not added to the server audit trail. Visible only to that user under *Account → Security activity*; it is capped at 1000 events per user.
+- **Nothing is public.** Doroko makes no public links and exports never link into the dashboard: images go into an exported report themselves. Pull request descriptions leave them out, because GitHub does not show embedded images.
+- **Security activity:** each device keeps its own record (`activity.jsonl`, at most 1000 entries): browsers and devices that connected or were refused, remote sessions, revocations, changed keys, updates and TURN changes. The server keeps none. *Account → Security activity* reads it from the devices that are online, over their encrypted channels, and it cannot be cleared from the dashboard. What happens before a device is reached (a sign-in to the server, an install command) is not in it; the server's own log for its operator has addresses and device IDs of connections.
+- **TURN relays** (*Account → Relay*) are settings the devices share with each other; the server never gets them. A browser is never sent a shared secret: a device makes it a credential that lasts 7 days, renewed when it connects. Each browser keeps its working credentials encrypted, because it needs them before it reaches a device, and a newly approved browser gets them from the one that approved it. Removing a browser does not cancel a credential it already has; change the relay's password or secret for that.
 
 Not yet done: operating-system code signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 
@@ -178,7 +181,7 @@ device. With both relays on, the one that answers faster is used. When the serve
 - an open dashboard keeps working with every device it is connected to, and reaches others through them;
 - a dashboard opened again starts from this browser's own copy: the app, the device list, chats and calendars it has seen. It can connect to devices
   again when the server is back, because a fresh page has no other way to find them;
-- anything that belongs to the server waits: adding devices, account changes, public links.
+- anything that belongs to the server waits: adding devices, account changes.
 
 ### Live updates
 
@@ -243,7 +246,7 @@ Each patch is named after what it does, taken from the title heading (`# Title`)
 - **Changes:** every file is on one page in its own folding section with a sticky header. A *Viewed* checkbox folds a file and counts it toward "*n* of *m* viewed"; the mark clears by itself if that file's changes are different in a later revision. Files are marked *new* or *changed* since the previous revision, and *Since rev N* hides the rest. Large files start folded. *Expand all* and *Collapse all* are in the toolbar. Each file's ⋯ menu can copy its path or its diff, open the workspace's current file in Files, edit the file, or drop the patch's changes to it.
 - **Revisions:** *Rev N of M* switches between revisions; an older one is read-only.
 - **Editing by hand:** a file opens as the patch leaves it, in a full-screen editor (Tab indents like the file does, Ctrl/Cmd+S saves). Saving, or dropping a file's changes, makes a new revision marked *Edited by you*, ready to review, approve or send back. The device builds it in a private git index from the base commit plus the patch, so your working tree and staging area are never touched. Explanation, attachments and line comments carry over. Files up to 2 MiB, text only. The next rework starts from your revision.
-- **Export:** copy as Markdown, or as formatted text for docs, wikis, chat and email; download a .zip (Markdown, image files and the .patch), a single .md or the .patch; print or save as PDF; share to another app. Images go out as public links (see *Security model*) unless you choose to embed them.
+- **Export:** copy as Markdown, or as formatted text for docs, wikis, chat and email; download a .zip (Markdown, image files and the .patch), a single .md or the .patch; print or save as PDF; share to another app. Images are embedded, or left out if you choose; pull request descriptions never have them.
 
 Approved patches are committed as *Doroko Agent <jaysmito101@gmail.com>*, with `Co-authored-by` trailers for the workspace's active git user (its `user.name` and `user.email`) and for Doroko.
 Approval creates a local branch and commit from the patch's base snapshot; it never pushes. If an iteration fails in a way that usually passes by itself (the provider is overloaded or returns a server error, or the network drops), it is started again automatically after 30 seconds, 2 minutes and then 5 minutes before the run stops with an error. If the provider reports exhausted quota, the task waits, checks its

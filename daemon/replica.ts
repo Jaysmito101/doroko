@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as Y from "yjs";
 import { isRule, parsePush, parseQuiet, type AlertRule, type AlertSettings, type PushTarget } from "../shared/alerts.ts";
 import { credValid, revocationsValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
+import { MAX_RELAYS, parseRelay, type TurnRelay } from "../shared/turn.ts";
 
 type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot };
 /**
@@ -52,6 +53,13 @@ function isAlert(k: string, v: unknown): boolean {
   if (/^alert:chat:[0-9a-f]{16}$/.test(k)) return v === "needed" || v === "mute";
   if (!/^alert:push:[0-9a-f]{16}$/.test(k) || typeof v !== "string" || v.length > 2000) return false;
   try { return !!parsePush(JSON.parse(v)); } catch { return false; }
+}
+
+const TURN_KEY = /^turn:[0-9a-f]{16}$/;
+/** A TURN relay of the owner's (shared/turn.ts), the same on every device. */
+function relayOf(v: unknown): TurnRelay | null {
+  if (typeof v !== "string" || v.length > 3000) return null;
+  try { return parseRelay(JSON.parse(v)); } catch { return null; }
 }
 
 export type Summary = { vector: string; members: string; history: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
@@ -140,7 +148,7 @@ export class Replica {
         const notices = mergeNotes([edits]);
         if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
         for (const [k,v] of prefs) {
-          if (isAlert(k, v)) continue;
+          if (isAlert(k, v) || (TURN_KEY.test(k) && relayOf(v))) continue;
           if (/^github:[a-f0-9]{64}$/.test(k) && typeof v === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(v)) continue;
           if (!key.test(k) || (k.startsWith("favorite:") ? v !== "yes" : !label(v))) throw new Error("Invalid preference");
         }
@@ -199,6 +207,17 @@ export class Replica {
       if (k.startsWith("alert:push:")) { const to = parsePush(JSON.parse(v)); if (to && !revoked.includes(to.by)) targets.set(k.slice(11), to); }
     }
     return { quiet: prefs.get("alert:quiet") ?? null, chats, push: [...targets].map(([id, t]) => ({ id, label: t.label })), targets };
+  }
+
+  /** The owner's TURN relays by id, after `change`. */
+  turn(change?: { add: TurnRelay } | { remove: string }): Map<string, TurnRelay> {
+    const { prefs } = this.transaction(undefined, map => {
+      if (!change) return;
+      if ("remove" in change) { if (map.has("turn:" + change.remove)) map.delete("turn:" + change.remove); return; }
+      if ([...map.keys()].filter(k => TURN_KEY.test(k)).length >= MAX_RELAYS) throw new Error(`At most ${MAX_RELAYS} relays: remove one first`);
+      map.set("turn:" + randomBytes(8).toString("hex"), JSON.stringify(change.add));
+    });
+    return new Map([...prefs].filter(([k]) => TURN_KEY.test(k)).map(([k, v]) => [k.slice(5), relayOf(v)!]));
   }
 
   vault(slot?: string, value?: string) {

@@ -1,0 +1,20 @@
+/** What a device keeps in its own security log (daemon/activity.ts), and how each is called on the Account page. `warn`: worth a look. */
+export const ACTIVITY = {
+  device_authorized: ["Device authorized", ""],
+  browser_connected: ["Browser connected", ""],
+  browser_refused: ["Browser refused", "warn"],
+  session_opened: ["Remote session opened", ""],
+  access_revoked: ["Browsers or devices signed out", "warn"],
+  account_pq_enabled: ["Post-quantum account key added", ""],
+  device_connected: ["Device connected", ""],
+  device_refused: ["Device refused", "warn"],
+  device_key_changed: ["Device key changed", "warn"],
+  update_approved: ["Update approved", ""],
+  update_success: ["Daemon updated", ""],
+  update_signature_failed: ["Update refused", "warn"],
+  release_key_changed: ["Release keys updated", "warn"],
+  turn_added: ["TURN relay added", ""],
+  turn_removed: ["TURN relay removed", ""],
+} as const satisfies Record<string, readonly [string, "" | "warn"]>;
+export type ActivityEvent = keyof typeof ACTIVITY;
+export type ActivityRow = { ts: number; event: ActivityEvent; detail: string };

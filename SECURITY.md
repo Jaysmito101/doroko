@@ -36,7 +36,7 @@ The platform installers leave enrolled devices' binaries in place, including whe
 
 1. Keep `doroko-2026-backup` stored offline (or in a separate hardware token).
 2. When rotating or revoking a compromised key, build a new release signed by any still-trusted key (or the backup key) whose manifest `keys` array marks the old key `"revoked": true` and includes the new replacement public key(s).
-3. Installed daemons verify the signature using the currently trusted keyring, update `<configDir>/release-state.json` with the new keyring, surface a `release_key_changed` audit event, and immediately reject the revoked key on all future updates.
+3. Installed daemons verify the signature using the currently trusted keyring, update `<configDir>/release-state.json` with the new keyring, record `release_key_changed` in the device's security activity, and immediately reject the revoked key on all future updates.
 
 ## Branch Protection & Build Rules
 

@@ -2,7 +2,7 @@ import { credValid, verifySig } from "../shared/account.ts";
 import { creationText, identityText } from "../shared/identity.ts";
 import { challenges } from "./auth.ts";
 import { isInbox, isPq, isWrapped } from "./accountkey.ts";
-import { audit } from "./audit.ts";
+import { sawActivity } from "./usage.ts";
 import { config } from "./config.ts";
 import { sha256, token } from "./crypto.ts";
 import { db } from "./db.ts";
@@ -78,7 +78,7 @@ export async function identity(req: Request, path: string, ip: string) {
     if (db.query("SELECT 1 FROM account_creds WHERE user_id=? LIMIT 1 OFFSET 199").get(uid)) return err(409, "Credential limit reached");
     db.query("INSERT INTO account_creds(user_id,pk,cred,at) VALUES(?,?,?,?)").run(uid, cred.pk, JSON.stringify(cred), now);
   }
-  if (create) audit(uid, "account_key_created", cred.label, ip);
-  audit(uid, "login", cred.label, ip);
+  if (create) sawActivity(uid, "account_key_created", ip);
+  sawActivity(uid, "login", ip);
   return json({ ok: true });
 }
