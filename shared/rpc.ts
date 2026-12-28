@@ -17,7 +17,7 @@ import { isPqEnvelope, isPqOffer } from "./pqc.ts";
 import { validDataChannelSdp, validDesktopSdp, validDesktopSession } from "./protocol.ts";
 import { validWidgetEvent } from "./widget.ts";
 import { RTC_ID, validIceServers } from "./rtcrpc.ts";
-import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
+import { cleanApproval, isCliRequest, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
 import { isAccountCred, isClientProof, isInboxRecordShape, isPqRootShape, isRevocations } from "./account.ts";
 import { isPqSignature } from "./pqsig.ts";
 
@@ -888,10 +888,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return params && typeof p.to === "string" && ID.test(p.to) ? { to: p.to, method: p.method, params } : null;
     }
     case "daemon.uninstall": return {};
+    case "daemon.updateRequest": return {}; // the `doroko update` that waits in a terminal there
     case "daemon.update": {
       if (p.force !== undefined && typeof p.force !== "boolean") return null;
       if (p.approval !== undefined && !isUpdateApproval(p.approval)) return null;
-      return { force: p.force === true, ...(p.approval !== undefined ? { approval: cleanApproval(p.approval as UpdateApproval) } : {}) };
+      if (p.cliRequest !== undefined && !isCliRequest(p.cliRequest)) return null;
+      return { force: p.force === true, ...(p.cliRequest !== undefined ? { cliRequest: p.cliRequest } : {}), ...(p.approval !== undefined ? { approval: cleanApproval(p.approval as UpdateApproval) } : {}) };
     }
     default:
       return null;

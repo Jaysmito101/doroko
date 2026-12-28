@@ -5,19 +5,17 @@ import { arch, platform } from "node:os";
 import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
 import { builtLibc, platformKey } from "../shared/platform.ts";
-import { releaseHash } from "../shared/updateapproval.ts";
 import type { ActivityEvent } from "../shared/activity.ts";
 import { note } from "./activity.ts";
 import { NOT_AUTHORIZED, requireUpdateApproval, state as accountState } from "./account.ts";
 import type { Config } from "./config.ts";
 import { downloadTo } from "./download.ts";
-import { loadIdentity } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
-import { updateRequest } from "./serverauth.ts";
 import { bootExePath, installedExe, isDev, isInstalledBinary, restartProcess } from "./service.ts";
-import { patchStatus } from "./status.ts";
+import { patchStatus, runningDaemon } from "./status.ts";
+import * as updaterequest from "./updaterequest.ts";
 import { sendNotice } from "./uplink.ts";
 
 /**
@@ -200,40 +198,29 @@ export function authorizeRelease(release: Release, by: UpdateAuthority) {
   return verified;
 }
 
-/** Keep the request alive only while this command is waiting. The daemon may be stopped or refused by the server. */
+/** `doroko update`: asks the owner's browsers through the running daemon (daemon/updaterequest.ts), and waits while this command does. */
 export async function requestCliApproval(cfg: Config, chk: UpdateCheck & { release: Release }, log: (msg: string) => void): Promise<UpdateAuthority> {
   if (isDev || !isInstalledBinary()) throw new Error("only the installed copy of doroko can update itself");
-  const account = accountState();
-  if (!account) throw new Error(NOT_AUTHORIZED);
+  if (!accountState()) throw new Error(NOT_AUTHORIZED);
   const verified = verifyReleaseManifest(chk.release);
   if (!chk.platform || !verified.platforms[chk.platform]) throw new Error(`the server has no build for ${platform()}/${arch()}`);
-  const cliRequest = crypto.randomUUID();
-  const release = releaseHash(chk.release.signed!), identity = loadIdentity(configDir());
-  const until = Date.now() + 10 * 60_000;
-  let announced = false;
-  while (Date.now() < until) {
-    const res = await fetch(`${cfg.server}/api/device/update-request`, {
-      method: "POST", body: JSON.stringify(await updateRequest(cfg, identity, account.cred, cliRequest, release)), redirect: "error", signal: AbortSignal.timeout(15_000),
-      headers: { "content-type": "application/json" },
-    });
-    const data = await res.json().catch(() => null) as { error?: string; pending?: boolean; approval?: unknown } | null;
-    if (!res.ok) throw new Error(data?.error || `could not request update approval (HTTP ${res.status})`);
-    if (Date.now() >= until) break;
-    if (data?.approval) {
-      // Verify against the original offer here. applyUpdate checks the actual release again before download.
-      const by = { approval: data.approval, cliRequest };
-      authorizeRelease(chk.release, by);
-      return by;
+  if (!runningDaemon()) throw new Error("Doroko is not running on this device, so no browser can reach it to approve the update. Start it first: doroko start");
+  const cliRequest = crypto.randomUUID(), signed = chk.release.signed!;
+  updaterequest.ask(cliRequest, signed);
+  log(`Approve v${chk.latest} (request ${cliRequest.slice(0, 8)}) in a trusted browser:\n  ${cfg.server}/#/d/${cfg.deviceId}`);
+  log("Waiting up to 10 minutes. Press Ctrl+C to cancel.");
+  try {
+    const until = Date.now() + 10 * 60_000;
+    for (let up = Date.now(); Date.now() < until;) {
+      await Bun.sleep(1000);
+      const approval = updaterequest.answer(cliRequest);
+      if (approval) { const by = { approval, cliRequest }; authorizeRelease(chk.release, by); return by; } // applyUpdate checks again what it really installs
+      if (runningDaemon()) up = Date.now();
+      else if (Date.now() - up > 30_000) throw new Error("Doroko stopped on this device while waiting. Start it again (doroko start), then run doroko update");
+      updaterequest.ask(cliRequest, signed);
     }
-    if (data?.pending !== true) throw new Error("unexpected update approval response");
-    if (!announced) {
-      log(`Approve v${chk.latest} (request ${cliRequest.slice(0, 8)}) in a trusted browser:\n  ${cfg.server}/#/d/${cfg.deviceId}`);
-      log("Waiting up to 10 minutes. Press Ctrl+C to cancel.");
-      announced = true;
-    }
-    await Bun.sleep(3000);
-  }
-  throw new Error("update approval timed out. Run doroko update to request it again.");
+    throw new Error("update approval timed out. Run doroko update to request it again.");
+  } finally { updaterequest.clear(cliRequest); }
 }
 
 /** The program as the server has it. The packed size is the server's word only, and so is what comes: the caller checks the hash and size of the result. */

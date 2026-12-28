@@ -9,7 +9,8 @@ import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
 import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
-import { approvalHeld, holdApproval, passThrough } from "./approvals.ts";
+import { approvalHeld, holdApproval } from "./approvals.ts";
+import { DIRECT_UPDATE_PROTOCOL } from "../shared/compareversion.ts";
 import { SpeedLine } from "./topbar.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { approveUpdate, localState, myAccountCode, pushRevocations, revoke } from "./accountkey.ts";
@@ -24,17 +25,15 @@ export type Device = {
   /** From the settings the devices share (web/devicelist.ts). */
   own?: string; alias?: string; group?: string; favorite?: boolean; shared?: boolean;
   protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
-  /** Turned away as too old: it looks offline, but updates as soon as it is approved. */
+  /** It must update before anything else: it counts as offline, but takes the approval for that. */
   refused?: boolean;
-  /** Its update is approved and waits for it: here in this browser, or (when it was turned away) at the server until it asks again. */
+  /** Its update is approved, and waits in this browser until the device is back. */
   approved?: boolean;
-  /** A local update command waiting for this browser to approve its specific request. */
-  cliRequest?: string;
   /** Its public key; and false while it is connected but not authorized for the account yet. */
   pk?: string; member?: boolean;
 };
 const seen = (at: number) => at ? "Seen " + ago(at) : "Offline";
-const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
+const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= DIRECT_UPDATE_PROTOCOL;
 
 /**
  * Add a device, in one flow: the install command (which also tells the device which account key it joins), then, once the device is online,
@@ -173,7 +172,7 @@ export function DevicesPage() {
                 <div class="grow stack tight">
                   <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{d.favorite && "★ "}{d.name}{d.online && <LocalBadge dev={d.id} />}</span>{d.group && <Badge>{d.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : seen(d.last_seen)}</span>
-                    {d.cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">{d.approved || approvalHeld(d) ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
+                    {(d.freshness === "outdated" || d.refused) && <Badge tone="warn">{approvalHeld(d) ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
                 <Icon name="chevron-right" class="faint" />
@@ -359,7 +358,7 @@ export function DevicePage({ id }: { id: string }) {
     const r = await api<Device[]>("/api/devices");
     if (!r.ok) throw new Error("failed to load");
     const d = r.data.find((x) => x.id === id);
-    return d ? { ...d, approved: d.approved || approvalHeld(d) } : null;
+    return d ? { ...d, approved: approvalHeld(d) } : null;
   }, [id], 5000, (e) => e.t === "online" && e.dev === id);
   const online = !!dev.data?.online;
   usePageTitle(dev.data?.name);
@@ -367,6 +366,10 @@ export function DevicePage({ id }: { id: string }) {
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
   const usage = useLoad(() => (online && protocol >= 4 ? rpc<AgentUsageInfo[]>(id, "agents.usage", { refresh: true }) : Promise.resolve([])), [id, online, protocol]);
   const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000, (e) => e.t === "online" && e.dev === id);
+  // `doroko update` waiting in a terminal on the device, which says so on its own channel to this browser
+  const asks = useLoad<{ id?: string; version?: string }>(() => (online || dev.data?.refused) && protocol >= 59 ? rpc(id, "daemon.updateRequest") : Promise.resolve({}), [id, online, protocol], 5000);
+  const cliRequest = asks.data?.id;
+  useEffect(() => { const f = (e: Event) => { if ((e as CustomEvent).detail === id) void asks.reload(); }; addEventListener("doroko:update", f); return () => removeEventListener("doroko:update", f); }, [id]);
   const [picking, setPicking] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [updating, setUpdating] = useState(0); // time the update was requested; the device restarts, so this shows "Updating…" until its version changes
@@ -381,10 +384,15 @@ export function DevicePage({ id }: { id: string }) {
       if (!validateSignedReleaseShape(signed)) throw new Error("This server has no signed release to install.");
       if (signed.manifest.version !== dev.data?.latest) throw new Error("The release changed. Refresh the device page.");
       const approval = await approveUpdate(id, signed, cliRequest);
-      if (cliRequest || !dev.data?.online) {
-        if (cliRequest || dev.data?.refused) await passThrough(approval, cliRequest);
-        else holdApproval(approval);
-        toast(cliRequest ? "Approved. Check the terminal for progress." : dev.data?.refused ? "Approved. The device updates within a minute or so." : "Approved. This browser sends it when the device is back.");
+      if (cliRequest) {
+        await rpc(id, "daemon.update", { approval, cliRequest });
+        toast("Approved. Check the terminal for progress.");
+        void asks.reload();
+        return;
+      }
+      if (!dev.data?.online && !dev.data?.refused) {
+        holdApproval(approval);
+        toast("Approved. This browser sends it when the device is back.");
         dev.reload();
         return;
       }
@@ -443,16 +451,16 @@ export function DevicePage({ id }: { id: string }) {
       <div class="page wide">
         {!d.online && !d.refused && <Notice tone="warn">Offline{d.last_seen ? ` since ${ago(d.last_seen)}` : ""}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
 
-        {d.cliRequest ? (
-          <Notice tone="warn" action={<Button sm primary onClick={() => updateDaemon(false, d.cliRequest)}>Approve v{d.latest}</Button>}>
-            A terminal requested {d.version === d.latest ? "a reinstall of" : "an update to"} <b>v{d.latest}</b>. Approve only if you recognize request <code>{d.cliRequest.slice(0, 8)}</code> on this device.
+        {cliRequest ? (
+          <Notice tone="warn" action={<Button sm primary onClick={() => updateDaemon(false, cliRequest)}>Approve v{d.latest}</Button>}>
+            A terminal requested {d.version === d.latest ? "a reinstall of" : "an update to"} <b>v{d.latest}</b>. Approve only if you recognize request <code>{cliRequest.slice(0, 8)}</code> on this device.
           </Notice>
-        ) : d.freshness === "outdated" && (
-          <Notice tone="warn" action={canUpdateRemotely(d) && !d.approved && <Button sm primary disabled={!!updating} onClick={() => updateDaemon()}>{updating ? "Updating…" : `Approve v${d.latest}`}</Button>}>
+        ) : (d.freshness === "outdated" || d.refused) && (
+          <Notice tone="warn" action={canUpdateRemotely(d) && !d.approved && <Button sm primary disabled={!!updating} onClick={() => updateDaemon(d.freshness !== "outdated")}>{updating ? "Updating…" : `Approve v${d.latest}`}</Button>}>
             {updating ? <>Updating to v{d.latest}… the device will restart and reconnect.</> : <>This device runs daemon <b>v{d.version || "?"}</b>; <b>v{d.latest}</b> is available.</>}
-            {!updating && !canUpdateRemotely(d) && <> This daemon is too old to update from here. It needs a fresh installation.</>}
-            {!updating && canUpdateRemotely(d) && (d.approved ? <> You approved it: the device installs it {d.refused ? "within a minute or so" : "when it is back and Doroko is open in this browser"}.</>
-              : d.refused ? <> It must update before it can connect, and waits for your approval.</>
+            {!updating && !canUpdateRemotely(d) && <> It is too old to update from here. Run <code>doroko uninstall</code> on it, then add it again.</>}
+            {!updating && canUpdateRemotely(d) && (d.approved ? <> You approved it: the device installs it when it is back and Doroko is open in this browser.</>
+              : d.refused ? <> It must update before you can use it, and waits for your approval.</>
               : <> It installs only once you approve it here.</>)}
           </Notice>
         )}
@@ -466,7 +474,7 @@ export function DevicePage({ id }: { id: string }) {
           <Stat label="Workspaces">{d.online ? (wss.data?.length ?? "…") : "–"}</Stat>
           <Stat label="Agents">{d.online ? (agents.data ? `${installed} of ${agents.data.length}` : "…") : "–"}</Stat>
           <Stat label="Connection"><span class="stack tight"><ConnectionRoute id={id} online={d.online} />{d.online && <SpeedLine id={id} />}</span></Stat>
-          <Stat label="Daemon">v{d.version || "?"}{d.cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">Update</Badge>}</Stat>
+          <Stat label="Daemon">v{d.version || "?"}{cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">Update</Badge>}</Stat>
         </Stats>
 
         <div class="cols">
@@ -532,7 +540,7 @@ export function DevicePage({ id }: { id: string }) {
             <Disclosure icon="settings" title="Manage device">
               <div class="stack tight">
                 <Button block icon="pencil" onClick={() => setRenaming(true)}>Rename</Button>
-                <Button block icon="check" disabled={!d.online || !canUpdateRemotely(d) || !!updating || !!d.cliRequest} onClick={() => updateDaemon(d.freshness === "current")}>
+                <Button block icon="check" disabled={!(d.online || d.refused) || !canUpdateRemotely(d) || !!updating || !!cliRequest} onClick={() => updateDaemon(d.freshness === "current")}>
                   {d.freshness === "current" ? "Reinstall daemon" : "Update daemon"}
                 </Button>
                 <Button block danger icon="power" onClick={uninstallDevice} disabled={!d.online}>Uninstall from device</Button>

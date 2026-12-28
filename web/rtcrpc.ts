@@ -139,9 +139,10 @@ class Channel {
     }
   }
   private push(result: unknown) {
-    const push = result as { terminal?: unknown; inbox?: boolean; reach?: unknown; ev?: { ws?: unknown; kind?: unknown } } | undefined;
+    const push = result as { terminal?: unknown; inbox?: boolean; update?: boolean; reach?: unknown; ev?: { ws?: unknown; kind?: unknown } } | undefined;
     if (Array.isArray(push?.reach)) { this.reach = new Set(push.reach.filter((x): x is string => typeof x === "string").slice(0, 400)); changed(); return; }
     if (push?.inbox) window.dispatchEvent(new Event("doroko:inbox"));
+    if (push?.update) window.dispatchEvent(new CustomEvent("doroko:update", { detail: this.deviceId }));
     if (push?.terminal) { deps?.onTerminal(this.deviceId, push.terminal); return; }
     const ev = push?.ev;
     if (ev && typeof ev.ws === "string" && typeof ev.kind === "string") deps?.onChange(this.deviceId, ev.ws, ev.kind);

@@ -10,6 +10,9 @@ export function cmpVersion(a: string, b: string): -1 | 0 | 1 {
   return 0;
 }
 
+/** From this protocol on, a daemon too old for everything else still takes an update approval from a browser of today, on their own encrypted channel. */
+export const DIRECT_UPDATE_PROTOCOL = 51;
+
 export type Freshness = "current" | "outdated" | "ahead";
 /**
  * Where `mine` stands relative to `latest`. When both protocols are given they count first: a lower protocol is outdated

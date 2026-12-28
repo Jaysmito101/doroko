@@ -34,9 +34,10 @@ type Conn = {
   watch: Set<string>;
 };
 const WS_ID = /^[A-Za-z0-9_-]{1,64}$/, MAX_WATCH = 20;
-export function inboxChanged() {
-  for (const c of conns.values()) if (!c.pairingOnly) send(c, { id: "", ok: true, result: { inbox: true } });
-}
+const tellAll = (result: Record<string, true>) => { for (const c of conns.values()) if (!c.pairingOnly) send(c, { id: "", ok: true, result }); };
+export const inboxChanged = () => tellAll({ inbox: true });
+/** A `doroko update` in a terminal started or stopped waiting for approval. */
+export const updateRequestChanged = () => tellAll({ update: true });
 
 /** Tell each tab only about the workspaces it watches. */
 function rewatch() {

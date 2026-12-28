@@ -3,7 +3,7 @@ import { freshness, type Freshness } from "../shared/compareversion.ts";
 /**
  * The owner's devices, put together from who knows what: the account record of this browser says which belong to the account
  * (web/accountkey.ts), the devices themselves what each runs on, its shared name and when it was last up (`mesh.list`,
- * daemon/deviceinfo.ts), and the server only which are connected to it, being added, or turned away as too old.
+ * daemon/deviceinfo.ts), and the server only which are connected to it, being added, or must update first.
  */
 export type Told = {
   id: string; pk?: string; /** The device's own name, and the one the person gave it. */ own: string; alias?: string; group?: string; favorite: boolean;

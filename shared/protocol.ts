@@ -6,7 +6,6 @@ import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
 import { isAccountCred, isClientProof, isPqRootShape, isRevocations, type AccountCred, type ClientProof, type PqRoot, type Revocations } from "./account.ts";
 import { parseDeviceProof, type DeviceProof } from "./identity.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
-import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
@@ -55,9 +54,10 @@ export type ServerMsg =
   | { t: "challenge"; nonce: string }
   // welcome also tells the daemon what the server is: its protocol, its software version and the newest daemon it serves.
   // (Servers older than protocol 2 send only lastSeq: treat missing fields as protocol 1 / unknown version.)
-  | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string }
-  // the server refuses this daemon because it is too old or unsigned; `latest` is what to update to, `approval` the owner's signed yes to it
-  | { t: "incompatible"; minProtocol: number; latest: string; reason?: string; approval?: UpdateApproval }
+  // `limited` says why this daemon must update first: until it has, only its owner's browser reaches it here, to approve that.
+  | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string; limited?: string }
+  // the server refuses this daemon because it is too old even for that; `latest` is what it serves
+  | { t: "incompatible"; minProtocol: number; latest: string; reason?: string }
   | { t: "rpc"; id: string; method: string; params: unknown }
   // the answer to a device's `req`
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
@@ -140,7 +140,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     if (m?.t === "challenge" && typeof m.nonce === "string" && /^[A-Za-z0-9_-]{43}$/.test(m.nonce)) return { t: "challenge", nonce: m.nonce };
     if ((m?.t === "welcome" && Number.isSafeInteger(m.lastSeq) && m.lastSeq >= 0)) {
       const ver = (v: unknown) => (typeof v === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(v) ? v : "");
-      return { t: "welcome", lastSeq: m.lastSeq, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 ? m.protocol : 1, version: ver(m.version), latest: ver(m.latest) };
+      return { t: "welcome", lastSeq: m.lastSeq, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 ? m.protocol : 1, version: ver(m.version), latest: ver(m.latest), ...(typeof m.limited === "string" ? { limited: m.limited.slice(0, 200) } : {}) };
     }
     if (m?.t === "incompatible" && Number.isSafeInteger(m.minProtocol) && m.minProtocol > 0)
       return {
@@ -148,7 +148,6 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
         minProtocol: m.minProtocol,
         latest: typeof m.latest === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(m.latest) ? m.latest : "",
         ...(typeof m.reason === "string" ? { reason: m.reason.slice(0, 200) } : {}),
-        ...(isUpdateApproval(m.approval) ? { approval: cleanApproval(m.approval) } : {}),
       };
     if (m?.t === "res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
       return { t: "res", id: m.id, ok: m.ok, result: m.result, ...(typeof m.error === "string" ? { error: m.error.slice(0, 500) } : {}) };

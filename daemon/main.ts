@@ -25,7 +25,8 @@ import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
 import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
-import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, requestCliApproval, updateAndRestart } from "./update.ts";
+import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, requestCliApproval } from "./update.ts";
+import * as updaterequest from "./updaterequest.ts";
 import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus } from "./status.ts";
 import { recoverContinuations } from "./agentchat.ts";
 import * as continuous from "./continuous.ts";
@@ -101,6 +102,7 @@ function run() {
   recoverContinuations(logger);
   void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
+  updaterequest.watch(logger); // `doroko update` in a terminal here asks the browsers through this daemon
   let attempt = 0;
   let ws: WebSocket | null = null;
 
@@ -151,23 +153,22 @@ function run() {
           logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
           sock.close(1000, "server too old"); return;
         }
-        setStatus({ state: "connected", lastError: "", attempt: 0, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
-        logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
+        const first = m.limited && `${m.limited}${m.latest ? `; latest is ${m.latest}` : ""}. ${updatePolicy().allowRemote ? "Approve the update on this device's page in Doroko" : "Run doroko update and approve the request in a trusted browser"}: until then only your browser can reach it, for that.`;
+        if (first) logger.warn(first);
+        setStatus({ state: first ? "disconnected" : "connected", lastError: first || "", attempt: 0, nextRetryAt: 0, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
+        if (!first) logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
         if (m.protocol < PROTOCOL_VERSION) logger.warn(`the server is older than this daemon (protocol ${m.protocol} < ${PROTOCOL_VERSION}); some features may be unavailable until the server is updated`);
         uplink.connect({ send: (msg) => { if (sock.readyState === 1) sock.send(JSON.stringify(msg)); else throw new Error("offline"); } });
+        if (first) return; // it answers its owner's browser, and asks nothing of the server
         peerruntime.serverBack();
         void migrateLocalSchedules(logger);
         if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
           logger.info(`update available: ${VERSION} -> ${m.latest}`);
         }
       }
-      else if (m.t === "incompatible") { // the server refuses us until we update (too old or unsigned)
-        const base = m.reason || `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})`;
-        const newer = !!m.latest && cmpVersion(m.latest, VERSION) > 0, remote = updatePolicy().allowRemote;
-        const action = newer && remote ? "Approve the update in the dashboard." : "Run doroko update and approve the request in a trusted browser.";
-        const msg = `${base}${m.latest ? `; latest is ${m.latest}` : ""}. ${action}`;
+      else if (m.t === "incompatible") { // too old for this server altogether
+        const msg = `${m.reason || `the server requires a newer daemon (protocol ${m.minProtocol}+, this one is ${PROTOCOL_VERSION})`}${m.latest ? `; latest is ${m.latest}` : ""}.`;
         logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, latest: m.latest });
-        if (newer && remote && m.approval) void updateAndRestart(logger, cfg, "approved in the dashboard", { approval: m.approval });
       }
       else if (m.t === "res") uplink.onResponse(m);
       else if (m.t === "relay") relay.receive(m); // a sealed frame of a channel the server carries

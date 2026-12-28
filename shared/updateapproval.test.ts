@@ -43,11 +43,10 @@ test("CLI approvals are bound to a single invocation, separate from remote appro
   expect(approvalProblem(cli, { ...want, cliRequest, signed: release(6) })).toMatch(/different release/);
 });
 
-test("it travels through the RPC and the refusal message; junk does not", () => {
+test("it travels through the RPC only; nothing the server says carries one", () => {
   const a = approve();
   expect(validateRpc("daemon.update", { approval: { ...a, extra: 1 } })).toEqual({ force: false, approval: a });
   expect(validateRpc("daemon.update", { approval: "yes" })).toBeNull();
   const m = { t: "incompatible", minProtocol: 26, latest: "1.0.0" };
-  expect(parseServerMsg(JSON.stringify({ ...m, approval: a }))).toEqual({ ...m, approval: a } as any);
-  expect(parseServerMsg(JSON.stringify({ ...m, approval: { v: 1 } }))).toEqual(m as any);
+  expect(parseServerMsg(JSON.stringify({ ...m, approval: a }))).toEqual(m as any);
 });

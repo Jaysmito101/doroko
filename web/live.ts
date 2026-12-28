@@ -68,11 +68,12 @@ function setAway(v: boolean) { clearTimeout(awayTimer); if (away === v) return; 
  * Whether a device can be used now: the server says it is connected, or this tab reaches it without the server. While the server is away
  * only the second counts.
  */
-const connectedToServer = new Set<string>(), shownOnline = new Map<string, boolean>();
-export const deviceOnline = (dev: string) => (!away && connectedToServer.has(dev)) || reachable(dev);
-/** The server's list of devices, and which of them it has a connection to. */
-export function noteDevices(list: { id: string; online: boolean }[]) {
-  connectedToServer.clear();
+const connectedToServer = new Set<string>(), mustUpdate = new Set<string>(), shownOnline = new Map<string, boolean>();
+export const deviceOnline = (dev: string) => !mustUpdate.has(dev) && ((!away && connectedToServer.has(dev)) || reachable(dev));
+/** The server's list of devices, and which of them it has a connection to. One that must update first is reached for that, and counts as offline. */
+export function noteDevices(list: { id: string; online: boolean; refused?: boolean }[]) {
+  connectedToServer.clear(); mustUpdate.clear();
+  for (const d of list) if (d.refused) mustUpdate.add(d.id);
   for (const d of list) if (d.online) connectedToServer.add(d.id);
   shownOnline.clear();
   for (const d of list) shownOnline.set(d.id, deviceOnline(d.id));
@@ -165,7 +166,7 @@ function dispatchDashEvent(e: DashEvent) {
   if (e.t === "e2e" || e.t === "e2e_open") return;
   if (e.t === "relay") { pipes.get(e.ch)?.receive(e); return; }
   if (e.t === "online") {
-    if (e.online) { connectedToServer.add(e.dev); rtcWake(e.dev); } // a device that just came back: try it now, not after a backoff
+    if (e.online) { connectedToServer.add(e.dev); mustUpdate.delete(e.dev); rtcWake(e.dev); } // a device that just came back: try it now, not after a backoff
     else connectedToServer.delete(e.dev);
     shownOnline.set(e.dev, deviceOnline(e.dev));
   }

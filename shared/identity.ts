@@ -34,7 +34,6 @@ export const deviceText = (purpose: string, origin: string, nonce: string, id: s
   JSON.stringify(["doroko-device-v1", purpose, origin, nonce, id, idpk]);
 /** A new device takes the id it made itself, with the one-time token from the install command. */
 export const enrollPurpose = (tokenHash: string) => "enroll:" + tokenHash;
-export const updatePurpose = (request: string, release: string) => `update:${request}:${release}`;
 export function parseDeviceProof(v: unknown): DeviceProof | null {
   const p = v as Partial<DeviceProof> | null;
   if (!p || typeof p !== "object" || typeof p.id !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(p.id) || typeof p.idpk !== "string" || !/^[0-9a-f]{64}$/.test(p.idpk)

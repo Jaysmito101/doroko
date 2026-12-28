@@ -386,6 +386,49 @@ test("reactions: the person's and an agent's, here or from another device, and w
   expect(colleague.reacts).toEqual([]);
 });
 
+test("agents answering the person or spending time in their Room can send a private handoff", async () => {
+  const { teamHere } = await import("./desks.ts"), personas = await import("./persona.ts");
+  const enabled = personas.enabled();
+  personas.setSettings({ enabled: true, updatedAt: Date.now() });
+  const make = (id: string, name: string) => {
+    const p = personas.create({ name, voice: "Calm", work: ["notes"], field: "notes" }, "you");
+    const d = thread(id, {
+      title: name, turnList: [], attendance: { [p.id]: { until: 0 } },
+      desk: { persona: p.id, jobs: [], heard: {}, workspaces: [], speak: 0, looks: [], limitUntil: Date.now() + 60_000 },
+    }) as Parameters<typeof teamHere>[1];
+    chat.kit.threads.set(id, d);
+    return d;
+  };
+  const sender = make("3c3c3c3c3c3c3c3c", "Erin"), recipient = make("3d3d3d3d3d3d3d3d", "Nico");
+  try {
+    const turn = { ...thread(sender.id).turnList[0], state: "running", id: "aaaaaaaad001", prompt: "", blocks: [] } as const;
+    const active: Parameters<typeof teamHere>[2] = {
+      turn: { ...turn, blocks: [] }, job: { id: "active", kind: "call", thread: sender.id, turn: turn.id, at: 1, participation: "work", prompt: "", said: "Tell Nico" },
+      stopped: false, errands: 0, done: Promise.resolve(), bump() {},
+    };
+    sender.turnList.push(active.turn);
+    const tools = teamHere(log, sender, active, undefined, true);
+    expect(await tools.list()).toContain("Nico");
+    await expect(tools.ask({ agent: "@Nico", message: "Keep this in mind", sec: 0 })).rejects.toThrow("has not invited");
+    expect(await tools.ask({ agent: "@Nico", where: "private", message: "Keep this in mind", sec: 0 })).toMatchObject({ status: "sent" });
+    expect(sender.turnList.at(-1)).toMatchObject({ by: "Erin", prompt: "Keep this in mind", persona: { id: recipient.desk.persona } });
+    expect(recipient.desk.jobs).toMatchObject([{ from: "Erin", thread: sender.id }]);
+    await expect(teamHere(log, sender, active, undefined, false).list()).rejects.toThrow("not for this message");
+    const room = teamHere(log, sender, { ...active, job: { ...active.job, kind: "talk", participation: "room", said: "" } }, undefined, true);
+    expect(await room.list()).toContain("Nico");
+    await expect(room.ask({ agent: "@Nico", where: "thread", message: "New thread", sec: 0 })).rejects.toThrow('where: "private"');
+    await expect(room.post({ where: "thread", message: "New thread" })).rejects.toThrow("not for this message");
+    const sent = await room.ask({ agent: "@Nico", where: "private", message: "An idea from my Room", sec: 0 });
+    expect(sent).toMatchObject({ status: "sent" });
+    const privateTurn = sender.turnList.at(-1)!;
+    expect(privateTurn).toMatchObject({ prompt: "An idea from my Room", persona: { id: recipient.desk.persona } });
+    expect(await room.wait(privateTurn.id, 0)).toMatchObject({ status: "sent" });
+  } finally {
+    for (const d of [sender, recipient]) { chat.kit.threads.delete(d.id); personas.remove(d.desk.persona); }
+    personas.setSettings({ enabled, updatedAt: Date.now() });
+  }
+});
+
 test("a question of an agent on another device: the answer goes there, or starts its next message once that reply is over", async () => {
   const personas = await import("./persona.ts"), desks = await import("./desks.ts"), { hooks } = await import("./chatstate.ts");
   const p = personas.create({ name: "Zed", voice: "You ask.", work: ["x"], field: "x" }, "you"); personas.setSettings({ enabled: true, updatedAt: Date.now() }); personas.setHome(p.id, "Far");

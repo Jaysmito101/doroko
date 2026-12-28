@@ -20,7 +20,7 @@ import { isOffer, offer } from "./recovery.ts";
 import { MAX_SEALED, recoverPurpose } from "../shared/recovery.ts";
 import { slog } from "./slog.ts";
 import { admitBrowser, authenticateRequest, authorized, isRevoked, newChallenge, notePqRoot, noteRevocations, pqRootOf, revocationsOf, rootOf, takeChallenge, whenRevoked, whoIsHere, type Session } from "./auth.ts";
-import { parseDeviceProof, socketText, updatePurpose } from "../shared/identity.ts";
+import { parseDeviceProof, socketText } from "../shared/identity.ts";
 import { verifySig } from "../shared/account.ts";
 import { broadcastOnline, closeDash, connectedBrowsers, openDash, revalidate, sendDash, type DashData, browserWires, timeWire, wireAnswered, type Wire } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashMsg } from "../shared/protocol.ts";
@@ -30,9 +30,8 @@ import { handleUsage, noteBrowser, sawActivity, sawDevice } from "./usage.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
-import { approvalProblem, cleanApproval, releaseHash, type UpdateApproval } from "../shared/updateapproval.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
-import { DAEMON_VERSION, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
+import { DAEMON_VERSION, DIRECT_UPDATE_PROTOCOL, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
 // ---------- static assets (loaded once into memory => no path traversal surface) ----------
 const assets = new Map<string, { body: Uint8Array; type: string }>();
@@ -85,8 +84,9 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   return srv.requestIP(req)?.address ?? "unknown";
 }
 // ---------- device connections ----------
-/** `known`: who it proved to be, once it did. `legacy`: signed in the way daemons from before 0.5.15 did, and good for telling it to update or for authorizing it. */
-type DeviceData = Wire & { kind: "device"; nonce: string; host: string; ip: string; legacy?: Known; known?: Known; about?: About; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
+/** `known`: who it proved to be, once it did. `legacy`: signed in the way daemons from before 0.5.15 did, and good for telling it to update or for authorizing it.
+ * `limited`: why it must update first. Until then only a browser may talk to it, to approve that. */
+type DeviceData = Wire & { kind: "device"; nonce: string; host: string; ip: string; legacy?: Known; known?: Known; about?: About; limited?: string; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
 /** Daemons from this protocol on prove themselves with their credential, not with a secret this server gave them. */
 const SIGNED_DEVICES = 57;
 type About = { os: string; arch: string; version: string; protocol: number };
@@ -105,21 +105,21 @@ const relay = makeRelay({
 });
 setInterval(() => relay.sweep(), 60_000).unref();
 
-function activateDevice(ws: ServerWebSocket<DeviceData>, known: Known, about: About) {
+function activateDevice(ws: ServerWebSocket<DeviceData>, known: Known, about: About, limited?: string) {
   const again = ws.data.verified; // it was authorized while connected, and says who it is anew
-  ws.data.known = known; ws.data.about = about;
-  if (again) { broadcastOnline(known.owner, known.id, true); return; }
+  ws.data.known = known; ws.data.about = about; ws.data.limited = limited;
+  if (again) { broadcastOnline(known.owner, known.id, !limited); return; }
   ws.data.verified = true;
   const key = keyOf(known);
   relay.dropDevice(known.owner, known.id);
   conns.get(key)?.close(4000, "replaced");
   conns.set(key, ws);
-  refused.delete(key); waitingApprovals.delete(key); // it is in: anything more comes from the browser itself
+  refused.delete(key);
   ws.data.since = Date.now();
   timeWire(ws);
-  broadcastOnline(known.owner, known.id, true);
-  slog("device_connected", { device: known.id });
-  ws.send(JSON.stringify({ t: "welcome", lastSeq: 0, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
+  broadcastOnline(known.owner, known.id, !limited);
+  slog("device_connected", { device: known.id, ...(limited ? { limited: true } : {}) });
+  ws.send(JSON.stringify({ t: "welcome", lastSeq: 0, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION, ...(limited ? { limited } : {}) }));
 }
 
 // ---------- RPC relay (dashboard -> device) ----------
@@ -182,7 +182,6 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/enroll/status") return method === "GET";
   if (pathname === "/api/devices" || pathname === "/api/network/browsers" || pathname === "/api/network/server") return method === "GET";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "DELETE";
-  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
   if (pathname === "/api/account") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
   if (["/api/account/key/revocations", "/api/account/key/pq", "/api/account/key/forget"].includes(pathname)) return method === "POST";
@@ -269,46 +268,9 @@ if (hashes.size > 0 && existsSync(sigFile)) {
     slog("release_signature_invalid", { error: e instanceof Error ? e.message : String(e) });
   }
 }
-/** Why `a` does not approve the release served now for this device, or null. The device decides for itself; this only drops what it would refuse. */
-function approvalRefusal(device: string, a: unknown, cliRequest?: string): string | null {
-  if (!signedRelease) return "this server has no signed release to install";
-  const [owner, dev] = device.split("/") as [string, string], root = rootOf(owner);
-  if (!root) return "unknown device";
-  return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: root, revoked: revocationsOf(root), pqRoot: pqRootOf(root) });
-}
-// A waiting CLI polls every three seconds. Expire abandoned requests and keep their approvals
-// separate from the others so a reconnecting daemon never races the CLI to install.
-type CliUpdate = { id: string; name: string; expires: number; approval?: UpdateApproval };
-const cliUpdates = new Map<string, CliUpdate>();
-function pendingCliUpdate(dev: string) {
-  const item = cliUpdates.get(dev);
-  if (item && item.expires > Date.now()) return item;
-  cliUpdates.delete(dev);
-  return undefined;
-}
-setInterval(() => { for (const dev of cliUpdates.keys()) pendingCliUpdate(dev); for (const dev of waitingApprovals.keys()) approvalFor(dev); }, 60_000).unref();
-
-/**
- * Approvals reach a device straight from the browser. A device turned away as too old is the exception: no browser can talk to it, so its
- * approval waits here, in memory only, until it asks again (each minute or so). Nothing else is ever held: a device that is switched off
- * hears it from the browser once it is back.
- */
-const APPROVAL_WAIT_MS = 10 * 60_000;
-const waitingApprovals = new Map<string, { at: number; approval: UpdateApproval }>();
-function approvalFor(dev: string): UpdateApproval | undefined {
-  const w = waitingApprovals.get(dev);
-  if (w && Date.now() - w.at < APPROVAL_WAIT_MS && !approvalRefusal(dev, w.approval)) return w.approval;
-  waitingApprovals.delete(dev);
-  return undefined;
-}
-/** Devices turned away as too old: they look offline, but ask again every minute and update once their owner approves. */
+/** Devices too old for a browser to reach (before DIRECT_UPDATE_PROTOCOL): turned away, and shown for as long as they keep asking. */
 const refused = new Map<string, { at: number; known: Known; about: About }>();
 const turnedAway = (dev: string) => !conns.has(dev) && Date.now() - (refused.get(dev)?.at ?? 0) < 150_000;
-const refuse = (known: Known, about: About) => {
-  refused.set(keyOf(known), { at: Date.now(), known, about });
-  const approval = approvalFor(keyOf(known));
-  return approval ? { approval } : {};
-};
 setInterval(() => { for (const dev of refused.keys()) if (!turnedAway(dev)) refused.delete(dev); }, 60_000).unref();
 
 const releaseAllowed = () => Boolean(signedRelease) || (allowUnsigned && hashes.size > 0);
@@ -379,34 +341,15 @@ async function handleApi(c: Ctx): Promise<Response> {
     const protocol = Number(req.headers.get("x-doroko-protocol")), old = !req.headers.has("authorization") && protocol >= SIGNED_DEVICES ? null : byLegacySecret(req);
     if (!old && !(protocol >= SIGNED_DEVICES && !req.headers.has("authorization"))) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, "unauthorized"); }
     if (!releaseAllowed()) return err(503, "no signed release is currently available on this server");
-    // Pre-28 updaters can install from a plain release lookup, including via their old automatic setting.
-    // This compatibility check is only for rollout. New clients enforce approval locally even on an untrusted server.
-    if (old && (!Number.isSafeInteger(protocol) || protocol < 28) && !approvalFor(keyOf(old))) {
-      return err(403, "Approve the update on the device page in a trusted browser before updating this older daemon.");
-    }
+    // Updaters from before protocol 28 install whatever this answers, without asking their owner: they get nothing.
+    if (old && (!Number.isSafeInteger(protocol) || protocol < 28)) return err(403, "This daemon is too old to update. Run doroko uninstall on the device, then add it again from the dashboard.");
     const platforms: Record<string, { sha256: string; size: number }> = {};
     for (const [p, h] of hashes) platforms[p] = { sha256: h, size: sizes.get(p) ?? 0 };
     return json({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, platforms, ...(packed.size ? { packed: Object.fromEntries(packed) } : {}), ...(signedRelease ? { signed: signedRelease } : {}) });
   }
 
-  if (path === "/api/device/update-request" && method === "POST") {
-    if (!peek(`devauth:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
-    const body = await readJson(req), id = body?.cliRequest, proof = parseDeviceProof(body?.device);
-    if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return err(400, "invalid request ID");
-    const known = proof ? takeChallenge(body.nonce) ? proveDevice(proof, updatePurpose(id, String(body.release)), body.nonce, url.host) : "unknown" : byLegacySecret(req);
-    if (!known || typeof known === "string") { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, known === "removed" ? "this device was removed from its account" : "unauthorized"); }
-    const dev = keyOf(known);
-    if (!signedRelease || body.release !== releaseHash(signedRelease)) return err(409, "release changed, run doroko update again");
-    const current = pendingCliUpdate(dev);
-    if (current && current.id !== id) return err(409, "another CLI update is waiting for approval. If cancelled, retry in 20 seconds.");
-    if (current?.approval) {
-      cliUpdates.delete(dev);
-      const why = approvalRefusal(dev, current.approval, id);
-      return why ? err(400, why) : json({ approval: current.approval });
-    }
-    cliUpdates.set(dev, { id, name: known.name, expires: Date.now() + 20_000 });
-    return json({ pending: true });
-  }
+  // `doroko update` from before 0.5.19 asked for approval here. Browsers and devices settle that between themselves now.
+  if (path === "/api/device/update-request" && method === "POST") return err(410, "Approve this update on the device's page in Doroko instead");
 
   // `doroko account recover`: the device leaves the account's recovery copy for a new browser, sealed with a code this server never sees.
   if (path === "/api/device/recovery" && method === "POST") {
@@ -459,36 +402,15 @@ async function handleApi(c: Ctx): Promise<Response> {
       browsers: browserWires(s.userId),
     });
   }
-  // Only the devices that are here now: connected, turned away as too old, or waiting for an approval in a terminal. Which others there are the devices know.
+  // Only the devices that are here now: connected, or waiting to be updated. Which others there are the devices know.
   if (path === "/api/devices" && method === "GET") {
-    const row = (k: Known, about: Partial<About>, online: boolean) => {
-      const dev = keyOf(k);
-      return { id: k.id, name: k.name, ...about, ...(k.idpk ? { pk: k.idpk } : {}), online, member: k.member, cliRequest: pendingCliUpdate(dev)?.id,
-        ...(turnedAway(dev) ? { refused: true } : {}), ...(approvalFor(dev) ? { approved: true } : {}) };
-    };
-    const mine = connected(s.userId).map((c) => row(c.data.known!, c.data.about ?? {}, true)), seen = new Set(mine.map((d) => d.id));
-    for (const r of refused.values()) if (r.known.owner === s.userId && turnedAway(keyOf(r.known)) && !seen.has(r.known.id)) { seen.add(r.known.id); mine.push(row(r.known, r.about, false)); }
-    for (const [dev, r] of cliUpdates) { const [owner, id] = dev.split("/") as [string, string]; if (owner === s.userId && !seen.has(id) && pendingCliUpdate(dev)) mine.push({ id, name: r.name, online: false, member: true, cliRequest: r.id }); }
+    const row = (k: Known, about: Partial<About>, old: boolean) => ({ id: k.id, name: k.name, ...about, ...(k.idpk ? { pk: k.idpk } : {}), online: !old, member: k.member, ...(old ? { refused: true } : {}) });
+    const mine = connected(s.userId).map((c) => row(c.data.known!, c.data.about ?? {}, !!c.data.limited));
+    for (const r of refused.values()) if (r.known.owner === s.userId && turnedAway(keyOf(r.known))) mine.push(row(r.known, r.about, true));
     if (new URL(req.url).searchParams.has("here")) return json({ latest: DAEMON_VERSION, protocol: PROTOCOL_VERSION, devices: mine });
     // a tab still open from before 0.5.15 wants a plain list, until it is reloaded
     return json(mine.map(({ pk, ...d }) => ({ os: "", arch: "", version: "", ...d, created_at: 0, last_seen: d.online ? Date.now() : 0, latest: DAEMON_VERSION, ...(pk ? { fingerprint: fingerprint(pk) } : {}),
       freshness: freshness(d.version || "0.0.0", DAEMON_VERSION, d.protocol || 1, PROTOCOL_VERSION), protocolAhead: (d.protocol ?? 1) > PROTOCOL_VERSION })));
-  }
-  const upd = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})\/update$/.exec(path);
-  if (upd && method === "POST") {
-    if (!hit(`approve:${s.userId}`, 60, 3600_000)) return err(429, "too many requests");
-    const dev = at(s.userId, upd[1]!), body = await readJson(req);
-    const a = body?.approval, cliRequest = body?.cliRequest;
-    const pending = pendingCliUpdate(dev);
-    if (cliRequest !== pending?.id || pending?.approval) return err(409, "Update request changed. Refresh the device page.");
-    if (!pending && !turnedAway(dev)) return err(409, "Send the approval to the device itself.");
-    const why = approvalRefusal(dev, a, cliRequest);
-    if (why) return err(400, why);
-    const approval = cleanApproval(a as UpdateApproval);
-    if (pending) pending.approval = approval;
-    else waitingApprovals.set(dev, { at: Date.now(), approval });
-    sawActivity(s.userId, "device_update_approved", ip);
-    return json({ ok: true });
   }
   if (path === "/api/enroll" && method === "POST") {
     if (!hit(`enroll:${s.userId}`, 10, 3600_000)) return err(429, "too many tokens requested");
@@ -521,7 +443,7 @@ async function handleApi(c: Ctx): Promise<Response> {
 }
 
 // What devices ask for (server/devicerequests.ts) reaches other devices through the same validated RPC as the dashboard.
-const peers = (owner: string): Peer[] => connected(owner).map((c) => c.data.known!).filter((k) => k.member);
+const peers = (owner: string): Peer[] => connected(owner).filter((c) => !c.data.limited).map((c) => c.data.known!).filter((k) => k.member);
 initDeviceRequests({
   call: (to, method, params, timeoutMs) => {
     const p = validateRpc(method, params);
@@ -732,14 +654,14 @@ const server = Bun.serve<WsData>({
       }
       if (m.t === "req") { // allowlisted (server/devicerequests.ts)
         const k = ws.data.known!;
-        if (!k.member) { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: "this device is not authorized yet" })); return; }
+        if (!k.member || ws.data.limited) { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: k.member ? "this device must update first" : "this device is not authorized yet" })); return; }
         if (!hit(`devreq:${keyOf(k)}`, 120, 60_000)) { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: "slow down" })); return; }
         void deviceRequest(k, m.method, m.params).then(
           (result) => { try { ws.send(JSON.stringify({ t: "res", id: m.id, ok: true, result })); } catch {} },
           (e) => { try { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) })); } catch {} });
         return;
       }
-      if (m.t === "relay") { const { ch, to, t: _, ...body } = m; if (ws.data.known!.member) relay.fromDevice(ws.data.known!.owner, ws.data.known!.id, to, ch, body); return; }
+      if (m.t === "relay") { const { ch, to, t: _, ...body } = m, k = ws.data.known!; if (k.member && !(to && (ws.data.limited || conns.get(at(k.owner, to))?.data.limited))) relay.fromDevice(ws.data.known!.owner, ws.data.known!.id, to, ch, body); return; }
       if (m.t === "hello") {
         const about = { os: m.os, arch: m.arch, version: m.version, protocol: m.protocol };
         if (ws.data.verified && !hit(`rehello:${keyOf(ws.data.known!)}`, 30, 60_000)) return;
@@ -754,9 +676,15 @@ const server = Bun.serve<WsData>({
         const there = conns.get(keyOf(who));
         if (!who.member && there && there.data.known?.idpk !== who.idpk) return ws.close(4003, "unknown device"); // a guest takes nobody's place
         if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
-        if (!protocolOk(m.protocol, config.minDaemonProtocol)) { // too old to talk to: tell it why and what to update to
-          ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, ...refuse(who, about) }));
-          return ws.close(4002, "daemon too old");
+        // Too old or not properly signed: it stays connected, but only for its owner's browser to approve its update, on their own channel.
+        let limited: string | undefined;
+        if (!protocolOk(m.protocol, config.minDaemonProtocol)) {
+          limited = `the server requires a newer daemon (protocol ${config.minDaemonProtocol}+, this one is ${m.protocol})`;
+          if (m.protocol < DIRECT_UPDATE_PROTOCOL) { // no browser of today can talk to it either
+            refused.set(keyOf(who), { at: Date.now(), known: who, about });
+            ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: "this daemon is too old to update. Run doroko uninstall, then add this device again from the dashboard" }));
+            return ws.close(4002, "daemon too old");
+          }
         }
         if (requireSignedDaemons) {
           const rejectReason = verifyConnectingDaemon({
@@ -765,12 +693,11 @@ const server = Bun.serve<WsData>({
           });
           if (rejectReason) {
             slog("daemon_unsigned_rejected", { device: who.id, version: m.version, protocol: m.protocol, os: m.os, arch: m.arch, ip: ws.data.ip, reason: rejectReason });
-            ws.send(JSON.stringify({ t: "incompatible", minProtocol: config.minDaemonProtocol, latest: DAEMON_VERSION, reason: rejectReason, ...refuse(who, about) }));
-            return ws.close(4002, "unsigned daemon rejected");
+            limited = rejectReason;
           }
         }
         const fresh = !ws.data.verified;
-        activateDevice(ws as ServerWebSocket<DeviceData>, who, about);
+        activateDevice(ws as ServerWebSocket<DeviceData>, who, about, limited?.slice(0, 200));
         if (fresh) sawDevice(who.owner, who.id, ws.data.ip, m);
       }
     },

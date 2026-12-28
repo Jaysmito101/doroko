@@ -21,6 +21,9 @@ export const updateApprovalText = (a: Omit<UpdateApproval, "client">, cliRequest
   return cliRequest === undefined ? text : `${text}|cli|${cliRequest}`;
 };
 
+/** The id `doroko update` gives its request in a terminal. */
+export const isCliRequest = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+
 export function isUpdateApproval(v: unknown): v is UpdateApproval {
   if (!v || typeof v !== "object") return false;
   const a = v as Record<string, unknown>;

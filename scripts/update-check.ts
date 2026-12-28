@@ -13,7 +13,6 @@ import { platformKey } from "../shared/platform.ts";
 import { signManifest, type SignedRelease } from "../shared/release.ts";
 import { releaseHash, updateApprovalText } from "../shared/updateapproval.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION } from "../shared/version.ts";
-import { createEncryptedDashboardClient } from "./dashboard-client.ts";
 import { prepareIdentity } from "../web/accountkey.ts";
 
 const root = join(import.meta.dir, ".."), tmp = mkdtempSync(join(tmpdir(), "doroko-updchk-")), win = process.platform === "win32";
@@ -101,7 +100,7 @@ try {
     writeFileSync(join(sb.dir, "policy.json"), JSON.stringify({ updates: { auto: true } }));
     sb.start();
     const d = await until(async () => { const x = await strict.device(id); return x?.refused && x; }, 20_000);
-    ok(d && !d.online, "a refused device shows as waiting for approval");
+    ok(d && !d.online, "a device that must update first shows as waiting for that");
     await Bun.sleep(4000);
     ok(sb.version() === "0.0.1" && /Approve the update/.test(sb.status().lastError), "it does not update by itself, and says why", sb.log());
     // the same device as a server from before 0.5.15 knew it, by a secret
@@ -110,12 +109,15 @@ try {
     old.query("INSERT INTO devices VALUES (?, ?, 'check', 'linux', 'x64', '0.0.1', 1, '', ?)").run(id, new Bun.CryptoHasher("sha256").update(strict.signer.root).digest("hex"), new Bun.CryptoHasher("sha256").update(secret).digest("hex"));
     old.close();
     const legacy = () => fetch(strict.B + "/api/device/release", { headers: { authorization: `Bearer ${id}.${secret}` } });
-    ok((await legacy()).status === 403, "older clients cannot fetch an unapproved update through their legacy release lookup");
-    const good = await strict.approve(id, signed), foreign = await normal.approve(id, signed);
-    ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: foreign })).status === 400, "another account's approval is refused");
-    ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: await strict.approve(id, otherRelease) })).status === 400, "an approval of another release is refused");
-    ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: good })).status === 200 && (await strict.device(id)).approved, "the owner's approval waits for it");
-    ok((await legacy()).status === 200, "older clients can fetch the approved release");
+    ok((await legacy()).status === 403, "daemons that would install without asking get no release");
+    const good = await strict.approve(id, signed), foreign = await normal.approve(id, signed), dash = strict.dash(() => sb.pub());
+    const send = (approval: unknown) => dash.rpc(id, "daemon.update", { force: false, approval });
+    ok((await send(foreign)).status !== 200, "another account's approval is refused");
+    ok((await send(await strict.approve(id, otherRelease))).status !== 200, "an approval of another release is refused");
+    ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: good })).status === 404, "the server takes no approvals");
+    const sent = await send(good);
+    ok(sent.status === 200 && sent.data.result?.updating === true, "the browser reaches it and hands it the owner's approval", JSON.stringify(sent));
+    dash.close();
     ok(await until(() => sb.version() === DAEMON_VERSION, 90_000), "the device then updates by itself", sb.log());
   };
   // 2: approved from the browser, on the direct channel; the server keeps nothing for a device that is only switched off
@@ -125,10 +127,8 @@ try {
     await Bun.sleep(3000);
     ok(sb.version() === "0.0.1", "and is not updated without approval");
     const approval = await normal.approve(id, signed);
-    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409, "the server does not take an approval for a connected device");
     await sb.stop();
     await until(async () => !(await normal.device(id))?.online, 20_000);
-    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409 && !(await normal.device(id))?.approved, "nor for one that is switched off");
     sb.start();
     ok(await until(async () => (await normal.device(id))?.online, 20_000), "it is back", sb.log());
     const dash = normal.dash(() => sb.pub());
@@ -156,7 +156,7 @@ try {
       const m = JSON.parse(String(raw));
       if (m.t === "rpc_res") { answers.set(m.id, m); if (answers.size === 4) ws.close(); return; }
       if (m.t !== "hello") return;
-      if (conns++) { ws.send(JSON.stringify({ t: "incompatible", minProtocol: 99, latest: DAEMON_VERSION, ...(conns % 2 ? { approval: bad } : {}) })); return; }
+      if (conns++) { ws.send(JSON.stringify({ t: "incompatible", minProtocol: 99, latest: DAEMON_VERSION, approval: bad })); return; }
       ws.send(JSON.stringify({ t: "welcome", lastSeq: 0, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
       for (const [rid, params] of Object.entries({ none: {}, force: { force: true }, bad: { approval: bad }, junk: { approval: "yes" } })) ws.send(JSON.stringify({ t: "rpc", id: rid, method: "daemon.update", params }));
     } } });
@@ -178,8 +178,9 @@ try {
     ok(run("updates", "--auto", "on").exitCode !== 0 && run("updates", "--signed", "off").exitCode !== 0, "removed switches fail explicitly");
     sb.start();
     ok(await until(async () => (await normal.device(id))?.online, 20_000), "CLI test daemon connects", sb.log());
-    ok(run("update", "--check").exitCode === 10 && !(await normal.device(id)).cliRequest, "--check reports without requesting approval");
-    const dashboard = createEncryptedDashboardClient(normal.B, normal.signer, () => undefined);
+    ok(run("update", "--check").exitCode === 10 && !existsSync(join(sb.dir, "update-request.json")), "--check reports without requesting approval");
+    let dash = normal.dash(() => sb.pub()); // what the device page does, on its own channel to the device
+    const asked = async () => (await dash.rpc(id, "daemon.updateRequest", {}).catch(() => null))?.data?.result?.id as string | undefined;
     try {
       const start = (...args: string[]) => {
         const proc = Bun.spawn([sb.exe, "update", ...args], { env: sb.env, cwd: tmp, stdout: "pipe", stderr: "pipe" });
@@ -187,30 +188,37 @@ try {
         return proc;
       };
       const proc = start();
-      const cliRequest = await until(async () => (await normal.device(id))?.cliRequest, 15_000);
+      const cliRequest = await until(asked, 15_000);
       if (!cliRequest) throw new Error("CLI request missing, exit " + proc.exitCode);
-      const send = (approval: unknown, request = cliRequest) => dashboard.api(`/api/devices/${id}/update`, "POST", { cliRequest: request, approval });
+      const send = (approval: unknown, request = cliRequest) => dash.rpc(id, "daemon.update", { cliRequest: request, approval });
       ok(proc.exitCode === null && sb.version() === "0.0.1", "CLI waits without installing");
-      ok((await send(await normal.approve(id, signed))).status === 400, "a remote approval cannot authorize the CLI");
-      ok((await send(await normal.approve(id, otherRelease, cliRequest))).status === 400, "CLI rejects another release");
-      ok((await send(await strict.approve(id, signed, cliRequest))).status === 400, "CLI rejects another account");
+      ok(!JSON.stringify((await normal.call("/api/devices")).data).includes(cliRequest), "the server hears nothing of the request");
+      ok((await send(await normal.approve(id, signed))).status !== 200, "a remote approval cannot authorize the CLI");
+      ok((await send(await normal.approve(id, otherRelease, cliRequest))).status !== 200, "CLI rejects another release");
+      ok((await send(await strict.approve(id, signed, cliRequest))).status !== 200, "CLI rejects another account");
       const good = await normal.approve(id, signed, cliRequest);
-      ok((await send(good)).status === 200, "a trusted browser approves via the encrypted dashboard connection");
+      ok((await send(good)).status === 200, "a trusted browser approves on its own channel to the device");
+      dash.close();
       const exit = await until(() => proc.exitCode !== null, 60_000);
       if (!exit) throw new Error("CLI update did not finish");
       ok(proc.exitCode === 0 && sb.version() === DAEMON_VERSION, "approved CLI installs and restarts", await new Response(proc.stderr).text() + sb.log());
-      ok(await until(async () => { const d = await normal.device(id); return d?.online && d.version === DAEMON_VERSION && !d.approved && !d.cliRequest; }, 20_000), "updated CLI reconnects without leaving an approval behind", sb.log());
+      ok(await until(async () => { const d = await normal.device(id); return d?.online && d.version === DAEMON_VERSION; }, 20_000) && !existsSync(join(sb.dir, "update-approval.json")) && !existsSync(join(sb.dir, "update-request.json")), "updated CLI reconnects without leaving an approval behind", sb.log());
       ok(run("update", "--check").exitCode === 0, "--check reports up to date after installation");
-      ok((await send(good)).status === 409 && !(await normal.device(id)).approved, "a completed request cannot become an offline approval");
+      dash = normal.dash(() => sb.pub());
+      ok((await send(good)).status !== 200, "a completed request cannot become an offline approval");
       ok(run("update", "--rollback").exitCode !== 0 && sb.version() === DAEMON_VERSION, "rollback cannot bypass approval");
       const force = start("--force");
-      const next = await until(async () => (await normal.device(id))?.cliRequest, 15_000);
-      ok(next && next !== cliRequest && (await send(good, next)).status === 400 && force.exitCode === null, "--force needs a new approval even for the same release");
+      const next = await until(asked, 15_000);
+      ok(next && next !== cliRequest && (await send(good, next)).status !== 200 && force.exitCode === null, "--force needs a new approval even for the same release");
       force.kill();
       await force.exited;
-      ok(await until(async () => !(await normal.device(id)).cliRequest, 25_000), "cancelling the command clears its pending request");
-      ok((await send(await normal.approve(id, signed, next), next)).status === 409, "a cancelled request cannot be approved later");
-    } finally { dashboard.close(); }
+      ok(await until(async () => !(await asked()), 25_000), "cancelling the command clears its pending request");
+      ok((await send(await normal.approve(id, signed, next), next)).status !== 200, "a cancelled request cannot be approved later");
+      dash.close();
+      await sb.stop();
+      const alone = start("--force");
+      ok(await alone.exited !== 0 && /doroko start/.test(await new Response(alone.stderr).text()), "without the daemon it says to start it");
+    } finally { dash.close(); }
   };
   for (const r of await Promise.allSettled([waits(), later(), hostile(), cli()])) if (r.status === "rejected") ok(false, "scenario ran", (r.reason as Error).stack);
 } finally {

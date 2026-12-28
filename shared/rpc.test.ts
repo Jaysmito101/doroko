@@ -78,11 +78,15 @@ describe("validateRpc", () => {
     expect(validateRpc("git.log", { ws, limit: 10, ref: "--all" })).toBeNull();
     expect(validateRpc("git.log", { ws })).toEqual({ ws, limit: 30, skip: 0 });
   });
-  test("daemon.update takes only an optional boolean force", () => {
+  test("daemon.update takes a boolean force, and the id of a command waiting in a terminal", () => {
     expect(validateRpc("daemon.update", {})).toEqual({ force: false });
     expect(validateRpc("daemon.update", { force: true })).toEqual({ force: true });
     expect(validateRpc("daemon.update", { force: "yes" })).toBeNull();
     expect(validateRpc("daemon.update", { url: "https://evil.example/x.exe" })).toEqual({ force: false }); // unknown keys are dropped
+    const cliRequest = crypto.randomUUID();
+    expect(validateRpc("daemon.update", { cliRequest })).toEqual({ force: false, cliRequest });
+    expect(validateRpc("daemon.update", { cliRequest: "../../x" })).toBeNull();
+    expect(validateRpc("daemon.updateRequest", { extra: 1 })).toEqual({});
   });
   test("branch delete / merge take a safe ref name only", () => {
     expect(validateRpc("git.branch.delete", { ws, name: "feature/x-1" })).toEqual({ ws, name: "feature/x-1" });

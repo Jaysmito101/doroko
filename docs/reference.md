@@ -110,24 +110,27 @@ with its own, plus the newest daemon it serves. Either side can be the outdated 
 - **Daemon ahead of the server** (e.g. you updated a device but not the server): the dashboard says to update the server, and
   the daemon logs that the server is older than it.
 - **The protocol is part of the version.** A device on an older protocol than the server counts as outdated even when the version numbers match, and a protocol bump keeps it out until it is updated (developers: add the new protocol to `PROTOCOL_FIRST_VERSION` in `shared/version.ts` and bump `package.json`; a test checks).
-- **Too old to talk** (`DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a future protocol break): the server refuses the connection
-  with a clear reason. The dashboard shows *Approve update* for it; once you approve, the daemon updates itself and reconnects.
+- **Must update first** (an older protocol, `DOROKO_MIN_DAEMON_PROTOCOL` on the server, or a build that is not properly signed): the server
+  lets the device in for one thing only. Your browser can reach it to approve its update; it cannot be used, and your other devices do not reach it through the server. The
+  dashboard shows *Approve update* for it; once you approve, the daemon updates itself and reconnects.
+- **Too old even for that** (before protocol 51, daemon 0.4.65): the server turns it away. Run `doroko uninstall` on it and add it again.
 
-Approve updates on the device page in a trusted browser. An offline device installs the approved release when it reconnects.
+Approve updates on the device page in a trusted browser. An offline device installs the approved release once it is back and Doroko is open in that browser.
 The daemon verifies both signatures before downloading, checks the binary's SHA-256 and size, runs a self-check, then swaps it in and restarts.
 
 - `doroko update` prints a link and request ID. Open the link in a trusted browser, match the ID, and approve within 10 minutes.
+  The command asks through the daemon running beside it, so Doroko has to be running on the device (`doroko start`).
   Ctrl+C cancels the wait. Each run needs a fresh approval, including `doroko update --force` for a reinstall.
 - `doroko update --check` only reports availability (exit code 10 when an update is available).
 - `doroko updates --remote off` blocks dashboard-initiated installs. You can still start a request from the CLI and approve it in the browser.
 - Pair the device with your account key before updating. Legacy settings for unattended or unsigned updates have no effect.
-- For clients before protocol 28, approve the upgrade on the device page first. The server withholds release details from those clients until approval, including for their old `--check` command.
+- In a terminal of a daemon before 0.5.19, `doroko update` cannot ask for approval any more. Approve that update on the device page.
 
 Every daemon update needs **both** a valid Ed25519 release signature **and** an approval of exactly that release for that
 device, signed by one of the account's trusted browsers (`shared/updateapproval.ts`). The browser hands the approval to the device over
 their encrypted channel. For a device that is switched off, the browser keeps it and sends it once the device is back and Doroko is open there.
-Two cases pass through the server, which holds the approval in memory only: a device turned away as too old, which no browser can reach (it asks
-again every minute or so; at most 10 minutes), and `doroko update` waiting in a terminal. The device checks every approval itself, so a
+A device that must update first and `doroko update` waiting in a terminal get theirs the same way. The server only introduces the two, as for
+every connection: it never receives an approval or hears that a command waits for one. The device checks every approval itself, so a
 compromised server cannot push a build, even with the signing key. It also serves the dashboard's code, though, so tampered dashboard code
 in a trusted browser could sign an approval: keep the release signing key off the server to close that (see SECURITY.md). Check with
 `bun scripts/update-check.ts`.

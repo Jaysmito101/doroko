@@ -932,7 +932,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const reminder = deskReminder(p.name, hostname(), location, hands, job.from === "Scheduled task" ? "a task the person scheduled" : job.from ? `${one(safeText(job.from), 60)}, another agent` : job.participation ? "new messages in a conversation you take part in" : job.prompt ? "the person" : "a mention of your name in the chat");
     br = bridge.open({ logger, mode: "chat", ws: target?.ws ?? DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, hooks: {
       mind: mindHooks(logger, d, r, { hands, place: target?.desk ? undefined : target, where }, seen),
-      team: teamHere(logger, d, r, target, !hints && !job.invite && job.kind !== "compact" && job.participation !== "room"),
+      team: teamHere(logger, d, r, target, !hints && !job.invite && job.kind !== "compact"),
       ...(job.remote ? { elsewhere: true as const } : {}),
       ...(job.kind === "compact" ? {} : {
         ask: (q: any) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); r.bump(); },
@@ -1124,12 +1124,16 @@ function settleHelper(r: Running) {
   }
 }
 /** The other agents, for one that answers here. In a chat on another device, that device does it. */
-function teamHere(logger: Logger, d: DeskThread, r: Running, t: Thread | undefined, can: boolean): TeamHooks {
+export function teamHere(logger: Logger, d: DeskThread, r: Running, t: Thread | undefined, can: boolean): TeamHooks {
   const no = async () => { throw new ApiError(409, "not for this message: just answer it"); }, owner = `desk:${d.id}`;
   const none: TeamHooks = { list: no, ask: no, wait: no, post: no, reading: no, react: no, invite: no };
   if (!can) return none;
   const alone = team(logger, d, () => r.turn.id, { persona: d.desk.persona, name: d.title, left: r.job.from ? -1 : 0, owner, stopped: () => r.stopped, desk: d }); // on its own page: private messages
-  if (r.job.kind === "talk") return alone;
+  if (r.job.participation === "room") return { ...none, list: alone.list, wait: alone.wait, ask: async (q) => {
+    if (q.where !== "private") throw new ApiError(403, 'from your Room, send to another agent with where: "private"');
+    return alone.ask(q);
+  } };
+  if (r.job.kind === "talk" || (!r.job.remote && r.job.thread === d.id)) return alone;
   if (!r.job.remote) return t && r.place ? team(logger, t, () => r.place!.turn.id, { persona: d.desk.persona, name: d.title, left: r.job.participation || (r.job.left ?? 0) > 0 ? 0 : -1, owner, stopped: () => r.stopped, desk: d }) : none;
   const far = async (what: string, input: Record<string, unknown>, sec: number): Promise<any> => {
     if (r.want || r.helper) throw new ApiError(409, "your helper is still on its last task: helper.wait, or helper.stop");
@@ -1383,7 +1387,7 @@ function roomInitiative(logger: Logger, d: DeskThread, p: Persona, now: number) 
   const turn: Turn = { id: hex(6), prompt: "", via: "round", startedAt: now, endedAt: 0, state: "running", held: "Opening its room", attachments: [], blocks: [], rev: 0, participating: true };
   d.desk.roomWorkDay = dayOf(now);
   d.desk.jobs.push({ id: hex(), kind: "talk", participation: "room", thread: d.id, turn: turn.id, at: now, said: "",
-    prompt: `[This is your own time in your Room. Look at your current notes and open ideas. If you see a concrete useful thing to explore or prepare, work on it in your Room, then send the person a short DM only if the result is worth sharing. Existing interests: ${interests.join(", ")}. Do not assume a new request from the person or touch shared projects. If there is nothing worth doing, say exactly (no reply).]` });
+    prompt: `[This is your own time in your Room. Look at your current notes and open ideas. If you see a concrete useful thing to explore or prepare, work on it in your Room, then send the person a short DM only if the result is worth sharing. If you have something worth saying to another agent, you can start a private exchange with chat.send {"to": "@name", "where": "private", "message": "what you want to say"}. Existing interests: ${interests.join(", ")}. Do not assume a new request from the person or touch shared projects. If there is nothing worth doing, say exactly (no reply).]` });
   chat.appendConversationTurn(d, turn);
   pump(logger, d);
   return true;
