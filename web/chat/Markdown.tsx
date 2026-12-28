@@ -1,10 +1,10 @@
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { toast } from "../api.ts";
 import { Code } from "./highlight.tsx";
 import { fenceFile } from "./syntax.ts";
 import { Icon } from "../icons.tsx";
-import { type Block, type Inline, parseMarkdown } from "./markdown.ts";
+import { type Block, type Inline, parseMarkdown, toMarkdown } from "./markdown.ts";
 
 /**
  * Renders markdown as real elements (never as HTML), so nothing in a reply can inject markup. `renderImage` decides how a
@@ -31,6 +31,20 @@ export function CodeBlock({ lang, text, open }: { lang?: string; text: string; o
   );
 }
 
+/** Copies a table or a quote. A table also goes along as a real one, so that it lands in cells in a spreadsheet or document. */
+function Copyable({ text, label, table, children }: { text: () => string; label: string; table?: boolean; children: ComponentChildren }) {
+  const [copied, setCopied] = useState(false), box = useRef<HTMLDivElement>(null);
+  const copy = async () => {
+    try {
+      const plain = text(), html = table ? box.current?.querySelector("table")?.outerHTML : undefined;
+      if (html && typeof ClipboardItem === "function") await navigator.clipboard.write([new ClipboardItem({ "text/plain": new Blob([plain], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }) })]);
+      else await navigator.clipboard.writeText(plain);
+      setCopied(true); setTimeout(() => setCopied(false), 1500);
+    } catch { toast("Could not copy", true); }
+  };
+  return <div class={"md-copybox" + (table ? " of-table" : "")} ref={box}>{children}<button type="button" class="md-copy" onClick={() => void copy()} aria-label={copied ? "Copied" : label} title={copied ? "Copied" : label}><Icon name={copied ? "check" : "copy"} size={14} /></button></div>;
+}
+
 function Inl({ nodes, img, fh }: { nodes: Inline[]; img?: ImageRenderer; fh?: FileHref }) {
   return <>{nodes.map((n, i) => {
     switch (n.t) {
@@ -53,16 +67,16 @@ function Blk({ b, img, fh }: { b: Block; img?: ImageRenderer; fh?: FileHref }) {
     case "h": { const H = (`h${b.n + 2}`) as "h3"; return <H class="md-h"><Inl nodes={b.c} img={img} fh={fh} /></H>; }
     case "code": return <CodeBlock lang={b.lang} text={b.text} open={b.open} />;
     case "hr": return <hr />;
-    case "quote": return <blockquote>{b.c.map((x, i) => <Blk key={i} b={x} img={img} fh={fh} />)}</blockquote>;
+    case "quote": return <Copyable text={() => toMarkdown(b.c)} label="Copy quote"><blockquote>{b.c.map((x, i) => <Blk key={i} b={x} img={img} fh={fh} />)}</blockquote></Copyable>;
     case "list": {
       const items = b.items.map((it, i) => <li key={i}>{it.map((x, k) => <Blk key={k} b={x} img={img} fh={fh} />)}</li>);
       return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
     }
     case "table": return (
-      <div class="md-table"><table>
+      <Copyable table text={() => toMarkdown([b])} label="Copy table"><div class="md-table"><table>
         <thead><tr>{b.head.map((c, i) => <th key={i}><Inl nodes={c} img={img} fh={fh} /></th>)}</tr></thead>
         <tbody>{b.rows.map((r, i) => <tr key={i}>{r.map((c, k) => <td key={k}><Inl nodes={c} img={img} fh={fh} /></td>)}</tr>)}</tbody>
-      </table></div>
+      </table></div></Copyable>
     );
   }
 }

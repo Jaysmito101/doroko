@@ -1,44 +1,31 @@
 import { randomBytes } from "node:crypto";
+import { alertTag, alertText, decide, inQuiet, noticeHref } from "../shared/alerts.ts";
 import type { DeviceNotice } from "../shared/bridge.ts";
-import type { DeviceJob } from "../shared/protocol.ts";
+import * as relay from "./relay.ts";
+import { announced, describe, type Notice } from "./notices.ts";
 
 /**
- * What the daemon sends the server on its own (not answers to the server's requests):
- *   job     a queued job the server delivered has finished (protocol 19+)
- *   req     a request of the server, answered with `res`: an agent using the account calendar (protocol 19+)
- * main.ts connects this to the live socket and says which protocol the server speaks; nothing is sent to a server too old to understand
- * it. While disconnected, a few recent job reports wait here and go out on the next connection.
+ * What the daemon asks the server on its own (`req`, answered with `res`): introductions to other devices and relay settings
+ * (server/devicerequests.ts). main.ts connects this to the live socket. Notices to the person start here too; they do not involve the server.
  */
-type Out = DeviceJob;
-const MIN: Record<Out["t"] | "req", number> = { job: 19, req: 19 };
-let link: { send: (m: unknown) => void; protocol: number } | null = null;
-const queue: { m: Out; at: number }[] = [];
-const MAX_QUEUE = 50, MAX_AGE_MS = 6 * 3600_000;
+let link: { send: (m: unknown) => void } | null = null;
 const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
-/** Connected to a server speaking `protocol` (or disconnected: null). */
-export function connect(l: { send: (m: unknown) => void; protocol: number } | null) {
+/** Connected to the server (or disconnected: null). */
+export function connect(l: { send: (m: unknown) => void } | null) {
   link = l;
-  if (!l) { for (const [id, p] of pending) { clearTimeout(p.timer); pending.delete(id); p.reject(new Error("disconnected from the server")); } return; }
-  const now = Date.now();
-  for (const q of queue.splice(0)) if (now - q.at < MAX_AGE_MS) send(q.m);
+  relay.connect(l && ((m) => l.send(m)));
+  if (!l) { for (const [id, p] of pending) { clearTimeout(p.timer); pending.delete(id); p.reject(new Error("disconnected from the server")); } }
 }
 
-function send(m: Out) {
-  if (link && link.protocol >= MIN[m.t]) { try { link.send(m); return; } catch { /* queue it */ } }
-  else if (link) return; // connected to a server that cannot use it: drop
-  queue.push({ m, at: Date.now() });
-  if (queue.length > MAX_QUEUE) queue.shift();
-}
+/** Whether there is a connection to the server right now. */
+export const linked = () => !!link;
 
-/** One sealed stream frame for another of this account's devices. Throws when there is no connection to the server (the stream above ends). */
-export function sendFrame(to: string, env: unknown) {
-  if (!link) throw new Error("not connected to the Doroko server right now");
-  link.send({ t: "pf", to, env });
-}
-
-export function sendNotice(n: Omit<DeviceNotice, "t">) {
-  const plain = { title: n.title.slice(0, 120), body: n.body.slice(0, 1000) };
+/** Tell the person: into the list on all their devices (sealed to their browsers), and as an alert to the browsers that asked for one while Doroko is closed. */
+export function sendNotice(raw: Omit<DeviceNotice, "t">) {
+  let n: Notice = raw;
+  try { if (!raw.who) n = describe(raw); } catch { /* it still goes out */ }
+  n = { ...n, title: n.title.slice(0, 120), body: n.body.slice(0, 1000) };
   void (async () => {
     let pub: import("../shared/sealbox.ts").InboxPublic | null = null;
     try { pub = (await import("./account.ts")).inboxKey(); } catch { /* not enrolled */ }
@@ -46,20 +33,29 @@ export function sendNotice(n: Omit<DeviceNotice, "t">) {
     const { seal } = await import("../shared/sealbox.ts");
     const { loadConfig } = await import("./config.ts");
     const { replica } = await import("./peerruntime.ts");
+    const { quiet, chats, targets } = replica().alerts(), what = decide(n, chats[n.thread ?? ""], inQuiet(quiet));
+    if (what === "drop") return;
     const ts = Date.now();
     const id = ts * 4096 + (randomBytes(2).readUInt16BE() & 4095);
     const dev = loadConfig().deviceId;
-    const sealed = await seal(pub, JSON.stringify({ ...n, ...plain, dev, ts, id }));
+    const sealed = await seal(pub, JSON.stringify({ ...n, ...(what === "list" ? { silent: true } : {}), dev, ts, id }));
     replica().addNotice(id, sealed);
     (await import("./rtcrpc.ts")).inboxChanged();
+    announced(n, id);
+    if (what === "alert" && targets.size) await pushAll(targets, { ...alertText(n), tag: alertTag(n), hash: noticeHref({ ...n, dev, thread: n.thread ?? "" }), ...(n.ask ? { ask: true as const } : {}) });
   })().catch(() => {});
 }
-export function sendJob(j: Omit<DeviceJob, "t">) { send({ t: "job", ...j }); }
+/** Returns how many browsers took it. One that no longer exists is forgotten. */
+export async function pushAll(targets: Map<string, import("../shared/alerts.ts").PushTarget>, m: import("./push.ts").PushMessage): Promise<number> {
+  const { push } = await import("./push.ts"), { loadConfig } = await import("./config.ts"), { replica } = await import("./peerruntime.ts");
+  const contact = new URL(loadConfig().server).origin; // who to ask about these alerts: the server's address, never the person's
+  const got = await Promise.all([...targets].map(async ([id, to]) => { const r = await push(to, m, contact); if (r === "gone") replica().alerts({ drop: id }); return r; }));
+  return got.filter((r) => r === "sent").length;
+}
 
-/** Ask the server something (the account calendar). Fails at once when not connected to a server that supports it. */
+/** Ask the server something. Fails at once when not connected. */
 export function request<T = unknown>(method: string, params: unknown, timeoutMs = 20_000): Promise<T> {
   if (!link) return Promise.reject(new Error("not connected to the Doroko server right now; try again shortly"));
-  if (link.protocol < MIN.req) return Promise.reject(new Error("the Doroko server is too old for this (update the server)"));
   const id = randomBytes(9).toString("base64url");
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(id); reject(new Error("the server did not answer in time")); }, timeoutMs);

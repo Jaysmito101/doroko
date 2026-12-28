@@ -37,7 +37,7 @@ export const plan: Capability = {
     answer: `{"id", "status", "answer"?: {"decision": "approve" | "changes", "note"?, "comments": [{"block"?, "quote"?, "text"}]}, "summary"?}. "waiting": call ask.wait with the id.`,
     async run(s, i) {
       if (!planSections(i.markdown).length) throw bad("the plan is empty");
-      return postStructured(s, { question: i.title, extra: { kind: "plan", title: i.title, markdown: i.markdown }, minutes: i.timeoutMinutes, wait: i.wait, notice: `A plan to sign off: ${i.title}` });
+      return postStructured(s, { question: i.title, extra: { kind: "plan", title: i.title, markdown: i.markdown }, minutes: i.timeoutMinutes, wait: i.wait });
     },
   }],
 };

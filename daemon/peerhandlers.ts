@@ -95,6 +95,13 @@ export function makeHandlers(logger: () => Logger): PeerHandlers {
       const r = startOrQueue(() => { id = chat.send(logger(), { ws, agent, prompt: header + op.message, via: "agent", ...(op.thread ? { thread: op.thread } : {}), ...(op.model ? { model: op.model } : {}), ...(op.effort ? { effort: op.effort } : {}) }).id; }, `message from ${clean(peer.name)}`);
       return { ...described, queued: !r.started, started: r.started, ...(id ? { id } : {}) };
     },
+    // a browser the person has open elsewhere, on its way in through that device: the same two sealed requests the server may relay
+    async dash(_peer, op) {
+      const { handleRpc } = await import("./rpc.ts");
+      const r = await handleRpc(logger(), op.method, op.params, "server");
+      if (!r.ok) throw new Error(r.error ?? "refused");
+      return r.result;
+    },
     async desk(peer, op) { return desks.serve(logger(), clean(peer.name), op); },
     // stopping a reply here: the same switch as messages (an agent there acting on conversations here), and never on a read-only device
     async stop(peer, op) {

@@ -77,7 +77,7 @@ describe("daemon post-quantum E2E RPC", () => {
     let rx: Promise<void> = Promise.resolve(), frame = 0;
     dc.onMessage.subscribe((raw) => {
       const whole = asm.add(typeof raw === "string" ? raw : Buffer.from(raw as Uint8Array).toString("utf8"));
-      if (typeof whole === "string" && whole !== "bad") rx = rx.then(async () => { replies.push(await rs.decrypt("s", JSON.parse(whole))); });
+      if (typeof whole === "string" && whole !== "bad") rx = rx.then(async () => { const m = await rs.decrypt<any>("s", JSON.parse(whole)); if (m.id || m.result?.terminal) replies.push(m); }); // hints (devices it reaches, notifications) come on their own
     });
     const ask = async (id: string, method: string, params: unknown) => { for (const f of toFrames(JSON.stringify(await rs.encrypt("c", { id, method, params })), frame++)) dc.send(f); };
     await ask("req-read-0001", "fs.read", { ws: "w1", path: "secret.txt" });

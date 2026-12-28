@@ -21,5 +21,8 @@ export async function ask<T>(ch: Channel, op: PeerOp): Promise<T> {
 }
 
 /** The line of the approval card that says how this travels and whose key it is (first contact: say how to check it). */
-export const trustLine = (c: Contact) =>
-  `End-to-end encrypted: the server cannot read it. Key of "${c.name}": ${c.fingerprint}${c.firstContact ? `\nFIRST TIME with this device: to be sure it is really "${c.name}", compare that key with \`doroko fingerprint\` run on it.` : ""}`;
+export const trustLine = (c: Contact) => {
+  const first = c.firstContact;
+  c.firstContact = false; // the channel stays open: the next request on it is not the first any more
+  return `End-to-end encrypted: the server cannot read it. Key of "${c.name}": ${c.fingerprint}${first ? `\nFIRST TIME with this device: to be sure it is really "${c.name}", compare that key with \`doroko fingerprint\` run on it.` : ""}`;
+};

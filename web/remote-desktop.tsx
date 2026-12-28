@@ -5,8 +5,7 @@ import { Icon } from "./icons.tsx";
 import { href } from "./router.ts";
 import { Button, Card, Empty, ErrorBox, Field, Header, IconButton, Notice, Select } from "./ui.tsx";
 import type { Device } from "./devices.tsx";
-import { liveActive, sendDesktop, subscribeDesktop } from "./live.ts";
-import type { DashEvent, DesktopInput } from "../shared/protocol.ts";
+import type { DesktopInput } from "../shared/protocol.ts";
 import { validDesktopSdp } from "../shared/protocol.ts";
 import { parseCtlError, parseCtlReply, type CtlReply } from "../shared/desktopquality.ts";
 import { VideoStatsPanel } from "./videostats.tsx";
@@ -16,7 +15,6 @@ const REQUIRED_PROTOCOL = 16;
 const MAX_ZOOM = 5;
 
 type Monitor = { id: string; name: string; primary: boolean; width?: number; height?: number };
-type DesktopEvent = Extract<DashEvent, { t: "desktop" }>;
 type ActiveSession = { id: string; deviceId: string; pc: RTCPeerConnection; dc: RTCDataChannel; ctl: RTCDataChannel; timeout?: ReturnType<typeof setTimeout> };
 type ViewState = "idle" | "preparing" | "connecting" | "connected" | "error";
 type TouchMode = "trackpad" | "touch";
@@ -219,20 +217,18 @@ export function RemoteDesktopPage() {
     setViewState(nextState);
   }
 
-  async function receiveSignal(event: DesktopEvent) {
+  async function answered(id: string, answer: { sdp: string; control: boolean }) {
     const run = active.current;
-    if (!run || event.session !== run.id) return;
-    if (event.event === "error") { finishSession(false, "error", event.message); return; }
+    if (!run || id !== run.id) return;
     try {
-      await run.pc.setRemoteDescription({ type: "answer", sdp: event.sdp });
-      if (active.current === run) { setCanControl(event.control); setViewState("connecting"); }
+      await run.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+      if (active.current === run) { setCanControl(answer.control); setViewState("connecting"); }
     } catch (cause) {
       finishSession(true, "error", cause instanceof Error ? cause.message : "The device returned an invalid WebRTC answer.");
     }
   }
 
   useEffect(() => {
-    const unsubscribe = subscribeDesktop((event) => { void receiveSignal(event); });
     const syncFullscreen = () => {
       const on = document.fullscreenElement === viewer.current;
       setFullscreen(on);
@@ -245,7 +241,6 @@ export function RemoteDesktopPage() {
     document.addEventListener("fullscreenchange", syncFullscreen);
     window.addEventListener("resize", onResize);
     return () => {
-      unsubscribe();
       document.removeEventListener("fullscreenchange", syncFullscreen);
       window.removeEventListener("resize", onResize);
       finishSession(true);
@@ -316,7 +311,7 @@ export function RemoteDesktopPage() {
       // opened: the server cannot swap them (and with them the DTLS fingerprints that protect the video)
       const ans = await rpc<{ sdp: string; control: boolean }>(deviceId, "desktop.start", { session: id, monitor: monitorId, sdp });
       if (active.current !== run) { void rpc(deviceId, "desktop.stop", { session: id }).catch(() => {}); return; }
-      await receiveSignal({ t: "desktop", session: id, event: "answer", sdp: ans.sdp, control: ans.control } as DesktopEvent);
+      await answered(id, ans);
     } catch (cause) {
       if (active.current === run) finishSession(true, "error", cause instanceof Error ? cause.message : "Could not start remote desktop.");
     }

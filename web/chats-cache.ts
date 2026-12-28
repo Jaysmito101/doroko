@@ -100,7 +100,7 @@ export async function readCachedChats(deviceId: string): Promise<ThreadSummary[]
 }
 
 /** Replace a device's local copy after a successful live response. */
-export async function writeCachedChats(deviceId: string, threads: ThreadSummary[]): Promise<void> {
+export async function writeCachedChats(deviceId: string, threads: ThreadSummary[], savedAt = Date.now()): Promise<void> {
   let db: IDBDatabase | undefined;
   try {
     db = await openDb();
@@ -108,7 +108,7 @@ export async function writeCachedChats(deviceId: string, threads: ThreadSummary[
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const plaintext = new TextEncoder().encode(JSON.stringify(threads.slice(0, 1000)));
     const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
-    const record: ChatRecord = { deviceId, iv: iv.slice().buffer, cipher, savedAt: Date.now() };
+    const record: ChatRecord = { deviceId, iv: iv.slice().buffer, cipher, savedAt };
     await new Promise<void>((resolve, reject) => {
       const tx = db!.transaction(CHATS, "readwrite");
       tx.objectStore(CHATS).put(record);
@@ -121,6 +121,23 @@ export async function writeCachedChats(deviceId: string, threads: ThreadSummary[
   } finally {
     db?.close();
   }
+}
+
+/**
+ * The list of a device that is switched off, as another device carries it (daemon/chatlists.ts): replaces this browser's copy when it is
+ * newer, keeping what only the copy knows. Returns the list then.
+ */
+export async function takeCarriedChats(deviceId: string, at: number, threads: unknown): Promise<ThreadSummary[] | null> {
+  let db: IDBDatabase | undefined;
+  try {
+    db = await openDb();
+    const record = await requestResult(db.transaction(CHATS, "readonly").objectStore(CHATS).get(deviceId)) as ChatRecord | undefined;
+    if (!Array.isArray(threads) || (record && record.savedAt >= at)) return null;
+  } catch { return null; } finally { db?.close(); }
+  const had = new Map((await readCachedChats(deviceId) ?? []).map((t) => [t.id, t]));
+  const list = threads.filter(isThreadSummary).map((t) => { const { resolved: _, ...old } = had.get(t.id) ?? {} as Partial<ThreadSummary>; return { ...old, ...t }; });
+  await writeCachedChats(deviceId, list, at);
+  return list;
 }
 
 const done = (tx: IDBTransaction, what: string) => new Promise<void>((resolve, reject) => {

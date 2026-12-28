@@ -60,11 +60,24 @@ export type CustomTool = {
 export type CustomToolView = Omit<CustomTool, "headers"> & { headerNames?: string[] };
 
 /** What a device tells its owner's dashboards (also kept in the server's inbox). */
-export type NoticeKind = "ask" | "notify" | "schedule";
+export type NoticeKind = "ask" | "notify" | "schedule" | "reply";
 export type NoticeLevel = "info" | "success" | "warn" | "error";
 /** `sealed`: title and body are encrypted to the account's inbox key (shared/sealbox.ts) and travel as one ciphertext in `body`. */
-export type DeviceNotice = { t: "notice"; ws: string; thread?: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; sealed?: true };
-export type InboxItem = { id: number; dev: string; device: string; ws: string; thread: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; ts: number; read: boolean; sealed?: true };
+export type DeviceNotice = { t: "notice"; ws: string; thread?: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; sealed?: true } & NoticeAbout;
+/** What a notification is about (added by daemon/notices.ts; only ever travels sealed). */
+export type NoticeAbout = {
+  /** The side threads down to where it happened ("a.b"); `thread` is the main conversation then. */ side?: string;
+  /** The message it leads to. */ turn?: string;
+  /** The question that waits for an answer. */ ask?: string;
+  /** From an agent's own page (a direct message): whose. */ desk?: string;
+  /** The conversation's title. */ chat?: string;
+  who?: { id: string; name: string; emoji: string; hue: number; v: number; agent?: string };
+  /** It leads to a page instead of a conversation. */ page?: "devices";
+  /** The question can be answered right in the list: with these, or in words. */ options?: string[]; allowText?: true;
+  /** Its text stays off lock screens. */ private?: true;
+  /** Listed without an alert (quiet hours, or a muted chat). */ silent?: true;
+};
+export type InboxItem = { id: number; dev: string; device: string; ws: string; thread: string; kind: NoticeKind; level: NoticeLevel; title: string; body: string; ts: number; read: boolean; sealed?: true } & NoticeAbout;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const line = (v: unknown, max: number, empty = false): string | null => {
@@ -151,7 +164,7 @@ const clean = (s: string, max: number) => s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f
 export function parseNotice(m: Record<string, unknown>): DeviceNotice | null {
   if (typeof m.ws !== "string" || !WS_ID.test(m.ws)) return null;
   if (m.thread !== undefined && (typeof m.thread !== "string" || !HEX16.test(m.thread))) return null;
-  if (m.kind !== "ask" && m.kind !== "notify" && m.kind !== "schedule") return null;
+  if (m.kind !== "ask" && m.kind !== "notify" && m.kind !== "schedule" && m.kind !== "reply") return null;
   const level = m.level === "success" || m.level === "warn" || m.level === "error" ? m.level : "info";
   if (m.sealed === true) { // only the account's browsers can read it: the server stores it as it is
     if (typeof m.body !== "string" || m.body.length > 16_000 || !/^s1\.[A-Za-z0-9+/]+={0,2}$/.test(m.body)) return null;
@@ -160,5 +173,20 @@ export function parseNotice(m: Record<string, unknown>): DeviceNotice | null {
   if (typeof m.title !== "string" || typeof m.body !== "string") return null;
   const title = clean(m.title.replace(/\s+/g, " "), BRIDGE_LIMITS.noticeTitle), body = clean(m.body, BRIDGE_LIMITS.noticeBody);
   if (!title) return null;
-  return { t: "notice", ws: m.ws, ...(m.thread ? { thread: m.thread } : {}), kind: m.kind, level, title, body };
+  return { t: "notice", ws: m.ws, ...(m.thread ? { thread: m.thread } : {}), kind: m.kind, level, title, body, ...noticeAbout(m) };
+}
+/** The optional parts of a notice: whatever does not check out is left off, the notice itself still shows. */
+function noticeAbout(m: Record<string, unknown>): NoticeAbout {
+  const out: NoticeAbout = {}, id = (v: unknown) => typeof v === "string" && HEX16.test(v) ? v : undefined, w = isObj(m.who) ? m.who : undefined;
+  if (typeof m.side === "string" && /^[0-9a-f]{16}(\.[0-9a-f]{16}){0,7}$/.test(m.side)) out.side = m.side;
+  if (typeof m.turn === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(m.turn)) out.turn = m.turn;
+  if (id(m.ask)) out.ask = id(m.ask);
+  if (typeof m.desk === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(m.desk)) out.desk = m.desk;
+  if (typeof m.chat === "string" && m.chat.trim()) out.chat = clean(m.chat.replace(/\s+/g, " "), 80);
+  if (w && typeof w.id === "string" && typeof w.name === "string" && typeof w.emoji === "string" && typeof w.hue === "number" && typeof w.v === "number")
+    out.who = { id: w.id.slice(0, 64), name: clean(w.name, 60), emoji: w.emoji.slice(0, 16), hue: Math.min(360, Math.max(0, Number(w.hue) || 0)), v: w.v, ...(typeof w.agent === "string" ? { agent: w.agent.slice(0, 40) } : {}) };
+  if (m.page === "devices") out.page = "devices";
+  if (Array.isArray(m.options) && m.options.length <= BRIDGE_LIMITS.options && m.options.every((o) => typeof o === "string" && o && o.length <= BRIDGE_LIMITS.option)) out.options = m.options as string[];
+  for (const k of ["allowText", "private", "silent"] as const) if (m[k] === true) out[k] = true;
+  return out;
 }

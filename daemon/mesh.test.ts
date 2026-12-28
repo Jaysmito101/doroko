@@ -35,3 +35,12 @@ test("discovery outage preserves targets, revoked peers are excluded and dropped
   await mesh.refresh([key]);
   expect(calls).toBe(2);
 });
+
+test("a device reached the long way is tried straight again after a minute, then less often", async () => {
+  let now = 0; const straight: number[] = [];
+  const mesh = new Mesh("a", async () => [{ id: "b", idpk: "b".repeat(64) }], {
+    maintain() {}, connected: () => true, roundabout: () => true, async connect(_who, s) { if (s) straight.push(now / 60_000); },
+  }, () => {}, () => now);
+  for (; now <= 40 * 60_000; now += 20_000) { await mesh.refresh([]); await Promise.resolve(); }
+  expect(straight).toEqual([1, 3, 7, 15, 25, 35]);
+});

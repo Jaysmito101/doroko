@@ -95,7 +95,9 @@ h3 > .thread-fold { padding: 0; }
 .transcript-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .transcript-wrap::after { content: ""; position: absolute; left: 0; right: 14px; bottom: 0; height: 18px; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 .transcript { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; }
-.transcript-in { max-width: 760px; margin: 0 auto; padding: var(--sp-3) var(--sp-3) var(--sp-5); }
+/* the conversation and its message box share one width */
+.chatsplit { --chat-w: 1120px; }
+.transcript-in { max-width: var(--chat-w, 1120px); margin: 0 auto; padding: var(--sp-3) var(--sp-3) var(--sp-5); }
 .turn { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-3) 0 var(--sp-4); }
 .turn-wrap:last-child .turn { animation: arrive .18s ease-out; }
 .divider { display: flex; align-items: center; gap: 12px; padding: var(--sp-2) 0; font-size: var(--fs-xs); color: var(--text-3); text-align: center; }
@@ -219,6 +221,9 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .md-table th, .md-table td { padding: 7px 12px; text-align: left; vertical-align: top; }
 .md-table tbody tr, .md-table thead { border-top: 1px solid var(--border); } .md-table thead { border-top: 0; }
 .md-table th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
+.md-copybox { position: relative; } .md-copybox > * { margin: 0; }
+.md-copybox > .md-copy { position: absolute; top: 3px; right: 3px; justify-content: center; width: 28px; padding: 0; color: var(--text-3); }
+.md-copybox.of-table > .md-copy { background: var(--surface-2); } .md-copybox.of-table th:last-child { padding-right: 38px; } .md-copybox > blockquote { min-height: 34px; padding-right: 36px; }
 .md-img { display: block; }
 .md-imgbtn { display: block; padding: 0; border: 1px solid var(--border); border-radius: var(--r-4); overflow: hidden; background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 14px 14px; cursor: zoom-in; }
 .md-imgbtn img { display: block; max-width: min(100%, 560px); max-height: 400px; height: auto; }
@@ -282,7 +287,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .composer-file > span { display: grid; min-width: 0; }
 .composer-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .composer-img button { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-1); background: var(--overlay); color: #fff; }
-.composer.floating { width: 100%; max-width: calc(760px + var(--sp-3) * 2); margin: 0 auto; padding-top: 0; padding-bottom: var(--sp-3); }
+.composer.floating { width: 100%; max-width: calc(var(--chat-w, 1120px) + var(--sp-3) * 2); margin: 0 auto; padding-top: 0; padding-bottom: var(--sp-3); }
 .composer.floating .composer-box { box-shadow: var(--shadow-soft); }
 .composer.floating .composer-box:focus-within { box-shadow: var(--shadow-soft), 0 0 0 3px var(--accent-soft); }
 /* phones: one row (+, message, send) until it needs more, so the conversation keeps the screen */
@@ -425,6 +430,25 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .branch-pick-label { padding: 8px var(--sp-4) 2px; }
 .chatsplit .agent-side-list > .stack { gap: 0; }
 .chatsplit .agent-side-list > .stack > p { margin: var(--sp-2) 4px; }
+
+/* two lines a row */
+.chatsplit .chats-tabs { padding: calc(var(--sp-2) + var(--sat)) var(--sp-2) 0; }
+.chatsplit .agent-side-list { padding-inline: 6px; }
+.chatsplit .chats-bar { margin-inline: -6px; padding: var(--sp-2); }
+.chatsplit .chats-tabs .seg { padding: 2px; border: 0; } .chatsplit .chats-tabs .seg button { min-height: 28px; }
+.chatsplit .thread-search input { border-color: transparent; } .chatsplit .thread-search input:focus { border-color: var(--accent); }
+.chatsplit .thread-day { padding: 10px 8px 3px; font-size: 11px; }
+.chatsplit .threads { gap: 1px; }
+.chatsplit .thread.sel { box-shadow: inset 2px 0 0 var(--accent); }
+.chatsplit .thread-link { align-items: center; gap: 10px; min-height: 46px; padding: 5px 8px; }
+.chatsplit .thread-mark { margin: 0; } .chatsplit .thread-mark .mark { width: 30px; height: 30px; font-size: 10.5px; }
+.chatsplit .thread-main { gap: 0; }
+.chatsplit .thread-title { font-weight: 500; } .chatsplit .is-new .thread-title { font-weight: 700; } .chatsplit .thread-sub b { font-weight: 550; }
+.thread-line { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-xs); }
+.thread-line .thread-sub { flex: 1 1 0; min-width: 0; color: var(--text-3); } .is-new .thread-line .thread-sub { color: var(--text-2); font-weight: 500; }
+.thread-where { flex: 0 1 auto; max-width: 42%; padding: 0 5px; border-radius: var(--r-1); background: var(--surface-2); color: var(--text-3); font-size: 10.5px; line-height: 16px; } .sel .thread-where, .thread:hover .thread-where { background: var(--surface-3); }
+.thread-line .thread-count { margin: 0; gap: 3px; font-size: 10.5px; color: var(--text-3); }
+@media (pointer: coarse) { .chatsplit .thread-link { min-height: 52px; } }
 
 /* the new chat's bar: where it runs, as a compact "device / workspace" path */
 .newchat-head { gap: 4px; padding-inline: var(--sp-2) var(--sp-3); }

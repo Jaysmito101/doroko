@@ -2,13 +2,17 @@ import { Overlay } from "./overlay.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { acceptKeyExchange, initiateKeyExchange, isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer, type PqSession } from "../shared/pqc.ts";
-import { validPeerOp, type PeerOp, type QueryOp, type ScheduleOp, type SendOp, type ShellOp, type StopOp, type ModelOp, type DeskOp, type FetchOp } from "../shared/peerops.ts";
+import { acceptKeyExchange, initiateKeyExchange, isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqDir, type PqEnvelope, type PqOffer, type PqSession } from "../shared/pqc.ts";
+import { validPeerOp, type PeerOp, type QueryOp, type ScheduleOp, type SendOp, type ShellOp, type StopOp, type ModelOp, type DeskOp, type FetchOp, type DashOp } from "../shared/peerops.ts";
 import { fingerprint, verifySignature, type Identity } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import { credValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
 import { verifyPq } from "../shared/pqsig.ts";
-import type { PeerTransport, Wire } from "./peerrtc.ts";
+import { NoPath, type PeerTransport, type Wire } from "./peerrtc.ts";
+import { relayWire } from "./sealedwire.ts";
+import { byName } from "./deviceinfo.ts";
+import { RELAY_ID } from "../shared/relay.ts";
+import { RTC_REPLAY_WIDE } from "../shared/rtcrpc.ts";
 import { randomBytes } from "node:crypto";
 
 /**
@@ -20,6 +24,8 @@ import { randomBytes } from "node:crypto";
  *     server cannot sit in the middle. Each device remembers the key of every device it has talked to (peers.json) and refuses a changed one,
  *     like SSH. The first contact is trust-on-first-use: compare the fingerprints (`doroko fingerprint` on each device) to be sure of it.
  *   - When the account has a post-quantum root, both ends also sign with ML-DSA-65 (shared/pqsig.ts), and an Ed25519 signature alone is refused.
+ *   - One channel carries both devices' requests, whichever of them made it: each seals with its own direction's key. So a pair needs one
+ *     handshake, not two.
  *   - Requests are validated by the RECEIVING device after decrypting (shared/peerops.ts); the server cannot vouch for them.
  */
 export class PeerError extends Error {}
@@ -96,6 +102,7 @@ export type PeerHandlers = {
   model(peer: { id: string; name: string }, op: ModelOp): Promise<unknown>;
   fetch(peer: { id: string; name: string }, op: FetchOp): Promise<unknown>;
   desk(peer: { id: string; name: string }, op: DeskOp): Promise<unknown>;
+  dash(peer: { id: string; name: string }, op: DashOp): Promise<unknown>;
 };
 
 export type Contact = { id: string; name: string; fingerprint: string; firstContact: boolean };
@@ -107,8 +114,12 @@ const answerMsg = (from: string, to: string, o: PqOffer, a: PqAnswer) => te.enco
 
 /** The wire dropped while a request was out: it can be sent again (the other device remembers request ids, so nothing runs twice). */
 class Lost extends PeerError {}
-const PING_MS = 15_000, IDLE_CLOSE_MS = 120_000, CALL_MS = 170_000, ATTEMPTS = 3;
+const PING_MS = 8_000, DEAD_PINGS = 3, IDLE_CLOSE_MS = 120_000, CALL_MS = 170_000, ATTEMPTS = 3;
 const rid = () => randomBytes(12).toString("base64url");
+/** Stream frames say who opened the stream they are on: the device that made the channel ("f") or the one that answered it ("F"). */
+const tagOf = (opener: PqDir) => opener === "c" ? "f" : "F";
+const streamKey = (sid: string, tag: string) => tag === "f" ? sid : sid + "!";
+const other = (d: PqDir): PqDir => d === "c" ? "s" : "c";
 
 export class Channel {
   via: string[] = [];
@@ -124,11 +135,19 @@ export class Channel {
   private pending = new Map<string, { resolve: (env: PqEnvelope) => void; reject: (e: Error) => void }>();
   private lastUsed = Date.now();
   private pinger: ReturnType<typeof setInterval> | undefined;
-  constructor(private node: PeerNode, private session: PqSession, readonly contact: Contact, readonly idpk: string, readonly root?: string) {}
+  /** `mine`: "c" on the device that made this channel, "s" on the one that answered it. */
+  constructor(private node: PeerNode, private session: PqSession, readonly contact: Contact, readonly idpk: string, readonly root?: string, readonly mine: PqDir = "c") {}
+  /** The device that made the channel. */
+  get dialer() { return this.mine === "c" ? this.node.opts.id : this.contact.id; }
+  /** Straight to the other device (or through TURN), not carried by another device or the server. */
+  get straight() { return !this.via.length && this.wire?.transport !== "Server relay"; }
   get sid() { return this.session.sid; }
   /** The WebRTC wire under this channel (daemon/peerrtc.ts): replies and stream frames come back on it; pings keep it (and the NAT path) alive. */
   attach(wire: Wire) {
     this.wire = wire;
+    if (this.mine === "c" && this.root && !this.via.length) this.node.overlay.attach({ ...this.contact, idpk: this.idpk }, wire, this.root); // in the same go, so neither misses what comes first
+    const entry = this.mine === "c" ? this.node.dialed(this.session, this.contact, this.idpk, this.root, wire) : undefined;
+    let pending = 0;
     wire.onMessage((m) => {
       const x = m as { k?: unknown; id?: unknown; env?: unknown };
       this.lastReceived = Date.now();
@@ -137,23 +156,48 @@ export class Channel {
         this.sample = { ms: Math.round(at - this.sent), at };
         this.sent = 0;
       }
-      if (x.k !== "o" && x.k !== "mesh" && x.k !== "replica1") this.lastUsed = Date.now();
+      if (x.k === "r" || x.k === "q" || x.k === "f" || x.k === "F") this.lastUsed = Date.now();
+      if (entry) this.node.serve(entry, wire, m); // the other device's own requests, on the channel this one made
       if (x.k === "r" && typeof x.id === "string" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS)) { const p = this.pending.get(x.id); if (p) { this.pending.delete(x.id); p.resolve(x.env); } }
-      else if (x.k === "f" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === this.sid) this.node.handleFrame(this.contact.id, x.env);
+      else if (x.k === tagOf(this.mine) && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === this.sid) this.node.handleFrame(this.contact.id, x.env, x.k as string);
     });
     wire.onClose(() => this.lost());
     const ping = () => {
       this.sent = performance.now();
-      try { wire.send({ k: "p", id: this.sent }); } catch { wire.close(); this.lost(); }
+      try { wire.send({ k: "p", id: this.sent, two: 1 }); } catch { wire.close(); this.lost(); } // `two`: requests may come the other way too
     };
+    this.ping = ping;
     this.pinger = setInterval(() => {
       if (!this.wire?.open) return this.lost();
-      if (Date.now() - this.lastReceived >= 4 * PING_MS) { this.wire.close(); this.lost(); return; }
-      if (!this.node.maintained(this.contact.id) && Date.now() - this.lastUsed > IDLE_CLOSE_MS && !this.pending.size && !this.node.hasStream(this.sid)) { this.wire.close(); return; } // idle: let it go; the next use reconnects
+      if (pending && (wire.pending ?? 0) < pending) this.lastReceived = Date.now(); // a big message is still going out: that is not silence
+      pending = wire.pending ?? 0;
+      if (Date.now() - this.lastReceived >= DEAD_PINGS * PING_MS) { this.wire.close(); this.lost(); return; }
+      // idle, and not one to keep (or a second one to the same device): the device that made it lets it go; the next use reconnects
+      if (this.mine === "c" && !(this.node.maintained(this.contact.id) && this.node.current(this)) && Date.now() - this.lastUsed > IDLE_CLOSE_MS && !this.pending.size && !this.node.hasStream(this.sid)) { this.wire.close(); return; }
       ping();
     }, PING_MS);
     this.pinger.unref?.();
     ping();
+  }
+  private ping = () => {};
+  /** Check now: a wire that does not answer within `ms` is closed (after sleep or a network change, instead of waiting for missed pings). */
+  probe(ms = 4000) {
+    if (this.closed || !this.wire?.open) return;
+    const at = Date.now(), left = this.wire.pending ?? 0;
+    this.ping();
+    setTimeout(() => { if (!this.closed && this.lastReceived < at && !(left && (this.wire?.pending ?? 0) < left)) { this.wire?.close(); this.lost(); } }, ms).unref?.();
+  }
+  /** Resolves once the other device answers on the wire (a relayed one says nothing by itself when it cannot work). */
+  answered(ms: number): Promise<void> {
+    const from = Date.now(), before = this.lastReceived;
+    return new Promise((resolve, reject) => {
+      const look = () => {
+        if (this.lastReceived > before || this.sample) return resolve();
+        if (this.closed || Date.now() - from > ms) return reject(new PeerError("the other device did not answer through the relay"));
+        setTimeout(look, 50);
+      };
+      look();
+    });
   }
   private lost() {
     if (this.closed) return;
@@ -164,11 +208,11 @@ export class Channel {
     this.node.dropChannel(this);
   }
   /** Use this channel as a stream of frames (instead of one request at a time). Frames the other device sends arrive at `h`. */
-  openStream(h: StreamHandle): StreamIO { this.lastUsed = Date.now(); return this.node.registerStream(this.session, this.contact, h, this.wire); }
+  openStream(h: StreamHandle): StreamIO { this.lastUsed = Date.now(); return this.node.registerStream(this.session, this.contact, h, this.wire, this.mine); }
   /** Remember this device's key (first contact only). Call it once the person has agreed to go ahead. */
   commit() { this.node.pinIfNew(this.contact.id, this.contact.name, this.idpk); }
   private async once<T>(op: PeerOp, id: string): Promise<T> {
-    const env = await this.session.encrypt("c", op);
+    const env = await this.session.encrypt(this.mine, op);
     const back = await new Promise<PqEnvelope>((resolve, reject) => {
       if (!this.wire?.open || this.closed) return reject(new Lost("the channel to the other device is closed"));
       const t = setTimeout(() => { this.pending.delete(id); reject(new PeerError("the other device did not answer in time")); }, CALL_MS);
@@ -181,10 +225,16 @@ export class Channel {
   async setup<T>(link: PeerLink, op: unknown) {
     return this.decode<T>(await link.rpc(this.contact.id, await this.session.encrypt("c", op)));
   }
+  /** Take the server's relay as this channel's wire: the other device agrees to it first, over the encrypted setup. */
+  async relayed(link: PeerLink, id: string, pipe: import("../shared/relay.ts").RelayPipe) {
+    try { await this.setup(link, { op: "relay", ch: id }); } catch (e) { pipe.close(); throw e; }
+    this.attach(relayWire(pipe, this.session, this.mine));
+    await this.answered(8000);
+  }
   private async decode<T>(back: unknown): Promise<T> {
     if (!isPqEnvelope(back, MAX_ENVELOPE_CHARS)) throw new PeerError("the other device sent something that is not an encrypted reply");
     let res: { ok?: unknown; result?: unknown; error?: unknown };
-    try { res = await this.session.decrypt("s", back); } catch { throw new PeerError("could not decrypt the other device's reply (it was altered, or is not that device)"); }
+    try { res = await this.session.decrypt(other(this.mine), back); } catch { throw new PeerError("could not decrypt the other device's reply (it was altered, or is not that device)"); }
     if (res.ok !== true) throw new PeerError(typeof res.error === "string" ? res.error.slice(0, 400) : "the other device refused");
     return res.result as T;
   }
@@ -203,19 +253,13 @@ export class Channel {
       }
       throw last instanceof Error ? last : new PeerError("the other device could not be reached");
     }
-    const env = await this.session.encrypt("c", op); // no wire (tests): through the link
-    const back = await this.node.link.rpc(this.contact.id, env);
-    if (!isPqEnvelope(back, MAX_ENVELOPE_CHARS)) throw new PeerError("the other device sent something that is not an encrypted reply");
-    let res: { ok?: unknown; result?: unknown; error?: unknown };
-    try { res = await this.session.decrypt("s", back); } catch { throw new PeerError("could not decrypt the other device's reply (it was altered, or is not that device)"); }
-    if (res.ok !== true) throw new PeerError(typeof res.error === "string" ? res.error.slice(0, 400) : "the other device refused");
-    return res.result as T;
+    return this.setup<T>(this.node.link, op); // no wire (tests): through the link
   }
 }
 
-type Entry = { idpk: string; root?: string; session: PqSession; peerId: string; name: string; at: number; wire?: Wire };
+type Entry = { idpk: string; root?: string; session: PqSession; peerId: string; name: string; at: number; wire?: Wire; /** This device's direction: "s" where it answered the channel, "c" where it made it. */ mine: PqDir };
 type InStream = { io: StreamIO; handle: StreamHandle; rx: Promise<void> };
-type OutStream = { session: PqSession; peerId: string; handle: StreamHandle; rx: Promise<void> };
+type OutStream = { theirs: PqDir; session: PqSession; peerId: string; handle: StreamHandle; rx: Promise<void> };
 
 export class PeerNode {
   readonly overlay = new Overlay(this);
@@ -223,7 +267,12 @@ export class PeerNode {
   private rate = new Map<string, number[]>();
   private inStreams = new Map<string, InStream>();   // streams opened TO this device, by channel id
   private outStreams = new Map<string, OutStream>(); // streams this device opened, by channel id
-  private channels = new Map<string, Channel>();     // open channels this device made, by the other device's id (reused)
+  private channels = new Map<string, Channel>();     // the channel to use for each other device, whichever of the two made it
+  private open = new Set<Channel>();                 // every open one: two devices can call each other at the same moment
+  private changes = new Set<() => void>();
+  /** Told whenever a device can be reached, or no longer. */
+  onChange(f: () => void) { this.changes.add(f); return () => { this.changes.delete(f); }; }
+  changed() { for (const f of this.changes) try { f(); } catch { /* the rest still hear it */ } }
   private authorized(peer: { root?: string; idpk: string }) {
     if (!this.opts.account) return true;
     const state = this.opts.account();
@@ -237,7 +286,7 @@ export class PeerNode {
     }));
   }
   checkAuthorization() {
-    for (const c of this.channels.values()) if (!this.authorized(c)) c.wire?.close();
+    for (const c of [...this.open]) if (!this.authorized(c)) c.wire?.close();
     for (const [sid, e] of this.sessions) {
       if (this.authorized(e)) continue;
       e.wire?.close();
@@ -250,6 +299,29 @@ export class PeerNode {
   connected(id: string) {
     const c = this.channels.get(id);
     return !!c && !c.closed && !!c.wire?.open;
+  }
+  current(c: Channel) { return this.channels.get(c.contact.id) === c; }
+  /** Whether the only way there now is through another device or the server: worth another try at a straight one now and then. */
+  roundabout(id: string) { const c = this.channels.get(id); return !!c && this.connected(id) && !c.straight; }
+  /** This machine woke up or changed networks: find out which wires survived, and forget how long to wait before dialing again. */
+  wake() { this.backoff.clear(); for (const c of [...this.open]) c.probe(); }
+  /**
+   * An open channel, from either side. Where there are two to one device, both devices pick the same: a straight one before a relayed one,
+   * then the one made by the device with the lower id, then the newer. The other ends by itself once idle, so nothing on it is cut off.
+   */
+  private adopt(ch: Channel): Channel {
+    this.open.add(ch);
+    this.choose(ch.contact.id);
+    return this.channels.get(ch.contact.id) ?? ch;
+  }
+  private choose(id: string) {
+    let best: Channel | undefined;
+    for (const c of this.open) if (c.contact.id === id && !c.closed && c.wire?.open && this.authorized(c)
+      && (!best || (c.straight !== best.straight ? c.straight : c.dialer <= best.dialer))) best = c;
+    const had = this.channels.get(id);
+    if (best === had) return;
+    if (best) this.channels.set(id, best); else this.channels.delete(id);
+    if (!best !== !had) this.changed();
   }
   private connecting = new Map<string, Promise<Channel>>();
   private backoff = new Map<string, { failures: number; until: number }>();
@@ -270,8 +342,26 @@ export class PeerNode {
      */
     transport?: PeerTransport;
   }) {}
-  hasStream(sid: string) { return this.outStreams.has(sid); }
-  dropChannel(c: Channel) { if (this.channels.get(c.contact.id) === c) this.channels.delete(c.contact.id); for (const [sid, s] of this.outStreams) if (sid === c.sid) { this.outStreams.delete(sid); try { s.handle.onEnd(); } catch {} } }
+  hasStream(sid: string) { return ["f", "F"].some((t) => this.outStreams.has(streamKey(sid, t)) || this.inStreams.has(streamKey(sid, t))); }
+  dropChannel(c: Channel) {
+    this.open.delete(c); this.made.delete(c.sid);
+    this.choose(c.contact.id);
+    const key = streamKey(c.sid, tagOf(c.mine)), s = this.outStreams.get(key);
+    this.outStreams.delete(key);
+    try { s?.handle.onEnd(); } catch {}
+  }
+  private made = new Map<string, Entry>(); // channels this device made: the other device's requests on them
+  dialed(session: PqSession, contact: Contact, idpk: string, root: string | undefined, wire: Wire): Entry {
+    const e: Entry = { session, idpk, root, peerId: contact.id, name: contact.name, at: Date.now(), wire, mine: "c" };
+    this.made.set(session.sid, e);
+    wire.onClose(() => { this.made.delete(session.sid); this.endInStream(session.sid, "F"); });
+    return e;
+  }
+  private endInStream(sid: string, tag: string) {
+    const key = streamKey(sid, tag), s = this.inStreams.get(key);
+    this.inStreams.delete(key);
+    try { s?.handle.onEnd(); } catch {}
+  }
   get link() { return this.opts.link; }
   /** The account key this device belongs to, or why channels are not possible yet. */
   private myAccount() {
@@ -296,65 +386,30 @@ export class PeerNode {
   pinIfNew(id: string, name: string, idpk: string) { if (this.opts.pins.check(id, idpk) === "new") this.opts.pins.pin(id, name, idpk); }
 
   // ---------- starting a channel to another device ----------
+  /** The device a person gave this name in the shared settings, unless some device goes by it already. What it is called in questions and logs stays its own name. */
+  private byName(name: string): string | undefined {
+    if (this.opts.pins.list().some((p) => p.name.toLowerCase() === name.toLowerCase())) return undefined;
+    try { return byName(name, this.opts.replica?.settings([]) ?? []); } catch { return undefined; }
+  }
   /** A channel to that device: the open one if there is one, else a new one (after a short backoff when recent attempts failed). */
-  async connect(who: { name?: string; id?: string }): Promise<Channel> {
+  async connect(who: { name?: string; id?: string }, straight = false): Promise<Channel> {
     if (!this.opts.transport) return this.handshake(who);
+    if (!who.id && who.name) { const id = this.byName(who.name); if (id) who = { id }; }
     const cached = [...this.channels.values()].find((c) => !c.closed && c.wire?.open && (c.contact.id === who.id || (!!who.name && c.contact.name.toLowerCase() === who.name.toLowerCase())));
-    if (cached && this.authorized(cached)) return cached;
-    cached?.wire?.close();
+    if (cached && this.authorized(cached) && !(straight && !cached.straight)) return cached;
+    if (cached && !this.authorized(cached)) cached.wire?.close();
     const key = who.id ?? `name:${(who.name ?? "").toLowerCase()}`;
     const inflight = this.connecting.get(key);
     if (inflight) return inflight;
     const b = this.backoff.get(key);
     const p = (async () => {
       if (b && b.until > Date.now()) await new Promise((r) => setTimeout(r, b.until - Date.now()));
-      const candidate = this.opts.account?.() && this.overlay.find(who);
-      const dial = async (link: PeerLink, signaling = "Server", path?: string[]) => {
-        const ch = await this.handshake(who, link);
-        ch.signaling = signaling;
-        if (path) {
-          ch.via = path.slice(1, -1);
-          await ch.setup(link, { op: "mesh", path });
-          ch.attach(this.overlay.wire(path, ch.sid));
-        } else {
-          const t = this.opts.transport!;
-          const ice = await t.ice().catch(() => []);
-          const o = await t.offer(ice);
-          try {
-            const r = await ch.setup<{ sdp: string }>(link, { op: "rtc", sdp: o.sdp, ice });
-            ch.attach(await o.finish(r.sdp));
-          } catch (error) {
-            o.cancel();
-            throw error;
-          }
-          if (ch.root) this.overlay.attach({ ...ch.contact, idpk: ch.idpk }, ch.wire!, ch.root);
-        }
-        return ch;
-      };
-      if (!candidate) return dial(this.link);
-      const via = (route?: typeof candidate.route): PeerLink => ({
-        ...this.link,
-        lookup: async () => candidate.info,
-        open: (id, body) => this.overlay.signal(id, "open", body, route),
-        rpc: (id, env) => this.overlay.signal(id, "rpc", env, route),
-      });
-      if (candidate.lan) {
-        try { return await dial(via(), "LAN"); } catch { /* try rendezvous */ }
-      }
-      try { return await dial(this.link); }
-      catch (error) {
-        const route = candidate.route;
-        if (!route) throw error;
-        try { return await dial(via(route), "Mesh"); }
-        catch { return dial(via(route), "Mesh", [this.opts.id, ...route.path]); }
-      }
+      return this.dial(who, straight);
     })().then((ch) => {
       if (!this.authorized(ch)) { ch.wire?.close(); throw new PeerError("device authorization changed"); }
-      const existing = this.channels.get(ch.contact.id);
-      if (existing && this.connected(ch.contact.id)) { ch.wire?.close(); return existing; }
-      this.channels.set(ch.contact.id, ch);
       this.backoff.delete(key);
-      return ch;
+      this.opts.logger.info(`channel to "${ch.contact.name}": ${ch.wire?.transport ?? "WebRTC"}${ch.via.length ? ` through ${ch.via.length} other device${ch.via.length > 1 ? "s" : ""}` : ""} (set up by ${ch.signaling.toLowerCase()})`);
+      return this.adopt(ch);
     });
     this.connecting.set(key, p);
     try { return await p; }
@@ -365,10 +420,56 @@ export class PeerNode {
     } finally { this.connecting.delete(key); }
   }
 
+  /**
+   * Every way to the other device, the nearest first: set up over the local network, through devices already connected, and only then
+   * through the server; and when no straight path works, carried by those devices, or by the server's relay if the owner turned it on.
+   */
+  private async dial(who: { name?: string; id?: string }, straight: boolean): Promise<Channel> {
+    const t = this.opts.transport!, near = this.opts.account?.() ? this.overlay.find(who) : undefined, route = near?.route;
+    const over = (r?: typeof route): PeerLink => ({
+      ...this.link,
+      lookup: async () => near!.info,
+      open: (id, body) => this.overlay.signal(id, "open", body, r),
+      rpc: (id, env) => this.overlay.signal(id, "rpc", env, r),
+    });
+    let last: unknown = new PeerError("the other device could not be reached"), path = true;
+    const attempt = async (signaling: string, link: PeerLink, finish: (ch: Channel) => Promise<void>): Promise<Channel | undefined> => {
+      let ch: Channel | undefined;
+      try {
+        ch = await this.handshake(who, link);
+        ch.signaling = signaling;
+        await finish(ch);
+        return ch;
+      } catch (e) {
+        ch?.wire?.close();
+        if (e instanceof NoPath) path = false; // set up fine, but no path: another way of setting it up finds the same
+        last = e;
+      }
+    };
+    const rtc = (signaling: string, link: PeerLink) => !path ? undefined : attempt(signaling, link, async (ch) => {
+      const ice = await t.ice().catch(() => []), o = await t.offer(ice);
+      try { ch.attach(await o.finish((await ch.setup<{ sdp: string }>(link, { op: "rtc", sdp: o.sdp, ice })).sdp)); }
+      catch (e) { o.cancel(); throw e; }
+    });
+    const got = (near?.lan && await rtc("LAN", over())) || (route && await rtc("Mesh", over(route))) || await rtc("Server", this.link)
+      || (!straight && route && await attempt("Mesh", over(route), async (ch) => {
+        const all = [this.opts.id, ...route.path];
+        ch.via = all.slice(1, -1);
+        await ch.setup(over(route), { op: "mesh", path: all });
+        ch.attach(this.overlay.wire(all, ch.sid));
+      }))
+      || (!straight && await t.relay?.on().catch(() => false) && await attempt("Server", route ? over(route) : this.link, async (ch) => {
+        const id = randomBytes(16).toString("base64url");
+        await ch.relayed(route ? over(route) : this.link, id, t.relay!.open(id, ch.contact.id, true));
+      }));
+    if (got) return got;
+    throw last;
+  }
+
   /** The signed, account-checked key exchange that every channel starts with (relayed by the server as opaque blobs). */
   private async handshake(who: { name?: string; id?: string }, link = this.link): Promise<Channel> {
     const { id: me, pins } = this.opts;
-    const info = await link.lookup(who);
+    const info = this.overlay.named(await link.lookup(who));
     if (who.id && info.id !== who.id) throw new PeerError("unexpected device id");
     if (!ID.test(info.id) || info.id === me) throw new PeerError("that is this device");
     if (!/^[0-9a-f]{64}$/.test(info.idpk)) throw new PeerError(`"${info.name}" has no encryption key yet: update Doroko on it (the encrypted channel needs the newer daemon)`);
@@ -383,6 +484,7 @@ export class PeerNode {
     if (!this.peerOk(acct, r.cred, info.id, info.idpk, answered, r.pq)) throw new PeerError(`"${info.name}" is not authorized for your account key (authorize it in the dashboard: Account → Account key). Nothing was sent`);
     if (acct && state !== "same") pins.pin(info.id, info.name, info.idpk); // the account key vouches for it: a reinstalled device's new key is fine
     const session = await hs.finish(r.answer);
+    session.widenReplayWindow(RTC_REPLAY_WIDE);
     return new Channel(this, session, { id: info.id, name: info.name, fingerprint: fingerprint(info.idpk), firstContact: state === "new" }, info.idpk, acct?.acct);
   }
 
@@ -392,7 +494,7 @@ export class PeerNode {
     if (!ID.test(p.from) || p.from === me || !isPqOffer(p.offer) || typeof p.sig !== "string" || !SIG.test(p.sig)) throw new PeerError("invalid channel request");
     const acct = this.myAccount();
     if (known && (!acct || !this.allow("mesh-open:" + p.from, 120))) throw new PeerError("mesh channel refused");
-    const info = known ?? await link.lookup({ id: p.from });
+    const info = this.overlay.named(known ?? await link.lookup({ id: p.from }));
     if (info.id !== p.from || !/^[0-9a-f]{64}$/.test(info.idpk)) throw new PeerError("unknown device");
     const state = pins.check(p.from, info.idpk);
     if (state === "changed" && !acct) { logger.warn(`peer channel refused: the key of "${info.name}" changed (doroko peers forget "${info.name}" if that is expected)`); throw new PeerError("your encryption key is not the one this device remembers for you"); }
@@ -402,7 +504,8 @@ export class PeerNode {
     if (acct ? state !== "same" : state === "new") { pins.pin(p.from, info.name, info.idpk); if (!acct) logger.warn(`peer channel: remembered the key of "${info.name}" (${fingerprint(info.idpk)}); compare it with \`doroko fingerprint\` on that device`); }
     this.prune();
     const { answer, session } = await acceptKeyExchange(p.offer);
-    this.sessions.set(answer.sid, { session, idpk: info.idpk, root: acct?.acct, peerId: p.from, name: info.name.slice(0, 64), at: Date.now() });
+    session.widenReplayWindow(RTC_REPLAY_WIDE); // both devices' requests, replies and streams share one session, and a relayed wire seals around them: they arrive a little out of step
+    this.sessions.set(answer.sid, { session, idpk: info.idpk, root: acct?.acct, peerId: p.from, name: info.name.slice(0, 64), at: Date.now(), mine: "s" });
     return { answer, ...this.signed(answerMsg(p.from, me, p.offer, answer), acct) };
   }
 
@@ -418,8 +521,18 @@ export class PeerNode {
     const bind = inner as { op?: unknown; path?: unknown };
     if (route && this.opts.account && !entry.wire && bind?.op === "mesh"
       && JSON.stringify(bind.path) === JSON.stringify([...route].reverse())) {
-      this.attachInbound(p.env.sid, entry, this.overlay.wire(route, p.env.sid), true);
+      this.attachInbound(p.env.sid, entry, this.overlay.wire(route, p.env.sid), route);
       return reply({ ok: true, result: true });
+    }
+    const relayId = (inner as { ch?: unknown })?.ch;
+    if (bind?.op === "relay" && !entry.wire && typeof relayId === "string" && RELAY_ID.test(relayId)) { // no path for WebRTC: both sides go through the server, sealed
+      const relay = this.opts.transport?.relay;
+      if (!relay) return reply({ ok: false, error: "the server relay is not available here" });
+      try {
+        const answer = await reply({ ok: true, result: true });
+        this.attachInbound(p.env.sid, entry, relayWire(relay.open(relayId, entry.peerId, true), entry.session, "s"));
+        return answer;
+      } catch (e) { return reply({ ok: false, error: (e as Error).message.slice(0, 200) }); }
     }
     const op = validPeerOp(inner);
     if (!op) return reply({ ok: false, error: "invalid request" });
@@ -439,36 +552,53 @@ export class PeerNode {
   private async execute(entry: Entry, op: Exclude<PeerOp, { op: "rtc" }>): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
     const reply = (r: { ok: true; result: unknown } | { ok: false; error: string }) => r;
     const peer = { id: entry.peerId, name: entry.name };
-    const perHour = op.op === "shell" ? 300 : op.op === "query" ? 3000 : op.op === "desk" ? 20_000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
-    if (!op.dry && !this.allow(`${entry.peerId}:${op.op}`, perHour)) return reply({ ok: false, error: `too many ${op.op === "shell" ? "commands" : op.op === "query" ? "requests" : op.op === "schedule" ? "tasks" : op.op === "stop" ? "stops" : op.op === "model" ? "model changes" : op.op === "fetch" ? "files" : "messages"} from "${entry.name}" in the last hour` });
+    const perHour = op.op === "shell" ? 300 : op.op === "query" ? 3000 : op.op === "desk" ? 20_000 : op.op === "dash" ? 2000 : op.op === "schedule" ? 30 : 20; // a file read is many pieces
+    if (!op.dry && !this.allow(`${entry.peerId}:${op.op}`, perHour)) return reply({ ok: false, error: `too many ${op.op === "shell" ? "commands" : op.op === "query" || op.op === "dash" ? "requests" : op.op === "schedule" ? "tasks" : op.op === "stop" ? "stops" : op.op === "model" ? "model changes" : op.op === "fetch" ? "files" : "messages"} from "${entry.name}" in the last hour` });
     const h = this.opts.handlers;
-    try { return reply({ ok: true, result: op.op === "shell" ? await h.shell(peer, op) : op.op === "send" ? await h.send(peer, op) : op.op === "query" ? await h.query(peer, op) : op.op === "stop" ? await h.stop(peer, op) : op.op === "model" ? await h.model(peer, op) : op.op === "fetch" ? await h.fetch(peer, op) : op.op === "desk" ? await h.desk(peer, op) : await h.schedule(peer, op) }); }
+    try { return reply({ ok: true, result: op.op === "shell" ? await h.shell(peer, op) : op.op === "send" ? await h.send(peer, op) : op.op === "query" ? await h.query(peer, op) : op.op === "stop" ? await h.stop(peer, op) : op.op === "model" ? await h.model(peer, op) : op.op === "fetch" ? await h.fetch(peer, op) : op.op === "desk" ? await h.desk(peer, op) : op.op === "dash" ? await h.dash(peer, op) : await h.schedule(peer, op) }); }
     catch (e) { return reply({ ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 400) }); }
   }
 
   /** The wire another device opened for a channel to this one: its requests and stream frames arrive here; replies go back on it. */
-  private attachInbound(sid: string, entry: Entry, wire: Wire, routed = false) {
+  private attachInbound(sid: string, entry: Entry, wire: Wire, route: string[] = []) {
+    const routed = route.length > 0;
     if (this.sessions.get(sid) !== entry || !this.authorized(entry)) { wire.close(); return; }
     entry.wire = wire;
     if (!routed && entry.root) this.overlay.attach({ id: entry.peerId, name: entry.name, idpk: entry.idpk }, wire, entry.root);
     entry.at = Date.now();
     const watchdog = setInterval(() => {
-      if (Date.now() - entry.at >= 4 * PING_MS) wire.close();
-    }, PING_MS);
+      if (Date.now() - entry.at >= 60_000 && !wire.pending) wire.close();
+    }, 15_000);
     watchdog.unref?.();
-    wire.onClose(() => { clearInterval(watchdog); if (entry.wire === wire) this.sessions.delete(sid); const s = this.inStreams.get(sid); this.inStreams.delete(sid); try { s?.handle.onEnd(); } catch {} });
+    wire.onClose(() => { clearInterval(watchdog); if (entry.wire === wire) this.sessions.delete(sid); this.endInStream(sid, "f"); });
+    let back = false; // this device's own requests go back on the same channel, once the other shows it takes them
     wire.onMessage((m) => {
+      if (!back && (m as { k?: unknown; two?: unknown })?.k === "p" && (m as { two?: unknown }).two === 1 && this.authorized(entry)) {
+        back = true;
+        const ch = new Channel(this, entry.session, { id: entry.peerId, name: entry.name, fingerprint: fingerprint(entry.idpk), firstContact: false }, entry.idpk, entry.root, "s");
+        if (routed) ch.via = route.slice(1, -1).reverse();
+        ch.signaling = "Other device";
+        ch.attach(wire);
+        this.adopt(ch);
+      }
+      this.serve(entry, wire, m);
+    });
+  }
+  /** What the other device asks on a channel, whichever of the two made it. */
+  serve(entry: Entry, wire: Wire, m: unknown) {
+    const sid = entry.session.sid, tag = tagOf(other(entry.mine));
+    {
       const x = m as { k?: unknown; id?: unknown; env?: unknown };
       entry.at = Date.now();
       if (x.k === "p") { try { wire.send({ k: "o", id: typeof x.id === "number" ? x.id : undefined }); } catch {} return; }
-      if (x.k === "f" && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === sid) return this.handleFrame(entry.peerId, x.env);
+      if (x.k === tag && isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) && x.env.sid === sid) return this.handleFrame(entry.peerId, x.env, tag);
       if (x.k !== "q" || typeof x.id !== "string" || !/^[A-Za-z0-9_-]{8,40}$/.test(x.id) || !isPqEnvelope(x.env, MAX_ENVELOPE_CHARS) || x.env.sid !== sid) return;
       void this.serveWire(entry, wire, x.id, x.env);
-    });
+    }
   }
   private async serveWire(entry: Entry, wire: Wire, id: string, env: PqEnvelope) {
     let inner: unknown;
-    try { inner = await entry.session.decrypt("c", env); } catch { wire.close(); return; } // tampering or replay: the channel ends
+    try { inner = await entry.session.decrypt(other(entry.mine), env); } catch { wire.close(); return; } // tampering or replay: the channel ends
     const key = `${entry.peerId}:${id}`, now = Date.now();
     for (const [k, v] of this.done) if (now - v.at > 180_000) this.done.delete(k);
     let res = this.done.get(key)?.reply;
@@ -483,39 +613,39 @@ export class PeerNode {
       this.running.delete(key);
       if (this.done.size < 500) this.done.set(key, { at: Date.now(), reply: res });
     }
-    try { wire.send({ k: "r", id, env: await entry.session.encrypt("s", res) }); } catch { /* the wire dropped: the other device resends, and gets this answer */ }
+    try { wire.send({ k: "r", id, env: await entry.session.encrypt(entry.mine, res) }); } catch { /* the wire dropped: the other device resends, and gets this answer */ }
   }
 
   // ---------- streams: frames sealed with the channel's keys, one direction each, in order ----------
   /** A stream this device opens over a channel it made. Returns what to send frames with. */
-  registerStream(session: PqSession, contact: Contact, h: StreamHandle, wire?: Wire): StreamIO {
+  registerStream(session: PqSession, contact: Contact, h: StreamHandle, wire?: Wire, mine: PqDir = "c"): StreamIO {
     const { link } = this.opts;
     let tx: Promise<void> = Promise.resolve(), closed = false;
-    const sid = session.sid;
+    const k = tagOf(mine), sid = streamKey(session.sid, k);
     const end = () => { if (closed) return; closed = true; this.outStreams.delete(sid); try { h.onEnd(); } catch {} };
     const send = (frame: unknown) => {
       const run = async () => { // seq is taken in order: one at a time
         if (closed) throw new PeerError("the stream is closed");
-        const env = await session.encrypt("c", frame);
-        if (wire) { if (!wire.open) throw new PeerError("the channel closed"); wire.send({ k: "f", env }); } else link.frame(contact.id, env);
+        const env = await session.encrypt(mine, frame);
+        if (wire) { if (!wire.open) throw new PeerError("the channel closed"); wire.send({ k, env }); } else link.frame(contact.id, env);
       };
       const p = tx.then(run, run);
       tx = p.catch(() => {});
       return p;
     };
-    this.outStreams.set(sid, { session, peerId: contact.id, handle: { onFrame: h.onFrame, onEnd: end }, rx: Promise.resolve() });
+    this.outStreams.set(sid, { session, peerId: contact.id, handle: { onFrame: h.onFrame, onEnd: end }, rx: Promise.resolve(), theirs: other(mine) });
     return { send, close: end };
   }
 
   /** A stream frame arrived from the server (from `from`). It belongs either to a channel another device opened to us, or to one we opened. */
-  handleFrame(from: string, env: PqEnvelope): void {
+  handleFrame(from: string, env: PqEnvelope, tag = "f"): void {
     const { logger } = this.opts;
-    const out = this.outStreams.get(env.sid);
+    const key = streamKey(env.sid, tag), out = this.outStreams.get(key);
     if (out) { // a reply on a stream we opened
       if (out.peerId !== from) return;
       out.rx = out.rx.then(async () => {
         let f: unknown;
-        try { f = await out.session.decrypt("s", env); } catch { // a frame that does not authenticate ends the stream (a quietly missing frame would leave a hole in the bytes)
+        try { f = await out.session.decrypt(out.theirs, env); } catch { // a frame that does not authenticate ends the stream (a quietly missing frame would leave a hole in the bytes)
           logger.warn("a stream frame was refused (it did not authenticate or was replayed): the stream was closed");
           out.handle.onEnd(); return;
         }
@@ -523,32 +653,31 @@ export class PeerNode {
       });
       return;
     }
-    const entry = this.sessions.get(env.sid);
+    const entry = tag === "f" ? this.sessions.get(env.sid) : this.made.get(env.sid);
     if (!entry || entry.peerId !== from || Date.now() - entry.at > SESSION_IDLE_MS) return; // unknown, expired, or not the device that opened it
     entry.at = Date.now();
-    let st = this.inStreams.get(env.sid);
+    let st = this.inStreams.get(key);
     if (!st) {
       const peer = { id: entry.peerId, name: entry.name };
       let tx: Promise<void> = Promise.resolve(), closed = false;
-      const sid = env.sid;
       const send = (frame: unknown) => {
         const run = async () => {
           if (closed) throw new PeerError("the stream is closed");
-          const env = await entry.session.encrypt("s", frame);
-          if (entry.wire) entry.wire.send({ k: "f", env }); else if (this.opts.transport) throw new PeerError("the channel closed"); else this.opts.link.frame(entry.peerId, env);
+          const env = await entry.session.encrypt(entry.mine, frame);
+          if (entry.wire) entry.wire.send({ k: tag, env }); else if (this.opts.transport) throw new PeerError("the channel closed"); else this.opts.link.frame(entry.peerId, env);
         };
         const p = tx.then(run, run);
         tx = p.catch(() => {});
         return p;
       };
-      const io: StreamIO = { send, close: () => { closed = true; const s = this.inStreams.get(sid); this.inStreams.delete(sid); try { s?.handle.onEnd(); } catch {} } };
+      const io: StreamIO = { send, close: () => { closed = true; this.endInStream(env.sid, tag); } };
       st = { io, handle: this.opts.handlers.stream(peer, io), rx: Promise.resolve() };
-      this.inStreams.set(env.sid, st);
+      this.inStreams.set(key, st);
     }
     const stream = st;
     stream.rx = stream.rx.then(async () => {
       let f: unknown;
-      try { f = await entry.session.decrypt("c", env); } catch {
+      try { f = await entry.session.decrypt(other(entry.mine), env); } catch {
         logger.warn(`a stream frame from "${entry.name}" was refused (it did not authenticate or was replayed): the stream was closed`);
         stream.io.close(); this.sessions.delete(env.sid); return;
       }
@@ -564,12 +693,12 @@ export class PeerNode {
   }
   private prune() {
     const now = Date.now();
-    for (const [sid, e] of this.sessions) if (now - e.at > SESSION_IDLE_MS) { this.sessions.delete(sid); e.wire?.close(); const s = this.inStreams.get(sid); this.inStreams.delete(sid); try { s?.handle.onEnd(); } catch {} }
+    for (const [sid, e] of this.sessions) if (now - e.at > SESSION_IDLE_MS) { this.sessions.delete(sid); e.wire?.close(); this.endInStream(sid, "f"); }
     while (this.sessions.size >= MAX_SESSIONS) { const oldest = [...this.sessions].find(([, e]) => !e.wire)?.[0]; if (!oldest) throw new PeerError("too many active channels"); this.sessions.delete(oldest); }
   }
   closeAll() {
     this.overlay.close();
-    for (const c of [...this.channels.values()]) c.wire?.close();
+    for (const c of [...this.open]) c.wire?.close();
     for (const e of this.sessions.values()) e.wire?.close();
     for (const s of [...this.inStreams.values()]) { try { s.handle.onEnd(); } catch {} }
     for (const s of [...this.outStreams.values()]) { try { s.handle.onEnd(); } catch {} }

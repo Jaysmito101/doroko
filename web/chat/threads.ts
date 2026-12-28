@@ -5,18 +5,29 @@ import { addDays, startOfDay } from "../calendar/model.ts";
 export const busy = (t: ThreadSummary) => !!t.running || !!t.limitWait || !!t.threads?.some((k) => k.running);
 export const asking = (t: ThreadSummary) => !!t.waiting || !!t.threads?.some((k) => k.waiting);
 
+/** When a conversation last had a message, one in any of its side threads included. */
+export const movedAt = (t: ThreadSummary) => Math.max(t.at ?? t.updatedAt, ...(t.threads ?? []).filter((k) => k.turns !== 0).flatMap((k) => [k.at ?? k.updatedAt, ...(k.below ?? []).map((b) => b.at)]));
+
 /** The section of the conversations that were put away. */
 export const RESOLVED = "Resolved";
 
-/** The conversation list, in sections: what is running (waiting for you first), then by age, then the resolved ones. `q` keeps the ones containing every typed word. */
-export function groupThreads<T extends ThreadSummary>(threads: T[], q = "", now = Date.now()): [string, T[]][] {
+const TOP = ["Needs you", "New", "Working"];
+/** What wants your attention comes first, however old it is: 0 a question for you, 1 something you have not read, 2 working, 3 the rest, 4 put away. */
+const rank = <T extends ThreadSummary>(t: T, fresh: (t: T) => boolean) => asking(t) ? 0 : fresh(t) ? 1 : busy(t) ? 2 : t.resolved ? 4 : 3;
+/** In the order of the list: by what wants attention, then the latest message first. */
+export function orderThreads<T extends ThreadSummary>(threads: T[], fresh: (t: T) => boolean = () => false): T[] {
+  return threads.map((t) => [rank(t, fresh), movedAt(t), t] as const).sort((a, b) => a[0] - b[0] || b[1] - a[1] || (a[2].id < b[2].id ? -1 : 1)).map(([, , t]) => t);
+}
+/** The conversation list, in sections: what wants your attention, then by age, then the resolved ones. `q` keeps the ones containing every typed word. */
+export function groupThreads<T extends ThreadSummary>(threads: T[], q = "", now = Date.now(), fresh: (t: T) => boolean = () => false): [string, T[]][] {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const today = startOfDay(now), yesterday = addDays(today, -1), week = addDays(today, -7);
-  const groups: [string, T[]][] = [["Active", []], ["Today", []], ["Yesterday", []], ["Last 7 days", []], ["Older", []], [RESOLVED, []]];
-  for (const t of [...threads].sort((a, b) => Number(asking(b)) - Number(asking(a)) || b.updatedAt - a.updatedAt)) {
+  const groups: [string, T[]][] = [...TOP, "Today", "Yesterday", "Last 7 days", "Older", RESOLVED].map((name) => [name, []]);
+  for (const t of orderThreads(threads, fresh)) {
     const text = `${t.title} ${t.preview ?? ""}`.toLowerCase();
     if (!words.every((w) => text.includes(w))) continue;
-    groups[busy(t) ? 0 : t.resolved ? 5 : t.updatedAt >= today ? 1 : t.updatedAt >= yesterday ? 2 : t.updatedAt >= week ? 3 : 4]![1].push(t);
+    const at = movedAt(t), r = rank(t, fresh);
+    groups[r < 3 ? r : r === 4 ? 7 : at >= today ? 3 : at >= yesterday ? 4 : at >= week ? 5 : 6]![1].push(t);
   }
   return groups.filter(([, l]) => l.length);
 }

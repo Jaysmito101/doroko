@@ -1,6 +1,9 @@
 import { githubApi } from "./githubvault.ts";
 import { noteDeviceNames } from "./devicekeys.ts";
-import { dashboardApi, dashboardRpc, devicePairRpc, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
+import { ServerAway, dashboardApi, dashboardRpc, deviceOnline, devicePairRpc, devicesChanged, noteDevices, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
+import { openDevices } from "./rtcrpc.ts";
+import { differs, mergeDevices, type Listed, type Told } from "./devicelist.ts";
+import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { browserSigner, configureAccountKey } from "./accountkey.ts";
 
@@ -21,10 +24,10 @@ export async function restoreAccount(): Promise<string | null> {
 
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
   if (path.startsWith("/api/github/")) return githubApi(path, method, body, api, rpc) as Promise<ApiResult<T>>;
+  if (path === "/api/devices" && method === "GET") return devices() as Promise<ApiResult<any>>;
   if (!path.startsWith("/api/identity/")) {
     const r = await dashboardApi<T>(path, method, body);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
-    if (path === "/api/devices" && r.ok && Array.isArray(r.data)) noteDeviceNames(r.data as { id: string; name: string }[]); // so a first-contact question can name the device
     return r;
   }
   const res = await fetch(path, {
@@ -35,6 +38,59 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
   });
   const data = await res.json().catch(() => ({}));
   return { ok: res.ok, status: res.status, data: data as T };
+}
+
+/** The devices. While the server is away: the list it last gave (encrypted in this browser), and which of them this tab reaches without it. */
+const DEVICES = "@devices";
+type AnyDevice = Listed;
+async function devices(): Promise<ApiResult<AnyDevice[]>> {
+  let r: ApiResult<AnyDevice[]>, live = true;
+  told ??= (await readCachedSchedule<Told[]>(TOLD))?.value ?? [];
+  if (Date.now() - askedAt > 10_000) void askDevices();
+  try {
+    r = await dashboardApi<AnyDevice[]>("/api/devices", "GET", undefined);
+    if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
+    if (!r.ok || !Array.isArray(r.data)) return r;
+    noteDevices(r.data);
+  } catch (e) {
+    const saved = e instanceof ServerAway ? await readCachedSchedule<AnyDevice[]>(DEVICES) : null;
+    if (!saved || !Array.isArray(saved.value)) throw e;
+    r = { ok: true, status: 200, data: saved.value }; live = false;
+    noteDevices(r.data.map((d) => ({ ...d, online: false })));
+  }
+  const now = Date.now();
+  const list = mergeDevices(r.data, told, live, now).map((d) => { const online = deviceOnline(d.id); return { ...d, online, ...(online ? { last_seen: now } : {}) }; });
+  if (live) void writeCachedSchedule(DEVICES, list);
+  noteDeviceNames(list); // so a first-contact question can name the device
+  return { ...r, data: list };
+}
+/** What the devices last said about each other (web/devicelist.ts), kept encrypted in this browser. */
+const TOLD = "@told";
+let told: Told[] | undefined, askedAt = 0;
+/** Ask a device this tab is already connected to; never opens a connection for it. */
+async function askDevices() {
+  askedAt = Date.now();
+  for (const dev of openDevices()) {
+    try { return heard(await rpc<Told[]>(dev, "mesh.list")); } catch { /* the next one may answer */ }
+  }
+}
+function heard(list: Told[]) {
+  if (!Array.isArray(list)) return;
+  const was = told ?? [];
+  told = list; askedAt = Date.now();
+  void writeCachedSchedule(TOLD, list);
+  if (differs(was, list)) devicesChanged();
+}
+/** Change a device's shared name, group or favorite, on whichever device can be reached: it passes it on to the others. */
+export async function setShared(id: string, changes: { field: "name" | "group" | "favorite"; value: string }[]) {
+  const r = await devices(), online = r.data.filter((d) => d.online && d.shared).map((d) => d.id);
+  const through = [...new Set([...openDevices(), ...online])];
+  if (!through.length) throw new Error("This needs one of your devices online: they keep these settings.");
+  let last: unknown;
+  for (const dev of through) {
+    try { for (const c of changes) heard(await rpc<Told[]>(dev, "mesh.set", { id, ...c })); return; } catch (e) { last = e; }
+  }
+  throw last;
 }
 
 /** Call an allowlisted method on a device daemon. Throws Error(message) on failure. */

@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
 import type { ComponentChildren } from "preact";
 import { rpc, toast } from "./api.ts";
+import { openNotice } from "./accountkey.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { ThreadMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
-import { forgetConversation, useFreshThreads } from "./chat/thread.tsx";
+import { forgetConversation, takeJump, useFreshThreads } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
-import { RESOLVED, asking, busy, groupThreads, shortWhen } from "./chat/threads.ts";
+import { RESOLVED, asking, busy, groupThreads, movedAt, orderThreads, shortWhen } from "./chat/threads.ts";
 import { Icon } from "./icons.tsx";
 import { LocalMenu } from "./local.tsx";
 import type { Persona } from "../shared/persona.ts";
@@ -16,7 +17,7 @@ import { Avatar, ProfileSheet, useAgentDirectory } from "./persona.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { chatIsNew, isNew, useUnread } from "./unread.ts";
-import { readCachedChats, writeCachedChats } from "./chats-cache.ts";
+import { readCachedChats, takeCarriedChats, writeCachedChats } from "./chats-cache.ts";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
@@ -24,7 +25,7 @@ import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner 
 type Row = ThreadSummary & { dev: string; cached?: boolean; /** A direct message with an agent. */ dm?: { desk: DeskOn; p: Persona } };
 const isBusy = (d: DeskOn) => d.state === "working" || d.state === "helper";
 const PAGE = 25;
-const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs you"], ["resolved", RESOLVED]] as const;
+const STATUS = [["", "Any status"], ["new", "New"], ["active", "Working"], ["waiting", "Needs you"], ["resolved", RESOLVED]] as const;
 
 /**
  * Every conversation on every device, newest first. Encrypted browser-local summaries paint while devices are offline or loading; each
@@ -32,7 +33,8 @@ const STATUS = [["", "Any status"], ["active", "Working"], ["waiting", "Needs yo
  */
 function useAllChats(dir: Directory) {
   const [saved, setSaved] = useState<(ThreadSummary & { dev: string })[] | null>(null);
-  const [live, setLive] = useState<Record<string, ThreadSummary[] | null>>({}); // null: the device did not answer
+  const [live, setLive] = useState<Record<string, ThreadSummary[]>>({}), [mute, setMute] = useState<Record<string, true>>({}); // the last list of each device; which did not answer the last time
+  const asks = useRef(new Map<string, { again: boolean }>());
   const [pending, setPending] = useState(true);
   const allDeviceKey = dir.devices.map((d) => d.id).sort().join(",");
   useEffect(() => {
@@ -44,26 +46,46 @@ function useAllChats(dir: Directory) {
     return () => { alive = false; };
   }, [allDeviceKey, dir.loading]);
   const key = dir.devices.filter((d) => d.online).map((d) => d.id).join(",");
+  // One question at a time per device, so that an older list never replaces a newer one. A device that misses one keeps the list it gave.
+  const ask = async (id: string): Promise<void> => {
+    const now = asks.current.get(id);
+    if (now) { now.again = true; return; }
+    const me = { again: false };
+    asks.current.set(id, me);
+    try { const l = await rpc<ThreadSummary[]>(id, "chat.threads"); setLive((p) => ({ ...p, [id]: l })); setMute(({ [id]: _, ...p }) => p); void writeCachedChats(id, l); }
+    catch { setMute((p) => ({ ...p, [id]: true })); }
+    asks.current.delete(id);
+    if (me.again) { await new Promise((r) => setTimeout(r, 300)); return ask(id); }
+  };
   useEffect(() => {
     if (dir.loading) return;
     let alive = true;
-    const run = async () => {
-      const ids = key.split(",").filter(Boolean);
-      await Promise.all(ids.map((id) => rpc<ThreadSummary[]>(id, "chat.threads").then((l) => {
-        if (alive) { setLive((p) => ({ ...p, [id]: l })); void writeCachedChats(id, l); }
-      }, () => { if (alive) setLive((p) => ({ ...p, [id]: null })); })));
-      if (alive) setPending(false);
-    };
+    const run = async () => { await Promise.all(key.split(",").filter(Boolean).map(ask)); if (alive) setPending(false); };
     void run();
-    const t = setInterval(() => { if (!document.hidden) void run(); }, 10_000);
-    return () => { alive = false; clearInterval(t); };
+    const again = () => { if (!document.hidden) void run(); }; // also at once when you come back to the tab
+    const t = setInterval(again, 10_000);
+    document.addEventListener("visibilitychange", again);
+    return () => { alive = false; clearInterval(t); document.removeEventListener("visibilitychange", again); };
   }, [key, dir.loading]);
+  // The devices carry each other's lists, sealed for this browser: they fill in for one that is switched off.
+  const off = dir.devices.filter((d) => !d.online).map((d) => d.id).sort().join(","), carrier = dir.devices.find((d) => d.online && d.protocol >= 51)?.id ?? "";
+  useEffect(() => {
+    if (!off || !carrier || saved === null) return;
+    let alive = true;
+    void (async () => {
+      const lists = await rpc<{ dev: string; at: number; sealed: string }[]>(carrier, "chat.lists").catch(() => []);
+      for (const l of lists.filter((x) => off.split(",").includes(x.dev))) {
+        const open = await openNotice(l.sealed), list = open?.dev === l.dev ? await takeCarriedChats(l.dev, l.at, open.chats) : null;
+        if (alive && list) setSaved((p) => [...(p ?? []).filter((t) => t.dev !== l.dev), ...list.map((t) => ({ ...t, dev: l.dev }))]);
+      }
+    })();
+    return () => { alive = false; };
+  }, [off, carrier, saved === null]);
   useLiveEvents((e) => {
     if (e.t !== "changed" || e.ev !== "chat" || !key.split(",").includes(e.dev)) return;
-    void rpc<ThreadSummary[]>(e.dev, "chat.threads")
-      .then((items) => { setLive((p) => ({ ...p, [e.dev]: items })); void writeCachedChats(e.dev, items); }, () => setLive((p) => ({ ...p, [e.dev]: null })));
+    void ask(e.dev);
   }, [key]);
-  const known = new Set(dir.devices.map((d) => d.id)), answered = new Set(Object.entries(live).filter(([, l]) => l).map(([id]) => id));
+  const known = new Set(dir.devices.map((d) => d.id)), answered = new Set(Object.keys(live));
   const rows: Row[] = [];
   const online = new Set(dir.devices.filter((d) => d.online).map((d) => d.id));
   for (const id of answered) if (known.has(id)) for (const t of live[id]!) rows.push({ ...t, dev: id, ...(!online.has(id) ? { cached: true } : {}) });
@@ -75,7 +97,7 @@ function useAllChats(dir: Directory) {
     const r = rows[i]!, f = freshOf(r.dev, r.id);
     if (f && (r.cached || f.updatedAt >= r.updatedAt)) rows[i] = { ...r, ...f, dev: r.dev, resolved: f.resolved, autoContinue: f.autoContinue, limitWait: f.limitWait, ...(r.threads && !f.threads ? { threads: r.threads } : {}), cached: false };
   }
-  const failed = dir.devices.filter((d) => live[d.id] === null && d.online).map((d) => d.name);
+  const failed = dir.devices.filter((d) => mute[d.id] && !live[d.id] && d.online).map((d) => d.name);
   return { rows, failed, stale, ready: saved !== null || answered.size > 0, settled: !pending && !dir.loading && saved !== null };
 }
 
@@ -94,6 +116,7 @@ export function ChatsPage({ route }: { route: Route }) {
   const fresh = route.q.get("new") === "1" || a === "new";
   const notes = route.q.get("view") === "notifications" || a === "inbox";
   const dm = route.q.get("dm");
+  useMemo(() => takeJump(route.q, open ? thread : dm ?? ""), [route]); // before the conversation is shown, which looks whether it is opened for one message
   const people = useAgentDirectory(dir);
   const sessions = useDesks(people.able, dm ? 4000 : 10_000);
   const all = useAllChats(dir), since = useUnread();
@@ -106,11 +129,16 @@ export function ChatsPage({ route }: { route: Route }) {
   const talks: Row[] = contacts.map(({ desk, p, at }) => ({ id: desk.thread, dev: desk.dev, ws: "", agent: desk.agent, title: p.name, createdAt: desk.startedAt, updatedAt: at, turns: desk.turns, running: isBusy(desk) && !desk.now, ...(desk.preview ? { preview: desk.preview } : {}), dm: { desk, p } }));
   const rows = [...all.rows.filter((t) => !t.branch), ...talks]; // side threads live inside their conversation
   const newChat = (t: Row) => t.dm ? newDm(t.dm.desk, t.updatedAt) : !t.branch && !t.resolved && !(open && t.id === thread) && chatIsNew(t, since);
+  // The one you just opened stays where it was until you leave it, instead of jumping away under your finger.
+  const opened = open ? thread : dm ?? "", kept = useRef({ id: "", fresh: false });
+  const wasNew = (t: Row) => t.dm ? isNew(t, since) : !t.resolved && chatIsNew(t, since);
+  if (kept.current.id !== opened) { const t = rows.find((r) => r.id === opened); if (t || !opened) kept.current = { id: opened, fresh: !!t && wasNew(t) }; }
+  const place = (t: Row) => newChat(t) || t.id === kept.current.id && kept.current.fresh;
   const newDm = (d: DeskOn, at: number) => d.thread !== dm && isNew({ id: d.thread, updatedAt: at, turns: d.turns, running: isBusy(d) && !d.now }, since);
   const selected = contacts.find(({ desk }) => desk.thread === dm);
   const [profile, setProfile] = useState("");
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
-  const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), view: v === "chats" ? undefined : v });
+  const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), m: undefined, view: v === "chats" ? undefined : v });
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
   const sideToggle = <IconButton icon="sidebar" class="side-toggle" label={side ? "Hide chats" : "Show chats"} aria-pressed={side} onClick={() => setSide(!side)} />;
   const agents = dir.agents(dev);
@@ -129,7 +157,7 @@ export function ChatsPage({ route }: { route: Route }) {
         <aside class="agent-side" aria-label="Chats">
           <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Conversation lists" onChange={showList}
             options={[["chats", "Chats", rows.filter(newChat).length], ["notifications", "Notifications", unread]]} /></div>
-          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} current={open ? thread : dm ?? ""} fresh={fresh} />}</div>
+          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : dm ?? ""} fresh={fresh} />}</div>
         </aside>
         <section class="agent-main">
           {dm ? <>
@@ -160,9 +188,10 @@ export function ChatsPage({ route }: { route: Route }) {
   );
 }
 
-function AllChats({ dir, all, rows, isNew, current, fresh }: { dir: Directory; all: ReturnType<typeof useAllChats>; rows: Row[]; isNew: (t: Row) => boolean; current: string; fresh: boolean }) {
+function AllChats({ dir, all, rows, isNew, place, current, fresh }: { dir: Directory; all: ReturnType<typeof useAllChats>; rows: Row[]; isNew: (t: Row) => boolean; /** Listed with the new ones. */ place: (t: Row) => boolean; current: string; fresh: boolean }) {
   const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [kind, setKind] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
-  const manyDevices = useMemo(() => new Set(rows.map((r) => r.dev)).size > 1, [rows]); // with one, its name says nothing
+  // a workspace's name says where a chat is; its device only when two have one by that name
+  const twice = useMemo(() => { const on = new Map<string, Set<string>>(); for (const r of rows) if (!r.dm) { const n = workspaceName(dir, r) ?? ""; on.set(n, (on.get(n) ?? new Set()).add(r.dev)); } return new Set([...on].filter(([, d]) => d.size > 1).map(([n]) => n)); }, [rows]);
   const agentsSeen = useMemo(() => [...new Set(rows.filter((r) => !r.dm).map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -170,6 +199,7 @@ function AllChats({ dir, all, rows, isNew, current, fresh }: { dir: Directory; a
       if (device && t.dev !== device) return false;
       if (kind && (kind === "dms") !== !!t.dm) return false;
       if (agent && (t.dm || t.agent !== agent)) return false;
+      if (status === "new" && !place(t)) return false;
       if (status === "active" && !busy(t)) return false;
       if (status === "waiting" && !asking(t)) return false;
       if (status === "resolved" ? !t.resolved : t.resolved && !q) return false; // put away: under its own filter, or found by searching
@@ -179,7 +209,7 @@ function AllChats({ dir, all, rows, isNew, current, fresh }: { dir: Directory; a
   }, [rows, q, device, kind, agent, status, dir.devices.length]);
   const picked = !!(device || kind || agent || status), filtering = !!q || picked;
   const resolved = rows.filter((t) => t.resolved).length;
-  const sorted = [...filtered].sort((a, b) => Number(!!a.resolved) - Number(!!b.resolved) || Number(asking(b)) - Number(asking(a)) || b.updatedAt - a.updatedAt).slice(0, shown);
+  const sorted = orderThreads(filtered, place).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
   if (!all.ready) return <Spinner />;
   if (!rows.length && !all.failed.length) return !all.settled ? <Spinner /> : (
@@ -201,10 +231,10 @@ function AllChats({ dir, all, rows, isNew, current, fresh }: { dir: Directory; a
       </div>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No open chats."}</p> : <>
-        {groupThreads(sorted).map(([title, list]) => (
+        {groupThreads(sorted, "", Date.now(), place).map(([title, list]) => (
           <section key={title}>
             <h2 class="thread-day">{title}</h2>
-            <ul class="threads">{list.map((t) => t.dm ? <DmRow key={t.dev + t.id} t={t} dm={t.dm} dir={dir} sel={t.id === current} fresh={isNew(t)} /> : <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} fresh={isNew(t)} devices={manyDevices} />)}</ul>
+            <ul class="threads">{list.map((t) => t.dm ? <DmRow key={t.dev + t.id} t={t} dm={t.dm} dir={dir} sel={t.id === current} fresh={isNew(t)} /> : <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} fresh={isNew(t)} twice={twice} />)}</ul>
           </section>
         ))}
         <div class="row chats-more">
@@ -221,39 +251,34 @@ const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", code
 
 const NewDot = () => <i class="new-dot" role="img" aria-label="New messages" title="New messages" />;
 
-/** A direct message: the agent's own face instead of a coding agent's mark. */
-function DmRow({ t, dm: { desk, p }, dir, sel, fresh }: { t: Row; dm: NonNullable<Row["dm"]>; dir: Directory; sel: boolean; fresh: boolean }) {
-  const status = stateOf(desk);
-  return (
-    <li class={"thread" + (sel ? " sel" : fresh ? " is-new" : "")}>
-      <a class="thread-link" href={href([], { dm: t.id })} aria-current={sel ? "true" : undefined}>
-        <Avatar p={p} svg={p.avatar} size={32} />
-        <span class="thread-main">
-          <span class="thread-top"><span class="thread-title truncate">{p.name}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time>{fresh && <NewDot />}</span>
-          <span class="thread-sub truncate">{t.preview || "No messages yet"}</span>
-          <span class="thread-meta"><Icon name="user" size={12} /><span class="truncate">DM · {dir.devices.find((d) => d.id === t.dev)?.name}</span>{(desk.state !== "idle" || desk.queue.length > 0) && <span class={"truncate " + (status.tone === "ok" ? "live-text" : "warn-text")}>· {status.text}</span>}</span>
-        </span>
-      </a>
-    </li>
-  );
+/** One conversation in two lines: what it is and when, then where it is and how it stands. */
+function ChatLine({ to, face, title, at, where, tip, sub, count = 0, sel, fresh }: { to: string; face: ComponentChildren; title: string; at: number; where: string; tip: string; sub: ComponentChildren; count?: number; sel: boolean; fresh: boolean }) {
+  return <li class={"thread" + (sel ? " sel" : fresh ? " is-new" : "")}>
+    <a class="thread-link" href={to} aria-current={sel ? "true" : undefined} title={`${title}\n${tip}`}>
+      {face}
+      <span class="thread-main">
+        <span class="thread-top"><span class="thread-title truncate">{title}</span><time class="thread-when" dateTime={new Date(at).toISOString()}>{shortWhen(at)}</time></span>
+        <span class="thread-line"><span class="thread-where truncate">{where}</span><span class="thread-sub truncate">{sub}</span>
+          {count > 0 && <span class="thread-count" role="img" aria-label={`${count} side thread${count === 1 ? "" : "s"}`}><Icon name="thread" size={11} />{count}</span>}{fresh && <NewDot />}</span>
+      </span>
+    </a>
+  </li>;
 }
 
-function ChatRow({ t, dir, sel, fresh, devices }: { t: Row; dir: Directory; sel: boolean; /** Something new in it. */ fresh: boolean; devices: boolean }) {
-  const where = [workspaceName(dir, { dev: t.dev, ws: t.ws }), devices && dir.devices.find((d) => d.id === t.dev)?.name, t.cached && "saved locally"].filter(Boolean).join(" · ");
-  const threads = t.threads?.filter((k) => k.turns > 0 || k.running).length ?? 0;
-  const name = AGENT_LABEL[t.agent] ?? t.agent;
-  return (
-    <li class={"thread" + (sel ? " sel" : fresh ? " is-new" : "")}>
-      <a class="thread-link" href={href(["c", t.dev, t.ws, t.id])} aria-current={sel ? "true" : undefined}>
-        <ThreadMark t={t} name={name} />
-        <span class="thread-main">
-          <span class="thread-top"><span class="thread-title truncate">{t.title}</span><time class="thread-when" dateTime={new Date(t.updatedAt).toISOString()}>{shortWhen(t.updatedAt)}</time>{fresh && <NewDot />}</span>
-          <span class="thread-sub truncate">{t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b> : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name}</span>
-          <span class="thread-meta"><Icon name="folder" size={12} /><span class="truncate">{where}</span>{threads > 0 && <span class="thread-count" role="img" title={`${threads} side thread${threads === 1 ? "" : "s"}`} aria-label={`${threads} side thread${threads === 1 ? "" : "s"}`}><Icon name="thread" size={12} />{threads}</span>}</span>
-        </span>
-      </a>
-    </li>
-  );
+/** A direct message: the agent's own face instead of a coding agent's mark. */
+function DmRow({ t, dm: { desk, p }, dir, sel, fresh }: { t: Row; dm: NonNullable<Row["dm"]>; dir: Directory; sel: boolean; fresh: boolean }) {
+  const status = stateOf(desk), on = isBusy(desk);
+  return <ChatLine to={href([], { dm: t.id })} sel={sel} fresh={fresh} title={p.name} at={movedAt(t)} where="DM" tip={`Direct message · ${dir.devices.find((d) => d.id === t.dev)?.name ?? ""} · ${status.text}`}
+    face={<span class="thread-mark"><Avatar p={p} svg={p.avatar} size={30} />{on && <i class="live" />}</span>}
+    sub={t.running ? <b class="live-text">Working…</b> : desk.state === "limit" ? <b class="warn-text">{status.text}</b> : t.preview || "No messages yet"} />;
+}
+
+function ChatRow({ t, dir, sel, fresh, twice }: { t: Row; dir: Directory; sel: boolean; /** Something new in it. */ fresh: boolean; twice: Set<string> }) {
+  const ws = workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? "", device = dir.devices.find((d) => d.id === t.dev)?.name ?? "", name = AGENT_LABEL[t.agent] ?? t.agent;
+  const sub = t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b>
+    : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name;
+  return <ChatLine to={href(["c", t.dev, t.ws, t.id])} sel={sel} fresh={fresh} title={t.title} at={movedAt(t)} where={twice.has(ws) ? `${ws} · ${device}` : ws || device} tip={[name, ws, device, t.cached && "saved copy, its device is offline"].filter(Boolean).join(" · ")}
+    face={<ThreadMark t={t} name={name} />} sub={sub} count={t.threads?.filter((k) => k.turns > 0 || k.running).length} />;
 }
 
 /** The right-hand side when no conversation is open: a new chat, as in the workspace's Agent tab, with where it runs chosen at the top. */

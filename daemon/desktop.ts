@@ -1,9 +1,8 @@
 import { spawn } from "node:child_process";
-import { requireClientSdp } from "./account.ts";
 import screenshot from "screenshot-desktop";
 import type { Logger } from "./log.ts";
 import { remoteDesktopPolicy } from "./policy.ts";
-import { parseDesktopInput, validDesktopSdp, type DesktopDeviceMsg, type DesktopServerMsg } from "../shared/protocol.ts";
+import { parseDesktopInput, validDesktopSdp, type DesktopDeviceMsg } from "../shared/protocol.ts";
 import { inputSupported, startInput, type InputSink } from "./desktopinput.ts";
 import { showIndicator, type Indicator } from "./desktopoverlay.ts";
 import type { Tier } from "../shared/desktopquality.ts";
@@ -289,11 +288,10 @@ async function startCapture(target: CaptureTarget, layout: string, tier: Tier, o
   throw lastError;
 }
 
-async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logger: Logger, send: DesktopRun["send"], viaChannel = false) {
+async function open(message: { session: string; monitor: string; sdp: string }, logger: Logger, send: DesktopRun["send"]) {
   if (!remoteDesktopPolicy().enabled) return sendError(send, message.session, "Remote desktop is disabled on this device. Enable it locally with `doroko desktop on`.");
   if (current || opening.size) return sendError(send, message.session, "This device already has an active remote desktop session.");
   if (!validDesktopSdp(message.sdp)) return sendError(send, message.session, "The browser offer is invalid or does not request a secure H.264 video track.");
-  if (!viaChannel) { try { requireClientSdp(message.client, "desktop", message.sdp); } catch (e) { return sendError(send, message.session, (e as Error).message); } }
   opening.add(message.session);
   try {
     let displays = await discover(DISPLAY_CACHE_MS); // the list the dashboard just showed, unless it is old
@@ -370,20 +368,6 @@ async function open(message: Extract<DesktopServerMsg, { action: "open" }>, logg
   }
 }
 
-export function handleMessage(logger: Logger, message: DesktopServerMsg, send: DesktopRun["send"]) {
-  if (message.action === "close") {
-    if (current?.session === message.session) stop(current);
-    else if (opening.has(message.session)) cancelled.add(message.session);
-    return;
-  }
-  void open(message, logger, send).catch((error) => {
-    const reason = error instanceof Error ? error.message : String(error);
-    sendError(send, message.session, `Could not establish the direct video connection: ${reason}`);
-    opening.delete(message.session);
-    cancelled.delete(message.session);
-  });
-}
-
 /**
  * The dashboard's way to start remote desktop: over its direct channel to this device (daemon/rtcrpc.ts), which the device signed and the
  * browser's account credential opened, so the WebRTC offer and answer (and the DTLS fingerprints in them) cannot be swapped by the server.
@@ -397,7 +381,7 @@ export function start(logger: Logger, session: string, monitor: string, sdp: str
       if (m.t === "desktop" && m.event === "answer") { settled = true; resolve({ sdp: m.sdp, control: m.control }); }
       else if (m.t === "desktop" && m.event === "error") { settled = true; reject(new Error(m.message)); }
     };
-    open({ t: "desktop", session, action: "open", monitor, sdp }, logger, send as DesktopRun["send"], true).catch((e) => {
+    open({ session, monitor, sdp }, logger, send as DesktopRun["send"]).catch((e) => {
       opening.delete(session); cancelled.delete(session);
       if (!settled) { settled = true; reject(e instanceof Error ? e : new Error(String(e))); }
     });

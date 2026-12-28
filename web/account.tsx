@@ -1,5 +1,6 @@
 import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
-import { disableNotifications, enableNotifications, notificationHelp, notificationState, notificationsOn, usePageTitle } from "./prefs.ts";
+import { AlertSettingsForm } from "./inbox.tsx";
+import { usePageTitle } from "./prefs.ts";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, toast, useLoad } from "./api.ts";
 import { getEffects, setEffects, getTheme, setTheme, type Theme } from "./theme.ts";
@@ -123,7 +124,7 @@ function EncryptedDashboard() {
           <div>
             <div class="card-title">Post-quantum end-to-end encryption</div>
             <div class="faint small">
-              The dashboard WebSocket requires a post-quantum encrypted session. Device RPCs use a second, device-authenticated ML-KEM-768 + X25519 + AES-256-GCM layer, so the server only forwards their ciphertext and routing details. Account APIs are handled by the server. Remote shell sessions use a separate authenticated E2E channel over a direct WebRTC DataChannel.
+              The dashboard WebSocket requires a post-quantum encrypted session. Device RPCs use a second, device-authenticated ML-KEM-768 + X25519 + AES-256-GCM layer, so the server only forwards their ciphertext and routing details. Account APIs are handled by the server. Remote shell sessions use a separate authenticated E2E channel, over a WebRTC DataChannel of their own where there is a path for one.
             </div>
           </div>
         </div>
@@ -132,32 +133,7 @@ function EncryptedDashboard() {
   );
 }
 
-function Notifications() {
-  const [state, setState] = useState(notificationState());
-  const [on, setOn] = useState(notificationsOn());
-  const toggle = async () => {
-    if (on) { disableNotifications(); setOn(false); return; }
-    const ok = await enableNotifications();
-    setState(notificationState()); setOn(ok);
-    if (!ok) toast(notificationHelp(), true);
-  };
-  return (
-    <Section title="Notifications">
-      <Card>
-        <div class="row">
-          <div>
-            <div class="card-title">Agent replies</div>
-            <div class="faint small">
-              {state === "unsupported" || state === "denied" ? notificationHelp()
-                : "Notify this browser when an agent finishes while Doroko is in the background. It works while Doroko is open in a tab or window, not when the browser is closed, and some phone browsers only allow it for an installed web app. The notification never shows what was said."}
-            </div>
-          </div>
-          <Button sm disabled={state === "unsupported"} aria-pressed={on} class={on ? "btn-on" : ""} onClick={toggle}>{on ? "On" : "Off"}</Button>
-        </div>
-      </Card>
-    </Section>
-  );
-}
+const Notifications = () => <Section title="Notifications"><Card><AlertSettingsForm /></Card></Section>;
 
 export function AccountPage({ onLogout, browserRequests }: { onLogout: () => void; browserRequests: ApprovalRequest[] }) {
   usePageTitle("Account");

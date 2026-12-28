@@ -28,6 +28,8 @@ import { authorizeRelease, checkUpdate, remoteUpdatesAllowed, updateAndRestart, 
 import type { Logger } from "./log.ts";
 import * as ws from "./workspaces.ts";
 import * as terminal from "./terminal.ts";
+import { pushId } from "./push.ts";
+import { pushAll } from "./uplink.ts";
 import * as peerruntime from "./peerruntime.ts";
 import { dashboardStatus, killEverything, killTunnel, revokePort } from "./tunnel.ts";
 import { tunnelPolicy } from "./policy.ts";
@@ -36,10 +38,12 @@ import * as e2e from "./e2e.ts";
 import * as rtcrpc from "./rtcrpc.ts";
 import * as account from "./account.ts";
 import * as p2p from "./p2p.ts";
+import { open as openRelay } from "./relay.ts";
+import { others as listsOfOthers } from "./chatlists.ts";
 import { type PqEnvelope, type PqOffer } from "../shared/pqc.ts";
 import * as tools from "./bridge/toolstore.ts";
 
-let active = 0;
+let active = 0, introducing = 0;
 const MAX_ACTIVE = 4;
 /**
  * Requests that mostly wait have their own limits, so they never use up the slots everything else needs: asking the agents' CLIs (seconds
@@ -63,8 +67,8 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["chat.lists", "persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "chat.seen", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["alerts.set", "desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -74,7 +78,7 @@ export type Via = "server" | "e2e" | "rtc";
 /** Methods only a direct dashboard channel may call through another transport than itself. */
 const E2E_ONLY = new Set(["rtc.open"]);
 /** Only a dashboard's direct channel (an account's trusted browser, once a root is pinned) may change which account owns this device. */
-const RTC_ONLY = new Set(["net.speed", "inbox.list", "inbox.update", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
+const RTC_ONLY = new Set(["chat.lists", "mesh.signal", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "chat.seen", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
 /**
  * What the server may ask on its own: setting up a dashboard's encrypted session, relaying the encrypted channels between the owner's
  * devices, and passing on an update its owner approved in a trusted browser (daemon/update.ts). It runs no agents, reads no files, notes or conversations: everything else needs one of the
@@ -101,7 +105,7 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
   if (method === "rtc.open") {
-    try { return { ok: true, result: await rtcrpc.open(logger, p as any, (m, params) => handleRpc(logger, m, params, "rtc", pairingOnly), pairingOnly) }; }
+    try { return { ok: true, result: await rtcrpc.open(logger, p as any, (m, params) => handleRpc(logger, m, params, "rtc", pairingOnly), pairingOnly, (ch) => openRelay(ch, "")) }; }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.open") {
@@ -114,6 +118,16 @@ export async function handleRpc(logger: Logger, method: string, raw: unknown, vi
       return { ok: true, result };
     }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  }
+  if (method === "mesh.signal") { // passes sealed setup along and waits: it takes none of this device's request slots
+    if (introducing >= 16) return { ok: false, error: "device busy" };
+    introducing++;
+    try {
+      const { to, ...op } = p as { to: string; method: "e2e.open" | "e2e.rpc"; params: Record<string, unknown> };
+      const ch = await peerruntime.node().connect({ id: to });
+      return { ok: true, result: await ch.call({ op: "dash", ...op }) };
+    } catch (e) { return { ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 400) }; }
+    finally { introducing--; }
   }
   const own = ownerPolicy();
   if (own.readOnly && CHANGES_THINGS.has(method) && !(method === "chat.autoContinue" && p.enabled === false) && !(method === "git.stash" && (p.action === "count" || p.action === "list")))
@@ -160,12 +174,27 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       rtcrpc.inboxChanged();
       return true;
     }
+    case "chat.seen": {
+      const { changed, ...seen } = peerruntime.replica().seen(p as import("./replica.ts").Seen);
+      if (changed) rtcrpc.inboxChanged(); // the other browsers ask again
+      return seen;
+    }
+    case "alerts.get": case "alerts.set": {
+      const x = p as { push?: import("../shared/alerts.ts").PushTarget; test?: string }, r = peerruntime.replica();
+      const { targets, ...view } = r.alerts(m === "alerts.get" || x.test ? undefined : x.push ? { push: { id: pushId(x.push.endpoint), to: x.push } } : p);
+      if (!x.test) return view; // the keys stay on the devices
+      const one = targets.get(x.test);
+      if (!one || !await pushAll(new Map([[x.test, one]]), { title: "Doroko can reach you", body: "Alerts arrive like this, also while Doroko is closed.", tag: "doroko-test", hash: "#/" })) throw new Error("the browser's push service did not take the test alert");
+      return view;
+    }
     case "vault.read": return peerruntime.replica().vault();
     case "vault.write": return peerruntime.replica().vault(String(p.slot), String(p.value));
     case "mesh.list":
     case "mesh.set":
-      return peerruntime.replica().settings(m === "mesh.list" ? [] : [String(p.field), String(p.id), String(p.value)])
-        .map(({ id, alias, favorite, group }) => ({ id, alias, favorite, group }));
+      if (m === "mesh.set") peerruntime.replica().settings([String(p.field), String(p.id), String(p.value)]);
+      return peerruntime.devices()
+        .map(({ pk: _, name: _n, self: _s, ...d }) => d);
+    case "chat.lists": return listsOfOthers(peerruntime.node().opts.id, peerruntime.replica().snapshot().members);
     case "network.status": return peerruntime.node().network();
     case "tunnel.status": return dashboardStatus(tunnelPolicy().ports);
     case "tunnel.kill": return killTunnel(p.local as number);

@@ -9,7 +9,7 @@ export function iceServers() {
   return process.env.DOROKO_P2P_NO_STUN === "1" ? [] : [{ urls: VIDEO_STUN }];
 }
 
-export function setLocalAndGather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit | { type: "answer"; sdp: string }, gather = iceServers().length > 0) {
+export function setLocalAndGather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit | { type: "answer"; sdp: string }, gather = iceServers().length > 0, turn = false) {
   if (!gather) return pc.setLocalDescription(desc as any);
   return new Promise<void>((resolve, reject) => {
     let early: ReturnType<typeof setTimeout> | undefined;
@@ -29,10 +29,11 @@ export function setLocalAndGather(pc: RTCPeerConnection, desc: RTCSessionDescrip
     stateSub = pc.iceGatheringStateChange.subscribe((state) => { if (state === "complete") finish(); });
     candSub = pc.onIceCandidate.subscribe((candidate) => {
       if (!candidate?.candidate) return;
-      if (/ typ srflx /.test(candidate.candidate)) {
+      // the relay's address comes last, and is the only one that works between strict networks: with a relay set up, wait for it a little
+      if (/ typ relay /.test(candidate.candidate) || (!turn && / typ srflx /.test(candidate.candidate))) {
         clearTimeout(early);
         early = setTimeout(finish, 250);
-      } else early ??= setTimeout(finish, 1500);
+      } else early ??= setTimeout(finish, turn ? 3000 : 1500);
     });
     void pc.setLocalDescription(desc as any).then(() => {
       if (pc.iceGatheringState === "complete") finish();

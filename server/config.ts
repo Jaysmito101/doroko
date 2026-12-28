@@ -17,6 +17,8 @@ export const config = {
   // Bind to loopback by default; put a TLS-terminating reverse proxy in front.
   host: process.env.DOROKO_HOST ?? "127.0.0.1",
   port: Number(process.env.DOROKO_PORT ?? process.env.PORT ?? 8787),
+  // Whether accounts may let this server carry their sealed traffic when WebRTC cannot connect (Account → Relay; off per account until turned on). 0 forbids it.
+  relay: process.env.DOROKO_RELAY !== "0",
   trustProxy: process.env.DOROKO_TRUST_PROXY === "1",
   // How many times one address may try to enroll a device per 15 minutes (a guard against guessing install tokens); raise it for a large rollout from one address.
   redeemLimit: Math.min(1000, Math.max(1, Math.floor(Number(process.env.DOROKO_REDEEM_LIMIT) || 10))),
@@ -27,8 +29,6 @@ export const config = {
   minDaemonProtocol: Math.max(MIN_PEER_PROTOCOL, Number(process.env.DOROKO_MIN_DAEMON_PROTOCOL) || 0),
   enrollTtlMs: 15 * 60_000,
   // Retention of each device's synced log: newest N entries, and nothing older than D days (0 = no age limit).
-  logKeep: Math.min(Math.max(Number(process.env.DOROKO_LOG_KEEP) || 5000, 100), 100_000),
-  logDays: Math.min(Math.max(Number.isFinite(Number(process.env.DOROKO_LOG_DAYS)) && process.env.DOROKO_LOG_DAYS !== undefined ? Number(process.env.DOROKO_LOG_DAYS) : 30, 0), 3650),
 };
 
 mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });

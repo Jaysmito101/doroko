@@ -7,7 +7,7 @@ export const notify: Capability = {
   summary: "Send a notification to the conversation, their inbox and their phone or browser.",
   use: ["A milestone or the result of long work (tests pass, migration done).", "A problem that needs them (build broken, quota hit, blocked)."],
   avoid: ["Narrating each step: your reply already shows that.", "Anything secret: notices can remain in their conversation and encrypted inbox."],
-  rules: [`At most ${L.noticesPerTurn} per reply.`, "Phone/browser pop-ups only say that something arrived, never your text."],
+  rules: [`At most ${L.noticesPerTurn} per reply.`, "Your title and the start of your text can appear on a lock screen: keep them short, and nothing private."],
   related: ["progress", "ask"],
   example: { action: "notify.send", input: { title: "Tests pass", body: "All 120 tests pass on the new branch.", level: "success" } },
   actions: [{

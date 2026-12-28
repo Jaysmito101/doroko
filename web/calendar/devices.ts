@@ -78,25 +78,6 @@ export const deleteTask = (e: CalEvent) => rpc(e.target.dev, "schedule.delete", 
 export const runNow = (e: { title: string; prompt: string; target: Target }) => rpc<Job>(e.target.dev, "schedule.enqueue", { kind: "task", title: e.title, prompt: e.prompt, target: stripDev(e.target) });
 export const jobAction = (j: Job, action: "cancel" | "retry" | "top") => rpc<Job>(j.target.dev, "schedule.job", { id: j.id, action });
 
-// ---------------- tasks the server held before, moved to their devices once ----------------
-type LegacyTask = Omit<EventSave, "context"> & { id: string; context?: { dev: string; thread: string; title: string; text: string } };
-export async function legacyTasks(): Promise<LegacyTask[]> {
-  const r = await api<LegacyTask[]>("/api/calendar/legacy");
-  return r.ok && Array.isArray(r.data) ? r.data : [];
-}
-/** Each old task goes to the device it was for; the server's copies are deleted only once every one of them has moved. */
-export async function moveLegacy(tasks: LegacyTask[]): Promise<{ moved: number; left: number }> {
-  const moved: string[] = [];
-  for (const t of tasks) {
-    try {
-      await rpc(t.target.dev, "schedule.save", { title: t.title, notes: t.notes, prompt: t.prompt, at: t.at, ...(t.every ? { every: t.every } : {}), enabled: t.enabled, target: stripDev(t.target), ...(t.context ? { context: t.context } : {}) });
-      moved.push(t.id);
-    } catch { /* offline or not authorized yet: it stays on the server for now */ }
-  }
-  if (moved.length) await api("/api/calendar/legacy/clear", "POST", { ids: moved });
-  return { moved: moved.length, left: tasks.length - moved.length };
-}
-
 // ---------------- handing a conversation over (or forking it), device to device ----------------
 const HANDOVER_PROMPT = "You have taken over this conversation. Review where the previous agent left off, say in a few lines what state the work is in, then continue it.";
 const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity CLI" };

@@ -40,7 +40,7 @@ export const secret: Capability = {
       if (!SECRET_NAME.test(i.name)) throw bad("the name must be an environment variable name (letters, digits and _, not starting with a digit)");
       const file = (i.file ?? ".env").replace(/\\/g, "/").replace(/^\.\//, "");
       if (!SECRET_FILE.test(file) || file.split("/").some((p: string) => p === "..")) throw bad("the file must be an env file in the workspace: .env or .env.<suffix>, optionally in a folder (no ..)");
-      return postStructured(s, { question: i.why, extra: { kind: "secret", title: i.name, secret: { name: i.name, file } }, minutes: i.timeoutMinutes ?? 60, wait: i.wait, notice: `An agent needs a secret (${i.name}). Open the conversation to enter it.` });
+      return postStructured(s, { question: i.why, extra: { kind: "secret", title: i.name, secret: { name: i.name, file } }, minutes: i.timeoutMinutes ?? 60, wait: i.wait });
     },
   }],
 };

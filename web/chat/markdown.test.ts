@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { filePath, imagePath, localizeImages, localizeLinks, parseInline, parseMarkdown, safeHref } from "./markdown.ts";
+import { filePath, imagePath, localizeImages, localizeLinks, parseInline, parseMarkdown, safeHref, toMarkdown } from "./markdown.ts";
 
 const txt = (i: any[]): string => i.map((x) => (x.t === "text" || x.t === "code" ? x.s : x.c ? txt(x.c) : x.t === "br" ? "\n" : "")).join("");
 
@@ -115,4 +115,11 @@ describe("previewing a markdown file: links to other files", () => {
       expect(parseInline(`[t](${bad})`).some((n) => n.t === "file")).toBe(false);
     }
   });
+});
+
+test("what is copied from a table or a quote reads the same again", () => {
+  for (const s of ["| A | B |\n| --- | --- |\n| **x** \\| y | `c` |\n| [l](https://e.example/x) |  |", "First *line*\n\n- one\n- two\n\n3. three\n4. four", "- a\n  - b\n  - c\n- d", "## T\n\n```ts\nlet a = 1;\n```\n\n> q\n>\n> r"]) {
+    const once = parseMarkdown(s); expect(parseMarkdown(toMarkdown(once))).toEqual(once);
+  }
+  expect(toMarkdown(parseMarkdown("| A | B |\n|---|---|\n| 1 | a\\|b |"))).toBe("| A | B |\n| --- | --- |\n| 1 | a\\|b |");
 });

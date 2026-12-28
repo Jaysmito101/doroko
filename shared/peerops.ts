@@ -61,8 +61,13 @@ export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "forget"; threads: string[] }
   | { q: "report"; job: string; id: string; state: "done" | "error" | "stopped"; report: string });
 /** Setting up the channel's WebRTC wire (daemon/peerrtc.ts): the only request the server relays between devices. */
+/**
+ * A browser of the account introduces itself to this device through the asking one, instead of through the server: the same two sealed
+ * requests the server may relay, and checked the same way here. The device in between cannot read them.
+ */
+export type DashOp = { op: "dash"; method: "e2e.open" | "e2e.rpc"; params: Record<string, unknown>; dry?: boolean };
 export type RtcOp = { op: "rtc"; sdp: string; ice: RtcIceServer[]; dry?: boolean };
-export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | FetchOp | RtcOp | DeskOp;
+export type PeerOp = ShellOp | SendOp | QueryOp | ScheduleOp | StopOp | ModelOp | FetchOp | RtcOp | DeskOp | DashOp;
 /** The largest file piece one channel message carries (channel envelopes are capped at 400 KB). */
 export const PEER_FS_CHUNK = 192 * 1024;
 
@@ -84,6 +89,10 @@ export function validPeerOp(v: unknown): PeerOp | null {
     const ws = v.ws === undefined ? undefined : typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
     if (command === null || timeout === null || shell === null || ws === null) return null;
     return { op: "shell", command, timeout, ...(shell ? { shell } : {}), ...(ws ? { ws } : {}), ...dry };
+  }
+  if (v.op === "dash") {
+    const params = v.method === "e2e.open" || v.method === "e2e.rpc" ? validateRpc(v.method, v.params) : null;
+    return params ? { op: "dash", method: v.method as DashOp["method"], params } : null;
   }
   if (v.op === "rtc") {
     const ice = validIceServers(v.ice);

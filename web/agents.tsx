@@ -8,6 +8,7 @@ import { rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Composer } from "./chat/composer.tsx";
 import { sendMessage, Transcript, useThread } from "./chat/thread.tsx";
+import { useSeenThread } from "./inbox.tsx";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { go, href } from "./router.ts";
@@ -143,6 +144,7 @@ export function DeskChat({ desk, p, onChange }: { desk: DeskOn; p: Persona; onCh
   const name = p.name;
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
   const people = usePeople(desk.dev, !!meta?.agents);
+  useSeenThread(desk.dev, desk.thread);
   return <div class="chat desk-chat"><div class="chat-body">
     {error && <Notice tone="danger">{error}</Notice>}
     {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} reading={meta.reading} />}

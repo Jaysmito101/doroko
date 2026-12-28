@@ -43,6 +43,33 @@ export function imagePath(src: string): string | null {
   return p;
 }
 
+// ---------------- back to text, for copying ----------------
+const inlineMd = (l: Inline[], cell = false): string => l.map((n) => {
+  switch (n.t) {
+    case "text": return cell ? n.s.replace(/\|/g, "\\|") : n.s;
+    case "code": { const s = cell ? n.s.replace(/\|/g, "\\|") : n.s; return s.includes("`") ? `\`\` ${s} \`\`` : `\`${s}\``; }
+    case "b": return `**${inlineMd(n.c, cell)}**`;
+    case "i": return `*${inlineMd(n.c, cell)}*`;
+    case "s": return `~~${inlineMd(n.c, cell)}~~`;
+    case "a": { const s = inlineMd(n.c, cell); return s === n.href ? s : `[${s}](${n.href})`; }
+    case "file": return inlineMd(n.c, cell);
+    case "img": return n.alt;
+    case "br": return cell ? "<br>" : "\n";
+  }
+}).join("");
+/** Blocks as markdown again. */
+export const toMarkdown = (l: Block[]): string => l.map((b) => {
+  switch (b.t) {
+    case "p": return inlineMd(b.c);
+    case "h": return `${"#".repeat(b.n)} ${inlineMd(b.c)}`;
+    case "code": { const f = b.text.includes("```") ? "````" : "```"; return `${f}${b.lang}\n${b.text}\n${f}`; }
+    case "hr": return "---";
+    case "quote": return toMarkdown(b.c).split("\n").map((x) => x ? `> ${x}` : ">").join("\n");
+    case "list": return b.items.map((it, i) => { const m = b.ordered ? `${b.start + i}. ` : "- "; return m + toMarkdown(it).replace(/\n+/g, (x) => (it.length > 1 && it[1]!.t === "list" ? "\n" : x) + " ".repeat(m.length)); }).join("\n");
+    case "table": { const row = (r: Inline[][]) => `| ${r.map((c) => inlineMd(c, true)).join(" | ")} |`; return [row(b.head), `|${" --- |".repeat(b.head.length)}`, ...b.rows.map(row)].join("\n"); }
+  }
+}).join("\n\n");
+
 // ---------------- inline ----------------
 export function parseInline(src: string, depth = 0): Inline[] {
   const out: Inline[] = [];

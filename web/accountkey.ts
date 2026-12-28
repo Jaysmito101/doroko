@@ -147,10 +147,31 @@ export const configureAccountKey = (a: Api, r: Rpc, p: PairRpc) => { api = a; rp
 let server: { at: number; v: ServerKey } | undefined;
 export async function serverKey(fresh = false): Promise<ServerKey> {
   if (!fresh && server && Date.now() - server.at < 60_000) return server.v;
-  const r = await api!<ServerKey>("/api/account/key");
+  let r: Awaited<ReturnType<typeof api_key>>;
+  try { r = await api_key(); }
+  catch (e) {
+    // The server is away: what it last said will do for opening the app and proving this browser to devices (they check it themselves).
+    // Changing the account asks for a fresh one, and waits for the server.
+    const known = !fresh && (e as Error)?.name === "ServerAway" ? server?.v ?? await savedServerKey() : undefined;
+    if (!known) throw e;
+    server = { at: Date.now() - 45_000, v: known };
+    return known;
+  }
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not load the account key");
   server = { at: Date.now(), v: r.data };
+  void saveServerKey(r.data).catch(() => {}); // only for when the server is away
   return r.data;
+}
+const api_key = () => api!<ServerKey>("/api/account/key");
+/** The account's public record, kept in this browser without the parts only the recovery code opens. */
+const without = <T extends { wrapped: Wrapped }>(b: T | null | undefined) => b ? { ...b, wrapped: { salt: "", iv: "", ct: "" } } : b;
+async function saveServerKey(k: ServerKey) {
+  const db = await openDb();
+  try { db.transaction(STORE, "readwrite").objectStore(STORE).put({ id: "server", v: { ...k, wrapped: null, pq: without(k.pq), inbox: without(k.inbox) } }); } finally { db.close(); }
+}
+async function savedServerKey(): Promise<ServerKey | undefined> {
+  const db = await openDb();
+  try { return await new Promise((res, rej) => { const q = db.transaction(STORE).objectStore(STORE).get("server"); q.onsuccess = () => res(q.result?.v); q.onerror = () => rej(q.error); }); } catch { return; } finally { db.close(); }
 }
 
 export type LocalState = { supported: boolean; trusted: boolean; hasRoot: boolean; clientPk?: string;
@@ -695,6 +716,8 @@ export async function browserSigner() {
 
 export async function clearIdentity() {
   await store({ id: "me" });
+  const db = await openDb();
+  try { await new Promise<void>((res) => { const t = db.transaction(STORE, "readwrite"); t.objectStore(STORE).delete("server"); t.oncomplete = t.onabort = () => res(); }); } finally { db.close(); }
   server = undefined;
 
 }

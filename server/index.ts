@@ -12,21 +12,20 @@ import { respond, respondFile, json, err, readJson, dashboardPermissions } from 
 import { handleAccount } from "./account.ts";
 import { handleShares, serveShare, serveTrackedOpen } from "./shares.ts";
 import { VISUAL_FRAME_HTML, WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
-import { deviceOnline, deviceRequest, handleCalendar, initCalendar, jobReport } from "./calendar.ts";
+import { deviceRequest, initDeviceRequests } from "./devicerequests.ts";
 import { audit } from "./audit.ts";
-import { handleTurn, iceFor } from "./turn.ts";
+import { handleTurn, iceFor, relayOn } from "./turn.ts";
 import { handlePair } from "./pair.ts";
 import { handleAccountKey, pqRootOf } from "./accountkey.ts";
-import { pruneLogs } from "./logs.ts";
 import { slog } from "./slog.ts";
 import { authenticateRequest, authorized, type Session } from "./auth.ts";
 import { socketText } from "../shared/identity.ts";
 import { verifySig } from "../shared/account.ts";
-import { broadcastCal, broadcastOnline, closeDash, connectedBrowsers, onDashMessage, openDash, relayChange, revalidate, sendDash, watchedFor, type DashData } from "./live.ts";
-import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashDesktopMsg, type DashMsg, type DesktopServerMsg } from "../shared/protocol.ts";
+import { broadcastOnline, closeDash, connectedBrowsers, openDash, revalidate, sendDash, type DashData } from "./live.ts";
+import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
-import { makeFrameRelay } from "./frames.ts";
+import { makeRelay } from "./relay.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
@@ -88,89 +87,25 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
 type DeviceData = { kind: "device"; deviceId: string; ip: string; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
 type WsData = DeviceData | DashData;
 const conns = new Map<string, ServerWebSocket<DeviceData>>();
-/** Encrypted stream frames between an account's devices (tunnels): checked and passed on, never read. */
-const frameRelay = makeFrameRelay({
+/** Sealed channels this server carries for accounts that asked it to, when WebRTC cannot connect two ends: passed on, never read. */
+const relay = makeRelay({
+  on: relayOn,
   ownerOf: (id) => db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(id)?.owner_id ?? null,
-  target: (id) => conns.get(id),
+  device: (id) => { const c = conns.get(id); return c && { send: (m) => { try { c.send(JSON.stringify(m)); } catch { /* its close follows */ } }, buffered: () => c.getBufferedAmount() }; },
 });
-type DesktopTunnel = { deviceId: string; userId: string; dash: ServerWebSocket<DashData>; timer: ReturnType<typeof setTimeout> };
-const desktopTunnels = new Map<string, DesktopTunnel>();
+setInterval(() => relay.sweep(), 60_000).unref();
 
 function activateDevice(ws: ServerWebSocket<DeviceData>) {
   if (ws.data.verified) return;
   ws.data.verified = true;
   if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
-  closeDesktopsForDevice(ws.data.deviceId, "Device reconnected.");
+  relay.dropDevice(ws.data.deviceId);
   conns.get(ws.data.deviceId)?.close(4000, "replaced");
   conns.set(ws.data.deviceId, ws);
   broadcastOnline(ws.data.deviceId, true);
   slog("device_connected", { device: ws.data.deviceId });
-  db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
+  db.query("UPDATE devices SET last_seen = 0 WHERE id = ? AND last_seen > 0").run(ws.data.deviceId); // the devices keep that themselves now (daemon/deviceinfo.ts)
   ws.send(JSON.stringify({ t: "welcome", lastSeq: 0, protocol: PROTOCOL_VERSION, version: DAEMON_VERSION, latest: DAEMON_VERSION }));
-}
-
-function sendDesktopToDevice(deviceId: string, message: DesktopServerMsg) {
-  const device = conns.get(deviceId);
-  if (!device) return false;
-  try { device.send(JSON.stringify(message)); return true; } catch { return false; }
-}
-
-function sendDesktopError(dash: ServerWebSocket<DashData>, session: string, message: string) {
-  sendDash(dash, { t: "desktop", session, event: "error", message: message.slice(0, 500) });
-}
-
-function endDesktop(session: string, message?: string) {
-  const tunnel = desktopTunnels.get(session);
-  if (!tunnel) return;
-  desktopTunnels.delete(session);
-  clearTimeout(tunnel.timer);
-  sendDesktopToDevice(tunnel.deviceId, { t: "desktop", session, action: "close" });
-  if (message) sendDesktopError(tunnel.dash, session, message);
-}
-
-function closeDesktopsForDash(dash: ServerWebSocket<DashData>) {
-  for (const [session, tunnel] of desktopTunnels) if (tunnel.dash === dash) endDesktop(session);
-}
-
-function closeDesktopsForDevice(deviceId: string, message = "Device disconnected.") {
-  for (const [session, tunnel] of desktopTunnels) {
-    if (tunnel.deviceId !== deviceId) continue;
-    desktopTunnels.delete(session);
-    clearTimeout(tunnel.timer);
-    sendDesktopError(tunnel.dash, session, message);
-  }
-}
-
-function handleDesktop(dash: ServerWebSocket<DashData>, message: DashDesktopMsg) {
-  if (message.action === "open") {
-    if (desktopTunnels.has(message.session)) return sendDesktopError(dash, message.session, "That remote desktop session ID is already in use.");
-    const device = db.query<{ id: string; protocol: number; name: string }, [string, string]>(
-      "SELECT id, protocol, name FROM devices WHERE id = ? AND owner_id = ?").get(message.dev, dash.data.userId);
-    if (!device) return sendDesktopError(dash, message.session, "That device is not available to this account.");
-    if (!conns.has(message.dev)) return sendDesktopError(dash, message.session, "That device is offline.");
-    if (device.protocol < PROTOCOL_VERSION) return sendDesktopError(dash, message.session, "Update this device daemon before opening remote desktop.");
-    if ([...desktopTunnels.values()].some((item) => item.userId === dash.data.userId || item.deviceId === message.dev || item.dash === dash))
-      return sendDesktopError(dash, message.session, "Close the active remote desktop session before opening another.");
-    const timer = setTimeout(() => endDesktop(message.session, "Remote desktop stopped after 15 minutes. Start a new session to continue."), 15 * 60_000);
-    desktopTunnels.set(message.session, { deviceId: message.dev, userId: dash.data.userId, dash, timer });
-    if (!sendDesktopToDevice(message.dev, { t: "desktop", session: message.session, action: "open", monitor: message.monitor, sdp: message.sdp, ...(message.client ? { client: message.client } : {}) })) {
-      endDesktop(message.session);
-      return sendDesktopError(dash, message.session, "The device disconnected before the direct connection could start.");
-    }
-    audit(dash.data.userId, "remote_desktop_opened", device.name, dash.data.ip);
-    return;
-  }
-  const tunnel = desktopTunnels.get(message.session);
-  if (!tunnel || tunnel.dash !== dash || tunnel.deviceId !== message.dev) return;
-  endDesktop(message.session);
-  audit(dash.data.userId, "remote_desktop_closed", tunnel.deviceId, dash.data.ip);
-}
-
-function pushWatch(deviceId: string) {
-  const ws = conns.get(deviceId);
-  if (!ws) return;
-  const row = db.query<{ protocol: number }, [string]>("SELECT protocol FROM devices WHERE id = ?").get(deviceId);
-  if ((row?.protocol ?? 1) >= 3) ws.send(JSON.stringify({ t: "watch", ws: watchedFor(deviceId) }));
 }
 
 // ---------- RPC relay (dashboard -> device) ----------
@@ -215,17 +150,15 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (pathname === "/api/enroll") return method === "POST";
   if (pathname === "/api/enroll/status") return method === "GET";
   if (pathname === "/api/devices" || pathname === "/api/network/browsers") return method === "GET";
-  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "PATCH" || method === "DELETE";
+  if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
   if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox", "/api/account/key/pq"].includes(pathname)) return method === "POST";
   if (pathname === "/api/ice") return method === "GET";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
-  // tasks live on the devices now (daemon/schedule.ts): only the one-time move of tasks the server held before
-  if (pathname === "/api/calendar/legacy") return method === "GET";
-  if (pathname === "/api/calendar/legacy/clear") return method === "POST";
   if (pathname === "/api/shares/upload") return method === "POST";
+  if (pathname === "/api/account/relay") return method === "GET" || method === "POST";
   if (pathname === "/api/account/turn") return method === "GET" || method === "POST";
   if (pathname === "/api/account/turn/delete") return method === "POST";
   if (pathname === "/api/account/pair/requests") return method === "GET";
@@ -413,13 +346,13 @@ async function handleApi(c: Ctx): Promise<Response> {
       };
       const mine = current ? db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(current) : null;
       if (current && mine?.owner_id === t.user_id) {
-        // the name stays: it may have been renamed in the dashboard
+        // the name stays: other devices may know it by that
         db.query("UPDATE devices SET os = ?, arch = ?, hw = CASE WHEN ? = '' THEN hw ELSE ? END WHERE id = ?").run(b.os, b.arch, hw, hw, current);
         return redeemed(current, "kept");
       }
       const secret = token(32);
       if (hw) {
-        const same = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE owner_id = ? AND hw = ? ORDER BY last_seen DESC, created_at DESC").all(t.user_id, hw)
+        const same = db.query<{ id: string }, [string, string]>("SELECT id FROM devices WHERE owner_id = ? AND hw = ? ORDER BY created_at DESC").all(t.user_id, hw)
           .find((d) => !conns.has(d.id));
         if (same) {
           db.query("UPDATE devices SET secret_hash = ?, os = ?, arch = ? WHERE id = ?").run(sha256(secret), b.os, b.arch, same.id);
@@ -495,13 +428,17 @@ async function handleApi(c: Ctx): Promise<Response> {
   if (!s) return err(401, "unauthorized");
 
   // TURN credentials for the tab's direct device channels (shared/rtcrpc.ts): a generic relay, only used when no direct path exists
-  if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId) });
+  if (path === "/api/ice" && method === "GET") return json({ iceServers: iceFor(s.userId), relay: relayOn(s.userId) });
   if (path.startsWith("/api/account/key")) {
     const r = await handleAccountKey(req, s, path, ip);
-    if (r?.ok && path.endsWith("/revocations")) for (const d of revalidate()) pushWatch(d);
+    if (r?.ok && path.endsWith("/revocations")) revalidate();
     if (r) return r;
   }
-  if (path === "/api/account/turn" || path === "/api/account/turn/delete") { const r = await handleTurn(req, s, path, ip); if (r) return r; }
+  if (path === "/api/account/turn" || path === "/api/account/turn/delete" || path === "/api/account/relay") {
+    const r = await handleTurn(req, s, path, ip);
+    if (path === "/api/account/relay" && !relayOn(s.userId)) relay.dropAccount(s.userId);
+    if (r) return r;
+  }
   if (path.startsWith("/api/account/pair/")) { const r = await handlePair(req, s, path, ip); if (r) return r; }
   if (path.startsWith("/api/account")) {
     const r = await handleAccount(req, s, path);
@@ -509,10 +446,6 @@ async function handleApi(c: Ctx): Promise<Response> {
   }
   if (path === "/api/shares" || path.startsWith("/api/shares/")) {
     const r = await handleShares(req, s, path, ip);
-    return r ?? err(404, "not found");
-  }
-  if (path === "/api/calendar" || path.startsWith("/api/calendar/") || path === "/api/queue" || path.startsWith("/api/queue/") || path === "/api/handover") {
-    const r = await handleCalendar(req, s, path, ip);
     return r ?? err(404, "not found");
   }
   if (path === "/api/network/browsers" && method === "GET") return json(connectedBrowsers(s.userId, s.principalId));
@@ -567,15 +500,6 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ device: row.id && conns.has(row.id) ? { id: row.id, name: row.name } : null });
   }
   const del = /^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/.exec(path);
-  if (del && method === "PATCH") {
-    const name = (await readJson(req))?.name;
-    if (typeof name !== "string") return err(400, "invalid name");
-    const clean = name.trim();
-    if (clean.length < 1 || clean.length > 64 || /[\x00-\x1f\x7f<>]/.test(clean)) return err(400, "invalid name");
-    const r = db.query("UPDATE devices SET name = ? WHERE id = ? AND owner_id = ?").run(clean, del[1]!, s.userId);
-    if (r.changes) audit(s.userId, "device_renamed", clean, ip);
-    return r.changes ? json({ ok: true }) : err(404, "not found");
-  }
   if (del && method === "DELETE") {
     const gone = db.query<{ name: string }, [string, string]>("SELECT name FROM devices WHERE id = ? AND owner_id = ?").get(del[1]!, s.userId);
     const r = db.query("DELETE FROM devices WHERE id = ? AND owner_id = ?").run(del[1]!, s.userId);
@@ -586,14 +510,13 @@ async function handleApi(c: Ctx): Promise<Response> {
   return err(404, "not found");
 }
 
-// The account calendar and agent queues (server/calendar.ts) reach devices through the same validated RPC as the dashboard.
-initCalendar({
+// What devices ask for (server/devicerequests.ts) reaches other devices through the same validated RPC as the dashboard.
+initDeviceRequests({
   call: (dev, method, params, timeoutMs) => {
     const p = validateRpc(method, params);
     return p ? callDevice(dev, method, p, timeoutMs ?? RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS) : Promise.resolve({ ok: false, error: "invalid request" });
   },
   online: (dev) => conns.has(dev),
-  changed: (userId) => broadcastCal(userId),
 });
 
 const server = Bun.serve<WsData>({
@@ -620,7 +543,7 @@ const server = Bun.serve<WsData>({
         if (!peek(`dashws:${ip}`, 60, 60_000)) return respond("too many attempts", 429);
         hit(`dashws:${ip}`, 60, 60_000);
         const data: DashData = { kind: "dash", userId: "", principalId: "", root: "", challenge: token(),
-          ua: (req.headers.get("user-agent") ?? "").slice(0, 200), ip, subs: new Set() };
+          ua: (req.headers.get("user-agent") ?? "").slice(0, 200), ip };
         return srv.upgrade(req, { data }) ? undefined : respond("upgrade failed", 400);
       }
 
@@ -714,14 +637,13 @@ const server = Bun.serve<WsData>({
             dash.close(1008, "Use the direct device channel");
             return;
           }
-          if (msg.t === "desktop") {
-            if (!hit(`desktop:${dash.data.principalId}`, 120, 10_000)) { dash.close(1008, "slow down"); return; }
-            handleDesktop(dash, msg);
+          if (msg.t === "relay") { // its budget is by size, per account
+            const { ch, to, t: _, ...body } = msg;
+            relay.fromBrowser(dash, { send: (m) => sendDash(dash, m), buffered: () => dash.getBufferedAmount() }, session.userId, to, ch, body);
             return;
           }
           if (!hit(`dash:${dash.data.principalId}`, 80, 10_000)) { dash.close(1008, "slow down"); return; }
           if (msg.t === "network") { dash.data.network = msg; return; }
-          if (msg.t === "sub") { for (const d of onDashMessage(dash, msg)) pushWatch(d); return; }
           if (msg.t === "rpc") {
             void dashboardRpc(session.userId, msg.dev, msg.method, msg.params).then((r) => {
               if (r.status === 429 || r.status === 403 || r.status >= 500)
@@ -789,16 +711,7 @@ const server = Bun.serve<WsData>({
         p.resolve(m.ok ? { ok: true, result: m.result } : { ok: false, error: m.error ?? "error" });
         return;
       }
-      if (m.t === "desktop") {
-        if (!hit(`desktop-device:${ws.data.deviceId}`, 120, 10_000)) return;
-        const tunnel = desktopTunnels.get(m.session);
-        if (!tunnel || tunnel.deviceId !== ws.data.deviceId) return;
-        sendDash(tunnel.dash, m);
-        if (m.event === "error") endDesktop(m.session);
-        return;
-      }
-      if (m.t === "logs") return; // Ignore legacy uploads.
-      if (m.t === "req") { // an agent using the account calendar through its device: allowlisted, and only ever about that device's own work
+      if (m.t === "req") { // allowlisted (server/devicerequests.ts)
         const id = ws.data.deviceId;
         if (!hit(`devreq:${id}`, 120, 60_000)) { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: "slow down" })); return; }
         void deviceRequest(id, m.method, m.params).then(
@@ -806,15 +719,10 @@ const server = Bun.serve<WsData>({
           (e) => { try { ws.send(JSON.stringify({ t: "res", id: m.id, ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) })); } catch {} });
         return;
       }
-      if (m.t === "job") { if (hit(`devjob:${ws.data.deviceId}`, 120, 60_000)) jobReport(ws.data.deviceId, m); return; }
-      if (m.t === "pf") return; // stream frames between devices travel on their own WebRTC channel (daemon/peerrtc.ts); the server no longer carries them
-      if (m.t === "event") {
-        if (hit(`evt:${ws.data.deviceId}`, 600, 60_000)) relayChange(ws.data.deviceId, m.ws, m.ev);
-        return;
-      }
+      if (m.t === "relay") { const { ch, to, t: _, ...body } = m; relay.fromDevice(ws.data.deviceId, to, ch, body); return; }
       if (m.t === "hello") {
-        db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ?, last_seen = ? WHERE id = ?")
-          .run(m.version, m.protocol, m.os, m.arch, Date.now(), ws.data.deviceId);
+        db.query("UPDATE devices SET version = ?, protocol = ?, os = ?, arch = ? WHERE id = ?")
+          .run(m.version, m.protocol, m.os, m.arch, ws.data.deviceId);
         if (m.idpk) { // its public identity key: a CHANGE is worth a record (a reinstall does it; so would a takeover), and the other devices will refuse the new key until their owner says yes
           const was = db.query<{ idpk: string; owner_id: string; name: string }, [string]>("SELECT idpk, owner_id, name FROM devices WHERE id = ?").get(ws.data.deviceId);
           if (was && was.idpk !== m.idpk) {
@@ -841,7 +749,6 @@ const server = Bun.serve<WsData>({
           }
         }
         activateDevice(ws as ServerWebSocket<DeviceData>);
-        pushWatch(ws.data.deviceId); // now that we know its protocol
         refused.delete(ws.data.deviceId);
         const approval = approvalFor(ws.data.deviceId);
         if (approval) { // approved while it was offline: passed on once (a failed update is approved again)
@@ -851,24 +758,20 @@ const server = Bun.serve<WsData>({
             if (p) void callDevice(ws.data.deviceId, "daemon.update", p, RPC_DEFAULT_TIMEOUT_MS).catch(() => {});
           }
         }
-        deviceOnline(ws.data.deviceId); // its agent queue may have work waiting
       }
-      else db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
     },
     close(ws, code) {
       if (ws.data.kind === "dash") {
-        closeDesktopsForDash(ws as ServerWebSocket<DashData>);
-        for (const d of closeDash(ws as ServerWebSocket<DashData>)) pushWatch(d);
+        relay.dropBrowser(ws);
+        closeDash(ws as ServerWebSocket<DashData>);
         return;
       }
       if (ws.data.helloTimer) { clearTimeout(ws.data.helloTimer); ws.data.helloTimer = undefined; }
       if (conns.get(ws.data.deviceId) === ws) {
         broadcastOnline(ws.data.deviceId, false);
-        closeDesktopsForDevice(ws.data.deviceId);
         slog("device_disconnected", { device: ws.data.deviceId, code });
-        conns.delete(ws.data.deviceId); frameRelay.forget(ws.data.deviceId);
+        conns.delete(ws.data.deviceId); relay.dropDevice(ws.data.deviceId);
         failPending(ws.data.deviceId);
-        db.query("UPDATE devices SET last_seen = ? WHERE id = ?").run(Date.now(), ws.data.deviceId);
       }
     },
   },
@@ -876,14 +779,12 @@ const server = Bun.serve<WsData>({
 console.log(`doroko server listening on http://${server.hostname}:${server.port} (public: ${config.origin})`);
 setInterval(() => {
   try {
-    for (const d of revalidate()) pushWatch(d);
+    revalidate();
     for (const [deviceId, device] of conns) {
       if (db.query("SELECT 1 FROM devices WHERE id = ?").get(deviceId)) continue;
-      closeDesktopsForDevice(deviceId, "Device access was revoked.");
-      conns.delete(deviceId); failPending(deviceId);
+      conns.delete(deviceId); relay.dropDevice(deviceId); failPending(deviceId);
       try { device.close(4001, "device removed"); } catch {}
     }
   } catch {}
 }, 20_000).unref();
-setInterval(() => { try { const n = pruneLogs(config.logKeep, config.logDays); if (n) slog("logs_pruned", { removed: n }); } catch {} }, 3_600_000).unref();
-slog("start", { logKeep: config.logKeep, logDays: config.logDays, version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });
+slog("start", { version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: config.minDaemonProtocol, daemonBuilds: [...hashes.keys()].join(","), web: assets.size > 0 });

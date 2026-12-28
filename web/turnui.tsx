@@ -1,28 +1,45 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, toast } from "./api.ts";
+import { forgetIce } from "./rtcrpc.ts";
 import { Button, Card, Field, Section, Segmented, Sheet } from "./ui.tsx";
 
 type Entry = { id: string; kind: "static" | "secret"; urls: string[]; username?: string; createdAt: number };
 
 /**
- * Account → Relay: your own TURN servers, for when a browser and a device (or two devices) cannot reach each other directly. Doroko has no
- * relay of its own: without one, such pairs cannot connect. The relay only forwards encrypted packets it cannot read.
+ * Account → Relay, for when a browser and a device (or two devices) cannot reach each other directly: the Doroko server itself, once you
+ * turn that on, or your own TURN servers. Either only forwards encrypted packets it cannot read. Without one, such pairs cannot connect.
  */
 export function TurnRelays() {
   const [list, setList] = useState<Entry[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const [own, setOwn] = useState<{ on: boolean; allowed: boolean } | null>(null), [busy, setBusy] = useState(false);
+  useEffect(() => { void api<{ on: boolean; allowed: boolean }>("/api/account/relay").then((r) => { if (r.ok) setOwn(r.data); }, () => {}); }, []);
+  const turnOwn = async (on: boolean) => {
+    setBusy(true);
+    const r = await api<{ error?: string }>("/api/account/relay", "POST", { on }).catch((e: Error) => ({ ok: false, data: { error: e.message } }));
+    setBusy(false);
+    if (!r.ok) { toast(r.data?.error ?? "Could not change it", true); return; }
+    setOwn((o) => o && { ...o, on }); forgetIce();
+    toast(on ? "Server relay on" : "Server relay off");
+  };
   const reload = async () => { const r = await api<Entry[]>("/api/account/turn"); setList(r.ok ? r.data : []); };
   useEffect(() => { void reload(); }, []);
   const remove = async (e: Entry) => {
     if (!confirm(`Remove the relay ${e.urls[0]}? Connections that needed it will fail until another is set up.`)) return;
     const r = await api<{ error?: string }>("/api/account/turn/delete", "POST", { id: e.id });
-    if (!r.ok) toast(r.data?.error ?? "Could not remove it", true); else { toast("Relay removed"); void reload(); }
+    if (!r.ok) toast(r.data?.error ?? "Could not remove it", true); else { toast("Relay removed"); forgetIce(); void reload(); }
   };
   return (
-    <Section title="Relay (TURN)" action={<Button sm icon="plus" onClick={() => setAdding(true)}>Add</Button>}>
+    <Section title="Relay" action={<Button sm icon="plus" onClick={() => setAdding(true)}>Add TURN</Button>}>
       <Card class="stack">
-        <div class="faint small">When your browser and a device, or two devices, cannot reach each other directly (strict firewalls, carrier NAT), they connect through a TURN relay you set up here, such as coturn on a small server. The relay only forwards packets that are encrypted end to end. Passwords and secrets are stored encrypted and never shown again.</div>
-        {list && !list.length && <p class="faint small">No relay set up: only direct connections are possible.</p>}
+        <p class="faint small">For when your browser and a device, or two devices, cannot reach each other directly (strict firewalls, carrier NAT). A relay only forwards packets that are encrypted end to end.</p>
+        <div class="row">
+          <div><div class="card-title">Doroko server</div>
+            <div class="faint small">{own && !own.allowed ? "Turned off by whoever runs this server" : "Last resort when nothing else connects. Not for video or remote desktop. The server sees which devices talk, when and how much, never what."}</div></div>
+          <Segmented label="Relay through the Doroko server" value={own?.on ? "on" : "off"} disabled={!own?.allowed || busy} onChange={(v) => void turnOwn(v === "on")} options={[["on", "On"], ["off", "Off"]]} />
+        </div>
+        <p class="faint small">Or your own TURN servers, such as coturn on a small machine. Passwords and secrets are stored encrypted and never shown again.</p>
+        {list && !list.length && <p class="faint small">{own?.on ? "No TURN relay set up." : "No relay set up: only direct connections are possible."}</p>}
         {list && list.length > 0 && <div class="list">{list.map((e) => (
           <div class="item" key={e.id}>
             <span class="item-main"><span class="item-title mono truncate">{e.urls.join(", ")}</span>
@@ -46,7 +63,7 @@ function AddRelay({ onClose, onDone }: { onClose: () => void; onDone: () => void
     const r = await api<{ error?: string }>("/api/account/turn", "POST", kind === "secret" ? { kind, urls: list, secret } : { kind, urls: list, username, credential });
     setBusy(false);
     if (!r.ok) { toast(r.data?.error ?? "Could not add the relay", true); return; }
-    toast("Relay added"); onDone();
+    toast("Relay added"); forgetIce(); onDone();
   };
   return (
     <Sheet title="Add a TURN relay" onClose={onClose}>

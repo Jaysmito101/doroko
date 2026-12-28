@@ -35,6 +35,8 @@ export type CoreOut =
   | { t: "reply"; ch: number; reply: RtcReply }
   /** Something the device sent on its own (result of a reply with id ""). */
   | { t: "push"; ch: number; push: unknown }
+  /** How long a ping took to come back, in ms. */
+  | { t: "rtt"; ch: number; ms: number }
   | { t: "lost"; ch: number; why: string };
 type Post = (m: CoreOut, transfer?: Transferable[]) => void;
 
@@ -66,6 +68,10 @@ type Chan = {
   ch: number; kx?: ReturnType<typeof initiateKeyExchange>; sess?: PqSession; wire: 1 | 2; open: boolean;
   asm: Reassembler; bin: BinReassembler; q: SendQueue; frame: number; rx: Promise<void>;
   batch: number; credit: number; inFlight: Map<number, number>; lastRx: number; pinger?: ReturnType<typeof setInterval>;
+  /** When the ping timer last ran: a long gap means this device slept, not that the other end went silent. */
+  tick: number; probing?: ReturnType<typeof setTimeout>;
+  /** When the ping that has no answer yet went out. */
+  pinged?: number;
 };
 
 /** `codec` replaces the browser's compression streams (tests and tools outside a browser). */
@@ -77,7 +83,7 @@ export function createCore(post: Post, opts: { codec?: Codec | null } = {}): (m:
   const lose = (c: Chan, why: string) => {
     if (!chans.has(c.ch)) return;
     chans.delete(c.ch);
-    clearInterval(c.pinger);
+    clearInterval(c.pinger); clearTimeout(c.probing);
     post({ t: "lost", ch: c.ch, why });
   };
 
@@ -99,11 +105,21 @@ export function createCore(post: Post, opts: { codec?: Codec | null } = {}): (m:
     post({ t: "tx", ch: c.ch, batch, frames }, transfer);
   };
 
+  const sendPing = (c: Chan) => { c.pinged ??= performance.now(); c.q.ping(PING); pump(c); };
   const ping = (c: Chan) => {
     if (!c.open) return;
-    if (Date.now() - c.lastRx > RTC_LIMITS.deadMs) return lose(c, "the device stopped answering");
-    c.q.ping(PING);
-    pump(c);
+    const now = Date.now(), slept = now - c.tick > RTC_LIMITS.pingMs * 2;
+    c.tick = now;
+    if (slept) return probe(c);
+    if (now - c.lastRx > RTC_LIMITS.deadMs) return lose(c, "the device stopped answering");
+    sendPing(c);
+  };
+  /** Is it still there? Anything heard within `probeMs` says so: a phone that slept keeps a channel that survived, and drops a dead one at once. */
+  const probe = (c: Chan) => {
+    if (!c.open || c.probing) return;
+    const at = Date.now();
+    sendPing(c);
+    c.probing = setTimeout(() => { c.probing = undefined; if (c.lastRx < at) lose(c, "the device stopped answering"); }, RTC_LIMITS.probeMs);
   };
 
   const deliver = (c: Chan, reply: RtcReply) => {
@@ -127,7 +143,7 @@ export function createCore(post: Post, opts: { codec?: Codec | null } = {}): (m:
   const request = (c: Chan, id: string, method: string, params: unknown) => {
     const sess = c.sess!;
     const seq = sess.reserve("c");
-    const held = c.q.hold(seq, `r:${id}`);
+    const held = c.q.hold(seq, method === "terminal.signal" ? "terminal" : `r:${id}`); // what is typed keeps its order
     void (async () => {
       if (c.wire === 2) {
         const pt = await packPlain(JSON.stringify({ id, method, params }), codec, mayCompress(method));
@@ -144,7 +160,7 @@ export function createCore(post: Post, opts: { codec?: Codec | null } = {}): (m:
       const kx = initiateKeyExchange();
       chans.set(m.ch, {
         ch: m.ch, kx, wire: 1, open: false, asm: new Reassembler(), bin: new BinReassembler(), q: new SendQueue(maxLagFor(1)),
-        frame: 0, rx: Promise.resolve(), batch: 0, credit: 0, inFlight: new Map(), lastRx: Date.now(),
+        frame: 0, rx: Promise.resolve(), batch: 0, credit: 0, inFlight: new Map(), lastRx: Date.now(), tick: Date.now(),
       });
       post({ t: "offer", ch: m.ch, offer: kx.offer, wire: WIRE });
       return;
@@ -167,17 +183,20 @@ export function createCore(post: Post, opts: { codec?: Codec | null } = {}): (m:
       }
       case "open":
         if (!c.sess || c.open) return;
-        c.open = true; c.credit = m.bytes; c.lastRx = Date.now();
+        c.open = true; c.credit = m.bytes; c.lastRx = c.tick = Date.now();
         // Worker timers keep running when the page is in the background, so the channel stays alive while you look elsewhere.
         c.pinger = setInterval(() => ping(c), RTC_LIMITS.pingMs);
-        pump(c);
+        sendPing(c); // says how fast this path is
         return;
       case "rx": {
         if (!c.sess) return lose(c, "data before the key exchange");
         c.lastRx = Date.now();
         let whole: string | Uint8Array | null | "bad";
         if (typeof m.data === "string") {
-          if (m.data === PONG) return;
+          if (m.data === PONG) {
+            if (c.pinged !== undefined) { post({ t: "rtt", ch: c.ch, ms: performance.now() - c.pinged }); c.pinged = undefined; }
+            return;
+          }
           whole = c.wire === 1 ? c.asm.add(m.data) : "bad";
         } else {
           whole = c.wire === 2 ? c.bin.add(new Uint8Array(m.data)) : c.asm.add(new TextDecoder().decode(m.data));
@@ -197,8 +216,8 @@ export function createCore(post: Post, opts: { codec?: Codec | null } = {}): (m:
         c.credit = m.bytes - after;
         return pump(c);
       }
-      case "ping": return ping(c);
-      case "close": chans.delete(c.ch); clearInterval(c.pinger); return;
+      case "ping": return probe(c);
+      case "close": chans.delete(c.ch); clearInterval(c.pinger); clearTimeout(c.probing); return;
     }
   };
 }

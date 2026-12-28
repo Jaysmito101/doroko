@@ -6,7 +6,9 @@ import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts"
 import { UsageSheet } from "../agentusage.tsx";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
-import { useSeenThread } from "../inbox.tsx";
+import { ChatAlerts, useSeenThread } from "../inbox.tsx";
+import { useAlerts } from "../alerts.ts";
+import { alertText, inQuiet, noticeHref } from "../../shared/alerts.ts";
 import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
 import { closeLayer, go, openLayer, useRoute } from "../router.ts";
@@ -96,7 +98,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "readers">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "readers" | "alerts">("");
   const [prefill, setPrefill] = useState<Prefill | undefined>(startWith), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -213,11 +215,20 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
 
   const was = useRef(running);
   useEffect(() => { if (meta) onChanged(); }, [!!meta?.waiting]); // the list says who is waiting for you
+  const alerts = useAlerts(), rule = alerts?.chats[mainId ?? threadId];
+  const tellDone = () => {
+    const t = turns.findLast((x) => x.state !== "running"), said = t?.blocks.findLast((b) => b.k === "text");
+    // the device itself announces longer replies and failures
+    if (!meta || !t || !said || t.quiet || t.state !== "done" || t.endedAt - t.startedAt >= 30_000 || rule || inQuiet(alerts?.quiet)) return;
+    const who = t.guest && t.persona ? t.persona.name : name, main = mainId ?? threadId;
+    const n = { ws: wsId, thread: main, ...(main !== threadId ? { side: threadId } : {}), turn: t.id, kind: "reply" as const, level: "success" as const, title: `${who} replied`, body: (said as { text: string }).text, chat: meta.title.replace(/^↳\s*/, "") };
+    notifyAgentDone({ ...alertText(n), tag: "doroko-chat-" + main, hash: noticeHref({ ...n, dev: devId }) });
+  };
   useEffect(() => {
     if (was.current === running) return;
     const finished = was.current && !running;
     was.current = running; onChanged(); // keep the list in step
-    if (finished && !meta?.limitWait && document.hidden) { markTitle(); notifyAgentDone(document.title.replace(/^● /, "").split(" · ")[0] ?? ""); } // a reply finished while you were elsewhere
+    if (finished && !meta?.limitWait && document.hidden) { markTitle(); tellDone(); } // a reply finished while you were elsewhere
   }, [running]);
 
   const people = usePeople(devId, !!meta?.agents && !meta.agentsOut);
@@ -270,6 +281,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   };
   const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = speaker?.persona ? `${speaker.persona.name} is typing…` : "Working…";
   const agentsItem: MenuItem | false = !!meta?.agents && { icon: "smile", label: "Agents reading here", hint: meta.agentsOut ? "kept out" : meta.notReading?.length ? `${meta.notReading.length} stopped` : undefined, onClick: () => setSheet("readers") };
+  const alertsItem: MenuItem = { icon: "bell", label: "Notifications", hint: rule === "mute" ? "muted" : rule === "needed" ? "only when needed" : undefined, onClick: () => setSheet("alerts") };
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
   // Resolving a side thread closes it and returns to its parent.
@@ -341,7 +353,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
-          agentsItem,
+          agentsItem, alertsItem,
           resolveItem,
           { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
         ]} />}
@@ -379,7 +391,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
-          agentsItem,
+          agentsItem, alertsItem,
           resolveItem,
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
@@ -425,6 +437,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       })}</div>}
       {model.sheet}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
+      {sheet === "alerts" && <ChatAlerts chat={mainId ?? threadId} onClose={() => setSheet("")} />}
       {meta && sheet === "readers" && <ReadersSheet dev={devId} meta={meta} people={people} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}

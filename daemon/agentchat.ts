@@ -34,6 +34,8 @@ import { notesKey, promptContext } from "./workspacenotes.ts";
 import { listClaude, readClaude } from "./nativechats.ts";
 import * as undo from "./turnundo.ts";
 import { hooks, live, threads, type Live } from "./chatstate.ts";
+import { replyNotice, settled } from "./notices.ts";
+import { sendNotice } from "./uplink.ts";
 import { exec as gitExec } from "./git.ts";
 import * as procs from "./procs.ts";
 import * as worktree from "./worktree.ts";
@@ -168,7 +170,12 @@ export function turnPreview(turn: Turn | undefined): string {
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.notReading?.length ? { notReading: t.notReading } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.at(-1)), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+/** When the last message of a conversation was: sent, or answered (an answer without words does not count). */
+export function messageAt(t: Thread): number {
+  const last = t.turnList.at(-1);
+  return Math.max(last ? last.quiet ? last.startedAt : last.endedAt || last.startedAt : t.createdAt, t.queue?.at(-1)?.at ?? 0);
+}
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.notReading?.length ? { notReading: t.notReading } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.at(-1)), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -273,6 +280,7 @@ export function answer(logger: Logger, id: string, ask: string, text: string): {
   const mark = (x: Thread) => { const f = findBlock(x, "ask", ask); if (f) { f.b.state = "answered"; f.b.answer = r.json; touchTurn(x, f.turn); } };
   mark(t); if (asker) for (const x of threads.values()) if (x.desk?.persona === asker) mark(x); // its own page shows the same card
   if (far) hooks.desks!.answerAway(away!, ask, r.json, true).catch(() => {}); // on another device as well
+  settled();
   logger.info(`agent thread ${t.id}: ${b.kind ?? "question"} ${ask} answered after its reply ended`);
   return { ok: true, sent: true };
 }
@@ -385,7 +393,7 @@ export async function widgetEvent(logger: Logger, id: string, widget: string, da
 function branchesOf(id: string): { threads?: ThreadSummary["threads"] } {
   const out: NonNullable<ThreadSummary["threads"]> = [];
   for (const c of threads.values()) if (c.branch?.parent === id) { const tree = [c, ...threadsBelow(c.id)]; out.push({
-    id: c.id, turn: c.branch.turn, title: c.title, turns: c.turnList.length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
+    id: c.id, at: messageAt(c), ...(tree.length > 1 ? { below: tree.slice(1).filter((x) => x.turnList.length).map((x) => ({ id: x.id, at: messageAt(x) })) } : {}), turn: c.branch.turn, title: c.title, turns: c.turnList.length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
     ...(tree.some((x) => x.running && bridge.waiting(x.id)) ? { waiting: true } : {}), ...(c.turnList.length ? { last: (lastReplied(c.turnList) ?? c.turnList[0]!).state, preview: turnPreview(c.turnList.at(-1)) } : {}), resolved: resolvedOf(c),
   }); }
   return out.length ? { threads: out.sort((a, b) => b.updatedAt - a.updatedAt) } : {};
@@ -1577,6 +1585,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
     if (a.job) reportJob(a.job, turn, thread.id);
+    if (threads.has(thread.id) && !lv.steered && !(a.job && turn.state === "error") && !(turn.state === "done" && mates.length && (mine || via === "round"))) { const n = replyNotice(thread, turn); if (n) sendNotice(n); }
     if (turn.state === "done" && (a.next?.length || (mine || via === "round") && mates.length)) hooks.desks?.nextIn(logger, thread, (mine || via === "round") && mates.length ? turn.blocks.map((b) => b.k === "text" ? b.text : "").join("\n") : "", HOST, { next: a.next, left: a.left ?? ROUND, said: a.said ?? a.prompt, images: a.images, files: a.files, mentions: a.mentions });
     if (turn.state === "done" && mine && !t.helper && !t.desk && !thread.queue?.length) try { hooks.desks?.lurk(logger, thread); } catch (e) { logger.warn(`agents: ${(e as Error).message}`); }
     // the next queued message starts the next reply; after a stopped or failed reply the queue waits for the person (Send now, or remove)

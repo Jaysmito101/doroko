@@ -103,10 +103,10 @@ export function Field({ label, id, hint, children }: { label: string; id?: strin
   return <div class="field"><label for={id}>{label}</label>{children}{hint && <div class="hint">{hint}</div>}</div>;
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; /** Each may carry a count, shown as a badge. */ options: [T, string, number?][]; onChange: (v: T) => void; label: string }) {
+export function Segmented<T extends string>({ value, options, onChange, label, disabled }: { value: T; disabled?: boolean; /** Each may carry a count, shown as a badge. */ options: [T, string, number?][]; onChange: (v: T) => void; label: string }) {
   return (
     <div class="seg" role="group" aria-label={label}>
-      {options.map(([v, text, n]) => <button type="button" key={v} aria-pressed={value === v} onClick={() => onChange(v)}>{text}{!!n && <span class="seg-n">{n > 99 ? "99+" : n}</span>}</button>)}
+      {options.map(([v, text, n]) => <button type="button" key={v} aria-pressed={value === v} disabled={disabled} onClick={() => onChange(v)}>{text}{!!n && <span class="seg-n">{n > 99 ? "99+" : n}</span>}</button>)}
     </div>
   );
 }

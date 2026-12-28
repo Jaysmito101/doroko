@@ -1,14 +1,60 @@
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as Y from "yjs";
+import { isRule, parsePush, parseQuiet, type AlertRule, type AlertSettings, type PushTarget } from "../shared/alerts.ts";
 import { credValid, revocationsValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
 
 type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot };
-type Snapshot = { members: AccountCred[]; update: string };
+/**
+ * One notification between the devices: `s` its sealed text, `r` read, `x` cleared (the text is gone; the mark keeps an offline device from
+ * bringing it back). Read and cleared only ever go one way, so copies merge in any order. They live beside the Yjs document, not in it:
+ * that one keeps a trace of everything ever deleted, and filled up for good after about a thousand notifications.
+ */
+type Note = { id: number; s?: string; r?: 1; x?: 1 };
+type Snapshot = { members: AccountCred[]; update: string; notices?: Note[]; seen?: Seen };
+/** Up to when the person has read each conversation, on whichever browser; `since`: when they began to keep track. Merged by the latest (`since`: the earliest). */
+export type Seen = { since?: number; at: Record<string, number> };
+const SEEN = 400;
+function mergeSeen(lists: (Seen | undefined)[], now = Date.now()): Seen {
+  const at = new Map<string, number>(), ok = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0 && v < now + 86400_000;
+  let since = Infinity;
+  for (const s of lists) {
+    if (ok(s?.since)) since = Math.min(since, s.since);
+    for (const [id, v] of Object.entries(s?.at ?? {})) if (/^[0-9a-f]{16}$/.test(id) && ok(v) && v > (at.get(id) ?? 0)) at.set(id, v);
+  }
+  // the longest unread go first; sorted by id, so equal records are equal text
+  const kept = [...at].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, SEEN).sort((a, b) => a[0] < b[0] ? -1 : 1);
+  return { ...(since < Infinity ? { since } : {}), at: Object.fromEntries(kept) };
+}
+const NOTES = { chars: 110_000, cleared: 500, ms: 30 * 86400_000 };
+const isSealed = (v: unknown): v is string => typeof v === "string" && v.length <= 16_000 && /^s1\.[A-Za-z0-9+/]{1000,}={0,2}$/.test(v);
+const isNoteId = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && /^[0-9]{16}$/.test(String(v));
+/** Merge copies, then keep what fits: unread before read, newest first, a month at most. */
+function mergeNotes(lists: Note[][], now = Date.now()): Note[] {
+  const all = new Map<number, Note>();
+  for (const n of lists.flat()) {
+    if (!isNoteId(n?.id) || n.s !== undefined && !isSealed(n.s)) throw new Error("Invalid sealed notice");
+    if (n.id / 4096 < now - NOTES.ms || n.id / 4096 > now + 86400_000) continue;
+    const had = all.get(n.id), x = n.x === 1 || had?.x === 1, s = had?.s ?? n.s;
+    all.set(n.id, x ? { id: n.id, x: 1 } : { id: n.id, ...(s ? { s } : {}), ...(n.r === 1 || had?.r ? { r: 1 as const } : {}) });
+  }
+  const rows = [...all.values()].sort((a, b) => b.id - a.id), cleared = rows.filter((n) => n.x).slice(0, NOTES.cleared);
+  let size = 0;
+  const kept = rows.filter((n) => n.s).sort((a, b) => (a.r ?? 0) - (b.r ?? 0) || b.id - a.id).filter((n) => (size += n.s!.length) <= NOTES.chars);
+  return [...kept, ...cleared].sort((a, b) => b.id - a.id);
+}
 const label = (v: unknown) => typeof v === "string" && /^[^\x00-\x1f\x7f]{1,64}$/u.test(v);
 const key = /^(name|group|favorite):[a-f0-9]{64}$/;
+const ALERTS = { chats: 500, push: 20 };
+/** The person's choices about alerts are settings like any other, the same on every device. */
+function isAlert(k: string, v: unknown): boolean {
+  if (k === "alert:quiet") return !!parseQuiet(v);
+  if (/^alert:chat:[0-9a-f]{16}$/.test(k)) return v === "needed" || v === "mute";
+  if (!/^alert:push:[0-9a-f]{16}$/.test(k) || typeof v !== "string" || v.length > 2000) return false;
+  try { return !!parsePush(JSON.parse(v)); } catch { return false; }
+}
 
-export type Summary = { vector: string; members: string; history: string };
+export type Summary = { vector: string; members: string; history: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 export function summarize(s: Snapshot): Summary {
   return {
@@ -16,20 +62,29 @@ export function summarize(s: Snapshot): Summary {
     members: digest(JSON.stringify(s.members.map(c => c.sig + (c.pq?.pk ?? "")))),
     // State vectors alone cannot detect deletions.
     history: digest(s.update),
+    notices: digest(JSON.stringify([(s.notices ?? []).map(n => [n.id, n.r ?? 0, n.x ?? 0]), s.seen?.since ?? 0, Object.entries(s.seen?.at ?? {})])),
+    have: (s.notices ?? []).filter(n => n.s).map(n => n.id),
   };
 }
 
 export function difference(s: Snapshot, local: Summary, remote?: Summary) {
   if (!remote) return s;
-  if (remote.history === local.history && remote.members === local.members) return undefined;
+  if (remote.history === local.history && remote.members === local.members && remote.notices === local.notices) return undefined;
   return {
     members: remote.members === local.members ? [] : s.members,
     update: Buffer.from(Y.diffUpdate(Buffer.from(s.update, "base64"), Buffer.from(remote.vector, "base64"))).toString("base64"),
+    ...(remote.notices === local.notices ? {} : { notices: (s.notices ?? []).map(({ s: text, ...n }) => text && !remote.have?.includes(n.id) ? { ...n, s: text } : n), ...(s.seen ? { seen: s.seen } : {}) }),
   };
 }
 
 // CLI and daemon can both write while disconnected. Serialize read/merge/write across processes.
+const MAX_HISTORY = 1024 * 1024;
 export class Replica {
+  /** Told when anything here changed, whether by this device or by another's copy. */
+  onChange: () => void = () => {};
+  // Every author costs room in the document's history for good, so one per run of the daemon and not one per edit. Never kept across runs:
+  // an author whose earlier edits were lost (a restored backup) would write different things under the same numbers.
+  private author = { id: new Y.Doc().clientID, clock: 0 };
   constructor(private file: string, private account: () => Account | null, private revoke: (r: Revocations) => void) {}
 
   private current() {
@@ -45,7 +100,7 @@ export class Replica {
     this.revoke({ v: 1, acct: a.acct, seq: r.seq, revoked: r.revoked, sig: r.sig, ...(r.pq ? { pq: r.pq } : {}) });
   }
 
-  private transaction(incoming?: Snapshot, edit?: (prefs: Y.Map<string>, members: AccountCred[]) => void) {
+  private transaction(incoming?: Snapshot, edit?: (prefs: Y.Map<string>, members: AccountCred[], notes: Note[]) => void, read?: Seen) {
     const a = this.current();
     const db = new Database(this.file);
     try {
@@ -56,10 +111,10 @@ export class Replica {
         const saved: Snapshot | undefined = row ? JSON.parse(row.data) : undefined;
         const doc = new Y.Doc();
         const prefs = doc.getMap<string>("preferences");
-        const devices = new Map<string, AccountCred>();
+        const devices = new Map<string, AccountCred>(), lists: Note[][] = [], seens: (Seen | undefined)[] = [read];
         for (const source of [saved, incoming]) {
           if (!source) continue;
-          if (!Array.isArray(source.members) || source.members.length > 400 || typeof source.update !== "string" || source.update.length > 262144) throw new Error("Invalid replica");
+          if (!Array.isArray(source.members) || source.members.length > 400 || typeof source.update !== "string" || source.update.length > MAX_HISTORY || (source.notices !== undefined && (!Array.isArray(source.notices) || source.notices.length > 2000))) throw new Error("Invalid replica");
           for (const c of source.members) {
             if (!credValid(c, a.acct, "device", a.revoked, a.pqRoot?.pk ?? null)) continue;
             const old = devices.get(c.pk);
@@ -68,37 +123,35 @@ export class Replica {
             }
           }
           Y.applyUpdate(doc, Buffer.from(source.update, "base64"));
+          lists.push(source.notices ?? []); seens.push(source.seen);
         }
+        if (Y.getState(doc.store, this.author.id) !== this.author.clock) this.author = { id: new Y.Doc().clientID, clock: 0 };
+        doc.clientID = this.author.id;
+        // Notifications of 0.4.63 and before were kept among the settings: they move out once.
+        for (const k of [...prefs.keys()].filter(k => /^(notice|read):[0-9]{16}$/.test(k))) {
+          const s = prefs.get(k);
+          if (k.startsWith("notice:") && isSealed(s)) lists.push([{ id: Number(k.slice(7)), s, ...(prefs.has("read:" + k.slice(7)) ? { r: 1 as const } : {}) }]);
+        }
+        for (const k of [...prefs.keys()]) if (/^(notice|read):/.test(k)) prefs.delete(k);
         devices.set(a.cred.pk, { ...a.cred });
         const members = [...devices.values()].sort((x,y) => x.pk.localeCompare(y.pk));
-        edit?.(prefs, members);
+        const edits: Note[] = mergeNotes(lists);
+        edit?.(prefs, members, edits);
+        const notices = mergeNotes([edits]);
         if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
-        // Bound the sealed payload before encoding, including after concurrent offline inserts.
-        const notices = [...prefs.keys()].filter(k => /^notice:[0-9]{16}$/.test(k)).sort().reverse();
-        let size = 0;
-        for (const k of notices) {
-          const value = prefs.get(k);
-          if (typeof value !== "string" || value.length > 16000 || !/^s1\.[A-Za-z0-9+/]{1000,}={0,2}$/.test(value)) throw new Error("Invalid sealed notice");
-          if ((size += value.length) > 90000) {
-            prefs.delete(k);
-            prefs.delete("read:" + k.slice(7));
-          }
-        }
         for (const [k,v] of prefs) {
-          if (/^notice:[0-9]{16}$/.test(k)) continue;
-          if (/^read:[0-9]{16}$/.test(k) && v === "yes") {
-            if (!prefs.has("notice:" + k.slice(5))) prefs.delete(k);
-            continue;
-          }
+          if (isAlert(k, v)) continue;
           if (/^github:[a-f0-9]{64}$/.test(k) && typeof v === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(v)) continue;
           if (!key.test(k) || (k.startsWith("favorite:") ? v !== "yes" : !label(v))) throw new Error("Invalid preference");
         }
         const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
-        if (update.length > 262144) throw new Error("Preference history too large");
-        const snapshot = { members, update };
+        if (update.length > MAX_HISTORY) throw new Error("Preference history too large");
+        const snapshot: Snapshot = { members, update, notices, seen: mergeSeen(seens) };
         const data = JSON.stringify(snapshot);
         if (row?.data !== data) db.query("INSERT OR REPLACE INTO replicas VALUES (?,?)").run(a.acct, data);
         db.exec("COMMIT");
+        this.author.clock = Y.getState(doc.store, this.author.id);
+        if (row?.data !== data) queueMicrotask(() => this.onChange());
         return { snapshot, prefs };
       } catch (error) {
         db.exec("ROLLBACK");
@@ -111,21 +164,41 @@ export class Replica {
   merge(value: unknown) { this.transaction(value as Snapshot); }
 
   addNotice(id: number, sealed: string) {
-    this.transaction(undefined, map => map.set("notice:" + id, sealed));
+    this.transaction(undefined, (_, __, notes) => { notes.push({ id, s: sealed }); });
   }
 
   inbox(ids: number[] = [], clear = false) {
-    const { prefs } = this.transaction(undefined, map => {
-      for (const id of ids) {
-        if (!map.has("notice:" + id)) continue;
-        if (clear) {
-          map.delete("notice:" + id);
-          map.delete("read:" + id);
-        } else if (!map.has("read:" + id)) map.set("read:" + id, "yes");
-      }
+    const { snapshot } = this.transaction(undefined, (_, __, notes) => {
+      for (const n of notes) if (ids.includes(n.id) && !n.x) { if (clear) { delete n.s; n.x = 1; } else n.r = 1; }
     });
-    return [...prefs].filter(([k]) => k.startsWith("notice:")).map(([k, sealed]) =>
-      ({ id: Number(k.slice(7)), sealed, read: prefs.has("read:" + k.slice(7)) }));
+    return snapshot.notices!.filter((n) => n.s).map((n) => ({ id: n.id, sealed: n.s!, read: n.r === 1 }));
+  }
+
+  /** What the person has read, after adding what a browser knows. `changed`: the others should hear of it. */
+  seen(add?: Seen): Seen & { changed: boolean } {
+    const before = add ? JSON.stringify(this.snapshot().seen) : "", { snapshot } = add ? this.transaction(undefined, undefined, add) : this.transaction();
+    return { ...snapshot.seen!, changed: !!add && JSON.stringify(snapshot.seen) !== before };
+  }
+
+  /** The person's choices about alerts, after `change`. */
+  alerts(change?: { quiet?: string | null; chat?: { id: string; rule: AlertRule }; push?: { id: string; to: PushTarget }; drop?: string }): AlertSettings & { targets: Map<string, PushTarget> } {
+    const { prefs } = this.transaction(undefined, map => {
+      if (!change) return;
+      const put = (k: string, v: string | null) => { if (v === null) { if (map.has(k)) map.delete(k); } else if (map.get(k) !== v) map.set(k, v); };
+      if (change.quiet !== undefined) put("alert:quiet", change.quiet);
+      if (change.chat && isRule(change.chat.rule)) put("alert:chat:" + change.chat.id, change.chat.rule === "all" ? null : change.chat.rule);
+      if (change.push) put("alert:push:" + change.push.id, JSON.stringify(change.push.to));
+      if (change.drop) put("alert:push:" + change.drop, null);
+      for (const [prefix, most] of [["alert:chat:", ALERTS.chats], ["alert:push:", ALERTS.push]] as const)
+        if ([...map.keys()].filter(k => k.startsWith(prefix)).length > most) throw new Error(prefix === "alert:push:" ? "Too many browsers get alerts already: turn some off first" : "Too many chats have their own rule already");
+    });
+    const chats: AlertSettings["chats"] = {}, targets = new Map<string, PushTarget>(), revoked = this.current().revoked?.revoked ?? [];
+    for (const [k, v] of prefs) {
+      if (k.startsWith("alert:chat:")) chats[k.slice(11)] = v as "needed" | "mute";
+      // a browser that was signed out of the account gets nothing any more
+      if (k.startsWith("alert:push:")) { const to = parsePush(JSON.parse(v)); if (to && !revoked.includes(to.by)) targets.set(k.slice(11), to); }
+    }
+    return { quiet: prefs.get("alert:quiet") ?? null, chats, push: [...targets].map(([id, t]) => ({ id, label: t.label })), targets };
   }
 
   vault(slot?: string, value?: string) {
@@ -149,7 +222,7 @@ export class Replica {
       else throw new Error("usage: doroko mesh name|group <id> [name] or doroko mesh favorite <id> on|off");
     });
     return snapshot.members.map(c => ({
-      id: c.dev!, group: prefs.get("group:" + c.pk), alias: prefs.get("name:" + c.pk), name: prefs.get("name:" + c.pk) ?? c.label, favorite: prefs.has("favorite:" + c.pk), pk: c.pk,
+      id: c.dev!, group: prefs.get("group:" + c.pk), alias: prefs.get("name:" + c.pk), name: prefs.get("name:" + c.pk) ?? c.label, own: c.label, favorite: prefs.has("favorite:" + c.pk), pk: c.pk,
     })).sort((a,b) => Number(b.favorite) - Number(a.favorite) || a.id.localeCompare(b.id));
   }
 }

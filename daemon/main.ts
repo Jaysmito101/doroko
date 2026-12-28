@@ -3,7 +3,7 @@ import { refreshAgentEnv } from "./agentenv.ts";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
 import { watchServer, retryDelay } from "./serverconnection.ts";
-import { parseServerMsg, type DesktopDeviceMsg } from "../shared/protocol.ts";
+import { parseServerMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
 import { machineHash } from "./hwid.ts";
@@ -25,7 +25,7 @@ import { initStatus, patchStatus, readStatus, runningDaemon, type DaemonStatus }
 import { recoverContinuations } from "./agentchat.ts";
 import * as continuous from "./continuous.ts";
 import * as desktop from "./desktop.ts";
-import * as e2e from "./e2e.ts";
+import * as relay from "./relay.ts";
 import * as p2p from "./p2p.ts";
 import * as uplink from "./uplink.ts";
 import { migrateLocalSchedules } from "./bridge/legacyschedules.ts";
@@ -91,7 +91,7 @@ function run() {
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
   recoverContinuations(logger);
-  void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); }); // agents: what waited, and speaking up
+  void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   let attempt = 0;
   let ws: WebSocket | null = null;
@@ -133,9 +133,6 @@ function run() {
     let errMsg = "";
     let welcomed = false;
     const watchdog = watchServer(sock, reason => { errMsg = reason; });
-    const sendDesktop = (message: DesktopDeviceMsg) => {
-      if (sock.readyState === 1) sock.send(JSON.stringify(message));
-    };
     sock.onopen = () => {
       sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: peerruntime.identity().publicHex, ...getDaemonReleaseProof() }));
     };
@@ -152,10 +149,9 @@ function run() {
         setStatus({ state: "connected", lastError: "", attempt: 0, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
         logger.info(`connected (server ${m.version || "unknown version"}, protocol ${m.protocol})`);
         if (m.protocol < PROTOCOL_VERSION) logger.warn(`the server is older than this daemon (protocol ${m.protocol} < ${PROTOCOL_VERSION}); some features may be unavailable until the server is updated`);
-        // what the daemon sends on its own (job reports, calendar requests) goes only to a server that understands it
-        uplink.connect({ protocol: m.protocol, send: (msg) => { if (sock.readyState === 1) sock.send(JSON.stringify(msg)); else throw new Error("offline"); } });
-        peerruntime.refreshMesh();
-        if (m.protocol >= 19) void migrateLocalSchedules(logger);
+        uplink.connect({ send: (msg) => { if (sock.readyState === 1) sock.send(JSON.stringify(msg)); else throw new Error("offline"); } });
+        peerruntime.serverBack();
+        void migrateLocalSchedules(logger);
         if (m.latest && cmpVersion(m.latest, VERSION) > 0) {
           logger.info(`update available: ${VERSION} -> ${m.latest}`);
         }
@@ -169,9 +165,7 @@ function run() {
         if (newer && remote && m.approval) void updateAndRestart(logger, cfg, "approved in the dashboard", { approval: m.approval });
       }
       else if (m.t === "res") uplink.onResponse(m);
-      else if (m.t === "pf") peerruntime.node().handleFrame(m.from, m.env); // a sealed stream frame (tunnels) from another of this account's devices
-      else if (m.t === "watch") { /* what tabs watch now comes over their own direct channels (daemon/rtcrpc.ts): the server takes no part */ }
-      else if (m.t === "desktop") { /* remote desktop starts over the dashboard's direct channel (desktop.start): never from the server */ }
+      else if (m.t === "relay") relay.receive(m); // a sealed frame of a channel the server carries
       else if (m.t === "rpc") {
         handleRpc(logger, m.method, m.params).then((r) => {
           if (sock.readyState === 1) sock.send(JSON.stringify({ t: "rpc_res", id: m.id, ...r }));
@@ -185,7 +179,7 @@ function run() {
       uplink.connect(null);
       // What runs over WebRTC stays up without the server: dashboard channels and their watches (daemon/rtcrpc.ts), remote shells,
       // remote desktop video, channels between devices and direct file transfers. Each ends on its own when its peer goes away.
-      e2e.closeAll();     // only the setup sessions the server relayed: a new channel is set up through the server anyway
+      // So do the sessions that set up channels: a browser may come in through another device meanwhile.
       if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
         logger.warn("the server refused this daemon as too old; retrying in 60s");

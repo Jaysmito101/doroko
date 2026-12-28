@@ -2,10 +2,12 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
+import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
 import { isEmote } from "./follow.ts";
+import { isRule, parsePush, parseQuiet } from "./alerts.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
@@ -125,7 +127,20 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { limit: p.limit, level: p.level, q: p.q, before: p.before, after: p.after };
     case "logs.clear":
       return [0, 1, 7].includes(Number(p.days)) && typeof p.days === "number" ? { days: p.days } : null;
-    case "inbox.list": return {};
+    case "inbox.list": case "alerts.get": return {};
+    case "chat.seen": { // conversations up to when they were read, and since when this browser keeps track
+      const at = p.at === undefined ? {} : p.at, ms = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
+      return isObj(at) && Object.keys(at).length <= 400 && Object.entries(at).every(([id, v]) => HEX16.test(id) && ms(v)) && (p.since === undefined || ms(p.since)) ? { at, ...(p.since ? { since: p.since } : {}) } : null;
+    }
+    case "alerts.set": { // exactly one change at a time
+      const chat = isObj(p.chat) && typeof p.chat.id === "string" && HEX16.test(p.chat.id) && isRule(p.chat.rule) ? { id: p.chat.id, rule: p.chat.rule } : null;
+      const id = (v: unknown) => typeof v === "string" && HEX16.test(v);
+      if (Object.keys(p).length !== 1) return null;
+      if ("quiet" in p) return p.quiet === null || parseQuiet(p.quiet) ? { quiet: p.quiet } : null;
+      if ("chat" in p) return chat ? { chat } : null;
+      if ("push" in p) { const push = parsePush(p.push); return push ? { push } : null; }
+      return "drop" in p ? id(p.drop) ? { drop: p.drop } : null : id(p.test) ? { test: p.test } : null;
+    }
     case "inbox.update":
       return Array.isArray(p.ids) && p.ids.length <= 100 && p.ids.every(Number.isSafeInteger) && typeof p.clear === "boolean"
         ? { ids: p.ids, clear: p.clear } : null;
@@ -843,11 +858,16 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "account.revoke": return isRevocations(p.revoked) ? { revoked: p.revoked } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;
     case "rtc.open": { // the tab's direct channel (shared/rtcrpc.ts); only ever accepted inside an authenticated E2E session
-      const ice = validIceServers(p.ice);
-      if (!validDataChannelSdp(p.sdp) || !isPqOffer(p.offer) || typeof p.client !== "string" || !RTC_ID.test(p.client) || !ice) return null;
+      const ice = validIceServers(p.ice), relay = typeof p.relay === "string" && RELAY_ID.test(p.relay) && p.sdp === undefined ? p.relay : undefined; // `relay`: through the server instead (shared/relay.ts)
+      if ((!relay && !validDataChannelSdp(p.sdp)) || !isPqOffer(p.offer) || typeof p.client !== "string" || !RTC_ID.test(p.client) || !ice) return null;
       if (p.wire !== undefined && (!Number.isSafeInteger(p.wire) || (p.wire as number) < 1 || (p.wire as number) > 99)) return null;
       // `wire`: the newest channel format the tab speaks (shared/rtcrpc.ts); absent from older tabs
-      return { sdp: p.sdp, offer: { mlkemPk: p.offer.mlkemPk, x25519Pk: p.offer.x25519Pk, nonce: p.offer.nonce }, client: p.client, ice, ...(p.wire !== undefined ? { wire: p.wire as number } : {}) };
+      return { ...(relay ? { relay } : { sdp: p.sdp }), offer: { mlkemPk: p.offer.mlkemPk, x25519Pk: p.offer.x25519Pk, nonce: p.offer.nonce }, client: p.client, ice, ...(p.wire !== undefined ? { wire: p.wire as number } : {}) };
+    }
+    case "chat.lists": return {};
+    case "mesh.signal": { // a tab reaching another of the devices through this one: the two sealed setup requests the server would relay
+      const params = p.method === "e2e.open" || p.method === "e2e.rpc" ? validateRpc(p.method, p.params) : null;
+      return params && typeof p.to === "string" && ID.test(p.to) ? { to: p.to, method: p.method, params } : null;
     }
     case "daemon.uninstall": return {};
     case "daemon.update": {

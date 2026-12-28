@@ -3,7 +3,7 @@ import { REFRESH_EVENT, api, rpc, useLoad } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Route, href } from "./router.ts";
 import { TOPBAR_SLOT, setTopbarLabels } from "./ui.tsx";
-import { onRtcChange, rtcInfo, rtcSpeed, rtcSpeedTest, type RtcInfo } from "./rtcrpc.ts";
+import { onRtcChange, relayedDevices, rtcInfo, rtcSpeed, rtcSpeedTest, type RtcInfo } from "./rtcrpc.ts";
 
 // The workspace page reports its branch here, for the breadcrumb.
 let branch = "";
@@ -29,8 +29,8 @@ type Crumb = { icon: IconName; label: string; href?: string; menu?: boolean };
  * Desktop: one bar across the top. Left, where you are (device / workspace / branch, or the section); right, the connection, refresh,
  * the side panel, notifications and your account. Phones keep each page's own header.
  */
-export function TopBar({ route, connected, online, wide, onToggleNav }: {
-  route: Route; connected: boolean; online: boolean; wide: boolean; onToggleNav: () => void;
+export function TopBar({ route, connected, away, online, wide, onToggleNav }: {
+  route: Route; connected: boolean; /** The server cannot be reached; the devices may be. */ away: boolean; online: boolean; wide: boolean; onToggleNav: () => void;
 }) {
   const [a = "", dev = "", c = "", ws = ""] = route.parts;
   const onDevice = a === "d" && !!dev;
@@ -51,7 +51,7 @@ export function TopBar({ route, connected, online, wide, onToggleNav }: {
   }
   const labels = crumbs.map((x) => x.label).join("\n");
   useEffect(() => setTopbarLabels(labels.split("\n")), [labels]); // a page title the breadcrumb already shows is not repeated
-  const [state, stateLabel] = !online ? ["off", "Offline"] : connected ? ["ok", "Connected"] : ["warn", "Reconnecting"];
+  const [state, stateLabel] = !online ? ["off", "Offline"] : connected ? ["ok", "Connected"] : ["warn", away ? "Server unreachable" : "Reconnecting"];
   return (
     <header class="topbar">
       <nav class="topbar-crumbs" aria-label="You are here">
@@ -77,10 +77,21 @@ export function TopBar({ route, connected, online, wide, onToggleNav }: {
 /** One device's link, in a few words: its path and round trip when open, otherwise what is happening. */
 function linkText(online: boolean, i: RtcInfo): [tone: "ok" | "warn" | "bad" | "off", text: string] {
   if (!online) return ["off", "offline"];
-  if (i.state === "open") return [i.rtt !== undefined && i.rtt > 300 ? "warn" : "ok", `${i.route === "relay" ? "relay" : i.route === "direct" ? "direct" : "connected"}${i.rtt !== undefined ? ` · ${i.rtt} ms` : ""}`];
+  if (i.state === "open") return [(i.rtt !== undefined && i.rtt > 300) || i.route === "relay" || i.route === "server" ? "warn" : "ok", `${i.route === "relay" ? "TURN relay" : i.route === "server" ? "server relay" : i.route === "direct" ? "direct" : "connected"}${i.rtt !== undefined ? ` · ${i.rtt} ms` : ""}`];
   if (i.state === "connecting") return ["warn", i.error ? "retrying…" : "connecting…"];
   if (i.state === "failing") return ["bad", "can't reach"];
   return ["off", "not opened yet"];
+}
+
+/** Whether anything this tab does goes through a relay instead of straight to the device, in a few words. */
+export function useRelayed(): { label: string; title: string; ids: string[] } | null {
+  const [, tick] = useState(0);
+  useEffect(() => onRtcChange(() => tick((n) => n + 1)), []);
+  const list = relayedDevices();
+  if (!list.length) return null;
+  const server = list.some((d) => d.via === "server"), turn = list.some((d) => d.via === "relay");
+  const label = server && turn ? "Via relays" : server ? "Via server relay" : "Via TURN relay";
+  return { label, ids: list.map((d) => d.id), title: `${list.length === 1 ? "One device is" : `${list.length} devices are`} reached through ${server && turn ? "relays" : server ? "the Doroko server's relay" : "your TURN relay"}: no direct path was found yet. It cannot read the traffic, and Doroko keeps looking for a direct path.` };
 }
 
 /**
@@ -99,18 +110,20 @@ function ConnStatus({ state, label, devices }: { state: string; label: string; d
     document.addEventListener("mousedown", away); document.addEventListener("keydown", esc);
     return () => { clearInterval(t); document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
   }, [open]);
+  const relayed = useRelayed();
   const rows = devices.map((d) => ({ d, info: rtcInfo(d.id), link: linkText(d.online, rtcInfo(d.id)) }));
   const shown = rows.filter((r) => r.d.online);
   const bad = shown.filter((r) => r.link[0] === "bad").length;
   return (
     <div class="conn" ref={box}>
       <button type="button" class={`topbar-conn ${state}${bad ? " some-bad" : ""}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}
-        title={`${state === "ok" ? "Server: live updates are on" : state === "off" ? "You are offline" : "Reconnecting to the server"}${bad ? ` · ${bad} device${bad === 1 ? "" : "s"} unreachable` : ""}. Click for each device.`}>
+        title={`${state === "ok" ? "Server: live updates are on" : state === "off" ? "You are offline" : label === "Reconnecting" ? "Reconnecting to the server" : "Server unreachable: working with your devices and saved data"}${bad ? ` · ${bad} device${bad === 1 ? "" : "s"} unreachable` : ""}. Click for each device.`}>
         <span class="topbar-dot" aria-hidden="true" />{label.toLowerCase()}
         {shown.length > 0 && <span class="conn-devs" aria-hidden="true">{shown.map((r) => <i key={r.d.id} class={`conn-dev ${r.link[0]}`} />)}</span>}
+        {relayed && <span class="conn-relayed" title={relayed.title}>{relayed.label}</span>}
       </button>
       {open && <div class="conn-pop" role="dialog" aria-label="Connections">
-        <div class="conn-row"><span class={`conn-dev ${state === "ok" ? "ok" : state === "off" ? "off" : "warn"}`} /><b>Server</b><span class="conn-what">{state === "ok" ? "live updates on" : state === "off" ? "you are offline" : "reconnecting…"}</span></div>
+        <div class="conn-row"><span class={`conn-dev ${state === "ok" ? "ok" : state === "off" ? "off" : "warn"}`} /><b>Server</b><span class="conn-what">{state === "ok" ? "live updates on" : state === "off" ? "you are offline" : label === "Reconnecting" ? "reconnecting…" : "unreachable, trying again"}</span></div>
         {rows.map(({ d, info, link }) => (
           <div class="conn-row" key={d.id} title={info.error ?? ""}>
             <span class={`conn-dev ${link[0]}`} /><a href={href(["d", d.id])} class="truncate" onClick={() => setOpen(false)}>{d.name}</a>
@@ -119,7 +132,7 @@ function ConnStatus({ state, label, devices }: { state: string; label: string; d
             {info.error && d.online && <span class="conn-err">{info.error.replace(/ \(the device could not be reached; retrying shortly\)$/, "")}</span>}
           </div>
         ))}
-        <p class="conn-foot">Devices are reached directly from this browser, end-to-end encrypted; "relay" goes through the TURN server. A device opens on first use.</p>
+        <p class="conn-foot">Devices are reached directly from this browser, end-to-end encrypted. A relay (your TURN server, or Doroko's) is used only while there is no direct path, and cannot read anything. A device opens on first use.</p>
       </div>}
     </div>
   );

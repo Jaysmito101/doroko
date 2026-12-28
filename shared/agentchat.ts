@@ -190,6 +190,8 @@ export type ThreadSummary = {
   /** The agents that are reading along right now. */
   reading?: PersonaRef[];
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
+  /** When its own last message was (its side threads say theirs). Unlike `updatedAt`, being read, reacted to or renamed does not move it. */
+  at?: number;
   model?: string; effort?: string;
   /** Opt-in for this conversation. A pending continuation belongs to exactly one failed turn. */
   autoContinue?: boolean;
@@ -228,7 +230,7 @@ export type SharedNote = { id: string; from: string; title: string; text: string
 /** A main conversation and everything below it, each parent before its threads. */
 export type ThreadTree = { root: string; nodes: TreeNode[]; notes: SharedNote[] };
 export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number };
-export type BranchView = { id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
+export type BranchView = { /** When its own last message was, and those of the threads below it. */ at?: number; below?: { id: string; at: number }[]; id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
 export type QueuedView = { id: string; prompt: string; /** Pictures and files. */ images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
 export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" } & RoundArgs;

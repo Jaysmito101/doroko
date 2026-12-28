@@ -32,7 +32,7 @@ export const notificationState = (): "unsupported" | "granted" | "denied" | "def
 
 /**
  * Ask the browser's permission (must be called from a click) and remember the choice. Returns whether notifications are now on.
- * Notifications only work while Doroko is open in some tab or window: there is no push service behind this.
+ * These come from an open tab. Alerts while Doroko is closed are a choice of their own (web/alerts.ts).
  */
 export async function enableNotifications(): Promise<boolean> {
   if (notificationState() === "unsupported") return false;
@@ -60,17 +60,16 @@ export function notificationHelp() {
 export function disableNotifications() { try { localStorage.setItem("doroko-pref-" + FLAG, "0"); } catch { /* not remembered */ } }
 export const notificationsOn = () => read() && notificationState() === "granted";
 
-/** "Agent finished" from the background. The text is deliberately generic: nothing from the conversation appears on a lock screen. */
-export function notifyAgentDone(where: string) {
-  if (!notificationsOn()) return;
-  void showBrowserNotification("Agent finished", where ? `A reply is ready in ${where}.` : "A reply is ready.", "doroko-agent");
+/** A quick reply came while this tab was in the background. Longer ones the device announces itself (daemon/notices.ts replyNotice). */
+export function notifyAgentDone(n: { title: string; body: string; tag: string; hash: string }) {
+  if (notificationsOn()) void showBrowserNotification(n.title, n.body, n.tag, n.hash);
 }
 
 export async function showBrowserNotification(title: string, body: string, tag: string, hash = location.hash) {
   try {
     const registration = await navigator.serviceWorker?.getRegistration("/");
     if (registration?.active && registration.showNotification) {
-      await registration.showNotification(title, { body, tag, data: { hash } });
+      await registration.showNotification(title, { body, tag, icon: "/icon-192.png", data: { hash }, renotify: true } as NotificationOptions);
       return;
     }
   } catch (error) { console.warn("Service worker notification failed", error); }

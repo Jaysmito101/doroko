@@ -16,7 +16,7 @@ export function createShellPeer() {
   }
 }
 
-function waitForIce(pc: RTCPeerConnection) {
+function waitForIce(pc: RTCPeerConnection, turn: boolean) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     let early: ReturnType<typeof setTimeout> | undefined;
@@ -30,10 +30,11 @@ function waitForIce(pc: RTCPeerConnection) {
     const onState = () => { if (pc.iceGatheringState === "complete") finish(); };
     const onCandidate = (event: RTCPeerConnectionIceEvent) => {
       if (!event.candidate) return;
-      if (/ typ srflx /.test(event.candidate.candidate)) {
+      // the relay's address comes last, and is the only one that works between strict networks: with a relay set up, wait for it a little
+      if (/ typ relay /.test(event.candidate.candidate) || (!turn && / typ srflx /.test(event.candidate.candidate))) {
         clearTimeout(early);
         early = setTimeout(finish, 250);
-      } else early ??= setTimeout(finish, 2500);
+      } else early ??= setTimeout(finish, turn ? 3500 : 2500);
     };
     const timer = setTimeout(() => {
       clearTimeout(early);
@@ -46,9 +47,9 @@ function waitForIce(pc: RTCPeerConnection) {
   });
 }
 
-export async function makeShellOffer(pc: RTCPeerConnection) {
+export async function makeShellOffer(pc: RTCPeerConnection, turn = false) {
   await pc.setLocalDescription(await pc.createOffer());
-  await waitForIce(pc);
+  await waitForIce(pc, turn);
   const sdp = pc.localDescription?.sdp;
   if (!validDataChannelSdp(sdp)) throw new Error("The WebRTC offer did not contain a secure shell DataChannel.");
   return sdp;

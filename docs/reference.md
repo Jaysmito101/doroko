@@ -36,8 +36,7 @@ For each previously paired machine, stop the daemon with `doroko stop`, run `dor
 | `DOROKO_IP_GEOLOCATION` | on | Look up approximate locations for public IPs in shared asset history using ipwho.is; set to `0` to disable. Visitor IPs are sent to that provider, and lookups are capped at 900 per UTC day. GitHub image proxy requests may show GitHub's IP; exported reports also include an explicit direct tracking link. |
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
 | `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already requires older daemons to update; this can only raise it further). Raise it to keep every older daemon out until its update is approved |
-| `DOROKO_LOG_KEEP` | `5000` | Newest log entries kept per device on the server (100 to 100000) |
-| `DOROKO_LOG_DAYS` | `30` | Drop synced log entries older than this many days (`0` = no age limit); pruned hourly |
+| `DOROKO_RELAY` | on | Lets accounts turn on *Account → Relay → Doroko server*, which forwards their sealed channels when no direct path exists (off for every account until its owner turns it on). Set to `0` to never relay |
 
 Variables the device side reads (you rarely need these):
 
@@ -111,7 +110,7 @@ in a trusted browser could sign an approval: keep the release signing key off th
 - **Browser authentication** uses a registered Ed25519 browser key. The dashboard signs a fresh socket challenge and its key exchange offer. Direct authenticated HTTP requests sign a single-use challenge, origin, method, path, query and body digest. The server checks browser revocation on every request.
 - **Headers:** strict CSP (no inline script/style), HSTS on https, no framing, no referrer.
 - **Enrollment:** one-time, 15-minute tokens (hashed in DB, atomically consumed). Device secrets are 256-bit and stored hashed. The token is passed to the daemon via environment, never argv. The installer verifies the binary's SHA-256.
-- **Dashboard transport:** account APIs, live change hints and connection setup use one same-origin WebSocket that requires a post-quantum encrypted session. Device requests do not go through the server: the tab opens a direct WebRTC DataChannel to each device, set up inside a second, device-authenticated post-quantum E2E session (the server relays that setup as ciphertext and never sees the SDP or ICE candidates), and every request and reply is encrypted again with the channel's own key on top of DTLS. Current daemons refuse requests over the relayed session other than that setup. When no direct path exists, a TURN relay the account owner set up (Account → Relay) carries the encrypted packets; there is no server-wide relay. Channels keep themselves alive, reconnect with backoff, and request ids let a request cut off by a dropped connection be sent again without running twice.
+- **Dashboard transport:** account APIs, live change hints and connection setup use one same-origin WebSocket that requires a post-quantum encrypted session. Device requests do not go through the server: the tab opens a direct WebRTC DataChannel to each device, set up inside a second, device-authenticated post-quantum E2E session (a device the tab is already connected to passes that setup on, or else the server; either relays it as ciphertext and never sees the SDP or ICE candidates), and every request and reply is encrypted again with the channel's own key on top of DTLS. Current daemons refuse requests over the relayed session other than that setup. When no direct path exists, a TURN relay the account owner set up (Account → Relay) carries the encrypted packets. With none, the owner can let the Doroko server carry them (same place, off by default): it forwards frames sealed with keys it never has, only between ends of that account, within a traffic budget, and learns which ends talk, when and how much. Video and remote desktop need a direct path or TURN. Channels keep themselves alive, reconnect with backoff, and request ids let a request cut off by a dropped connection be sent again without running twice.
 - **Account key:** a required Ed25519 root per identity (Account → Account key) makes access cryptographic instead of database-based. The root's private half lives only in browsers the owner trusted (as a non-extractable key) and, encrypted with a recovery code the server never sees, on the server. The root signs a credential for each trusted browser and each authorized device. A device that pinned its account's root accepts a session (requests, shell, remote browser, desktop) only from a browser presenting a credential under that root and signing that session's key offer; another account's browser, or the server, is refused. Once pinned, the server itself may only call what its own features need (session setup, device-to-device relays, the agent queue and handovers). A browser of an account with a root accepts only devices that present a credential under it. Revocations are signed by the root and reach devices immediately (online) or with the next trusted browser's session. The root of a device can only be changed on the device: `doroko account reset`. Offline chat-list summaries are AES-GCM encrypted in browser storage and replaced by fresh device results when the device is online.
 - **Post-quantum signatures:** beside its Ed25519 root the account has an independent ML-DSA-65 root. Browser and device credentials name an ML-DSA key, and the browser-device handshake, device-to-device channels, revocations, the inbox key and update approvals are signed with both kinds of key. Once a browser or device knows the account's post-quantum root it refuses Ed25519 alone. New accounts have this from the start; older ones turn it on in *Account → Account key* with the recovery code, after which other browsers need approving again and devices are upgraded from that browser. Browsers cannot hold ML-DSA keys as non-extractable, so those are stored encrypted and are in page memory while signing; the Ed25519 half stays non-extractable. Still Ed25519 only: signing in to the server (which gives no access to devices), release signatures (installing also needs a browser's approval, which is signed with both), and LAN discovery beacons.
 - **Daemon transport:** refuses non-https servers except loopback. Revoking a device disconnects it immediately and stops its daemon.
@@ -122,9 +121,9 @@ in a trusted browser could sign an approval: keep the release signing key off th
   - Paths are validated (no `..`, no absolute, no `.git`) and re-checked with `realpath` (symlink escapes blocked).
   - Secret-looking files (`.env*`, `*.pem`, `*.key`, `id_*`, `.npmrc`, ...) are hidden from trees/status and excluded from diffs; reads are refused.
 - **Git is hardened:** hooks disabled, `core.fsmonitor` off, no external diff/textconv, no prompts. Repos whose *local* config could execute programs (`core.sshCommand`, `credential.helper`, filters, ...) are refused.
-- **Audit trail:** every mutating call is written to the device's `daemon.log`, which syncs to the server.
+- **Audit trail:** every mutating call is written to the device's `daemon.log`, which stays on that device.
 - **Shared image links are the only public content.** Doroko itself is private: exports never link into the dashboard. When you export a patch report with *Link images* (the default), each image gets a link at `/s/<token>/<name>` that anyone holding it can open. To make one, the server copies the image from your device, so the link keeps working while the device is offline. The token is 192-bit and stored hashed for lookup and encrypted for display, never in plain form. Links expire after 1 day to 1 year (you choose), can be revoked one at a time or all at once, and revoking also deletes the server's copy. Only PNG, JPEG, GIF, WebP and SVG images up to 2 MiB can be shared, and an SVG with active content is refused. Responses are sent with a sandboxing CSP, `nosniff`, `no-store` and `noindex`. Every public view is logged with its time, IP address, user agent and referrer, and only you can see the log under *Shared assets*. The dashboard preview does not count as a public view. IP location estimates use ipwho.is, may be inaccurate, and are not GPS; disable them with `DOROKO_IP_GEOLOCATION=0`. Viewing is rate-limited per IP.
-- **Account audit trail:** the server records, per user, signed sign-ins, key changes, and device enrolment, rename, removal and uninstall. Device RPCs are E2E encrypted, so their individual methods are not added to the server audit trail. Visible only to that user under *Account → Security activity*; it is capped at 1000 events per user.
+- **Account audit trail:** the server records, per user, signed sign-ins, key changes, and device enrolment, removal and uninstall. Device RPCs are E2E encrypted, so their individual methods are not added to the server audit trail. Visible only to that user under *Account → Security activity*; it is capped at 1000 events per user.
 
 Not yet done: operating-system code signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 
@@ -149,11 +148,29 @@ The browser tab's title says where you are (`demo-app · Git · Doroko`), so sev
 
 Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or commit (neither fires while you are typing). In the agent message box the up and down arrows recall earlier messages (only from an empty box, so they never steal the arrow while you are editing); `Enter` sends on desktop, `Shift+Enter` adds a line, and `@` completes file names.
 
+### Without the server
+
+Devices of an account keep one channel to each other, found over the local network, through devices already connected, and only then through the server.
+Settings, agents, notifications and each device's (sealed) list of chats go over those channels the moment they change. So does the list of
+devices itself: the name, group and favorite you give one, and its system, version and when it was last up, which each device signs and
+repeats every few minutes. The server only keeps what it needs to let a device in and update it: its enrolment name, key, system and version.
+A name you gave a device works in commands too, unless another device already goes by it.
+
+Traffic is peer to peer whenever there is a path. A relay (your TURN server, or the Doroko server if you turned it on) is used only while there is
+none; the top bar then says *Via server relay* or *Via TURN relay*, as do the device page and the network map. Doroko keeps looking for a direct
+path (after 20 seconds, then less often, at least every 5 minutes) and moves over when it finds one, except while a remote shell is open on that
+device. With both relays on, the one that answers faster is used. When the server cannot be reached:
+
+- an open dashboard keeps working with every device it is connected to, and reaches others through them;
+- a dashboard opened again starts from this browser's own copy: the app, the device list, chats and calendars it has seen. It can connect to devices
+  again when the server is back, because a fresh page has no other way to find them;
+- anything that belongs to the server waits: adding devices, account changes, public links.
+
 ### Live updates
 
-The dashboard keeps one websocket open to the server. It carries only hints (a device went online or offline, something changed in the workspace you are
-looking at, a chat reply grew); the page reacts by reloading what it shows through the normal API. The device watches a workspace only while a dashboard
-has it open, and the hints carry ids, never file names or content. The socket requires a signed handshake and a same-origin check, and slow timers remain as a fallback.
+The dashboard keeps one websocket open to the server, which says when a device goes online or offline. That something changed in the workspace you are
+looking at, or a chat reply grew, comes from the device over its own channel; the page reacts by loading what it shows again. The device watches a
+workspace only while a dashboard has it open, and the hints carry ids, never file names or content. The websocket requires a signed handshake and a same-origin check, and slow timers remain as a fallback.
 
 ## Agent modes (opt-in)
 
@@ -169,7 +186,9 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
 - **Auto-continue when usage limits reset** is off by default. Turn it on above the message box or in the **+** menu on phones. You can opt in before sending, while the agent works, or after a limit stops a reply.
   The device waits for the reported reset or checks the agent's usage, then continues in the same conversation with the usual permissions. You can close the browser.
   Uncheck it to cancel. Sending a new message replaces the pending continuation. If the agent reports neither a reset time nor usable quota information, Doroko leaves the conversation paused.
-- *Account → Notifications* can notify this browser when an agent finishes while Doroko is in the background (the tab title also gets a marker). It only works while Doroko is open in some tab or window, since there is no push service, and the notification never contains anything that was said.
+- Finished replies that took a while (30 seconds or more), or that came while you were away, are announced from any conversation, with who replied and how it begins. *Account → Notifications* (also behind the settings button of the notifications list) turns on alerts from an open tab, and separately **alerts when Doroko is closed**. Both are off by default. For the second, your device encrypts the alert for that one browser (Web Push, RFC 8291) and hands it to the browser's push service, which sees that an alert was sent and when, but not what it says; the Doroko server is not involved. Alerts show who it is and the start of what they wrote, so they can appear on a lock screen. A request to approve a command or a message to another device only says that something waits.
+- The chat list puts what wants your attention first (questions for you, then unread chats, then working ones) and the rest by their latest message, side threads included. What you have read is shared between your browsers through your own devices.
+- A conversation's menu (*Notifications*) chooses what it may announce: everything, only questions and failures, or nothing. **Quiet hours** (off by default) keep every alert silent; it waits in the list.
 - The conversation's menu copies the whole thread as Markdown (your messages, the agent's text, and a one-line note per tool call; tool output is never included).
 - Each finished reply ends with a small usage line (time taken, tokens in and out, and cost where the agent reports it).
 - Replies stream live as text. What the agent does is told in words ("Read src/auth.ts", "Ran bun test"), whatever its CLI calls its tools; each step opens
@@ -273,9 +292,9 @@ the contract test in `bridge.test.ts` checks it (unique routes and names, docume
 **Tools and skills** are managed per device on *Device → Agent tools* (`#/d/<id>/tools`). Browser-to-device RPCs require authenticated E2E encryption; there is no plaintext HTTP RPC endpoint. A tool is a **script** (an argv with `{{input}}` placeholders, run
 without a shell in the workspace folder, inputs also as JSON on stdin), a **web request** (https, or http on loopback; saved header values such as API keys
 are added by the device and never returned to the dashboard or shown to the agent), or a **skill** (markdown instructions). Each has a **group** (where
-agents find it) and can be **pinned** (offered directly); tools can be limited to one workspace. **Inbox** (in the navigation) collects questions,
-notifications and failed calendar tasks from every device (kept on the server for 30 days, newest 200 per user); browser notifications for them are generic
-and never contain what the agent wrote.
+agents find it) and can be **pinned** (offered directly); tools can be limited to one workspace. **Notifications** (beside Chats) collects
+what needs you (open questions, which can be answered right there, and failures) and updates, one row per conversation, from every device. They are sealed
+to your trusted browsers and kept only on your devices, for 30 days at most. A question leaves the list by itself, on every device, once it is settled anywhere.
 
 Security: the bridge listens on loopback only, refuses requests carrying an `Origin`/`Sec-Fetch-Site` header (browsers) or a foreign `Host` (DNS rebinding),
 caps bodies at 64 KB, rate limits each session, and caps questions, notices and calendar tasks per reply. A token works only while the reply that received it
@@ -285,28 +304,25 @@ reads the daemon's config folder. Inbox notices need protocol 17 on both ends.
 
 ### The calendar and agent queues
 
-**Calendar** (`#/calendar`) is one calendar per account for agent tasks on all of its devices. A task has a prompt, a time (once, or every N minutes), and a
+**Calendar** (`#/calendar`) shows the agent tasks of all your devices. Each task lives on the device that runs it; the server never sees one. A task has a prompt, a time (once, or every N minutes), and a
 target: device, workspace, agent and model. It either continues a conversation or starts a new one, and can **share another conversation as context**: its
 transcript (up to 40,000 characters, newest messages first to be kept) is copied when the task is saved and given to the agent as a private file. *Agenda*
 shows what runs now and the week ahead, *Month* also shows what already ran, and *Queue* shows each agent's queue. In a conversation, *Schedule a follow-up*
 plans the next step there. Agents plan work through the bridge (`triggers` above), only for the device they run on, at most 30 tasks an hour.
 
-When a task comes due, the server puts it in its agent's queue and delivers it when the device is online and its agent is free, one at a time per device, in
-order (*Run next* moves one to the front). A busy agent or an offline device makes it wait, for up to 24 hours. A failed delivery is retried after 30 seconds,
-2, 10, 30 and 60 minutes; after six attempts the job fails and tells you in the inbox. If the conversation it should continue was deleted, it starts a new one.
-Each job has an id that the device remembers, so a delivery repeated after a lost answer or a server restart does not run twice. A repeating task whose last
+When a task comes due, its device puts it in the agent's queue and starts it when the agent can take it (*Run next* moves one to the front). A busy device
+makes it wait, for up to a day. A failed start is retried with growing pauses, from 30 seconds to an hour; when the attempts run out, the job fails and you
+are told. If the conversation it should continue was deleted, it starts a new one.
+Each job has an id that the device remembers, so one interrupted by a restart does not run twice. A repeating task whose last
 run is still waiting is not queued again. Repeats count elapsed minutes, so a daily task moves by an hour when daylight saving time changes. Nothing runs
 while agent sessions are off or the device is read-only.
 
-**Hand over** (in a conversation) moves it to another agent, workspace or device. The agent is stopped, the history is sent to the target in pieces and becomes a
+**Hand over** (in a conversation) moves it to another agent, workspace or device. The agent is stopped, the history goes to the target through your browser's encrypted channels to both devices and becomes a
 conversation there, and the new agent is told to read the full transcript (a 0600 file in the daemon's config folder) before it continues with your
 instructions. Planned tasks for that conversation follow it. The old one stays, read-only, with a link to the new one, or is deleted if you ask. Files are not
-copied (push them first when changing device), attached images stay behind, and tool output is shortened. Both devices must be online.
+copied (push them first when changing device), attached images are copied where possible, and tool output is shortened. Both devices must be online.
 
-The API: `GET|POST /api/calendar`, `PATCH|DELETE /api/calendar/<id>`, `POST /api/calendar/<id>/run`, `GET /api/queue`, `POST /api/queue/<job>/cancel|retry|top`,
-`POST /api/handover`. Task prompts and shared transcripts are stored in the server's database: a transcript goes when its task does, and is dropped from
-finished jobs after a day; finished jobs are kept for 30 days. All of this needs protocol 19; schedules kept on a device by an older daemon move to the calendar
-the first time it connects. Code: `server/calendar.ts`, `shared/calendar.ts`, `web/calendar/`, and the last part of `daemon/agentchat.ts`.
+Finished jobs are kept on the device for 7 days. Code: `daemon/schedule.ts`, `shared/calendar.ts` and `web/calendar/`.
 
 ## Device-owner controls (the `doroko` CLI)
 
@@ -347,14 +363,13 @@ CLI; Antigravity, Claude Code and Codex show model/account quota windows when av
 
 ## Log viewer
 
-Each device's daemon log is synced to the server, so it can be read while the device is offline. Open it from the device page (*Open full
-log*): filter by level (with counts), search with highlighting, live tail that pins to the newest entry and pauses when you scroll up, load
-older entries, wrap or one-line view, copy and download. The same log is on the device: `doroko logs [-f] [-n N]`.
+Each device keeps its own daemon log; the server never gets it. The dashboard reads it from the device over their encrypted channel, so the
+device must be online. Open it from the device page (*Open full log*): filter by level (with counts), search with highlighting, live tail that
+pins to the newest entry and pauses when you scroll up, load older entries, wrap or one-line view, copy and download. On the device itself:
+`doroko logs [-f] [-n N]`.
 
 The log is shown one bounded page at a time (Older / Newer / Back to live, with a "201-400 of 4,980" readout), so it stays light however large it
-gets; the server keeps only the newest entries (`DOROKO_LOG_KEEP`) and drops very old ones (`DOROKO_LOG_DAYS`). **Clear** (trash icon) deletes the
-server's copy, everything or only entries older than N days, and the server remembers how far the log went so a reconnecting device does not send
-cleared entries again. The device's own file is cleared with `doroko logs --clear`.
+gets. **Clear** (trash icon) deletes the log on the device, everything or only entries older than N days, like `doroko logs --clear`.
 
 ## Dev
 

@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { Session } from "./auth.ts";
 import { audit } from "./audit.ts";
+import { config } from "./config.ts";
 import { sha256 } from "./crypto.ts";
 import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
@@ -9,8 +10,8 @@ import { open, seal } from "./secrets.ts";
 
 /**
  * TURN relays an account owner set up (Account → Relay), for when a browser and a device, or two devices, cannot reach each other directly.
- * TURN is a generic relay: it forwards DTLS packets it cannot read, and Doroko encrypts again inside them. There is no server-wide relay:
- * an account without one simply connects directly or not at all.
+ * TURN is a generic relay: it forwards DTLS packets it cannot read, and Doroko encrypts again inside them. An account can also let this
+ * server carry its sealed channels as a last resort (server/relay.ts); with neither, two ends connect directly or not at all.
  *
  * Two kinds of entry:
  *   static  a fixed username and password for the TURN server
@@ -24,6 +25,10 @@ db.run(`CREATE TABLE IF NOT EXISTS account_turn (
   kind TEXT NOT NULL, urls TEXT NOT NULL, username TEXT NOT NULL DEFAULT '', sealed TEXT NOT NULL, created_at INTEGER NOT NULL
 )`);
 db.run("CREATE INDEX IF NOT EXISTS account_turn_user ON account_turn (user_id)");
+
+/** Whether this server itself may carry an account's sealed channels (server/relay.ts). The owner turns it on; no row is off. */
+db.run("CREATE TABLE IF NOT EXISTS account_relay (user_id TEXT PRIMARY KEY REFERENCES account_keys(user_id) ON DELETE CASCADE, at INTEGER NOT NULL)");
+export const relayOn = (userId: string) => config.relay && !!db.query("SELECT 1 FROM account_relay WHERE user_id = ?").get(userId);
 
 const URL_RE = /^(turn|turns):[A-Za-z0-9.\-[\]:]+(\?transport=(udp|tcp))?$/;
 const CTRL = /[\x00-\x1f\x7f]/;
@@ -56,9 +61,19 @@ export function iceFor(userId: string, now = Date.now()): { urls: string; userna
 
 export async function handleTurn(req: Request, s: Session, path: string, ip = ""): Promise<Response | null> {
   if (path === "/api/account/turn" && req.method === "GET") return json(listTurn(s.userId));
+  if (path === "/api/account/relay" && req.method === "GET") return json({ on: relayOn(s.userId), allowed: config.relay });
   if (req.method !== "POST") return null;
   if (!hit(`turn:${s.userId}`, 30, 15 * 60_000)) return err(429, "too many changes; try again later");
   const b = await readJson(req);
+  if (path === "/api/account/relay") {
+    if (typeof b?.on !== "boolean") return err(400, "invalid request");
+    if (b.on && !config.relay) return err(403, "this server does not relay traffic");
+    if (b.on === relayOn(s.userId)) return json({ ok: true });
+    if (b.on) db.query("INSERT OR REPLACE INTO account_relay (user_id, at) VALUES (?, ?)").run(s.userId, Date.now());
+    else db.query("DELETE FROM account_relay WHERE user_id = ?").run(s.userId);
+    audit(s.userId, b.on ? "server_relay_on" : "server_relay_off", "", ip);
+    return json({ ok: true });
+  }
   if (path === "/api/account/turn") {
     const urls = Array.isArray(b?.urls) ? b.urls.map((u: unknown) => (typeof u === "string" ? u.trim() : "")).filter(Boolean) : [];
     if (!urls.length || urls.length > 4 || !urls.every((u: string) => u.length <= 256 && URL_RE.test(u))) return err(400, "give 1 to 4 turn: or turns: URLs, like turn:relay.example.com:3478?transport=udp");

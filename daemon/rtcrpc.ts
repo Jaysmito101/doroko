@@ -11,6 +11,7 @@ import {
 } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
 import { iceServers, setLocalAndGather } from "./shellrtc.ts";
+import type { RelayPipe } from "../shared/relay.ts";
 import { setWatched } from "./watch.ts";
 import * as presence from "./presence.ts";
 
@@ -19,8 +20,10 @@ import * as presence from "./presence.ts";
  * decrypted with the channel's own PqSession and run like any dashboard request; replies go back the same way.
  */
 type Exec = (method: string, params: unknown) => Promise<RpcResponse>;
+/** What a channel's frames travel on: a WebRTC DataChannel, or the server's relay when no path for one exists. */
+type Line = { ready(): boolean; buffered(): number; send(f: string | Buffer): void; close(): void };
 type Conn = {
-  id: string; client: string; pc: RTCPeerConnection; ch?: RTCDataChannel; sess: PqSession; exec: Exec; pairingOnly: boolean;
+  id: string; client: string; pc?: RTCPeerConnection; ch?: Line; away?: boolean; sess: PqSession; exec: Exec; pairingOnly: boolean;
   at: number; born: number; inflight: number; frame: number; rx: Promise<void>; asm: Reassembler; bin: BinReassembler; closed: boolean;
   /** 1: text frames; 2: binary, compressed frames (shared/rtcrpc.ts). */
   wire: 1 | 2;
@@ -42,6 +45,24 @@ function rewatch() {
   setWatched([...all], (ws, ev) => { for (const c of conns.values()) if (c.watch.has(ws)) send(c, { id: "", ok: true, result: { ev: { ws, kind: ev } } }); });
 }
 const conns = new Map<string, Conn>();
+
+/** The devices this one can reach now: a tab goes to them through here when the server is away or does not know better. */
+let reach: () => string[] = () => [];
+export const setReach = (f: () => string[]) => { reach = f; };
+const tellReach = (c: Conn) => { if (!c.pairingOnly) send(c, { id: "", ok: true, result: { reach: reach() } }); };
+let reachSaid = "", reachTimer: ReturnType<typeof setTimeout> | undefined;
+export function reachChanged() {
+  reachTimer ??= setTimeout(() => {
+    reachTimer = undefined;
+    const now = reach().sort().join();
+    if (now === reachSaid) return;
+    reachSaid = now;
+    for (const c of conns.values()) tellReach(c);
+  }, 150);
+}
+/** A tab that went quiet (a phone in a pocket) is not someone looking, though its channel is kept for when it comes back. */
+const AWAY_MS = 45_000;
+const here = (c: Conn) => { c.at = Date.now(); if (c.away) { c.away = false; if (!c.pairingOnly) presence.arrived(); } };
 const MAX_LIFE_MS = 12 * 3600_000;
 
 // Results kept for resends, per client: a request that comes again (same client and id) gets the same answer, never a second run.
@@ -65,16 +86,19 @@ function close(c: Conn) {
   c.closed = true;
   for (const session of c.sessions) terminal.handleMessage(c.logger, { t: "terminal", session, action: "close" }, () => {});
   c.sessions.clear();
-  if (conns.delete(c.id) && !c.pairingOnly) presence.gone();
+  if (conns.delete(c.id) && !c.pairingOnly && !c.away) presence.gone();
   if (c.watch.size) rewatch();
   try { c.ch?.close(); } catch {}
-  try { c.pc.close(); } catch {}
+  try { c.pc?.close(); } catch {}
 }
 
 let sweeper: ReturnType<typeof setInterval> | undefined;
 function sweep() {
   const now = Date.now();
-  for (const c of [...conns.values()]) if (now - c.at > RTC_LIMITS.idleMs || now - c.born > MAX_LIFE_MS) close(c);
+  for (const c of [...conns.values()]) {
+    if (now - c.at > RTC_LIMITS.idleMs || now - c.born > MAX_LIFE_MS) close(c);
+    else if (!c.away && now - c.at > AWAY_MS) { c.away = true; if (!c.pairingOnly) presence.gone(); }
+  }
   if (!conns.size && sweeper) { clearInterval(sweeper); sweeper = undefined; }
 }
 
@@ -105,10 +129,10 @@ function send(c: Conn, reply: RtcReply, method?: string) {
 
 function pump(c: Conn) {
   const ch = c.ch;
-  if (c.closed || !ch || ch.readyState !== "open") return;
+  if (c.closed || !ch?.ready()) return;
   try {
     for (;;) {
-      const f = c.q.next(ch.bufferedAmount < SEND_HIGH); // pongs go even when the channel is full
+      const f = c.q.next(ch.buffered() < SEND_HIGH); // pongs go even when the channel is full
       if (f === undefined) break;
       ch.send(typeof f === "string" ? f : Buffer.from(f.buffer, f.byteOffset, f.byteLength));
     }
@@ -179,13 +203,27 @@ function handle(c: Conn, req: { id?: unknown; method?: unknown; params?: unknown
 
 function attach(logger: Logger, c: Conn, ch: RTCDataChannel) {
   if (c.closed || ch.label !== RPC_CHANNEL || c.ch) { try { ch.close(); } catch {} return; }
-  c.ch = ch;
+  c.ch = { ready: () => ch.readyState === "open", buffered: () => ch.bufferedAmount, send: (f) => ch.send(f), close: () => ch.close() };
   ch.stateChange.subscribe((state) => { if (state === "closed") close(c); else if (state === "open") pump(c); });
   ch.bufferedAmountLowThreshold = SEND_LOW;
   ch.bufferedAmountLow.subscribe(() => pump(c));
-  ch.onMessage.subscribe((raw) => {
+  ch.onMessage.subscribe((raw) => heard(c, raw as string | Uint8Array));
+  tellReach(c);
+  pump(c); // anything queued before the channel arrived (pushes)
+}
+/** The same channel through the server's relay (shared/relay.ts). The tab speaks first: only then does the server know where answers go. */
+function attachRelay(c: Conn, pipe: RelayPipe) {
+  let spoke = false;
+  c.ch = { ready: () => pipe.open && spoke, buffered: () => pipe.bufferedAmount, send: (f) => pipe.send(f), close: () => pipe.close() };
+  pipe.onclose = () => close(c);
+  pipe.onroom = () => pump(c);
+  pipe.onmessage = (raw) => { spoke = true; heard(c, raw); };
+  tellReach(c);
+}
+function heard(c: Conn, raw: string | Uint8Array) {
+  {
     if (c.closed) return;
-    c.at = Date.now();
+    here(c);
     let whole: string | Uint8Array | null | "bad";
     if (typeof raw === "string") {
       if (raw === PING) { c.q.ping(PONG); return pump(c); }
@@ -198,32 +236,36 @@ function attach(logger: Logger, c: Conn, ch: RTCDataChannel) {
     if (whole === null) return;
     const msg = whole;
     c.rx = c.rx.then(() => receive(c, msg)).catch(() => close(c)); // decrypted in arrival order; requests then run side by side
-  });
-  pump(c); // anything queued before the channel arrived (pushes)
+  }
 }
 
 /**
  * Answer a tab's `rtc.open`. Called only from inside an authenticated device E2E session (daemon/rpc.ts), so the offer and the key
  * exchange come from the verified tab, never from the server.
  */
-export async function open(logger: Logger, a: { sdp: string; offer: PqOffer; client: string; ice: RtcIceServer[]; wire?: number }, exec: Exec, pairingOnly: boolean): Promise<{ sdp: string; answer: PqAnswer; wire?: number }> {
-  if (!validDataChannelSdp(a.sdp) || !RTC_ID.test(a.client)) throw new Error("invalid direct connection offer");
+export async function open(logger: Logger, a: { sdp?: string; relay?: string; offer: PqOffer; client: string; ice: RtcIceServer[]; wire?: number }, exec: Exec, pairingOnly: boolean, relayed?: (ch: string) => RelayPipe): Promise<{ sdp?: string; answer: PqAnswer; wire?: number }> {
+  if ((a.relay ? !relayed : !validDataChannelSdp(a.sdp)) || !RTC_ID.test(a.client)) throw new Error("invalid direct connection offer");
   while (conns.size >= RTC_LIMITS.channels) { const oldest = [...conns.values()].sort((x, y) => x.at - y.at)[0]; if (!oldest) break; close(oldest); }
   const { answer, session } = await acceptKeyExchange(a.offer);
   const wire = (a.wire ?? 1) >= RTC_WIRE ? 2 : 1; // the newest format both ends speak
   if (wire === 2) session.widenReplayWindow(RTC_REPLAY_WIDE);
   const servers = [...iceServers(), ...a.ice.filter((s) => s.urls.startsWith("turn"))];
-  const pc = new RTCPeerConnection({ iceServers: servers as any });
+  const pc = a.relay ? undefined : new RTCPeerConnection({ iceServers: servers as any });
   const now = Date.now();
   const c: Conn = { id: randomBytes(8).toString("hex"), client: a.client, pc, sess: session, exec, pairingOnly, at: now, born: now, inflight: 0, frame: 0, rx: Promise.resolve(), asm: new Reassembler(), bin: new BinReassembler(), closed: false, wire, q: new SendQueue(maxLagFor(wire)), logger, sessions: new Set(), watch: new Set() };
   conns.set(c.id, c); if (!pairingOnly) presence.arrived();
   sweeper ??= setInterval(sweep, 10_000);
+  setTimeout(() => { if (!c.closed && !c.ch?.ready()) close(c); }, RTC_LIMITS.connectMs + 5_000);
+  if (!pc) {
+    try { attachRelay(c, relayed!(a.relay!)); } catch (e) { close(c); throw e; }
+    logger.info(`dashboard channel ${c.id} through the server relay (wire ${wire})`);
+    return { answer, ...(wire === 2 ? { wire } : {}) };
+  }
   pc.onDataChannel.subscribe((ch) => attach(logger, c, ch));
   pc.onconnectionstatechange = () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") close(c); };
-  setTimeout(() => { if (!c.closed && c.ch?.readyState !== "open") close(c); }, RTC_LIMITS.connectMs + 5_000);
   try {
-    await pc.setRemoteDescription({ type: "offer", sdp: a.sdp });
-    await setLocalAndGather(pc, await pc.createAnswer(), servers.length > 0);
+    await pc.setRemoteDescription({ type: "offer", sdp: a.sdp! });
+    await setLocalAndGather(pc, await pc.createAnswer(), servers.length > 0, a.ice.some((s) => s.urls.startsWith("turn")));
     const sdp = pc.localDescription?.sdp;
     if (!validDataChannelSdp(sdp)) throw new Error("could not create a direct connection answer");
     logger.info(`direct dashboard channel ${c.id} negotiating (wire ${wire})`);

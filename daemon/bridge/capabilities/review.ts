@@ -73,7 +73,7 @@ export const review: Capability = {
       const c = cut(d.diff, A.diff), truncated = c.cut || d.truncated;
       const files = d.files.slice(0, 2000);
       const r = await postStructured(s, {
-        question: i.title, minutes: i.timeoutMinutes, wait: i.wait, notice: `Changes to review: ${i.title}`,
+        question: i.title, minutes: i.timeoutMinutes, wait: i.wait,
         extra: { kind: "review", title: i.title, diff: c.diff, files, ...(truncated ? { truncated: true } : {}), ...(i.note ? { markdown: i.note } : {}) },
       });
       return { ...r, since: from.label, files: files.length, ...(truncated ? { truncated: true } : {}) };

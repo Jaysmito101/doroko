@@ -195,7 +195,7 @@ On each machine, the `doroko` command keeps you in control:
 - Each machine decides locally what the dashboard may browse or change. Credential folders and files that look like secrets stay hidden in its file browser.
 - Updates need both your release signature and your approval.
 
-**Know before you start:** coding agents run with full access to the machine, without permission prompts, so enable them only where you accept that. Device logs are synced to your server. The device app isn't code-signed by Windows or macOS yet.
+**Know before you start:** coding agents run with full access to the machine, without permission prompts, so enable them only where you accept that. Device logs stay on the device. The device app isn't code-signed by Windows or macOS yet.
 
 Read [SECURITY.md](SECURITY.md) for signing keys and hardening, and the [security model](docs/reference.md#security-model) for the details.
 

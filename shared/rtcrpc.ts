@@ -20,11 +20,13 @@ export const PONG = "q";
 export const RTC_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 export const RTC_LIMITS = {
-  /** The tab pings this often; the device closes a channel that has been silent for `idleMs`. */
-  pingMs: 10_000,
-  idleMs: 45_000,
+  /** The tab pings this often; the device closes a channel that has been silent for `idleMs` (long enough for a phone to come back to it). */
+  pingMs: 8_000,
+  idleMs: 5 * 60_000,
   /** The tab gives up on a channel whose pings go unanswered for this long, and reconnects. */
-  deadMs: 25_000,
+  deadMs: 20_000,
+  /** Coming back to the tab or the network: an open channel must answer within this, or it is replaced. */
+  probeMs: 3_000,
   /** Setting up a channel (ICE + DTLS + SCTP) must finish within this. */
   connectMs: 20_000,
   /** Requests a device runs at once on one channel (more are answered "device busy", which the tab retries). */

@@ -1,6 +1,7 @@
 // Wire protocol shared by server and daemon. All inbound messages are validated.
 import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
+import { parseRelay, type RelayIn, type RelayOut } from "./relay.ts";
 import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
 import { isClientProof, type ClientProof } from "./account.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
@@ -23,9 +24,7 @@ export type DeviceHello = {
 };
 export type DeviceBeat = { t: "beat" };
 export const MAX_LOG_MSG = 500;
-export const MAX_LOG_BATCH = 20;
 export type LogEntry = { seq: number; ts: number; level: "info" | "warn" | "error"; msg: string };
-export type DeviceLogs = { t: "logs"; entries: LogEntry[] };
 export type DeviceRpcRes = { t: "rpc_res"; id: string; ok: boolean; result?: unknown; error?: string };
 export type TerminalDeviceMsg =
   | { t: "terminal"; session: string; event: "ready"; shell: string; e2e: PqAnswer; auth?: DeviceAuth }
@@ -36,21 +35,10 @@ export type TerminalDeviceMsg =
 export type DesktopDeviceMsg =
   | { t: "desktop"; session: string; event: "answer"; sdp: string; control: boolean }
   | { t: "desktop"; session: string; event: "error"; message: string };
-/** "Something changed in this workspace" (no content, only a hint to reload). Only sent for workspaces the server asked to watch. */
-export type DeviceEvent = { t: "event"; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" };
 /** Protocol 17+: something for the person's inbox (an agent asked a question, sent a notification, a schedule failed). Only sent to servers on 17+. */
-/** Protocol 19+: a request the device makes of the server (an agent using the account calendar); answered with `res`. Allowlisted on the server. */
+/** Protocol 19+: a request the device makes of the server (an introduction to another device, relay settings); answered with `res`. Allowlisted on the server. */
 export type DeviceReq = { t: "req"; id: string; method: string; params: unknown };
-/** Protocol 19+: a queued job the server delivered has finished on the device. */
-export type DeviceJob = { t: "job"; job: string; state: "done" | "error" | "stopped"; thread: string };
-/**
- * One frame of an end-to-end encrypted stream between two of the account's devices (daemon/peer.ts, daemon/tunnel.ts): the sealed envelope only.
- * The server checks that both devices belong to the same account and forwards it unread. Device -> server names the target; server -> device
- * names the sender (set by the server, and checked again by the receiver against the channel it belongs to).
- */
-export type DeviceFrame = { t: "pf"; to: string; env: PqEnvelope };
-export const MAX_FRAME_CT_CHARS = 56_000; // base64 of the sealed payload: with the rest of the message it stays under the 64 KB a device may send in one go
-export type DeviceMsg = DeviceHello | DeviceBeat | DeviceLogs | DeviceRpcRes | DeviceEvent | TerminalDeviceMsg | DesktopDeviceMsg | DeviceNotice | DeviceReq | DeviceJob | DeviceFrame;
+export type DeviceMsg = DeviceHello | DeviceBeat | DeviceRpcRes | TerminalDeviceMsg | DeviceNotice | DeviceReq | RelayOut;
 export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
@@ -60,16 +48,11 @@ export type ServerMsg =
   | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string }
   // the server refuses this daemon because it is too old or unsigned; `latest` is what to update to, `approval` the owner's signed yes to it
   | { t: "incompatible"; minProtocol: number; latest: string; reason?: string; approval?: UpdateApproval }
-  | { t: "ack"; seq: number }
-  // the workspaces a dashboard is looking at right now; the daemon watches exactly these (and nothing else) and reports changes
-  | { t: "watch"; ws: string[] }
   | { t: "rpc"; id: string; method: string; params: unknown }
   // the answer to a device's `req`
   | { t: "res"; id: string; ok: boolean; result?: unknown; error?: string }
   | TerminalServerMsg
-  | DesktopServerMsg
-  // an encrypted stream frame from another of this account's devices (see DeviceFrame)
-  | { t: "pf"; from: string; env: PqEnvelope };
+  | RelayIn;
 
 export type TerminalInputChunk = { encoding: "utf8" | "binary"; data: string };
 export type TerminalServerMsg =
@@ -79,10 +62,6 @@ export type TerminalServerMsg =
   | { t: "terminal"; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; session: string; action: "close" };
-export type DesktopServerMsg =
-  | { t: "desktop"; session: string; action: "open"; monitor: string; sdp: string; client?: ClientProof }
-  | { t: "desktop"; session: string; action: "close" };
-
 export const MAX_DESKTOP_SDP_BYTES = 48 * 1024;
 export const validDesktopSession = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(v);
 /** Remote desktop is one encrypted H.264 video track plus, optionally, one SCTP data channel for input; reject audio and malformed SDP. */
@@ -146,12 +125,6 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
         return { t: "terminal", session, action: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.action === "close") return { t: "terminal", session, action: "close" };
     }
-    if (m?.t === "desktop" && validDesktopSession(m.session)) {
-      if (m.action === "open" && typeof m.monitor === "string" && m.monitor.length > 0 && m.monitor.length <= 128
-        && validDesktopSdp(m.sdp))
-        return { t: "desktop", session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp, ...(isClientProof(m.client) ? { client: m.client } : {}) };
-      if (m.action === "close") return { t: "desktop", session: m.session, action: "close" };
-    }
     if (m?.t === "rpc" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && m.method.length < 64)
       return { t: "rpc", id: m.id, method: m.method, params: m.params };
     if ((m?.t === "welcome" && Number.isSafeInteger(m.lastSeq) && m.lastSeq >= 0)) {
@@ -166,11 +139,9 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
         ...(typeof m.reason === "string" ? { reason: m.reason.slice(0, 200) } : {}),
         ...(isUpdateApproval(m.approval) ? { approval: cleanApproval(m.approval) } : {}),
       };
-    if (m?.t === "ack" && Number.isSafeInteger(m.seq) && m.seq >= 0) return { t: "ack", seq: m.seq };
     if (m?.t === "res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
       return { t: "res", id: m.id, ok: m.ok, result: m.result, ...(typeof m.error === "string" ? { error: m.error.slice(0, 500) } : {}) };
-    if (m?.t === "pf" && typeof m.from === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.from) && isPqEnvelope(m.env, MAX_FRAME_CT_CHARS)) return { t: "pf", from: m.from, env: m.env };
-    if (m?.t === "watch" && Array.isArray(m.ws) && m.ws.length <= MAX_WATCH && m.ws.every((x: unknown) => typeof x === "string" && ID_RE.test(x))) return { t: "watch", ws: m.ws };
+    if (m?.t === "relay") return parseRelay(m, "from");
   } catch {}
   return null;
 }
@@ -186,12 +157,9 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (!m || typeof m !== "object") return null;
   if (m.t === "beat") return { t: "beat" };
   if (m.t === "notice") return parseNotice(m);
-  if (m.t === "pf" && typeof m.to === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.to) && isPqEnvelope(m.env, MAX_FRAME_CT_CHARS)) return { t: "pf", to: m.to, env: m.env };
+  if (m.t === "relay") return parseRelay(m, "to");
   if (m.t === "req" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && /^[a-z][a-z0-9.]{0,40}$/.test(m.method))
     return { t: "req", id: m.id, method: m.method, params: m.params };
-  if (m.t === "job" && typeof m.job === "string" && /^[0-9a-f]{16}$/.test(m.job) && typeof m.thread === "string" && /^[0-9a-f]{16}$/.test(m.thread) && (m.state === "done" || m.state === "error" || m.state === "stopped"))
-    return { t: "job", job: m.job, state: m.state, thread: m.thread };
-  if (m.t === "event" && typeof m.ws === "string" && ID_RE.test(m.ws) && (m.ev === "fs" || m.ev === "git" || m.ev === "chat" || m.ev === "continuous" || m.ev === "notes")) return { t: "event", ws: m.ws, ev: m.ev };
   if (m.t === "rpc_res" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.ok === "boolean")
     return { t: "rpc_res", id: m.id, ok: m.ok, result: m.result, error: typeof m.error === "string" ? m.error.slice(0, 500) : undefined };
   if (m.t === "terminal" && typeof m.session === "string" && /^[A-Za-z0-9_-]{16,32}$/.test(m.session)) {
@@ -204,19 +172,6 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
       return { t: "terminal", session, event: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
     if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session, event: "exit", code: m.code };
     if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session, event: "error", message: m.message.slice(0, 500) };
-  }
-  if (m.t === "desktop" && validDesktopSession(m.session)) {
-    if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp, control: m.control === true };
-    if (m.event === "error" && typeof m.message === "string") return { t: "desktop", session: m.session, event: "error", message: m.message.slice(0, 500) };
-  }
-  if (m.t === "logs" && Array.isArray(m.entries) && m.entries.length > 0 && m.entries.length <= MAX_LOG_BATCH) {
-    const entries: LogEntry[] = [];
-    for (const e of m.entries) {
-      if (!e || !Number.isSafeInteger(e.seq) || e.seq < 1 || e.seq > 1e12 || !Number.isFinite(e.ts)
-        || !["info", "warn", "error"].includes(e.level) || typeof e.msg !== "string") return null;
-      entries.push({ seq: e.seq, ts: e.ts, level: e.level, msg: e.msg.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, MAX_LOG_MSG) });
-    }
-    return { t: "logs", entries };
   }
   if (m.t === "hello" && short(m.version, 32) && short(m.hostname, 128) && short(m.os, 32) && short(m.arch, 32)) {
     const exeSha256 = typeof m.exeSha256 === "string" && /^[0-9a-f]{64}$/i.test(m.exeSha256) ? m.exeSha256.toLowerCase() : undefined;
@@ -242,8 +197,6 @@ export const validName = (v: unknown): v is string => short(v, 64);
 export const validOs = (v: unknown): v is string => short(v, 32);
 
 // dashboard <-> server (browser websocket).
-export type DashSub = { dev: string; ws: string };
-export type DashSubMsg = { t: "sub"; items: DashSub[] };
 export type DashRpcMsg = { t: "rpc"; id: string; dev: string; method: string; params: unknown };
 export type DashApiMsg = { t: "api"; id: string; path: string; method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body: unknown };
 export type DashTerminalMsg =
@@ -253,18 +206,14 @@ export type DashTerminalMsg =
   | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; dev: string; session: string; action: "close" };
-export type DashDesktopMsg =
-  | { t: "desktop"; dev: string; session: string; action: "open"; monitor: string; sdp: string; client?: ClientProof }
-  | { t: "desktop"; dev: string; session: string; action: "close" };
 export type DashE2eOpenMsg = { t: "e2e_open"; root: string; pk: string; sig: string } & PqOffer;
 export type DashE2eMsg = { t: "e2e" } & PqEnvelope;
-export type BrowserRoute = { dev: string; kind: "direct" | "relay" | "connecting" };
-export type DashMsg = { t: "network"; name: string; routes: BrowserRoute[] } | DashSubMsg | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashDesktopMsg | DashE2eOpenMsg | DashE2eMsg;
+export type BrowserRoute = { dev: string; kind: "direct" | "relay" | "server" | "connecting" };
+export type DashMsg = { t: "network"; name: string; routes: BrowserRoute[] } | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashE2eOpenMsg | DashE2eMsg | RelayOut;
 export type DashEvent =
   | { t: "online"; dev: string; online: boolean }
   | { t: "changed"; dev: string; ws: string; ev: "fs" | "git" | "chat" | "continuous" | "notes" }
   | TerminalDeviceMsg
-  | DesktopDeviceMsg
   | { t: "e2e_open" } & PqAnswer
   | { t: "e2e" } & PqEnvelope
   | { t: "rpc_res"; id: string; ok: true; result: unknown }
@@ -273,8 +222,8 @@ export type DashEvent =
   | { t: "notice"; item: InboxItem }
   // inbox items were marked read (on any of this user's dashboards): "all", or these ids
   | { t: "inbox_read"; ids: number[] | "all" }
-  // the account calendar or a queue changed: reload it
-  | { t: "cal" };
+  // a frame of a channel the server relays (shared/relay.ts)
+  | RelayIn;
 
 const DASH_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 export const MAX_DASH_REQUEST_BYTES = 256 * 1024;
@@ -306,25 +255,12 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
         return { t: "terminal", dev, session, action: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.action === "close") return { t: "terminal", dev, session, action: "close" };
     }
-    if (m?.t === "desktop" && typeof m.dev === "string" && ID_RE.test(m.dev) && validDesktopSession(m.session)) {
-      if (m.action === "open" && typeof m.monitor === "string" && m.monitor.length > 0 && m.monitor.length <= 128
-        && validDesktopSdp(m.sdp))
-        return { t: "desktop", dev: m.dev, session: m.session, action: "open", monitor: m.monitor, sdp: m.sdp, ...(isClientProof(m.client) ? { client: m.client } : {}) };
-      if (m.action === "close") return { t: "desktop", dev: m.dev, session: m.session, action: "close" };
-    }
+    if (m?.t === "relay") return parseRelay(m, "to");
     if (m?.t === "network" && typeof m.name === "string" && m.name.length <= 64 &&
       Array.isArray(m.routes) && m.routes.length <= 128 &&
       m.routes.every((r: BrowserRoute) => typeof r?.dev === "string" && ID_RE.test(r.dev) &&
-        ["direct", "relay", "connecting"].includes(r.kind))) {
+        ["direct", "relay", "server", "connecting"].includes(r.kind))) {
       return { t: "network", name: m.name.trim(), routes: m.routes.map(({ dev, kind }: BrowserRoute) => ({ dev, kind })) };
-    }
-    if (m?.t === "sub" && Array.isArray(m.items) && m.items.length <= MAX_WATCH) {
-      const items: DashSub[] = [];
-      for (const i of m.items) {
-        if (!i || typeof i.dev !== "string" || typeof i.ws !== "string" || !ID_RE.test(i.dev) || !ID_RE.test(i.ws)) return null;
-        items.push({ dev: i.dev, ws: i.ws });
-      }
-      return { t: "sub", items };
     }
     if (m?.t === "rpc" && typeof m.id === "string" && DASH_ID_RE.test(m.id)
       && typeof m.dev === "string" && ID_RE.test(m.dev)
@@ -349,7 +285,7 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
     const m = JSON.parse(raw);
     if (m?.t === "e2e_open" && isPqAnswer(m)) return { t: "e2e_open", sid: m.sid, mlkemCt: m.mlkemCt, x25519Pk: m.x25519Pk, nonce: m.nonce };
     if (m?.t === "e2e" && isPqEnvelope(m, MAX_DASH_EVENT_BYTES)) return { t: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
-    if (m?.t === "cal") return { t: "cal" };
+    if (m?.t === "relay") return parseRelay(m, "from");
     if (m?.t === "online" && typeof m.dev === "string" && ID_RE.test(m.dev) && typeof m.online === "boolean")
       return { t: "online", dev: m.dev, online: m.online };
     if (m?.t === "changed" && typeof m.dev === "string" && ID_RE.test(m.dev)
@@ -365,10 +301,6 @@ export function parseDashEvent(raw: unknown): DashEvent | null {
         return { t: "terminal", session, event: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
       if (m.event === "exit" && Number.isSafeInteger(m.code)) return { t: "terminal", session, event: "exit", code: m.code };
       if (m.event === "error" && typeof m.message === "string") return { t: "terminal", session, event: "error", message: m.message.slice(0, 500) };
-    }
-    if (m?.t === "desktop" && validDesktopSession(m.session)) {
-      if (m.event === "answer" && validDesktopSdp(m.sdp)) return { t: "desktop", session: m.session, event: "answer", sdp: m.sdp, control: m.control === true };
-      if (m.event === "error" && typeof m.message === "string") return { t: "desktop", session: m.session, event: "error", message: m.message.slice(0, 500) };
     }
     if (m?.t === "rpc_res" && typeof m.id === "string" && DASH_ID_RE.test(m.id) && typeof m.ok === "boolean") {
       if (m.ok) return { t: "rpc_res", id: m.id, ok: true, result: m.result };

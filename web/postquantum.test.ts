@@ -10,11 +10,11 @@ const tmp = mkdtempSync(join(tmpdir(), "doroko-pq-"));
 const saved = Object.fromEntries(["LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE", "DOROKO_DATA"].map((k) => [k, process.env[k]]));
 for (const k of Object.keys(saved)) process.env[k] = tmp;
 const g = globalThis as any, hadIdb = g.indexedDB, hadLocation = g.location;
-/** Just enough IndexedDB for one record (it keeps CryptoKeys as they are). */
-let record: any;
+/** Just enough IndexedDB for this browser's own record (it keeps CryptoKeys as they are) and the copy of the server's. */
+let record: any, copy: any;
 const later = (o: any, f: string) => { queueMicrotask(() => o[f]?.()); return o; };
 g.indexedDB = { open: () => later({ result: { close() {}, objectStoreNames: { contains: () => true }, transaction: () => {
-  const t: any = { objectStore: () => ({ get: () => later({ result: record }, "onsuccess"), put: (v: any) => { record = v; later(t, "oncomplete"); } }) };
+  const t: any = { objectStore: () => ({ get: (id: string) => later({ result: id === "server" ? copy : record }, "onsuccess"), put: (v: any) => { if (v.id === "server") copy = v; else record = v; later(t, "oncomplete"); }, delete: () => { copy = undefined; later(t, "oncomplete"); } }) };
   return t;
 } } }, "onsuccess") };
 afterAll(() => {
@@ -201,3 +201,22 @@ async function reloadBrowser() {
 }
 /** The object clearIdentity just stored is the one it caches, so filling it in is loading it. */
 function cachedRecord() { return record; }
+
+test("with the server away, what it last said opens the app, without the parts only the recovery code opens; changes still wait for it", async () => {
+  const live = await A.serverKey(true);
+  await Bun.sleep(5);
+  expect(copy.v.rootPk).toBe(live.rootPk);
+  expect(JSON.stringify(copy.v)).not.toContain(live.wrapped!.ct);
+  expect(copy.v.inbox?.wrapped.ct ?? "").toBe("");
+  const kept = copy;
+  await reloadBrowser(); copy = kept; // the app opened again, in the same browser
+  const away = async () => { throw Object.assign(new Error("away"), { name: "ServerAway" }); };
+  A.configureAccountKey(away, async () => null as any, async () => { throw new Error("no"); });
+  const real = Date.now; Date.now = () => real() + 120_000; // whatever is in memory is old by now
+  try {
+    expect((await A.serverKey()).rootPk).toBe(live.rootPk);
+    await expect(A.serverKey(true)).rejects.toThrow("away");
+  } finally { Date.now = real; }
+  await A.clearIdentity();
+  expect(copy).toBeUndefined();
+});

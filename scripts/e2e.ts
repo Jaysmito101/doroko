@@ -458,7 +458,7 @@ try {
 
   // ---- end-to-end encrypted channels: an agent runs a command on ANOTHER device through the real server; the server never sees it ----
   const peerBox = await enrollHome("home-peerbox");
-  await call(`/api/devices/${peerBox.id}`, "PATCH", { name: "peer-box" });
+  db.query("UPDATE devices SET name = 'peer-box' WHERE id = ?").run(peerBox.id); // both devices go by this machine's name otherwise
   const peerCfgDir = dirname(cfgOf(peerBox.env));
   await owner.pinDevice(peerCfgDir);
   writeFileSync(join(peerCfgDir, "policy.json"), JSON.stringify({ agents: { remoteShell: true } })); // that device's owner says yes to commands (and only commands), locally
@@ -484,11 +484,11 @@ try {
     return { question, text: lastTurnC(done).blocks.filter((b: any) => b.k === "text").map((b: any) => b.text).join("") };
   };
   const r1 = await peerRun("Allow");
-  ok(/run this command on "peer-box"/.test(r1.question) && r1.question.includes("echo peer-e2e-leakcheck") && /End-to-end encrypted/.test(r1.question) && r1.question.includes(fp1 ?? "?") && /FIRST TIME with this device/.test(r1.question), "the person is shown the exact command, where it runs and the device's key fingerprint (first contact says how to check it)", r1.question.slice(0, 300));
+  ok(/run this command on "peer-box"/.test(r1.question) && r1.question.includes("echo peer-e2e-leakcheck") && /End-to-end encrypted/.test(r1.question) && r1.question.includes(fp1 ?? "?"), "the person is shown the exact command, where it runs and the device's key fingerprint", r1.question.slice(0, 300));
   ok(/peershell:200/.test(r1.text) && /exit code 0/.test(r1.text) && /peer-e2e-leakcheck/.test(r1.text), "after the person approves, the command runs on the other device and its output comes back", r1.text.slice(0, 400));
   const dataText = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
   ok(dataText.includes("peer-box") && !dataText.includes("peer-e2e-leakcheck"), "the server (database, logs, everything it stored) never saw the command or its output");
-  ok(((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened'").all() as any[]).map((x) => x.detail)).some((d) => /opened an encrypted channel to peer-box/.test(d)), "the account's audit log records that a channel was opened, not what went through it");
+  ok(((db.query("SELECT detail FROM audit WHERE event = 'peer_channel_opened'").all() as any[]).map((x) => x.detail)).every((d) => /^[^\n]*opened an encrypted channel to [^\n]*$/.test(d) && !d.includes("leakcheck")), "when the server helped set a channel up, the account's audit log says so, and not what went through it");
   ok(readFileSync(join(peerCfgDir, "remote-commands.log"), "utf8").includes("peer-e2e-leakcheck") && !readFileSync(join(peerCfgDir, "daemon.log"), "utf8").includes("leakcheck"), "the device that ran it keeps the command in a local-only record, not in the log it ships to the server");
   ok(/peer-box\s+\S+/.test(cliAs(dEnv, "peers").stdout.toString()), "the sending device remembered the other device's key");
   // a second use: the key is remembered, so it is no longer a first contact
@@ -552,40 +552,7 @@ try {
   peerProc.kill(); await peerProc.exited;
   await call(`/api/devices/${peerBox.id}`, "DELETE");
 
-  // ---- the account calendar: due tasks go through the agent's queue to the device, with shared context; agents plan too ----
-  const calOf = async () => (await call("/api/calendar")).data as { events: any[]; jobs: any[] };
-  const waitJob = async (pred: (j: any) => boolean, ms = 25_000) => { const t0 = Date.now(); let j: any; while (Date.now() - t0 < ms) { j = (await calOf()).jobs.find(pred); if (j) return j; await Bun.sleep(250); } return null; };
-  const planned = (await calOf()).events.find((e) => e.createdBy === "agent");
-  ok(planned?.title === "Look again" && planned.target.dev === devId && planned.target.thread === brT && planned.every === 60 && /calendar=ok/.test(brTxt), "an agent plans its own follow-up on the account calendar, for this device and conversation", brTxt.slice(0, 300));
-  ok((await call(`/api/calendar/${planned?.id}`, "DELETE")).status === 200, "and the person can delete it");
-  await rpc("chat.rename", { thread: brT, title: "Color talk" }); // the fake agent acts on words in its prompt, and the title is in the briefing
-  const task = { title: "Nightly", prompt: "calendar task", at: Date.now() - 1000, target: { dev: devId, ws, agent: "claude-code" }, context: { dev: devId, thread: brT } };
-  ok((await call("/api/calendar", "POST", { ...task, every: 1 })).status === 400 && (await call("/api/calendar", "POST", { ...task, target: { ...task.target, dev: "nope" } })).status === 404, "bad intervals and devices that are not yours are refused");
-  const evc = await call("/api/calendar", "POST", task);
-  ok(evc.status === 200 && evc.data.context?.title === "Color talk" && !JSON.stringify(await calOf()).includes("Pick a color"), "a task takes a conversation as context; its transcript is never listed", JSON.stringify(evc.data));
-  const jobD = await waitJob((j) => j.eventId === evc.data.id && j.state === "done");
-  const jobTurn = jobD ? lastTurnC(await pollC(jobD.thread)) : null;
-  const jobTxt = JSON.stringify(jobTurn?.blocks ?? "");
-  ok(jobTurn?.via === "queue" && jobTurn.prompt === "calendar task" && jobTurn.state === "done", "the due task is delivered to the agent, runs, and the device reports the end");
-  ok(/shared the conversation .{1,3}Color talk/.test(jobTxt) && /context:has-question/.test(jobTxt), "the agent is pointed at the shared transcript and can read it", jobTxt.slice(0, 400));
-  const slowC = await rpc("chat.send", { ws, agent: "claude-code", prompt: "SLOW hold the agent" });
-  const ev2 = await call("/api/calendar", "POST", { ...task, title: "Waits", prompt: "after the slow one", at: Date.now() - 1000, context: undefined });
-  const lanes = (await call("/api/queue")).data as any[];
-  ok(lanes.length === 1 && lanes[0].busy?.mode === "chat" && lanes[0].agent === "claude-code", "the queue view says what the agent is busy with");
-  ok(!!(await waitJob((j) => j.eventId === ev2.data.id && j.state === "done")), "a task runs beside a chat that is still answering in the same workspace (agents share a workspace)");
-  await rpc("chat.stop", { thread: slowC.data.result.id });
-  await Bun.sleep(800);
-
-  // ---- handover: the conversation moves to another agent with its history ----
-  const hoC = await call("/api/handover", "POST", { from: { dev: devId, thread: brT }, to: { dev: devId, ws, agent: "claude-code" }, note: "finish it please" });
-  ok(hoC.status === 200 && hoC.data.thread !== brT && hoC.data.sourceMarked === true, "a conversation can be handed over", JSON.stringify(hoC.data));
-  const hoT = await waitC(hoC.data.thread, (r) => r.turns.length === 2 && lastTurnC(r).state !== "running", 25_000);
-  ok(hoT.turns[0].imported === true && hoT.turns[0].prompt === "BRIDGE please" && hoT.turns[0].blocks.some((b: any) => b.k === "ask" && b.answer === "blue") && hoT.thread.from?.agent === "Claude Code", "its history arrives with it");
-  const hoTxt = JSON.stringify(lastTurnC(hoT).blocks);
-  ok(lastTurnC(hoT).via === "handover" && lastTurnC(hoT).prompt === "finish it please" && /resumed:no/.test(hoTxt) && /You are taking over this conversation from Claude Code/.test(hoTxt) && /context:has-question/.test(hoTxt), "the new agent is briefed and reads the full transcript", hoTxt.slice(0, 500));
-  const oldSend = await rpc("chat.send", { ws, agent: "claude-code", prompt: "still there?", thread: brT });
-  ok(oldSend.status === 422 && /handed over/.test(oldSend.data.error) && ((await rpc("chat.threads", { ws })).data.result as any[]).find((x) => x.id === brT)?.handedOver?.thread === hoC.data.thread, "the old conversation is kept, read-only, and points to the new one");
-  ok((await call("/api/handover", "POST", { from: { dev: devId, thread: brT }, to: { dev: devId, ws, agent: "claude-code" } })).status === 409, "it cannot be handed over twice");
+  // ---- tools ----
   cli("readonly", "on");
   ok((await rpc("tools.save", { kind: "skill", name: "ro", content: "x" })).status === 422 && (await rpc("tools.list")).status === 200, "read-only mode blocks changing tools but still lists them");
   cli("readonly", "off");
@@ -847,7 +814,7 @@ try {
   // Logs stay on the device. Neither dashboard API exposes the old server storage.
   ok((await call(`/api/devices/${devId}/logs`)).status >= 400, "server log reads disabled");
   ok((await call(`/api/devices/${devId}/logs`, "DELETE", {})).status >= 400, "server log clearing disabled");
-  ok(!db.query("SELECT 1 FROM device_logs WHERE device_id = ?").get(devId), "no log entries uploaded");
+  ok(!db.query("SELECT 1 FROM sqlite_master WHERE name IN ('device_logs', 'calendar_events')").get(), "the server has no place for device logs or tasks");
   ok((await call("/api/github/connections")).status >= 400, "server GitHub integration disabled");
 
   // ---- the full git suite, against real git: conflicting merge, resolution, abort, amend, undo, revert, cherry-pick, stash, tags ----

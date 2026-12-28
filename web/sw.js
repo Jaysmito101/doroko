@@ -23,7 +23,8 @@ self.addEventListener("fetch", event => {
     // Keep the precached HTML paired with its assets for offline startup.
     if (path === "/index.html" && request.mode === "navigate") {
       try {
-        return await fetch(request, { cache: "no-store", signal: AbortSignal.timeout(3500) });
+        const page = await fetch(request, { cache: "no-store", signal: AbortSignal.timeout(3500) });
+        if (page.status < 500) return page; // a proxy answering for a server that is down is no page either
       } catch {
         // Network unavailable. Use the installed shell below.
       }
@@ -36,11 +37,34 @@ self.addEventListener("fetch", event => {
 self.addEventListener("notificationclick", event => {
   event.notification.close();
   const target = new URL("/", self.location.origin);
-  target.hash = event.notification.data?.hash || "";
+  const hash = event.notification.data?.hash || "";
+  target.hash = hash;
   event.waitUntil((async () => {
-    const tabs = await self.clients.matchAll({ type: "window" });
-    const tab = tabs.find(client => client.url === target.href);
-    if (tab) return tab.focus();
+    // Any open Doroko tab goes there; a new one only when there is none.
+    const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const tab = tabs.find(client => client.focused) ?? tabs.find(client => client.visibilityState === "visible") ?? tabs[0];
+    if (tab) {
+      tab.postMessage({ t: "go", hash });
+      try { return await tab.focus(); } catch { /* the browser did not allow it: open one */ }
+    }
     return self.clients.openWindow(target.href);
+  })());
+});
+
+// An alert from one of your devices, while Doroko is closed or in the background (daemon/push.ts). Only this browser can read it.
+self.addEventListener("push", event => {
+  let m;
+  try { m = event.data?.json(); } catch { /* shown without words */ }
+  const text = (v, max) => typeof v === "string" ? v.slice(0, max) : "";
+  const hash = typeof m?.hash === "string" && m.hash.startsWith("#/") ? m.hash.slice(0, 500) : "#/";
+  event.waitUntil((async () => {
+    const tabs = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    // Doroko is in front of you: it shows this itself. (Safari ends a subscription that does not show every alert.)
+    const safari = /AppleWebKit/.test(self.navigator.userAgent) && !/Chrom|Android/.test(self.navigator.userAgent);
+    if (!safari && m?.tag !== "doroko-test" && tabs.some(client => client.focused)) return;
+    const tag = text(m?.tag, 100) || "doroko";
+    await self.registration.showNotification(text(m?.title, 150) || "Doroko", {
+      body: text(m?.body, 400), tag, renotify: true, requireInteraction: !!m?.ask, icon: "/icon-192.png", data: { hash },
+    });
   })());
 });

@@ -10,7 +10,7 @@ import { Icon, Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
 import { finishLocalCheck } from "./local-proof.ts";
 import { LogsPage } from "./logs.tsx";
-import { TopBar } from "./topbar.tsx";
+import { TopBar, useRelayed } from "./topbar.tsx";
 import { KeyGate } from "./keygate.tsx";
 import { useBrowserApprovals } from "./browserpairui.tsx";
 import { Palette } from "./palette.tsx";
@@ -25,6 +25,7 @@ import { WorkspacePage } from "./workspace.tsx";
 import { CalendarPage } from "./calendar/page.tsx";
 import { ChatsPage } from "./chats.tsx";
 import { useInboxFeed } from "./inbox.tsx";
+import { disablePush } from "./alerts.ts";
 import { LearnPage } from "./learn.tsx";
 import { PersonalitiesPage, usePersonaSync } from "./persona.tsx";
 import { ToolsPage } from "./tools/page.tsx";
@@ -117,7 +118,8 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const unread = useInboxFeed();
   usePersonaSync();
   const online = useOnline();
-  const { connected, everConnected } = useLiveConnection();
+  const { connected, everConnected, away } = useLiveConnection();
+  const relayed = useRelayed();
   const [searching, setSearching] = useState(false);
   const [wide, setWide] = useFlag("nav-wide", false); // desktop: icons only (default) or icons with names
   const tip = (t: string) => (wide ? {} : { title: t });
@@ -158,7 +160,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onShares || onAccount || onLearn || onPersonas ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
         <a class="nav-foot" href={href(["account"])} aria-current={onAccount ? "page" : undefined} {...tip("Account and settings")}><span class="nav-avatar" aria-hidden="true">{(user[0] ?? "?").toUpperCase()}</span><span class="truncate">{user.slice(0, 12)}</span></a>
       </nav>
-      <main class="main"><TopBar route={route} connected={connected} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && everConnected && !connected && <div class="offline" role="status"><Icon name="alert" size={16} /> Reconnecting…</div>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
+      <main class="main"><TopBar route={route} connected={connected} away={away} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && !connected && (everConnected || away) && <div class="offline" role="status"><Icon name="alert" size={16} /> {away ? "Server unreachable · working with your devices and saved data" : "Reconnecting…"}</div>}{online && connected && relayed && <a class="offline" href={href(relayed.ids.length === 1 ? ["d", relayed.ids[0]!] : ["devices"])} title={relayed.title}><Icon name="globe" size={16} /> {relayed.label}</a>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
           <a class="menu-item" href={href(["learn"])}><Icon name="mentor" size={18} /><span>Learning</span></a>
@@ -170,7 +172,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
         </div>
       </Sheet>}
       {searching && <Palette route={route} onClose={() => setSearching(false)} />}
-      {!everConnected && <Connecting />}
+      {!everConnected && !away && <Connecting />}
       <Toasts />
     </div>
   );
@@ -211,6 +213,7 @@ function App() {
   if (!ready) return null;
   const out = async () => {
     if (!confirm("Forget this browser’s keys? You’ll need your recovery code or another owner browser to sign in again.")) return;
+    await Promise.race([disablePush(), new Promise((r) => setTimeout(r, 4000))]); // while this browser may still tell your devices
     await clearIdentity();
     closeAllChannels();
     await clearChatCache();

@@ -2,9 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { BRIDGE_LIMITS as L } from "../../../shared/bridge.ts";
 import { staysOpen, type AskExtra } from "../../../shared/agentchat.ts";
 import { ASK_LIMITS, checkStructured, describeAnswer, parseFormFields } from "../../../shared/asks.ts";
+import { askNotice, settled } from "../../notices.ts";
 import { sendNotice } from "../../uplink.ts";
 import { ApiError, bad, spend, type AskBlock, type Capability, type Session } from "../types.ts";
-import { wsName } from "./util.ts";
 
 type Ask = AskBlock & { session: Session; state: "waiting" | "answered" | "expired" | "cancelled"; answer?: string; value?: unknown; waiters: Set<() => void>; timer: ReturnType<typeof setTimeout> };
 const asks = new Map<string, Ask>();
@@ -15,18 +15,18 @@ function settle(a: Ask, state: "answered" | "expired" | "cancelled", answer?: st
   a.state = state; if (answer !== undefined) a.answer = answer;
   clearTimeout(a.timer);
   try { a.session.hooks.settle?.(a.id, state, answer, extra); } catch {}
+  settled();
   for (const w of a.waiters) w();
   a.waiters.clear();
 }
 
-function post(s: Session, question: string, options: string[], allowText: boolean, minutes: number, secret = false, extra: AskExtra = {}, noticeBody?: string): Ask {
+function post(s: Session, question: string, options: string[], allowText: boolean, minutes: number, secret = false, extra: AskExtra = {}): Ask {
   const id = randomBytes(8).toString("hex");
   const a: Ask = { id, question, options, allowText, ...extra, session: s, state: "waiting", waiters: new Set(), timer: setTimeout(() => settle(a, "expired"), minutes * 60_000) };
   asks.set(id, a);
   s.hooks.ask!({ id, question, options, allowText, ...extra });
-  // `secret`: the question holds something that must not reach the server (a command, a message for another device). The card itself is shown in the conversation as always;
-  // only the notification that goes through the server (inbox, push) says nothing about what is being asked.
-  if (!s.hooks.elsewhere) sendNotice({ ws: s.ws, ...(s.thread ? { thread: s.thread } : {}), kind: "ask", level: "warn", title: `Question in ${wsName(s.ws)}`, body: noticeBody ?? (secret ? "An agent needs your approval to use an encrypted channel to another device. Open the conversation to see what it is." : question + (options.length ? `\n[${options.join(" / ")}]` : "")) });
+  // `secret`: the question holds a command or a message for another device. The notification is sealed to the person's own browsers and says it; an alert on a lock screen does not.
+  if (!s.hooks.elsewhere) sendNotice(askNotice(s.ws, s.thread, a, secret));
   s.logger?.info(`bridge: question ${id} asked in conversation ${s.thread}`);
   return a;
 }
@@ -107,11 +107,11 @@ async function waitFor(a: Ask, seconds: number) {
  * A structured card (form, plan, review, secret): the same rules and budget as a question, a longer default timeout, and the answer as data.
  * Used by the plan, review and secret capabilities.
  */
-export async function postStructured(s: Session, o: { question: string; extra: AskExtra; minutes?: number; wait?: number; notice: string }) {
+export async function postStructured(s: Session, o: { question: string; extra: AskExtra; minutes?: number; wait?: number }) {
   if (!s.hooks.ask) throw new ApiError(409, "Nobody is following this run live, so there is nobody to show this to. Decide sensibly and explain your choice.");
   if ([...asks.values()].filter((a) => a.session === s && a.state === "waiting").length >= MAX_OPEN) throw new ApiError(429, "wait for your earlier question to be answered first");
   spend(s, "asks", L.asksPerTurn, "questions");
-  return waitFor(post(s, o.question, [], false, o.minutes ?? 24 * 60, false, o.extra, o.notice), o.wait ?? DEFAULT_WAIT_S);
+  return waitFor(post(s, o.question, [], false, o.minutes ?? 24 * 60, false, o.extra), o.wait ?? DEFAULT_WAIT_S);
 }
 
 /** A secret the person entered (rpc chat.secret): the caller stores it; only "saved" and where reach the agent and the conversation. */
@@ -177,7 +177,7 @@ export const ask: Capability = {
       async run(s, i) {
         let fields;
         try { fields = parseFormFields(i.fields); } catch (e) { throw bad((e as Error).message); }
-        return postStructured(s, { question: i.intro ?? i.title, extra: { kind: "form", title: i.title, fields }, minutes: i.timeoutMinutes, wait: i.wait, notice: `A form to fill in: ${i.title}` });
+        return postStructured(s, { question: i.intro ?? i.title, extra: { kind: "form", title: i.title, fields }, minutes: i.timeoutMinutes, wait: i.wait });
       },
     },
     {

@@ -19,8 +19,8 @@ type GNode = NodeData & SimulationNodeDatum & { w: number };
 type View = { x: number; y: number; k: number };
 type GLink = SimulationLinkDatum<GNode> & { route: Route };
 
-const ROUTE_LABEL: Record<Route, string> = { server: "Server", direct: "Peer-to-peer", relay: "TURN relay", mesh: "Mesh hop", connecting: "Connecting" };
-const ROUTE_TONE = { server: "neutral", direct: "ok", relay: "accent", mesh: "accent", connecting: "warn" } as const;
+const ROUTE_LABEL: Record<Route, string> = { server: "Server", direct: "Peer-to-peer", relay: "Relay", mesh: "Mesh hop", connecting: "Connecting" };
+const ROUTE_TONE = { server: "neutral", direct: "ok", relay: "warn", mesh: "accent", connecting: "warn" } as const;
 const RANK: Route[] = ["direct", "relay", "mesh", "connecting", "server"];
 const NODE_H = 44;
 const ms = (v: number | null | undefined) => v == null ? "" : v === 0 ? "<1 ms" : v + " ms";
@@ -66,11 +66,11 @@ function buildGraph(online: Device[], browsers: Browser[] | null | undefined, li
   };
   for (const n of nodes.values()) if (n.kind !== "server") add("server", n.id, { route: "server", text: n.kind === "browser" ? "Dashboard connection" : "Device uplink" });
   for (const b of browsers ?? []) for (const r of b.routes ?? [])
-    add("b:" + b.id, "d:" + r.dev, { route: r.kind, from: name("b:" + b.id),
-      text: r.kind === "direct" ? "WebRTC, browser to device" : r.kind === "relay" ? "WebRTC through a TURN relay" : "Negotiating a route" });
+    add("b:" + b.id, "d:" + r.dev, { route: r.kind === "server" ? "relay" : r.kind, from: name("b:" + b.id),
+      text: r.kind === "direct" ? "WebRTC, browser to device" : r.kind === "relay" ? "WebRTC through a TURN relay" : r.kind === "server" ? "Through the Doroko server's relay" : "Negotiating a route" });
   const mesh: { path: string[]; ms: number | null }[] = [];
   for (const [src, routes] of links ?? []) for (const r of routes ?? []) {
-    if (!r.via.length) { add("d:" + src, "d:" + r.id, { route: "direct", ms: r.ms, from: name("d:" + src), text: r.transport + " · set up via " + r.signaling }); continue; }
+    if (!r.via.length) { add("d:" + src, "d:" + r.id, { route: /relay/i.test(r.transport) ? "relay" : "direct", ms: r.ms, from: name("d:" + src), text: r.transport + " · set up via " + r.signaling }); continue; }
     const path = [src, ...r.via, r.id].map((id) => "d:" + id);
     mesh.push({ path: path.map(name), ms: r.ms });
     for (let i = 1; i < path.length; i++) add(path[i - 1]!, path[i]!, { route: "mesh", from: name(path[0]!), text: "Carries " + name(path[0]!) + " → " + name(path.at(-1)!) });

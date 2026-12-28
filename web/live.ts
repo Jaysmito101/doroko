@@ -3,14 +3,15 @@ import { socketText } from "../shared/identity.ts";
 import { useEffect, useState } from "preact/hooks";
 import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/pqc.ts";
 import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
-import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashDesktopMsg, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
+import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
-import { browserRoutes, onRtcChange, closeAllChannels, configureRtc, rtcPairRequest, rtcRequest, rtcWake, setWatch } from "./rtcrpc.ts";
+import { anyOpen, browserRoutes, onRtcChange, closeAllChannels, configureRtc, introductions, reachable, rtcPairRequest, rtcRequest, rtcRoute, rtcWake, setWatch } from "./rtcrpc.ts";
+import { RelayPipe, type RelayIn } from "../shared/relay.ts";
 import { currentInbox, currentPqRoot, currentRevocations, proofFor } from "./accountkey.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 
 /** Events pages use to reload device and workspace data. */
-export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "inbox_read" | "cal" }>;
+export type LiveEvent = Extract<DashEvent, { t: "online" | "changed" | "notice" | "inbox_read" }>;
 
 const nameKey = (pk: string) => "doroko.browserName." + pk;
 let browserPk = "";
@@ -27,7 +28,7 @@ export function nameBrowser(pk: string, name: string) {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", e => { if (e.key === nameKey(browserPk)) reportNetwork(); });
   let timer: ReturnType<typeof setTimeout>;
-  onRtcChange(() => { clearTimeout(timer); timer = setTimeout(reportNetwork, 200); });
+  onRtcChange(() => { clearTimeout(timer); timer = setTimeout(() => { reportNetwork(); tellOnline(); }, 200); });
 }
 let sock: WebSocket | null = null;
 let open = false;
@@ -43,7 +44,6 @@ const devHandshakes = new Map<string, Promise<PqSession>>();
 
 const listeners = new Set<(e: LiveEvent) => void>();
 const terminalListeners = new Set<(e: Extract<DashEvent, { t: "terminal" }>) => void>();
-const desktopListeners = new Set<(e: Extract<DashEvent, { t: "desktop" }>) => void>();
 const watches = new Map<string, number>(); // "dev/ws" -> how many components watch it
 
 type PendingRequest = {
@@ -56,7 +56,41 @@ type PendingRequest = {
 const pendingRequests = new Map<string, PendingRequest>();
 const MAX_PENDING_REQUESTS = 128;
 
-export const liveActive = () => open;
+/** Whether changes arrive by themselves: over the channel to this device, or (without one named) over any. */
+export const liveActive = (dev?: string) => dev ? !!rtcRoute(dev) : open || anyOpen();
+
+/** The server cannot be reached right now: what it would have said may be shown from this browser's copy instead. */
+export class ServerAway extends Error { constructor() { super("The Doroko server cannot be reached right now."); this.name = "ServerAway"; } }
+let away = false, awayTimer: ReturnType<typeof setTimeout> | undefined;
+function setAway(v: boolean) { clearTimeout(awayTimer); if (away === v) return; away = v; emitConn(); tellOnline(); }
+
+/**
+ * Whether a device can be used now: the server says it is connected, or this tab reaches it without the server. While the server is away
+ * only the second counts.
+ */
+const connectedToServer = new Set<string>(), shownOnline = new Map<string, boolean>();
+export const deviceOnline = (dev: string) => (!away && connectedToServer.has(dev)) || reachable(dev);
+/** The server's list of devices, and which of them it has a connection to. */
+export function noteDevices(list: { id: string; online: boolean }[]) {
+  connectedToServer.clear();
+  for (const d of list) if (d.online) connectedToServer.add(d.id);
+  shownOnline.clear();
+  for (const d of list) shownOnline.set(d.id, deviceOnline(d.id));
+}
+/** Pages load the devices again when one of them came or went, however this tab knows. */
+function tellOnline() {
+  for (const [dev, was] of shownOnline) {
+    const online = deviceOnline(dev);
+    if (online === was) continue;
+    shownOnline.set(dev, online);
+    listeners.forEach((f) => f({ t: "online", dev, online }));
+  }
+}
+
+/** Names or versions in the list of devices changed: whoever shows it loads it again. */
+export function devicesChanged() {
+  for (const [dev, online] of shownOnline) return listeners.forEach((f) => f({ t: "online", dev, online }));
+}
 
 /** Whether the dashboard socket is open, and whether it ever has been this page load (for the app's connecting screen). */
 let everOpen = false;
@@ -65,10 +99,10 @@ const emitConn = () => connListeners.forEach((f) => f());
 export function useLiveConnection() {
   const [, tick] = useState(0);
   useEffect(() => { const f = () => tick((n) => n + 1); connListeners.add(f); return () => { connListeners.delete(f); }; }, []);
-  return { connected: open, everConnected: everOpen };
+  return { connected: open, everConnected: everOpen, away };
 }
 
-function inUse() { return listeners.size > 0 || terminalListeners.size > 0 || desktopListeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
+function inUse() { return listeners.size > 0 || terminalListeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
 
 function sendObj(s: WebSocket, obj: Record<string, unknown>): boolean {
   const sess = wsSession;
@@ -128,14 +162,32 @@ function dispatchDashEvent(e: DashEvent) {
     return;
   }
   if (e.t === "terminal" || e.t === "notice" || e.t === "inbox_read") return;
-  if (e.t === "desktop") { desktopListeners.forEach((f) => f(e)); return; }
   if (e.t === "e2e" || e.t === "e2e_open") return;
-  if (e.t === "online" && e.online) rtcWake(e.dev); // a device that just came back: try it now, not after a backoff
+  if (e.t === "relay") { pipes.get(e.ch)?.receive(e); return; }
+  if (e.t === "online") {
+    if (e.online) { connectedToServer.add(e.dev); rtcWake(e.dev); } // a device that just came back: try it now, not after a backoff
+    else connectedToServer.delete(e.dev);
+    shownOnline.set(e.dev, deviceOnline(e.dev));
+  }
   listeners.forEach((f) => f(e));
 }
 
+// ---------------- channels through the server's relay (shared/relay.ts) ----------------
+const pipes = new Map<string, RelayPipe>();
+function openPipe(dev: string, ch: string): RelayPipe {
+  if (!sock || !open) throw new ServerAway();
+  const s = sock;
+  const pipe = new RelayPipe(ch, (body) => { if (sock !== s || !open || !sendObj(s, { t: "relay", ch, to: dev, ...body } satisfies Omit<RelayIn, "from"> & { to: string })) throw new ServerAway(); });
+  for (const [k, p] of pipes) if (!p.open) pipes.delete(k);
+  pipes.set(ch, pipe);
+  return pipe;
+}
+function dropPipes() { const all = [...pipes.values()]; pipes.clear(); for (const p of all) p.finish("the connection to the server was lost"); }
+
 function connect() {
   if (stopped || sock) return;
+  clearTimeout(awayTimer);
+  if (!away) awayTimer = setTimeout(() => { if (!open) setAway(true); }, 5000);
   let s: WebSocket;
   try { s = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/dashboard"); } catch { return schedule(); }
   sock = s;
@@ -187,7 +239,9 @@ function connect() {
         if (sock !== s || s.readyState !== 1) return;
         wsSession = pq;
         handshakeFinishing = false;
-        open = true; everOpen = true; emitConn();
+        const back = everOpen || away; // what this page shows is from before, or from this browser's copy: load it again
+        open = true; everOpen = true; setAway(false); emitConn();
+        if (back) setTimeout(() => dispatchEvent(new Event("doroko:refresh")), 100 + Math.random() * 1000);
         rtcWake(); // direct channels that failed while the server was away can be set up again now
         retry = 0;
         reportNetwork();
@@ -212,9 +266,12 @@ function connect() {
   };
   s.onclose = (ev) => {
     if (sock !== s) return;
+    const never = !open;
     open = false; emitConn();
     sock = null;
     wsSession = null;
+    dropPipes();
+    if (never && ev.code !== 4003) setAway(true); // a connection that was open is most likely back in a moment
     if (ev.code === 4003) {
       failPendingRequests(new Error("session ended"));
       closeAllChannels(); // signed out: the direct device channels end with the session
@@ -260,10 +317,12 @@ function release() {
   stopped = true;
   clearTimeout(timer);
   timer = undefined;
+  clearTimeout(awayTimer);
   const s = sock;
   sock = null;
   open = false;
   wsSession = null;
+  dropPipes();
   s?.close(1000);
 }
 
@@ -298,6 +357,32 @@ function rawDashRpc<T = unknown>(deviceId: string, method: string, params: Recor
   });
 }
 
+/**
+ * One sealed setup request to a device. A device this tab is already connected to passes it on when it can; the server is asked when that
+ * is slow or fails, and when there is no such device. Either only carries it: the device proves itself, and so does this browser.
+ */
+async function setupRpc<T>(deviceId: string, method: "e2e.open" | "e2e.rpc", params: Record<string, unknown>, timeout: number): Promise<T> {
+  const ways = [...introductions<T>(deviceId, method, params), () => rawDashRpc<T>(deviceId, method, params, timeout)];
+  return new Promise<T>((resolve, reject) => {
+    let next = 0, running = 0, settled = false, hedge: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
+      clearTimeout(hedge);
+      const way = ways[next++];
+      if (!way || settled) return;
+      running++;
+      if (next < ways.length) hedge = setTimeout(start, 2500);
+      way().then((r) => { settled = true; clearTimeout(hedge); resolve(r); }, (e) => {
+        running--;
+        if (settled) return;
+        // the device itself no longer knows this session: another way there gets the same answer
+        if (/(?:unknown|mismatched) e2e session/i.test(String(e)) || (next >= ways.length && !running)) { settled = true; clearTimeout(hedge); reject(e); }
+        else if (next < ways.length) start();
+      });
+    };
+    start();
+  });
+}
+
 async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
   const cached = devSessions.get(deviceId);
   if (cached) return cached;
@@ -323,7 +408,7 @@ async function offerDeviceE2e(deviceId: string) {
     const revoked = client ? await currentRevocations() : undefined;
     const inbox = client ? await currentInbox() : undefined;
     const pqRoot = client ? await currentPqRoot() : undefined;
-    const ans = await rawDashRpc<Parameters<typeof kx.finish>[0] & { auth?: unknown }>(
+    const ans = await setupRpc<Parameters<typeof kx.finish>[0] & { auth?: unknown }>(
       deviceId, "e2e.open", { ...kx.offer, ...(client ? { client } : {}), ...(revoked ? { revoked } : {}), ...(inbox ? { inbox } : {}), ...(pqRoot ? { pqRoot } : {}) }, 20_000);
     return { kx, ans };
   } catch (e) {
@@ -370,8 +455,15 @@ configureRtc({
   onChange: (dev, ws, kind) => { if (kind === "fs" || kind === "git" || kind === "chat" || kind === "continuous" || kind === "notes") listeners.forEach((f) => f({ t: "changed", dev, ws, ev: kind })); },
   signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
   ice: async () => {
-    const r = await dashboardApi<{ iceServers?: RtcIceServer[] }>("/api/ice", "GET", undefined);
-    return r.ok && Array.isArray(r.data?.iceServers) ? r.data.iceServers : [];
+    const r = await dashboardApi<{ iceServers?: RtcIceServer[]; relay?: boolean }>("/api/ice", "GET", undefined);
+    return { servers: r.ok && Array.isArray(r.data?.iceServers) ? r.data.iceServers : [], relay: r.ok && r.data?.relay === true };
+  },
+  relay: openPipe,
+  busy: (dev) => [...owners.values()].includes(dev),
+  // What this device would have pushed while its channel was gone: ask for all of it again.
+  onBack: (dev) => {
+    for (const k of watches.keys()) if (k.startsWith(dev + "/")) for (const ev of ["chat", "continuous", "fs", "git", "notes"] as const) listeners.forEach((f) => f({ t: "changed", dev, ws: k.slice(dev.length + 1), ev }));
+    window.dispatchEvent(new Event("doroko:inbox"));
   },
 });
 
@@ -395,7 +487,7 @@ async function relayCall<T = unknown>(deviceId: string, method: string, params: 
 
 async function relayRequest<T>(deviceId: string, sess: PqSession, method: string, params: Record<string, unknown>): Promise<T> {
   const env = await sess.encrypt("c", { method, params });
-  const resEnv = await rawDashRpc<PqEnvelope>(deviceId, "e2e.rpc", env, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
+  const resEnv = await setupRpc<PqEnvelope>(deviceId, "e2e.rpc", env, RPC_TIMEOUT_MS[method] ?? RPC_DEFAULT_TIMEOUT_MS);
   const inner = await sess.decrypt<{ ok: boolean; result?: T; error?: string }>("s", resEnv);
   if (!inner.ok) throw new Error(inner.error ?? "device error");
   return inner.result as T;
@@ -412,6 +504,8 @@ export function dashboardApi<T = any>(path: string, method: string, body: unknow
   return new Promise<DashboardApiResult<T>>((resolve, reject) => {
     if (pendingRequests.size >= MAX_PENDING_REQUESTS) { reject(new Error("too many pending dashboard requests")); return; }
     const timer = setTimeout(() => settleRequest(id, (p) => p.reject(new Error("dashboard request timed out"))), 60_000);
+    // Something to show does not wait for a server that is away (there may be a copy here); something to do waits for it a little longer.
+    setTimeout(() => { if (pendingRequests.get(id)?.sent === false) settleRequest(id, (p) => p.reject(new ServerAway())); }, method !== "GET" ? 20_000 : away ? 1500 : 6000);
     pendingRequests.set(id, {
       body: reqBody,
       sent: false,
@@ -440,21 +534,6 @@ export function sendTerminal(message: DashTerminalMsg): boolean {
   void rtcRequest(dev, "terminal.signal", message).catch(error =>
     terminalEvent(dev, { t: "terminal", session, event: "error", message: String(error).slice(0, 500) }));
   return true;
-}
-
-/** Keep the authenticated dashboard socket open and receive signaling while a desktop view is mounted. */
-export function subscribeDesktop(fn: (e: Extract<DashEvent, { t: "desktop" }>) => void) {
-  desktopListeners.add(fn);
-  retain();
-  return () => { desktopListeners.delete(fn); release(); };
-}
-
-/** SDP only: screen frames travel over the peer-to-peer WebRTC data channel. */
-export function sendDesktop(message: DashDesktopMsg): boolean {
-  const payload = JSON.stringify(message);
-  if (payload.length > MAX_DASH_REQUEST_BYTES || new TextEncoder().encode(payload).byteLength > MAX_DASH_REQUEST_BYTES) return false;
-  if (!sock || !open) { retain(); return false; }
-  return sendObj(sock, message);
 }
 
 /** Calls `fn` for every live event while the component is mounted. */

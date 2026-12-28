@@ -15,6 +15,7 @@ import type { Device } from "./devices.tsx";
 import { initiateKeyExchange, type PqSession } from "../shared/pqc.ts";
 import { authenticate } from "./devicekeys.ts";
 import type { TerminalInputChunk } from "../shared/protocol.ts";
+import { rtcRoute } from "./rtcrpc.ts";
 import { createShellPeer, makeShellOffer } from "./shellrtc.ts";
 
 type Shell = { id: string; label: string };
@@ -28,14 +29,21 @@ type ShellE2E = {
   dc?: RTCDataChannel;
   rtcTimer?: ReturnType<typeof setTimeout>;
   closing?: boolean;
+  /** No path of its own to the device: the same sealed frames go through the dashboard's channel to it, which found one. */
+  inline?: boolean;
 };
 
 function disposeShellE2E(e2e: ShellE2E | null) {
   if (!e2e) return;
   e2e.closing = true;
   clearTimeout(e2e.rtcTimer);
-  try { e2e.dc?.close(); } catch {}
-  try { e2e.pc?.close(); } catch {}
+  dropShellPeer(e2e);
+}
+function dropShellPeer({ dc, pc }: ShellE2E) {
+  if (dc) dc.onopen = dc.onclose = dc.onerror = dc.onmessage = null;
+  if (pc) pc.onconnectionstatechange = null;
+  try { dc?.close(); } catch {}
+  try { pc?.close(); } catch {}
 }
 
 export function RemoteShellPage() {
@@ -87,14 +95,14 @@ export function RemoteShellPage() {
           <p class="terminal-permissions"><Icon name="info" size={15} /> Runs as the device's Doroko daemon account, with its permissions.</p>
         </>}
         </div>
-      {selectedDevice?.online && shellId && <TerminalPanel key={`${deviceId}:${shellId}`} devId={deviceId} deviceName={selectedDevice.name} shellId={shellId} shellLabel={shells.data?.find((shell) => shell.id === shellId)?.label ?? shellId} />}
+      {selectedDevice?.online && shellId && <TerminalPanel key={`${deviceId}:${shellId}`} devId={deviceId} canInline={(selectedDevice.protocol ?? 1) >= 51} deviceName={selectedDevice.name} shellId={shellId} shellLabel={shells.data?.find((shell) => shell.id === shellId)?.label ?? shellId} />}
       {selectedDevice?.online && !shellId && !shells.loading && !!shells.data?.length && <div class="terminal-placeholder">Choose a detected shell to open an interactive session.</div>}
       </Card>
     </div>
   </>;
 }
 
-function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: string; deviceName: string; shellId: string; shellLabel: string }) {
+function TerminalPanel({ devId, canInline, deviceName, shellId, shellLabel }: { devId: string; canInline: boolean; deviceName: string; shellId: string; shellLabel: string }) {
   const card = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -199,11 +207,12 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         if (sessionRef.current !== id || e2eRef.current !== e2e || !e2e.sess) return;
         try {
           const inner = await e2e.sess.decrypt<any>("s", raw);
+          if (source === "signal" && inner?.k === "rtc-answer" && e2e.inline) return; // too late
           if (source === "signal" && inner?.k === "rtc-answer" && validDataChannelSdp(inner.sdp) && e2e.pc) {
             await e2e.pc.setRemoteDescription({ type: "answer", sdp: inner.sdp });
             return;
           }
-          if (source === "data" && inner?.k === "output" && typeof inner.data === "string") {
+          if (source === (e2e.inline ? "signal" : "data") && inner?.k === "output" && typeof inner.data === "string") {
             const text = atob(inner.data);
             const bytes = new Uint8Array(text.length);
             for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
@@ -216,15 +225,45 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
         }
       });
     };
+    const opened = (id: string, e2e: ShellE2E) => {
+      if (sessionRef.current !== id || e2eRef.current !== e2e) return;
+      clearTimeout(e2e.rtcTimer);
+      setState("open");
+      fitScreen();
+      flushInput();
+      screen.focus();
+    };
+    const sendSealed = (id: string, e2e: ShellE2E, value: unknown) => {
+      e2e.tx = e2e.tx.then(async () => {
+        if (sessionRef.current !== id || e2eRef.current !== e2e || !e2e.sess) return;
+        const env = await e2e.sess.encrypt("c", value);
+        if (sessionRef.current !== id || e2eRef.current !== e2e) return;
+        if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "e2e", ...env }))
+          failSession(id, e2e, "The dashboard connection is reconnecting. The shell was closed.");
+      });
+      void e2e.tx.catch(() => failSession(id, e2e, "Could not send to the shell."));
+    };
+    /** The shell's own connection did not open: go through the dashboard's channel to the device, or say why not. */
+    const noPath = (id: string, e2e: ShellE2E, message: string) => {
+      if (sessionRef.current !== id || e2eRef.current !== e2e || e2e.inline) return;
+      if (!canInline || !e2e.sess) return failSession(id, e2e, message);
+      e2e.inline = true;
+      dropShellPeer(e2e);
+      sendSealed(id, e2e, { k: "inline" });
+      opened(id, e2e);
+    };
     const startRtc = async (id: string, e2e: ShellE2E) => {
+      const route = rtcRoute(devId);
+      if (canInline && (route === "server" || route === "relay")) return noPath(id, e2e, ""); // there is no direct path: do not wait for one
+      let live = false;
       try {
         const { pc, channel } = createShellPeer();
         e2e.pc = pc;
         e2e.dc = channel;
-        e2e.rtcTimer = setTimeout(() => failSession(id, e2e, "The direct WebRTC shell connection timed out. Check that peer-to-peer WebRTC is allowed on both networks."), 30_000);
+        e2e.rtcTimer = setTimeout(() => noPath(id, e2e, "The direct WebRTC shell connection timed out. Check that peer-to-peer WebRTC is allowed on both networks."), canInline ? 15_000 : 30_000);
         pc.onconnectionstatechange = () => {
           if (sessionRef.current === id && e2eRef.current === e2e && pc.connectionState === "failed")
-            failSession(id, e2e, "The direct WebRTC shell connection failed.");
+            (live ? failSession : noPath)(id, e2e, "The direct WebRTC shell connection failed.");
         };
         channel.onmessage = (event) => {
           let raw: unknown;
@@ -232,38 +271,31 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
           receiveEncrypted(id, e2e, raw, "data");
         };
         channel.onopen = () => {
-          if (sessionRef.current !== id || e2eRef.current !== e2e) return;
-          clearTimeout(e2e.rtcTimer);
-          setState("open");
-          fitScreen();
-          flushInput();
-          screen.focus();
+          live = true;
+          opened(id, e2e);
         };
         channel.onclose = () => {
           if (sessionRef.current === id && e2eRef.current === e2e && !e2e.closing)
-            failSession(id, e2e, "The direct WebRTC shell channel closed.");
+            (live ? failSession : noPath)(id, e2e, "The direct WebRTC shell channel closed.");
         };
         channel.onerror = () => {
           if (sessionRef.current === id && e2eRef.current === e2e)
-            failSession(id, e2e, "The direct WebRTC shell channel failed.");
+            (live ? failSession : noPath)(id, e2e, "The direct WebRTC shell channel failed.");
         };
         const sdp = await makeShellOffer(pc);
         if (sessionRef.current !== id || e2eRef.current !== e2e || !e2e.sess) return;
-        e2e.tx = e2e.tx.then(async () => {
-          if (sessionRef.current !== id || e2eRef.current !== e2e || !e2e.sess) return;
-          const env = await e2e.sess.encrypt("c", { k: "rtc-offer", sdp });
-          if (sessionRef.current !== id || e2eRef.current !== e2e) return;
-          if (!sendTerminal({ t: "terminal", dev: devId, session: id, action: "e2e", ...env }))
-            failSession(id, e2e, "The dashboard connection is reconnecting. The shell was closed.");
-        });
-        void e2e.tx.catch(() => failSession(id, e2e, "Could not send encrypted WebRTC setup signaling."));
+        if (!e2e.inline) sendSealed(id, e2e, { k: "rtc-offer", sdp });
       } catch (error) {
-        failSession(id, e2e, error instanceof Error ? error.message : "Could not start the encrypted WebRTC shell connection.");
+        noPath(id, e2e, error instanceof Error ? error.message : "Could not start the encrypted WebRTC shell connection.");
       }
     };
     const sendShellControl = (id: string, inner: { action: "resize"; cols: number; rows: number } | { action: "input-batch"; chunks: TerminalInputChunk[] }) => {
       const e2e = e2eRef.current;
       if (!e2e?.sess) return true;
+      if (e2e.inline) {
+        sendSealed(id, e2e, inner.action === "resize" ? { k: "resize", cols: inner.cols, rows: inner.rows } : { k: "input-batch", chunks: inner.chunks });
+        return true;
+      }
       const dc = e2e.dc;
       if (!dc || dc.readyState !== "open") return true;
       const sess = e2e.sess;
@@ -344,8 +376,7 @@ function TerminalPanel({ devId, deviceName, shellId, shellLabel }: { devId: stri
     flushInput = () => {
       inputTimer.current = undefined;
       const id = sessionRef.current;
-      const dc = e2eRef.current?.dc;
-      if (id && dc?.readyState !== "open") return; // keep keystrokes queued until the direct channel opens
+      if (id && !e2eRef.current?.inline && e2eRef.current?.dc?.readyState !== "open") return; // keep keystrokes queued until the direct channel opens
       const chunks = input.current;
       input.current = [];
       if (id && chunks.length) sendInputBatches(id, chunks);

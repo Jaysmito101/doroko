@@ -6,6 +6,54 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { credText, revocationsText, type Revocations } from "../shared/account.ts";
 import { Replica, summarize, difference } from "./replica.ts";
 
+test("notifications do not fill the store, and cleared ones stay cleared", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mesh-"));
+  try {
+    const sk = ed25519.utils.randomSecretKey(), acct = Buffer.from(ed25519.getPublicKey(sk)).toString("hex");
+    const open = (dev: string, revoked: string[] = []) => {
+      const body = { v: 1, acct, kind: "device", pk: dev.repeat(64), dev, label: dev, iat: 1 } as const;
+      const cred = { ...body, sig: Buffer.from(ed25519.sign(new TextEncoder().encode(credText(body)), sk)).toString("hex") };
+      return new Replica(join(dir, dev), () => ({ acct, cred, ...(revoked.length ? { revoked: { revoked } as unknown as Revocations } : {}) }), () => {});
+    };
+    const a = open("a"), b = open("b"), sealed = "s1." + "A".repeat(4000), base = Date.now() * 4096;
+    const before = a.snapshot().update.length;
+    for (let i = 0; i < 300; i++) { a.addNotice(base + i, sealed); if (i % 3) a.inbox([base + i], i % 2 === 0); }
+    expect(a.snapshot().update.length).toBe(before); // the settings are untouched
+    expect(a.inbox().length).toBeLessThan(30);
+    a.addNotice(base - 40 * 86400_000 * 4096, sealed);
+    expect(a.inbox().some((n) => n.id < base)).toBe(false); // too old
+    b.merge(a.snapshot());
+    expect(b.inbox()).toEqual(a.inbox());
+    const top = a.inbox()[0]!.id, stale = b.snapshot();
+    a.inbox([top], true);
+    const now = a.snapshot(), delta = difference(now, summarize(now), summarize(stale))!;
+    expect(JSON.stringify(delta.notices)).not.toContain("s1."); // b has the texts already
+    b.merge(delta);
+    a.merge(stale); // an offline copy does not bring it back
+    for (const r of [a, b]) expect(r.inbox().some((n) => n.id === top)).toBe(false);
+    expect(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))).toBeUndefined();
+
+    const x = "c".repeat(16), y = "d".repeat(16);
+    a.merge(b.snapshot()); b.merge(a.snapshot());
+    expect(a.seen({ since: 900, at: { [x]: 1000, [y]: 5000 } }).changed).toBe(true);
+    expect(b.seen({ since: 700, at: { [x]: 2000, bad: 5 } }).changed).toBe(true);
+    b.merge(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))); a.merge(b.snapshot());
+    for (const r of [a, b]) expect(r.seen()).toEqual({ since: 700, at: { [x]: 2000, [y]: 5000 }, changed: false });
+    expect(a.seen({ at: { [x]: 1500 } }).changed).toBe(false); // older news
+    expect(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))).toBeUndefined();
+    b.seen({ at: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [String(i).padStart(16, "0"), 10_000 + i])) });
+    expect(Object.keys(b.seen().at)).toHaveLength(400);
+
+    const chat = "c".repeat(16), to = { endpoint: "https://web.push.apple.com/Q", p256dh: "A".repeat(87), auth: "A".repeat(22), pub: "A".repeat(87), key: "A".repeat(43), by: "e".repeat(64), label: "Safari" };
+    a.alerts({ quiet: "22:00-08:00 UTC" }); a.alerts({ chat: { id: chat, rule: "mute" } }); a.alerts({ push: { id: "1".repeat(16), to } });
+    b.merge(a.snapshot());
+    expect(b.alerts()).toMatchObject({ quiet: "22:00-08:00 UTC", chats: { [chat]: "mute" }, push: [{ id: "1".repeat(16), label: "Safari" }] });
+    expect(open("b", ["e".repeat(64)]).alerts().push).toEqual([]); // that browser was signed out of the account
+    b.alerts({ chat: { id: chat, rule: "all" } }); b.alerts({ quiet: null }); a.merge(b.snapshot());
+    expect(a.alerts()).toMatchObject({ quiet: null, chats: {} });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("offline edits converge, survive restart and cannot grant or restore membership", () => {
   const dir = mkdtempSync(join(tmpdir(), "mesh-"));
   try {
@@ -25,7 +73,7 @@ test("offline edits converge, survive restart and cannot grant or restore member
     expect(a.settings([])).toHaveLength(1);
     a.merge(b.snapshot());
     b.merge(a.snapshot());
-    const id = 7300000000000000;
+    const id = Date.now() * 4096;
     expect(() => a.addNotice(id, "plaintext")).toThrow();
     const sealed = "s1." + "A".repeat(3000);
     a.addNotice(id, sealed);

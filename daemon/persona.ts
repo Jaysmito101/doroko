@@ -38,7 +38,10 @@ function state(): Store {
   };
   return store;
 }
-function save() { mkdirSync(configDir(), { recursive: true, mode: 0o700 }); writeAtomic(file(), JSON.stringify(state())); }
+/** Told after every change, so the other devices hear of it at once (daemon/overlay.ts). */
+let told = () => {};
+export const onChange = (f: () => void) => { told = f; };
+function save() { mkdirSync(configDir(), { recursive: true, mode: 0o700 }); writeAtomic(file(), JSON.stringify(state())); told(); }
 const alive = () => state().personas.filter((p) => !p.deleted);
 /** Which agent and model to use when no chat says so. */
 export function lastEngine(): Engine | null { const e = state().engine; if (e && binaryOf(e.agent)) return e; const agent = installed()[0]; return agent ? { agent } : null; }

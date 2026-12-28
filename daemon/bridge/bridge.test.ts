@@ -30,7 +30,7 @@ const notices: any[] = [];
 /** A stand-in for the server: collects notices, answers calendar requests. */
 const asked: { method: string; params: any }[] = [];
 let serverAnswer: (method: string, params: any) => { ok: boolean; result?: unknown; error?: string } = () => ({ ok: true, result: [] });
-const connect = (protocol = 19) => uplink.connect({ protocol, send: (m: any) => {
+const connect = () => uplink.connect({ send: (m: any) => {
   if (m.t === "notice") notices.push(m);
   if (m.t === "req") { asked.push({ method: m.method, params: m.params }); queueMicrotask(() => uplink.onResponse({ id: m.id, ...serverAnswer(m.method, m.params) })); }
 } });

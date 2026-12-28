@@ -37,6 +37,7 @@ import { DAEMON_VERSION } from "../shared/version.ts";
 import { deskRole, isSkill, keepSkills, ownSkills } from "./deskskills.ts";
 import * as notes from "./roomnotes.ts";
 import { CHARACTER, editedCharacter, syncCharacter } from "./roomcharacter.ts";
+import { askNotice, replyNotice, settled } from "./notices.ts";
 import { sendNotice } from "./uplink.ts";
 import { notify } from "./watch.ts";
 import * as workspaces from "./workspaces.ts";
@@ -684,6 +685,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     if (state === "done" && !job.remote && job.kind !== "compact" && !job.prompt) { if (!place) hush(d, turn, { id: persona, name: d.title }); else if (hush(place.t, place.turn, { id: persona, name: d.title })) { turn.blocks = place.turn.blocks; turn.quiet = true; } }
     d.updatedAt = turn.endedAt; r.bump(); save(d); if (place) save(place.t);
     logger.info(`agent ${persona} turn ${turn.id} finished (${state})`);
+    if (!job.remote && !job.from && job.kind !== "compact") tellReply(place?.t ?? d, place?.turn ?? turn);
     finished();
     if (state === "error" && !job.remote && job.kind !== "compact" && !job.from) heardOut(logger, place?.t ?? d, persona); // the others go on without it
     if (state === "done") {
@@ -1242,7 +1244,7 @@ async function look(logger: Logger, who: Reader[], t: Thread, random = false, no
     const turn: Turn = { ...spoken(got.say), guest: true, persona: refOf(p), rev: ++t.rev };
     ours.add(turn.id); said.push(got.say);
     t.turnList.push(turn); t.turns = t.turnList.length; t.updatedAt = Date.now(); save(t); notify(t.ws, "chat");
-    sendNotice({ ws: t.ws, thread: t.id, kind: "notify", level: "info", title: `${p.name} wrote to you`, body: got.say.slice(0, 400) });
+    sendNotice({ ws: t.ws, thread: t.id, turn: turn.id, kind: "notify", level: "info", title: `${p.name} wrote to you`, body: got.say.slice(0, 400) });
     logger.info(`agent ${p.id} spoke up in ${t.id}`);
     const d = deskOf(p.id);
     try {
@@ -1362,7 +1364,7 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
       if (g.held) show(g.held); else delete turn.held;
       // what came from there is shown here, never trusted: only plain kinds, and helpers only as the ones started below
       turn.blocks = g.blocks.flatMap((b): Block[] => b.k === "helper" ? [mine.get(b.id) ?? b] : b.k === "widget" || b.k === "progress" || b.k === "ask" ? pages.block(b) : ["text", "tool", "error", "notice"].includes(b.k) ? [b] : []); turn.blocks.push(...files); touchTurn(t, turn);
-      for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting" && !told.has(b.id)) { told.add(b.id); sendNotice({ ws: t.ws, thread: t.id, kind: "ask", level: "warn", title: `Question in ${wsName(t.ws)}`, body: b.kind === "form" ? `A form to fill in: ${b.title}` : b.kind === "plan" ? `A plan to sign off: ${b.title}` : b.question + (b.options.length ? `\n[${b.options.join(" / ")}]` : "") }); }
+      for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting" && !told.has(b.id)) { told.add(b.id); sendNotice(askNotice(t.ws, t.id, b)); } else if (b.k === "ask" && b.state !== "waiting" && told.has(b.id)) settled();
       if (g.want?.team && !hints) {
         const { id, team: what } = g.want;
         if (!did.has(id)) { did.add(id); void (async () => { if (did.size > 24) throw new Error("too many requests in one reply"); return JSON.stringify(await asked(mates, what)); })().then((x) => tell(id, "done", x), (e) => tell(id, "error", (e as Error).message)); }
@@ -1386,9 +1388,11 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
   } catch (e) { turn.blocks.push({ k: "error", text: (e as Error).message }); } finally {
     for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting") b.state = staysOpen(b) ? "open" : "cancelled"; // the connection was lost while it asked
     remoteCalls.delete(me); delete turn.held; turn.state = state; turn.endedAt = Date.now(); if (c.prompt === undefined) hush(t, turn, { id: p.id, name: p.name }); else quiet(turn, { id: p.id, name: p.name }, false);
-    if (threads.has(t.id)) { touchTurn(t, turn); save(t); if (state === "error" && !c.from) heardOut(logger, t, p.id); else if (state === "done" && !(t.desk && c.from)) nextIn(logger, t, textOf(turn), p.id, { ...c, left: c.left ?? ROUND - 1 }); }
+    if (threads.has(t.id)) { touchTurn(t, turn); save(t); if (!c.from) tellReply(t, turn); if (state === "error" && !c.from) heardOut(logger, t, p.id); else if (state === "done" && !(t.desk && c.from)) nextIn(logger, t, textOf(turn), p.id, { ...c, left: c.left ?? ROUND - 1 }); }
   }
 }
+/** A reply the person was waiting for is over. */
+function tellReply(t: Thread, turn: Turn) { const n = replyNotice(t, turn); if (n) sendNotice(n); }
 /** Something the person did in a widget of an agent that is still answering on another device: that agent may be waiting for it. */
 export async function widgetAway(thread: string, turn: string, widget: string, data: string): Promise<boolean> {
   const c = [...remoteCalls].find((x) => x.thread === thread && x.turn === turn && x.job && !x.stopped);

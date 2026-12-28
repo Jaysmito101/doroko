@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Block } from "../../shared/agentchat.ts";
 import { type Step, argsOf, bareCommand, changedFiles, describe as say, duration, editDiff, ends, filesOf, foldWork, kindOf, numbered, outcome, partsOf, relative, summarize, took } from "./activity.ts";
-import { groupThreads, withOpenSide } from "./threads.ts";
+import { groupThreads, orderThreads, withOpenSide } from "./threads.ts";
 
 let id = 0;
 const step = (name: string, input: unknown, status: Step["status"] = "ok"): Step => ({ k: "tool", id: String(++id), name, input: typeof input === "string" ? input : JSON.stringify(input), status, output: "" });
@@ -78,9 +78,14 @@ test("conversations are grouped: what needs you or is running first, then by day
   const now = new Date(2026, 2, 12, 12).getTime(), day = 86400_000;
   const t = (title: string, ago: number, o = {}) => ({ id: title, agent: "codex", ws: "w", title, preview: "", createdAt: 0, updatedAt: now - ago, turns: 1, running: false, ...o });
   const all = [t("a", 1000), t("b", day), t("c", 3 * day), t("d", 40 * day), t("run", 2 * day, { running: true }), t("ask", 5 * day, { running: true, waiting: true })];
-  expect(groupThreads(all, "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Active", ["ask", "run"]], ["Today", ["a"]], ["Yesterday", ["b"]], ["Last 7 days", ["c"]], ["Older", ["d"]]]);
+  expect(groupThreads(all, "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Needs you", ["ask"]], ["Working", ["run"]], ["Today", ["a"]], ["Yesterday", ["b"]], ["Last 7 days", ["c"]], ["Older", ["d"]]]);
   expect(groupThreads([t("Fix login", 1), t("Docs", 2)], "LOG fix", now)[0]![1].map((x) => x.title)).toEqual(["Fix login"]);
   expect(groupThreads(all, "zzz", now)).toEqual([]);
+  // a message in a side thread moves its conversation up
+  expect(groupThreads([t("plain", 1000), t("threaded", 9 * day, { threads: [{ id: "k", updatedAt: now - 10 }] })], "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Today", ["threaded", "plain"]]]);
+  // an unread one is on top however old it is; being read or renamed (updatedAt) does not move a chat
+  expect(orderThreads(all, (x) => x.title === "d").map((x) => x.title)).toEqual(["ask", "d", "run", "a", "b", "c"]);
+  expect(groupThreads([t("read just now", 0, { at: now - 2 * day }), t("answered", day, { at: now - 5 })], "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Today", ["answered"]], ["Last 7 days", ["read just now"]]]);
   // resolved ones go last, whatever their age
   expect(groupThreads([t("put away", 1, { resolved: { at: now } }), t("old", 40 * day)], "", now).map(([g, l]) => [g, l.map((x) => x.title)])).toEqual([["Older", ["old"]], ["Resolved", ["put away"]]]);
 });

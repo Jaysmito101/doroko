@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { localState, serverKey } from "./accountkey.ts";
+import { useLiveConnection, useLiveEvents } from "./live.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import { Logo } from "./icons.tsx";
 import { Button } from "./ui.tsx";
@@ -12,15 +13,19 @@ import { Button } from "./ui.tsx";
 export function KeyGate({ children, onLogout }: { children: ComponentChildren; onLogout: () => void }) {
   const [state, setState] = useState<"loading" | "ok" | "setup" | "error">("loading");
   const [why, setWhy] = useState("");
+  const { connected } = useLiveConnection();
+  useLiveEvents(() => {}); // keeps trying to connect while this screen is up
   const check = async () => {
     try {
-      const k = await serverKey(true);
+      // With the server away, what it last said about this browser opens the app: devices check everything themselves.
+      const k = await serverKey(true).catch((e) => { if ((e as Error)?.name === "ServerAway") return serverKey(); throw e; });
       const l = await localState();
       if (!k.rootPk) throw new Error("Identity unavailable. Sign out and restore your identity.");
       setState(l.supported && k.rootPk && l.trusted ? "ok" : "setup");
     } catch (e) { setWhy(e instanceof Error ? e.message : String(e)); setState("error"); }
   };
   useEffect(() => { void check(); }, []);
+  useEffect(() => { if (connected && state !== "loading") void check(); }, [connected]); // the server is back: its word again
   if (state === "ok") return <>{children}</>;
   // Checking: the same plain loader the app shows next, so a refresh never flashes the setup screen
   if (state === "loading") return <div class="connecting" role="status" aria-label="Loading"><Logo size={40} /><span class="connecting-spin" aria-hidden="true" /></div>;

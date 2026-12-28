@@ -81,7 +81,7 @@ function writeReleaseState(s: ReleaseState) {
 
 function reportUpdateEvent(logger: Logger | undefined, event: string, title: string, body: string, level: "info" | "warn" | "error") {
   try {
-    sendNotice({ ws: "system", kind: "notify", level, title, body });
+    sendNotice({ ws: "system", kind: "notify", level, title, body, page: "devices" });
   } catch {}
   void request("device.audit", { event, detail: body.slice(0, 200) }).catch(() => {});
   if (level === "error") logger?.error(body);

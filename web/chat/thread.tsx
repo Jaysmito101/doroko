@@ -153,7 +153,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
       });
     }
     // The timer is the fallback for when the live hints are not arriving; with them, it only double-checks now and then.
-    const t = setInterval(() => { if (!document.hidden && (!liveActive() || Date.now() - last.current > 8000)) void poll(); }, 1500);
+    const t = setInterval(() => { if (!document.hidden && (!liveActive(devId) || Date.now() - last.current > 8000)) void poll(); }, 1500);
     return () => {
       alive.current = false; clearInterval(t);
       if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = undefined; const c = seen.get(seenKey(devId, threadId)); if (c) void writeCachedThread(devId, c); } // a pending save is not lost on leaving
@@ -193,26 +193,36 @@ const NEAR = 60;
  * hold again when you return or send something. Following is tied to the content's real size, so images, opened steps, a growing message box and
  * an on-screen keyboard are all followed too.
  */
-/** When this browser last showed a conversation (a timestamp per conversation id, nothing else), and keep it current while it is open. */
-function useLastSeen(thread: string): number {
+/** Up to which message you had read a conversation when it was opened here, and keep that current while it is on screen. */
+function useLastSeen(thread: string, turns: Turn[]): number {
   const [before] = useState(() => seenAt(thread));
+  const upTo = Math.max(0, ...turns.slice(-5).map((t) => t.endedAt || t.startedAt));
   useEffect(() => {
-    const save = () => markSeen(thread);
+    const save = () => { if (!document.hidden && upTo) markSeen(thread, upTo); };
     save();
-    const t = setInterval(() => { if (!document.hidden) save(); }, 15_000);
-    addEventListener("pagehide", save);
-    return () => { save(); clearInterval(t); removeEventListener("pagehide", save); };
-  }, [thread]);
+    document.addEventListener("visibilitychange", save);
+    return () => document.removeEventListener("visibilitychange", save);
+  }, [thread, upTo]);
   return before;
 }
 
 /** Going to one reply of a conversation, open now or about to be. */
-let wanted: { thread: string; reply: number } | null = null;
+let wanted: { thread: string; reply: number; turn?: string } | null = null;
 const wantSubs = new Set<() => void>();
 export const jumpPending = (thread: string) => wanted?.thread === thread;
 /** Where you had scrolled to in each conversation (the reply at the top, and how far into it), unless you were at the end. For this tab. */
 const places = new Map<string, { reply: number; into: number }>();
 export function jumpTo(thread: string, reply: number) { wanted = { thread, reply }; for (const f of wantSubs) f(); }
+/** The address names a message (`m`, from a notification): go there once, and leave the address of the conversation. Called before the conversation is shown. */
+export function takeJump(q: URLSearchParams, main: string) {
+  const turn = q.get("m"), thread = q.get("side")?.split(".").at(-1) || main;
+  if (!turn || !thread) return;
+  wanted = { thread, reply: 0, turn };
+  const [path, query = ""] = location.hash.split("?"), rest = new URLSearchParams(query);
+  rest.delete("m");
+  history.replaceState(history.state, "", path + (rest.size ? "?" + rest : ""));
+  setTimeout(() => { for (const f of wantSubs) f(); }); // it may be open already
+}
 
 export function Transcript({ turns, at: place, who, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; who: Speaker; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
   /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
@@ -223,7 +233,7 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
   // "New since you left": the replies that arrived while this conversation was not open here
   // (only replies from while you were away: ones that start while it is open here, your own included, you watch arrive)
-  const lastSeen = useLastSeen(at.threadId);
+  const lastSeen = useLastSeen(at.threadId, turns);
   const [openedAt] = useState(() => Date.now());
   // Messages that appear while this is open make an entrance (styles/effects.css). So does the first one of a chat you just started.
   const [known] = useState(() => new Set(turns.length === 1 && turns[0]!.state === "running" && Date.now() - turns[0]!.startedAt < 5000 ? [] : turns.map((t) => t.id)));
@@ -256,11 +266,14 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
     follow.current = true; setAway(false); setFresh(false); toEnd();
   }, [newest]);
   useEffect(() => { if (!follow.current) setFresh(true); }, [lastTurn?.rev]);
+  const shownTurns = useRef(turns); shownTurns.current = turns;
   const seek = () => {
-    const el = wanted?.thread === at.threadId ? inner.current?.children[wanted.reply - 1] : undefined;
-    if (!el) return;
+    if (wanted?.thread !== at.threadId) return;
+    const n = wanted.turn ? shownTurns.current.findIndex((t) => t.id === wanted!.turn) + 1 : wanted.reply, reply = inner.current?.children[n - 1];
+    const el = wanted.turn && reply?.querySelector(".ask-open") || reply; // a question: its card, not the start of a long reply
+    if (!el) { if (wanted.turn && shownTurns.current.length) wanted = null; return; }
     wanted = null; back.current = undefined; held.current = true; follow.current = false; setAway(true);
-    el.scrollIntoView({ block: "start" }); el.classList.remove("found"); void (el as HTMLElement).offsetWidth; el.classList.add("found");
+    el.scrollIntoView({ block: el === reply ? "start" : "center" }); el.classList.remove("found"); void (el as HTMLElement).offsetWidth; el.classList.add("found");
   };
   const goBack = () => {
     const p = back.current, el = p && inner.current?.children[p.reply] as HTMLElement | undefined, b = box.current;

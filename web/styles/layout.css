@@ -169,6 +169,10 @@
 .conn { position: relative; }
 button.topbar-conn { background: none; border: 0; cursor: pointer; padding: 4px 6px; border-radius: var(--r-2); }
 button.topbar-conn:hover { background: var(--surface-2); color: var(--text); }
+.conn-relayed { padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: var(--r-1); color: var(--warn); white-space: nowrap; }
+/* It can stay for long, so it is a small tab on the top edge that leaves the header readable. */
+a.offline { top: var(--sat); padding: 0 8px 1px; border-top: 0; border-radius: 0 0 var(--r-2) var(--r-2); color: var(--warn); font-size: 10px; line-height: 15px; text-decoration: none; pointer-events: auto; }
+a.offline svg { width: 10px; height: 10px; }
 .conn-devs { display: inline-flex; gap: 3px; margin-left: 4px; }
 .conn-dev { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
 .conn-dev.ok { background: var(--ok); } .conn-dev.warn { background: var(--warn); } .conn-dev.bad { background: var(--danger); } .conn-dev.off { background: var(--border-strong); }

@@ -1,7 +1,7 @@
 import { LocalBadge } from "./local.tsx";
 import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
-import { ago, api, rpc, toast, useLoad } from "./api.ts";
+import { ago, api, rpc, setShared, toast, useLoad } from "./api.ts";
 import { validateSignedReleaseShape } from "../shared/release.ts";
 import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { UsageDetails } from "./agentusage.tsx";
@@ -19,6 +19,8 @@ import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, I
 
 export type Device = {
   id: string; name: string; os: string; arch: string; version: string; last_seen: number; online: boolean;
+  /** From the settings the devices share (web/devicelist.ts). */
+  own?: string; alias?: string; group?: string; favorite?: boolean; shared?: boolean;
   protocol?: number; latest?: string; fingerprint?: string; freshness?: "current" | "outdated" | "ahead"; protocolAhead?: boolean;
   /** Turned away as too old: it looks offline, but updates as soon as it is approved. */
   refused?: boolean;
@@ -27,6 +29,7 @@ export type Device = {
   /** A local update command waiting for this browser to approve its specific request. */
   cliRequest?: string;
 };
+const seen = (at: number) => at ? "Seen " + ago(at) : "Offline";
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
 
 /**
@@ -98,36 +101,31 @@ function AddDevice({ onClose }: { onClose: () => void }) {
   );
 }
 
-type Preference = { id: string; alias?: string; group?: string; favorite: boolean };
-
-function SharedDeviceEditor({ device, pref, source, close, reload }: {
-  device: Device; pref: Preference; source: string; close: () => void; reload: () => Promise<void>;
-}) {
-  const [alias, setAlias] = useState(pref.alias ?? "");
-  const [group, setGroup] = useState(pref.group ?? "");
-  const [favorite, setFavorite] = useState(pref.favorite);
+function SharedDeviceEditor({ device, close, reload }: { device: Device; close: () => void; reload: () => Promise<void> }) {
+  const own = device.own ?? device.name;
+  const [alias, setAlias] = useState(device.alias ?? "");
+  const [group, setGroup] = useState(device.group ?? "");
+  const [favorite, setFavorite] = useState(!!device.favorite);
   const [busy, setBusy] = useState(false);
   async function save() {
     setBusy(true);
     try {
-      const changes = [
-        ["name", alias.trim(), pref.alias ?? ""],
-        ["group", group.trim(), pref.group ?? ""],
-        ["favorite", favorite ? "on" : "off", pref.favorite ? "on" : "off"],
+      const all = [
+        { field: "name" as const, value: alias.trim(), old: device.alias ?? "" },
+        { field: "group" as const, value: group.trim(), old: device.group ?? "" },
+        { field: "favorite" as const, value: favorite ? "on" : "off", old: device.favorite ? "on" : "off" },
       ];
-      for (const [field, value, old] of changes) {
-        if (value !== old) await rpc(source, "mesh.set", { id: device.id, field, value });
-      }
+      await setShared(device.id, all.filter((c) => c.value !== c.old).map(({ field, value }) => ({ field, value })));
       close();
     } catch (e) { toast((e as Error).message, true); }
     finally { await reload(); setBusy(false); }
   }
   return <Sheet title={`Shared settings · ${device.name}`} onClose={close}>
     <form class="stack" onSubmit={e => { e.preventDefault(); void save(); }}>
-      <Field label="Display name" id="alias"><input id="alias" placeholder={device.name} maxLength={64} value={alias} onInput={e => setAlias(e.currentTarget.value)} /></Field>
+      <Field label="Name" id="alias"><input id="alias" placeholder={own} maxLength={64} value={alias} onInput={e => setAlias(e.currentTarget.value)} /></Field>
       <Field label="Group" id="group"><input id="group" placeholder="Work, Home…" maxLength={64} value={group} onInput={e => setGroup(e.currentTarget.value)} /></Field>
       <label class="cluster"><input type="checkbox" checked={favorite} onChange={e => setFavorite(e.currentTarget.checked)} /> Favorite</label>
-      <p class="small">Shared across your devices when they connect. Clear a field to reset it. Tunnel commands still use {device.name}.</p>
+      <p class="small">Your devices keep this and pass it on to each other. Clear a field to reset it. Commands take this name as well as the device's own, {own}.</p>
       <Button primary block type="submit" disabled={busy}>Save</Button>
     </form>
   </Sheet>;
@@ -143,19 +141,8 @@ export function DevicesPage() {
   const [mapping, setMapping] = useState(false);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string>();
-  const online = (data ?? []).filter(d => d.online).map(d => d.id);
-  const shared = useLoad(async () => {
-    for (const source of online) {
-      try { return { source, prefs: await rpc<Preference[]>(source, "mesh.list") }; }
-      catch { /* Try another online device during rolling upgrades. */ }
-    }
-    return null;
-  }, [online.join(",")], 10000);
-  const source = shared.data?.source;
-  const prefs = new Map(shared.data?.prefs.map(p => [p.id, p]));
-  const devices = (data ?? []).map(d => ({ ...d, name: prefs.get(d.id)?.alias || d.name }))
-    .sort((a,b) => Number(!!prefs.get(b.id)?.favorite) - Number(!!prefs.get(a.id)?.favorite));
-  const selected = data?.find(d => d.id === editing);
+  const devices = data ?? [], online = devices.filter((d) => d.online);
+  const selected = devices.find((d) => d.id === editing);
   return (
     <>
       <Header title="Devices"><Button sm icon="globe" onClick={() => setMapping(true)}>Network map</Button><Button primary sm icon="plus" onClick={() => setAdding(true)}>Add device</Button></Header>
@@ -169,8 +156,7 @@ export function DevicesPage() {
             <Button primary icon="plus" onClick={() => setAdding(true)}>Add your first device</Button>
           </Empty></Card>
         )}
-        {!!data?.length && !source && !shared.loading && <p class="small">Shared settings need an online device with mesh sync enabled.</p>}
-        {selected && source && prefs.has(selected.id) && <SharedDeviceEditor key={selected.id} device={selected} pref={prefs.get(selected.id)!} source={source} close={() => setEditing(undefined)} reload={shared.reload} />}
+        {selected && <SharedDeviceEditor key={selected.id} device={selected} close={() => setEditing(undefined)} reload={reload} />}
         {!!devices.length && <div class="fleet">
           <div><span class="eyebrow">Devices online</span><strong>{online.length} <small>/ {devices.length}</small></strong></div>
           <div class="fleet-meter" aria-hidden="true"><i style={{width: online.length / devices.length * 100 + "%"}} /></div>
@@ -181,15 +167,15 @@ export function DevicesPage() {
             <a class="card card-tap" href={href(["d", d.id])} key={d.id}>
               <div class="row">
                 <div class="grow stack tight">
-                  <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{prefs.get(d.id)?.favorite && "★ "}{d.name}{d.online && <LocalBadge dev={d.id} />}</span>{prefs.get(d.id)?.group && <Badge>{prefs.get(d.id)?.group}</Badge>}</div>
-                  <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : "Seen " + ago(d.last_seen)}</span>
+                  <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{d.favorite && "★ "}{d.name}{d.online && <LocalBadge dev={d.id} />}</span>{d.group && <Badge>{d.group}</Badge>}</div>
+                  <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : seen(d.last_seen)}</span>
                     {d.cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">{d.approved ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
                     {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
                 </div>
                 <Icon name="chevron-right" class="faint" />
               </div>
             </a>
-            {prefs.has(d.id) && <Button sm onClick={() => setEditing(d.id)}>Shared settings</Button>}
+            {d.shared && !!online.length && <Button sm onClick={() => setEditing(d.id)}>Shared settings</Button>}
             </div>
           ))}
         </div>
@@ -303,7 +289,11 @@ function ConnectionRoute({ id, online }: { id: string; online: boolean }) {
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 3000); return () => clearInterval(t); }, []);
   if (!online) return <span class="faint">–</span>;
   const i = rtcInfo(id);
-  if (i.state === "open") return <span title={i.route === "relay" ? "Through the TURN relay (still end-to-end encrypted)" : "Straight between this browser and the device"}>{i.route === "relay" ? "Relay" : "Direct"}{i.rtt !== undefined && <span class="faint"> · {i.rtt} ms</span>}</span>;
+  if (i.state === "open") {
+    const ms = i.rtt !== undefined ? ` · ${i.rtt} ms` : "";
+    if (i.route === "relay" || i.route === "server") return <span title={`No direct path was found yet, so traffic goes through ${i.route === "server" ? "the Doroko server's relay" : "your TURN relay"}, which cannot read it. Doroko keeps looking for a direct one.`}><Badge tone="warn">{i.route === "server" ? "Server relay" : "TURN relay"}{ms}</Badge></span>;
+    return <span title="Straight between this browser and the device">{i.route === "direct" ? "Direct" : "Open"}{ms}</span>;
+  }
   if (i.state === "connecting") return <>{i.error ? "Retrying…" : "Connecting…"}</>;
   if (i.state === "failing") return <span class="err-text" title={i.error}>Can't reach</span>;
   return <span class="faint">Not open</span>;
@@ -404,8 +394,8 @@ export function DevicePage({ id }: { id: string }) {
     try { await rpc(id, "ws.remove", { ws: w.id }); wss.reload(); } catch (e) { toast((e as Error).message, true); }
   };
   const rename = async (n: string) => {
-    const r = await api(`/api/devices/${id}`, "PATCH", { name: n });
-    if (r.ok) { setRenaming(false); dev.reload(); } else toast("Could not rename", true);
+    try { await setShared(id, [{ field: "name", value: n }]); setRenaming(false); void dev.reload(); }
+    catch (e) { toast((e as Error).message, true); }
   };
   const uninstallDevice = async () => {
     if (!dev.data) return;
@@ -438,7 +428,7 @@ export function DevicePage({ id }: { id: string }) {
         <IconButton icon="pencil" label="Rename device" onClick={() => setRenaming(true)} />
       </Header>
       <div class="page wide">
-        {!d.online && !d.refused && <Notice tone="warn">Offline since {ago(d.last_seen)}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
+        {!d.online && !d.refused && <Notice tone="warn">Offline{d.last_seen ? ` since ${ago(d.last_seen)}` : ""}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
 
         {d.cliRequest ? (
           <Notice tone="warn" action={<Button sm primary onClick={() => updateDaemon(false, d.cliRequest)}>Approve v{d.latest}</Button>}>
@@ -520,7 +510,7 @@ export function DevicePage({ id }: { id: string }) {
                 <dt>System</dt><dd>{d.os}/{d.arch}</dd>
                 <dt>Daemon</dt><dd>v{d.version || "?"} <span class="faint">(protocol {d.protocol ?? 1})</span></dd>
                 <dt>Server offers</dt><dd>v{d.latest ?? "?"}</dd>
-                <dt>Last seen</dt><dd>{d.online ? "now" : ago(d.last_seen) + " ago"}</dd>
+                <dt>Last seen</dt><dd>{d.online ? "now" : d.last_seen ? ago(d.last_seen) + " ago" : "not known"}</dd>
                 <dt>ID</dt><dd class="mono">{d.id}</dd>
                 <dt>Encryption key</dt><dd>{d.fingerprint ? <><span class="mono">{d.fingerprint}</span><span class="faint xs"> · compare with <span class="mono">doroko fingerprint</span> on the device. Agents on your devices use it for end-to-end encrypted messages and commands.</span></> : <span class="faint">none yet (update the device)</span>}</dd>
               </dl>

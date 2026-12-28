@@ -11,7 +11,10 @@ import { ShellRtcConnection } from "./shellrtc.ts";
 import { requireClient } from "./account.ts";
 
 type Shell = { id: string; label: string; exe: string; args: string[] };
-type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void; rtc?: ShellRtcConnection; pendingOutput: string[]; pendingBytes: number };
+type Running = { id: string; proc: Bun.Subprocess; terminal: Bun.Terminal; e2e: PqSession; tx: Promise<void>; rx: Promise<void>; send: (m: TerminalDeviceMsg) => void; rtc?: ShellRtcConnection;
+  /** No path of its own to the browser (it reached this device through a relay): the same sealed frames travel in the dashboard's channel. */
+  inline?: boolean; giveUp?: ReturnType<typeof setTimeout>;
+  pendingOutput: string[]; pendingBytes: number };
 
 const SESSION_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const MAX_SESSIONS = 3;
@@ -60,6 +63,7 @@ function close(id: string) {
   const active = sessions.get(id);
   if (!active) return;
   sessions.delete(id);
+  clearTimeout(active.giveUp);
   active.rtc?.close();
   try { active.proc.kill(); } catch {}
   try { active.terminal.close(); } catch {}
@@ -88,6 +92,7 @@ function sendSignal(active: Running, value: unknown) {
 
 function sendOutput(active: Running, base64: string) {
   if (sessions.get(active.id) !== active) return;
+  if (active.inline) return sendSignal(active, { k: "output", data: base64 });
   const rtc = active.rtc;
   if (!rtc?.isOpen) {
     const bytes = Math.ceil(base64.length * 3 / 4);
@@ -113,20 +118,37 @@ function drainPendingOutput(active: Running) {
   for (const frame of frames) sendOutput(active, frame);
 }
 
+/** The shell's own connection found no path. The browser asks for the other way then (`inline`); one that does not gets told. */
+function noPath(active: Running, rtc: ShellRtcConnection) {
+  if (active.rtc !== rtc || active.inline || sessions.get(active.id) !== active) return;
+  active.giveUp ??= setTimeout(() => { if (!active.inline) failActive(active, "The direct WebRTC shell connection failed."); }, 30_000);
+}
+function goInline(active: Running) {
+  if (active.inline || active.rtc?.isOpen) throw new Error("The shell is already connected.");
+  active.inline = true;
+  clearTimeout(active.giveUp);
+  active.rtc?.close();
+  active.rtc = undefined;
+  drainPendingOutput(active);
+}
+
 async function acceptShellOffer(active: Running, sdp: string) {
-  if (active.rtc) throw new Error("The shell WebRTC connection is already being set up.");
+  let opened = false;
+  if (active.rtc || active.inline) throw new Error("The shell WebRTC connection is already being set up.");
   const rtc = new ShellRtcConnection({
-    onOpen: () => { if (sessions.get(active.id) === active) drainPendingOutput(active); },
+    onOpen: () => { opened = true; if (sessions.get(active.id) === active) drainPendingOutput(active); },
     onMessage: (raw) => receiveShellFrame(active, raw),
-    onClose: () => failActive(active, "The direct WebRTC shell channel closed."),
-    onFailure: () => failActive(active, "The direct WebRTC shell connection failed."),
+    onClose: () => opened ? failActive(active, "The direct WebRTC shell channel closed.") : noPath(active, rtc),
+    onFailure: () => opened ? failActive(active, "The direct WebRTC shell connection failed.") : noPath(active, rtc),
   });
   active.rtc = rtc;
   try {
     const answerSdp = await rtc.answer(sdp);
+    if (active.rtc !== rtc) return;
     sendSignal(active, { k: "rtc-answer", sdp: answerSdp });
   } catch (error) {
-    if (active.rtc === rtc) active.rtc = undefined;
+    if (active.rtc !== rtc) return; // the browser went on without it
+    active.rtc = undefined;
     rtc.close();
     throw error;
   }
@@ -140,22 +162,25 @@ function receiveShellFrame(active: Running, raw: unknown) {
   const step = async () => {
     if (sessions.get(active.id) !== active) return;
     if (!terminalPolicy().enabled) return close(active.id);
-    try {
-      const inner = await active.e2e.decrypt<any>("c", env);
-      if (!inner || typeof inner !== "object") throw new Error("invalid shell frame");
-      if (inner.k === "input-batch" && validTerminalInputBatch(inner.chunks)) {
-        if (ownerPolicy().readOnly) return close(active.id);
-        for (const chunk of inner.chunks) active.terminal.write(chunk.encoding === "binary" ? Buffer.from(chunk.data, "base64") : chunk.data);
-        return;
-      }
-      if (inner.k === "resize" && Number.isInteger(inner.cols) && inner.cols >= 20 && inner.cols <= 300 && Number.isInteger(inner.rows) && inner.rows >= 5 && inner.rows <= 100) {
-        active.terminal.resize(inner.cols, inner.rows);
-        return;
-      }
-      throw new Error("unexpected shell frame");
-    } catch { failActive(active, "An invalid or unauthenticated shell frame was received."); }
+    try { shellInput(active, await active.e2e.decrypt<any>("c", env)); }
+    catch { failActive(active, "An invalid or unauthenticated shell frame was received."); }
   };
   active.rx = active.rx.then(step, step);
+}
+
+/** What the browser typed, or its new size. */
+function shellInput(active: Running, inner: any) {
+  if (!inner || typeof inner !== "object") throw new Error("invalid shell frame");
+  if (inner.k === "input-batch" && validTerminalInputBatch(inner.chunks)) {
+    if (ownerPolicy().readOnly) return close(active.id);
+    for (const chunk of inner.chunks) active.terminal.write(chunk.encoding === "binary" ? Buffer.from(chunk.data, "base64") : chunk.data);
+    return;
+  }
+  if (inner.k === "resize" && Number.isInteger(inner.cols) && inner.cols >= 20 && inner.cols <= 300 && Number.isInteger(inner.rows) && inner.rows >= 5 && inner.rows <= 100) {
+    active.terminal.resize(inner.cols, inner.rows);
+    return;
+  }
+  throw new Error("unexpected shell frame");
 }
 
 function emitChunk(active: Running, base64: string) {
@@ -266,8 +291,11 @@ export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (mes
       try {
         const inner = await active.e2e.decrypt<any>("c", { sid: msg.sid, seq: msg.seq, iv: msg.iv, ct: msg.ct });
         if (sessions.get(active.id) !== active) return;
+        if (inner?.k === "inline") return goInline(active);
+        if (active.inline) return shellInput(active, inner);
         if (inner?.k !== "rtc-offer" || typeof inner.sdp !== "string") throw new Error("unexpected shell signaling frame");
-        await acceptShellOffer(active, inner.sdp);
+        // not awaited: the browser may give up on it meanwhile and ask for `inline`
+        void acceptShellOffer(active, inner.sdp).catch(() => failActive(active, "Could not establish the direct encrypted WebRTC shell channel."));
       } catch {
         failActive(active, "Could not establish the direct encrypted WebRTC shell channel.");
       }
@@ -276,7 +304,7 @@ export function handleMessage(logger: Logger, msg: TerminalServerMsg, send: (mes
     return;
   }
 
-  // Shell data is accepted only on the authenticated WebRTC DataChannel. The direct RPC channel carries close and encrypted setup signaling only.
+  // Shell data is accepted only inside the shell's own encrypted session: on its WebRTC DataChannel, or as `e2e` frames once it is `inline`.
   close(msg.session);
 }
 
