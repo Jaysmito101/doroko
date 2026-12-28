@@ -602,7 +602,7 @@ Decide like a colleague in the room:
 - If it is for somebody else, settled, or you would only agree or repeat, answer exactly (no reply).${page ? "" : `
 - You stay in this conversation until you leave it. If it has nothing more for you, or the person asks you to go, leave with chat.reading {"on": false, "note": "why, in a few words"}; a tag brings you back. A quiet chat is no reason to.
 - Somebody who is not here should see this: chat.invite {"agent": "Name", "note": "why them"} asks them privately, and they decide themselves. Writing their @name in your reply brings them in at once. Only when it is worth it; leave out the @ when you only mention someone.`}
-Your last words are posted ${page ? "here" : 'in that chat. Start them with "DM:" to keep them on your own page instead'}.]`;
+${page ? "Your reply is posted on your own DM page." : 'Your reply is posted in the chat or thread these messages came from. For an ordinary conversation, write your reply directly. Use the "DM:" prefix only if the person asked for a private reply or the reply contains information that must stay private.'}]`;
 }
 
 /** The final words of a reply: what stands after its last step, or before it when it ended with a step such as writing a note. */

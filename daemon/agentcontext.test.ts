@@ -19,7 +19,7 @@ test("all isolated roles separate their process from the project and have no hel
 
 test("desk sessions identify both devices, the source chat and current helper availability", () => {
   const note = deskReminder("Tom", "Other", chat, true);
-  expect(note).toStartWith('[Private. You are "Tom", not the main agent. '); expect(note.length).toBeLessThan(520);
+  expect(note).toStartWith('[Context for you. Keep this note private. You are "Tom", not the main agent. '); expect(note.length).toBeLessThan(520);
   expect(note).toContain('Chat "Review", workspace "doroko", chat device "Narya" (not your device). Called by: the person.');
   expect(note).toContain('You are in your home on "Other", not in workspace "doroko"'); expect(note).toContain("helper.run");
   expect(deskReminder("Tom", "Narya", chat, true, "Mo, another agent")).toContain('device "Narya". Called by: Mo, another agent.');

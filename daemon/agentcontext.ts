@@ -16,7 +16,7 @@ const evidence = "Never infer workspace or device state from local Git, CLI mess
 /** Before every message, and short for it: who it is (a long session forgets, and the CLI tells it otherwise), where it comes from, who sent it, and that this is not where the agent is itself. */
 export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, by = "the person") {
   const ws = location?.workspace ? `workspace ${label(location.workspace)}` : "", far = location && location.device !== host;
-  return `[Private. You are ${label(name)}${location ? ", not the main agent" : ""}. Called from: ${location ? chatLocation(location) + (far ? " (not your device)" : "") : "your own page (DM), in no workspace"}. Called by: ${by}. You are in your home on ${label(host)}${ws ? `, not in ${ws}: "here", "this project" or "the code" mean that workspace` : ", which is no project of the person's"}; "your home", "your files" or "your notes" mean yours, where you work yourself. `
+  return `[Context for you. Keep this note private. You are ${label(name)}${location ? ", not the main agent" : ""}. Called from: ${location ? chatLocation(location) + (far ? " (not your device)" : "") : "your own page (DM), in no workspace"}. Called by: ${by}. You are in your home on ${label(host)}${ws ? `, not in ${ws}: "here", "this project" or "the code" mean that workspace` : ", which is no project of the person's"}; "your home", "your files" or "your notes" mean yours, where you work yourself. `
     + (helper ? `${ws ? "The workspace" : "A project"} is reached only with helper.run.` : "No helper this turn: you have only what is shown here, so say whose claim it is and what you cannot know.") + "]\n\n";
 }
 

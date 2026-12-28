@@ -606,6 +606,10 @@ test("an agent reads in its own session: its lines are its own, it knows whom a 
     expect(desks.meantFor(t, person("anyone?"))).toEqual([]); expect(desks.meantFor(t, person("look", [ann.id]))).toEqual([ann.id]);
     expect(desks.readingNote(t, ann, [ask])).toContain("is for Benno, not for you"); expect(desks.readingNote(t, ben, [ask])).toContain("is for you.");
     expect(desks.readingNote(t, ann, [hey])).toContain("Only other agents wrote"); expect(desks.readingNote(t, ann, [hey])).toContain('Lines marked "You (Annika)" are your own');
+    const guestNote = desks.readingNote(t, ben, [ask]);
+    expect(guestNote).toContain("Your reply is posted in the chat or thread these messages came from.");
+    expect(guestNote).toContain('Use the "DM:" prefix only if');
+    expect(desks.readingNote({ ...t, desk: { persona: ben.id } }, ben, [ask])).toContain("Your reply is posted on your own DM page.");
 
     const nod = says(ann, "👍"); expect(desks.keptQuiet(t, nod, ann, hey)).toBe(true); expect([nod.quiet, nod.blocks, hey.reacts[0].id]).toEqual([true, [], ann.id]);
     const heart = says(ann, "❤️"); desks.keptQuiet(t, heart, ann, ask); expect(ask.reacts[0]).toMatchObject({ id: ann.id, on: "ask" });
