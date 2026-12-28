@@ -115,14 +115,18 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       return { ok: true, agents: all.map((p) => p.name), reading: on, note: on ? "They read along here again." : "They no longer read along here or in its side threads. The person's @ brings them back." };
     },
     react: async ({ mark, to = "message", note }) => {
-      open(); const p = who.persona ? personas.get(who.persona) : undefined;
-      if (!p) throw new ApiError(403, "only for agents");
+      open(); const p = who.persona ? personas.get(who.persona) : chat.mainRef(t);
+      if (!p) throw new ApiError(403, "unknown agent");
       if (!isEmote(mark)) throw new ApiError(400, `a reaction is one of: ${EMOTES.join(", ")}`);
       const i = t.turnList.findIndex((x) => x.id === turnId()), now = t.turnList[i], before = i < 0 ? t.turnList : t.turnList.slice(0, i);
       let turn: Turn | undefined, on: "ask" | undefined;
-      if (to === "message") { turn = now?.prompt ? now : before.findLast((x) => x.prompt && !x.imported && x.via !== "agent" && x.via !== "compact"); on = "ask"; }
+      if (to === "message") {
+        const personMessage = (x: Turn) => !x.imported && (x.message || x.prompt && (!x.via || x.via === "queue" || x.via === "steer" || x.via === "answer"));
+        turn = now && personMessage(now) ? now : before.findLast(personMessage);
+        on = "ask";
+      }
       else if (t.desk) throw new ApiError(400, 'on your own page you can only react to the message: leave "to" out');
-      else if (to === "answer") turn = before.findLast((x) => !x.guest && !x.imported && x.via !== "persona" && x.via !== "compact" && x.state !== "running");
+      else if (to === "answer") turn = before.findLast((x) => !x.guest && !x.message && !x.imported && x.via !== "persona" && x.via !== "compact" && x.state !== "running");
       else if (to.startsWith("@")) { const other = known(to); if (!other) throw new ApiError(404, "no agent by that name"); turn = before.findLast((x) => x.guest && x.persona?.id === other.id && x.state !== "running"); }
       else throw new ApiError(400, '"to" is "message", "answer" or "@name"');
       if (!turn) throw new ApiError(404, "there is nothing like that here to react to");

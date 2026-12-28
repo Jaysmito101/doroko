@@ -395,7 +395,7 @@ export async function widgetEvent(logger: Logger, id: string, widget: string, da
 function branchesOf(id: string): { threads?: ThreadSummary["threads"] } {
   const out: NonNullable<ThreadSummary["threads"]> = [];
   for (const c of threads.values()) if (c.branch?.parent === id) { const tree = [c, ...threadsBelow(c.id)]; out.push({
-    id: c.id, at: messageAt(c), ...(tree.length > 1 ? { below: tree.slice(1).filter((x) => x.turnList.length).map((x) => ({ id: x.id, at: messageAt(x) })) } : {}), turn: c.branch.turn, title: c.title, turns: c.turnList.length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
+    id: c.id, at: messageAt(c), ...(tree.length > 1 ? { below: tree.slice(1).filter((x) => x.turnList.length).map((x) => ({ id: x.id, at: messageAt(x) })) } : {}), turn: c.branch.turn, ...(c.branch.on ? { on: c.branch.on } : {}), title: c.title, turns: c.turnList.length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
     ...(tree.some((x) => x.running && bridge.waiting(x.id)) ? { waiting: true } : {}), ...(c.turnList.length ? { last: (lastReplied(c.turnList) ?? c.turnList[0]!).state, preview: turnPreview(c.turnList.at(-1)) } : {}), resolved: resolvedOf(c),
   }); }
   return out.length ? { threads: out.sort((a, b) => b.updatedAt - a.updatedAt) } : {};
@@ -416,37 +416,41 @@ function threadsNote(kids: NonNullable<ThreadSummary["threads"]>, since: string 
  * compaction summary first, if it has one) as a private file the agent can read. The thread has a session of its own, so it can work at the same
  * time as the others; only Codex keeps one session for all of them (sessionOwner), and posts each reply in the thread where it was requested.
  */
-export function branch(logger: Logger, parentId: string, turnId: string, by?: { name: string; title: string }): ThreadSummary {
+export function branch(logger: Logger, parentId: string, turnId: string, by?: { name: string; title: string }, on?: "ask"): ThreadSummary {
   load();
   const p = threads.get(parentId);
   if (!p) throw new Error("unknown thread");
   const idx = p.turnList.findIndex((x) => x.id === turnId);
   if (idx < 0) throw new Error("unknown reply");
-  if (!by && p.turnList[idx]!.state === "running") throw new Error("wait for that reply to finish before opening a thread on it");
+  const target = p.turnList[idx]!;
+  const onMessage = on === "ask" || !!target.message;
+  if (onMessage && (!target.prompt.trim() && !target.attachments.length || target.via === "agent")) throw new Error("there is no message from you on this turn");
+  if (!onMessage && !by && target.state === "running") throw new Error("wait for that reply to finish before opening a thread on it");
   // one thread per reply (agents open their own): asking again opens the one it already has
-  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && !c.branchCtx?.called && !c.branchCtx?.by);
+  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && (target.message || (c.branch.on === "ask") === onMessage) && !c.branchCtx?.called && !c.branchCtx?.by);
   if (existing && !by) return summary(existing);
   if (p.desk || p.helper) throw new Error("side threads start from your own conversations");
   if ([...threads.values()].filter((c) => c.branch?.parent === parentId).length >= 50) throw new Error("this conversation already has 50 threads");
   const from = Math.min(p.compactedAt ?? 0, idx);
   const meta = { title: p.title, agent: agentName(p.agent), device: hostname(), workspace: wsLabel(p.ws) };
   const earlier = p.summary && from > 0 ? `## Earlier in that conversation (summarised when it was compacted)\n\n${p.summary}\n\n` : "";
-  const history = transcriptMarkdown(meta, p.turnList.slice(from, idx + 1).filter((x) => x.state !== "running"), CAL_LIMITS.handover * 0.6);
+  const throughSource = p.turnList.slice(0, idx + 1);
+  if (onMessage) throughSource[idx] = { ...target, state: "done", via: undefined, blocks: [], quiet: true, message: { invited: [] } };
+  const history = transcriptMarkdown(meta, throughSource.slice(from).filter((x) => x.state !== "running"), CAL_LIMITS.handover * 0.6);
   const id = randomBytes(8).toString("hex"), now = Date.now();
   // the file is an index first (one line per reply), the full text after it: the agent looks things up there only if it needs to
   const line = (v: string, n: number) => { const t = v.replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
   const said = (x: Turn) => [...x.blocks].reverse().find((b): b is Extract<Block, { k: "text" }> => b.k === "text" && !!b.text.trim())?.text ?? "";
-  const index = p.turnList.slice(0, idx + 1).map((x, i) => `${i + 1}. ${x.via === "persona" ? "(the agent wrote first)" : x.via === "round" ? `(${x.persona?.name ?? "the agent"}, in the same round)` : `You: ${line(x.prompt, 120)}`}${said(x) ? ` → ${line(said(x), 160)}` : ""}`);
+  const index = throughSource.map((x, i) => `${i + 1}. ${x.via === "persona" ? "(the agent wrote first)" : x.via === "round" ? `(${x.persona?.name ?? "the agent"}, in the same round)` : `You: ${line(x.prompt, 120)}`}${said(x) ? ` → ${line(said(x), 160)}` : ""}`);
   const file = writePrivate(handoverDir(), `thread-${id}.md`, `# Index of "${p.title}" up to reply ${idx + 1}\n\n${p.summary && from > 0 ? "(replies before the summary below were compacted)\n" : ""}${index.join("\n")}\n\n${p.branch ? `(That conversation is itself a side thread, opened from reply ${p.branch.n} of "${p.branch.title}", id ${p.branch.parent}${p.branchCtx ? `; the index of that one: ${p.branchCtx.file}` : ""})\n\n` : ""}---\n\n${earlier}${history}`);
-  const target = p.turnList[idx]!;
   // a reply in the exchange often stands apart from the message it answers: that one is the last the person wrote before it
   const asked = target.prompt.trim() || (target.via === "round" ? p.turnList.slice(0, idx).findLast((x) => x.prompt.trim() && !x.guest && (x.message || !x.via || x.via === "queue" || x.via === "steer"))?.prompt ?? "" : "");
-  const excerpt = `${target.via === "persona" ? "The agent wrote first." : asked ? `You asked: ${line(asked, 300)}` : "Answering the message before, after the others."}${said(target) ? `\n${target.guest && target.persona ? target.persona.name : "The agent"} ${target.via === "persona" ? "said" : "answered"}: ${line(said(target), 1500)}` : ""}`;
+  const excerpt = `${target.via === "persona" ? "The agent wrote first." : asked ? `You asked: ${line(asked, 300)}` : onMessage ? "The person sent an attachment." : "Answering the message before, after the others."}${!onMessage && said(target) ? `\n${target.guest && target.persona ? target.persona.name : "The agent"} ${target.via === "persona" ? "said" : "answered"}: ${line(said(target), 1500)}` : ""}`;
   const t: Thread = {
     id, agent: p.agent, ws: p.ws, title: ("↳ " + (by?.title.replace(/\s+/g, " ").trim() || asked.replace(/\s+/g, " ").trim() || p.title)).slice(0, 60), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
     ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}),
     ...(p.mentor ? { mentor: true } : {}),
-    branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now }, branchCtx: { file, briefed: false, excerpt, ...(by ? { by: by.name } : {}) },
+    branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now, ...(onMessage ? { on: "ask" as const } : {}) }, branchCtx: { file, briefed: false, excerpt, ...(by ? { by: by.name } : {}) },
   };
   threads.set(id, t);
   save(t);
@@ -751,7 +755,18 @@ export function poll(id: string, rev: number): ThreadPoll {
   if (t.mentor) { const learning = learningOf(t); if (sweep(learning)) setLearning(t, learning); }
   const turns = t.turnList.filter((x) => x.rev > rev).map((turn) => turn.participating && turn.state === "running" && !turn.place ?
     { ...turn, prompt: "", blocks: turn.blocks.filter((b) => b.k !== "text"), ...(onlyReading(t, turn) ? { quiet: true as const } : {}) } : turn);
-  return { thread: { ...summary(t), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
+  const origin = branchOrigin(t);
+  return { thread: { ...summary(t), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
+}
+
+function branchOrigin(t: Thread): ThreadSummary["branchOrigin"] {
+  if (!t.branch) return;
+  const parent = threads.get(t.branch.parent), source = parent?.turnList.find((x) => x.id === t.branch!.turn);
+  if (!parent || !source) return;
+  if (t.branch.on === "ask" || source.message) return { name: "You", at: source.startedAt, text: source.prompt, attachments: source.attachments };
+  const text = source.blocks.flatMap((b) => b.k === "text" ? [b.text] : []).join("\n\n");
+  const media = source.blocks.filter((b) => b.k === "media");
+  if (text || media.length) return { name: source.persona?.name ?? agentName(parent.agent), at: source.postedAt ?? source.startedAt, text, ...(media.length ? { media } : {}) };
 }
 
 /** Stored pictures and videos a block shows. */
@@ -1503,8 +1518,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   }
   if (t.branchCtx && (!t.branchCtx.briefed || !resume || behind)) {
     const parentTitle = t.branch?.title ?? "another conversation";
-    brief += `[This is a side thread ${t.branchCtx.by ?? "the person"} opened ${t.branchCtx.called ? "with a message in" : `from reply ${t.branch?.n ?? "?"} of`} the conversation "${parentTitle}" (id ${t.branch?.parent ?? "?"}).`
-      + (t.branchCtx.excerpt ? ` ${t.branchCtx.called ? "The reply before it" : "That reply"}, in short:\n${t.branchCtx.excerpt}\n` : " ")
+    brief += `[This is a side thread ${t.branchCtx.by ?? "the person"} opened ${t.branchCtx.called ? "with a message in" : `from ${t.branch?.on === "ask" ? "message" : "reply"} ${t.branch?.n ?? "?"} of`} the conversation "${parentTitle}" (id ${t.branch?.parent ?? "?"}).`
+      + (t.branchCtx.excerpt ? ` ${t.branchCtx.called ? "The reply before it" : t.branch?.on === "ask" ? "That message" : "That reply"}, in short:\n${t.branchCtx.excerpt}\n` : " ")
       + `More only if you need it: ${t.branchCtx.file} has an index of that conversation up to there, with its full text below the index; the Doroko conversations tool (chat.read with id ${t.branch?.parent ?? "?"}, no approval needed) gives it as it is now. `
       + `${mem !== t ? "What was said there since is yours to use here as well." : "That conversation does not see this thread unless the person passes your answer on, so make your final answer self-contained. It and other side threads may be working in the same files right now: look at a file again before you change it, and leave changes you did not make alone."}${t.branchCtx.called ? " The person called you in for your own view: give it, and do not just agree. The other agent may be changing the same files right now, so read what you need, and change files only when the message asks for it." : ""}]\n\n`;
   }
@@ -1538,7 +1553,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const nodded = resume && via !== "compact" ? t.turnList.filter((x) => !missed.includes(x)).map((x) => nods(x, lastOwn?.startedAt ?? 0, "agent")).filter(Boolean).slice(-4) : [];
   if (nodded.length) brief += `[Reactions of the person and of agents that read along, on what was said here: ${nodded.join(" ")} Take up a ⚠️ if it holds; leave the rest unmentioned.]\n\n`;
   // The person's agents: one line, again only when they changed. Naming one with an @ calls it (below, when the reply is done).
-  const mates = !t.mentor && !t.helper && !t.desk && via !== "compact" && hooks.desks && !hooks.desks.closed(t) ? hooks.desks.reachable() : [], teamKey = mates.length ? `${t.attendance ? 7 : 6},${mates.map((p) => p.id).sort().join(",")}` : "";
+  const team = !t.mentor && !t.helper && !t.desk && via !== "compact" && hooks.desks && !hooks.desks.closed(t) ? hooks.desks : undefined;
+  const mates = team?.reachable() ?? [], teamKey = mates.length ? `${t.attendance ? 7 : 6},${mates.map((p) => p.id).sort().join(",")}` : "";
   if (mates.length && (!resume || behind || t.teamKey !== teamKey)) brief += `[The person has agents of their own: ${mates.slice(0, 20).map((p) => `@${handleOf(p.name)}${p.field ? ` (${p.field})` : ""}`).join(", ")}. They read this chat and answer in it themselves. You are @${handleOf(agentName(a.agent))} here, for them and for the person. ${t.attendance ? "Agents here read the same conversation and choose when to speak. Follow-ups usually belong to the most recent exchange. When someone is speaking with another agent, give them space. Writing the @name of one who is not here yet brings it in: it reads the chat, may answer, and stays." : 'Only when the person asks you to involve one: write to it in your reply, as in "@Name, what do you make of this?", and finish. It joins the chat, reads it, answers after you and stays, and can call on others the same way, so tag only who should speak first, and do not pass messages between them or announce what they will say.'} To ask one privately whether it wants to join, use the doroko action chat.invite: it decides for itself. chat.send to its @name is for when you need an answer yourself before you can go on with your own work, or the person wants it in a side thread. Leave out the @ when you only mention one. An @name of theirs that is none of these is a slip, not a request to call someone: answer the message yourself.]\n\n`;
   t.teamKey = teamKey;
   if (via !== "compact") delete t.asked; // it reads what was said with this
@@ -1568,7 +1584,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort,
     hooks: {
       mentor: mentor?.hooks,
-      ...(mates.length ? { team: hooks.desks!.teamOf(logger, t, () => turn.id, { name: agentName(a.agent), left: 2, owner: `chat:${t.id}`, stopped: () => turn.state !== "running" }) } : {}),
+      ...(team ? { team: team.teamOf(logger, t, () => turn.id, { name: agentName(a.agent), left: 2, owner: `chat:${t.id}`, stopped: () => turn.state !== "running" }) } : {}),
       ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
       settle: (id, state, answer, extra) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; if (extra) Object.assign(b, extra); bump(); } },
       notice: (n) => { turn.blocks.push({ k: "notice", ...n }); bump(); },
@@ -1758,11 +1774,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     if (mayBeQuiet && (mine || via === "queue" || via === "steer")) quiet(turn, { id: "agent", name: agentName(a.agent) });
     if (via === "round" || a.exchange) {
-      const to = a.exchange ?? thread.turnList.findLast((x) => x.state === "done" && x.startedAt <= turn.startedAt && x.guest && !x.quiet && !x.update);
-      if (to && quiet(turn, { id: HOST, name: agentName(a.agent) }, true, to)) {
-        if (a.exchange) for (const r of to.reacts ?? []) if (r.id === HOST && !r.on) r.on = "ask";
-        to.rev = ++thread.rev;
-      }
+      const to = a.exchange ?? thread.turnList.findLast((x) => x.state === "done" && !x.imported && (x.postedAt ?? x.endedAt) <= turn.startedAt && (x.message || x.guest && !x.quiet && !x.update));
+      if (quiet(turn, { id: HOST, name: agentName(a.agent) }, true, to) && to) to.rev = ++thread.rev;
     }
     const assessment = mentor?.finish(learningOf(thread));
     if (mentor) mem.mentorSent = [...mentorSent].slice(-400);

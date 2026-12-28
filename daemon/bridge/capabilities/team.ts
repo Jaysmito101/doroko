@@ -18,7 +18,7 @@ export const invite: Action = {
   run: (s, i) => { spend(s, "invite", 3, "invitations"); return teamOf(s).invite({ agent: i.agent, note: i.note.trim(), sec: i.timeoutSec ?? 45 }); },
 };
 export const react: Action = {
-  name: "react", method: "POST", path: "/react", summary: "Put a reaction on a message, as people do when a word would be too much. Your reply still stands beside it.",
+  name: "react", method: "POST", path: "/react", summary: "React to the person's message or another agent's reply. You can still send a reply afterwards.",
   input: [{ name: "mark", type: "enum", values: [...EMOTES], required: true, desc: EMOTES.map((e) => `${e} ${REACTIONS[e]}`).join(", ") }, { name: "to", type: "string", max: 61, desc: '"message": the one you answer (default). "answer": the coding agent\'s last reply. "@name": that agent\'s last reply.' }, { name: "note", type: "string", max: 90, desc: "Why, in a few words." }],
   run: (s, i) => { spend(s, "react", 6, "reactions"); return teamOf(s).react({ mark: i.mark, to: i.to, note: i.note }); },
 };

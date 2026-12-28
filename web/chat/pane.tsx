@@ -166,11 +166,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   useEffect(() => { if (startWith) setPrefill(startWith); }, [startWith?.n]);
   const [startSide, setStartSide] = useState<{ thread: string; prefill: Prefill } | null>(null); // words for a side thread's message box, once
   useEffect(() => { if (startSide && shown.includes(startSide.thread)) setStartSide(null); }, [startSide, side, wide]);
-  const openThread = async (turn: Turn, open?: string) => {
-    // one thread per reply: if it already has one (an empty one is hidden), open that
-    open ??= meta?.threads?.find((k) => k.turn === turn.id)?.id;
+  const openThread = async (turn: Turn, open?: string, on?: "ask") => {
+    open ??= meta?.threads?.find((k) => k.turn === turn.id && k.on === on)?.id;
     if (open) { setPeek(null); setSide(open, threadId); return; }
-    try { const t = await rpc<ThreadSummary>(devId, "chat.branch", { thread: threadId, turn: turn.id }); setPeek(null); setSide(t.id, threadId); void refresh(); }
+    try { const t = await rpc<ThreadSummary>(devId, "chat.branch", { thread: threadId, turn: turn.id, ...(on ? { on } : {}) }); setPeek(null); setSide(t.id, threadId); void refresh(); }
     catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to open side threads" : (e as Error).message, true); }
   };
   // Esc closes the last side thread, unless something inside it (a field, a menu, a sheet) takes it first
@@ -342,7 +341,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         <span class={"thread-head-mark " + levelClass(level)} role="img" aria-label={`Level ${level}`} title={level > 1 ? `${level} levels down` : "Opened from the conversation"}><NestMark level={level} /></span>
         <div class="chat-title">
           <b class="truncate" title={meta?.title}>{meta ? meta.title.replace(/^↳\s*/, "") || "Side thread" : "…"}</b>
-          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the reply this was opened from" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · reply {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
+          <span class="chat-sub truncate">{meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : meta?.branch ? <><button type="button" class="chat-origin" title="Go to the original message" onClick={() => visit(meta.branch!.parent, meta.branch!.n)}>{above ? `In “${meta.branch.title.replace(/^↳\s*/, "")}”` : "Side thread"} · {meta.branch.on === "ask" ? "message" : "reply"} {meta.branch.n}</button>{meta.resolved ? " · resolved" : ""}</> : "Side thread"}</span>
         </div>
         {mentorChip}
         {mapButton}
@@ -399,8 +398,9 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {meta && !moved && !meta.mentor && <ChatParticipants dev={devId} meta={meta} onChanged={() => { void refresh(); onChanged(); }} />}
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+          origin={meta?.branchOrigin} onOrigin={meta?.branch ? () => visit(meta.branch!.parent, meta.branch!.n) : undefined}
           onSendBack={onSendBack ? sendReply : undefined}
-          threads={meta?.threads} onThread={(turn, open) => void openThread(turn, open)}
+          threads={meta?.threads} onThread={(turn, open, on) => void openThread(turn, open, on)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}

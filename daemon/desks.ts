@@ -394,8 +394,8 @@ export function inOrder(wants: string[], turns: Turn[]): string[] {
 }
 /** In its turn after others an agent may stay silent, or only react to what was said last. */
 function hush(t: Thread, turn: Turn, by: { id: string; name: string }): boolean {
-  const to = aired(t).findLast((x) => x !== turn && x.state === "done" && !x.quiet && x.startedAt <= turn.startedAt), done = !!to && quiet(turn, by, true, to);
-  if (done) to!.rev = ++t.rev;
+  const to = aired(t).findLast((x) => x !== turn && x.state === "done" && !x.quiet && x.startedAt <= turn.startedAt), done = quiet(turn, by, true, to);
+  if (done && to) to.rev = ++t.rev;
   return done;
 }
 
@@ -634,7 +634,7 @@ export function keptQuiet(t: Thread, turn: Turn, by: { id: string; name: string 
   if (words && !quiet(probe, by, true, to ?? probe)) return false;
   turn.blocks = turn.blocks.filter((b) => b.k !== "text");
   if (!turn.blocks.some((b) => b.k === "ask" || b.k === "widget" || b.k === "media" || b.k === "error")) turn.quiet = true;
-  if (to) { if (to.message) for (const r of to.reacts ?? []) if (r.id === by.id && !r.on) r.on = "ask"; touchTurn(t, to); }
+  if (to) touchTurn(t, to);
   return true;
 }
 /** The line it wrote before its helper began, once: the person sees that it is on it. It calls nobody to read. */
@@ -1301,34 +1301,51 @@ async function errand(logger: Logger, d: DeskThread, r: Running, o: Hands, e: { 
   if (!o.hands) throw new ApiError(409, "you cannot message other chats from here");
   if (r.errands >= DESK.errands) throw new ApiError(429, `at most ${DESK.errands} messages to other chats for one message`);
   if (r.job.remote && !agentPolicy().remoteMessages) throw new ApiError(403, "this device does not take messages for its agents from other devices (agents.remoteMessages)");
-  const far = e.device && e.device.toLowerCase() !== hostname().toLowerCase() ? e.device : undefined, agent = e.agent ?? o.place?.agent ?? d.agent;
-  const message = from(d, o.where) + e.message;
+  const device = e.device ?? (e.id && e.id === o.where?.thread ? o.where?.device : undefined);
+  const far = device && device.toLowerCase() !== hostname().toLowerCase() ? device : undefined, agent = e.agent ?? o.place?.agent ?? d.agent;
+  const post = e.id ? { op: "desk", q: "deliver", persona: d.desk.persona, thread: e.id, id: hex(), kind: "watch", text: e.message } as const : undefined;
   if (far) {
     if (!e.id && !e.workspace) throw new ApiError(400, 'give "id" or "workspace"');
-    const op = (e.id ? { op: "send", message, thread: e.id } : { op: "send", message, ws: e.workspace, agent }) as PeerOp & { op: "send" };
+    const op = post ?? { op: "send" as const, message: from(d, o.where) + e.message, ws: e.workspace, agent };
+    const enqueue = () => {
+      (d.desk.errands ??= []).push({ id: hex(), device: far, to: e.workspace ?? e.id!, at: Date.now(), op, thread: o.place?.id ?? d.id });
+      changed(d);
+    };
     try {
       const ch = await openChannel(far);
-      if (!e.id) { const l = await askPeer<{ id: string; name: string }[]>(ch, { op: "query", q: "workspaces" }), hit = l.filter((w) => w.id === e.workspace || w.name.toLowerCase() === e.workspace!.toLowerCase()); if (hit.length !== 1) throw new ApiError(404, `${hit.length ? "several workspaces" : "no workspace"} called that on ${far}: ask the person which of ${l.map((w) => w.name).join(", ")}`); op.ws = hit[0]!.id; }
-      const to = await askPeer<{ workspace: string; title: string }>(ch, { ...op, dry: true });
+      if (op.op === "desk") {
+        const result = await askPeer<{ sent: boolean }>(ch, op);
+        r.errands++;
+        if (!result.sent) { enqueue(); return { waiting: true, id: op.thread, device: far }; }
+        return { sent: true, id: op.thread, device: far };
+      }
+      const l = await askPeer<{ id: string; name: string }[]>(ch, { op: "query", q: "workspaces" }), hit = l.filter((w) => w.id === e.workspace || w.name.toLowerCase() === e.workspace!.toLowerCase());
+      if (hit.length !== 1) throw new ApiError(404, `${hit.length ? "several workspaces" : "no workspace"} called that on ${far}: ask the person which of ${l.map((w) => w.name).join(", ")}`);
+      const start = { ...op, ws: hit[0]!.id };
+      const to = await askPeer<{ workspace: string; title: string }>(ch, { ...start, dry: true });
       r.errands++;
-      const sent = await askPeer<{ id?: string; started: boolean }>(ch, op);
+      const sent = await askPeer<{ id?: string; started: boolean }>(ch, start);
       return { sent: true, device: far, id: sent.id ?? e.id, title: to.title || to.workspace, note: sent.started ? "It is on it: chat.wait gives the answer." : "It starts when that device has a free place." };
     } catch (x) {
       if (!(x instanceof ApiError) || x.status !== 503) throw x;
       r.errands++;
-      (d.desk.errands ??= []).push({ id: hex(), device: far, to: e.workspace ?? e.id!, at: Date.now(), op: op as unknown as Record<string, unknown>, thread: o.place?.id ?? d.id }); changed(d);
+      enqueue();
       return { waiting: true, note: `"${far}" is offline: the message goes when it is back. The person can cancel it on the Agents page.` };
     }
   }
-  if (e.id) {
-    const t = threads.get(e.id);
+  if (post) {
+    const t = threads.get(post.thread);
     if (!t || !listed(t)) throw new ApiError(404, "no such chat (chat.list shows them)");
-    if (t.id === o.place?.id) throw new ApiError(400, "that is the chat you are in: just answer");
     r.errands++;
-    try { const x = chat.enqueue(logger, { ws: t.ws, agent: t.agent, thread: t.id, prompt: message, via: "agent" }); return { sent: true, id: t.id, title: t.title, link: link(t), note: x.queuedId ? "It answers after its current reply." : "It is on it: chat.wait gives the answer." }; }
+    try {
+      const result = planRequest(logger, post) as { sent: boolean };
+      if (!result.sent) throw new ApiError(409, "the mentor is still reviewing the message");
+      return { sent: true, id: t.id, title: t.title, link: link(t) };
+    }
     catch (x) { throw new ApiError(409, (x as Error).message); }
   }
   if (!e.workspace) throw new ApiError(400, 'give "id" (a chat) or "workspace" (a new chat there)');
+  const message = from(d, o.where) + e.message;
   let w; try { w = workspaces.resolveWorkspace(e.workspace); } catch (x) { throw new ApiError(404, (x as Error).message); }
   r.errands++;
   try { const x = chat.send(logger, { ws: w.id, agent, prompt: message, via: "agent", ...(agent === o.place?.agent && o.place.model ? { model: o.place.model } : {}) }); threads.get(x.id)!.title = one(`${d.title}: ${e.message}`, 60); return { sent: true, id: x.id, title: x.title, link: link(threads.get(x.id)!), note: "It is on it: chat.wait gives the answer." }; }
@@ -1339,7 +1356,14 @@ export function cancelErrand(persona: string, id: string) { const d = must(perso
 async function deliver(logger: Logger, d: DeskThread, e: DeskErrand) {
   const said = (level: "success" | "warn", title: string) => sendNotice({ ws: threads.get(e.thread)?.ws ?? DESK_WS, thread: e.thread, kind: "notify", level, title, body: "" });
   try {
-    const ch = await openChannel(e.device), op = { ...e.op } as Extract<PeerOp, { op: "send" }>;
+    const ch = await openChannel(e.device), op = { ...e.op } as Extract<PeerOp, { op: "send" }> | Extract<DeskOp, { q: "deliver" }>;
+    if (op.op === "desk") {
+      if (!d.desk.errands?.includes(e)) return;
+      if (!(await askPeer<{ sent: boolean }>(ch, op)).sent) return;
+      d.desk.errands = d.desk.errands.filter((x) => x !== e); changed(d);
+      said("success", `${d.title}'s message reached ${e.device}`);
+      return;
+    }
     if (op.ws) { const l = await askPeer<{ id: string; name: string }[]>(ch, { op: "query", q: "workspaces" }), hit = l.filter((w) => w.id === op.ws || w.name.toLowerCase() === op.ws!.toLowerCase()); if (hit.length !== 1) throw new ApiError(404, `no single workspace "${op.ws}" there`); op.ws = hit[0]!.id; }
     if (!d.desk.errands?.includes(e)) return; // cancelled
     d.desk.errands = d.desk.errands.filter((x) => x !== e); changed(d); // before sending: twice would be worse than once with an error
@@ -1987,7 +2011,7 @@ function planRequest(logger: Logger, op: PlanRequest, device?: string) {
   watchReads(t, p, false);
   // Replaying a delivery after a lost acknowledgement must not start the task twice.
   if (t.turnList.some((x) => x.id === op.id.slice(0, 12))) return { sent: true };
-  if (busyIn(t)) return { sent: false };
+  if ((op.kind === "later" || taught(t)) && busyIn(t)) return { sent: false };
   if (op.kind === "later") {
     call(logger, t, p.id, { delivery: op.id, prompt: op.text, said: op.text, from: "Scheduled task", left: 0 });
   } else {
@@ -1995,8 +2019,12 @@ function planRequest(logger: Logger, op: PlanRequest, device?: string) {
     if (!said) return { sent: false }; // the mentor is still reading it: the agent comes back
     if (!said.text) return { sent: true, text: "" };
     const turn: Turn = { ...spoken(said.text), guest: true, id: op.id.slice(0, 12), persona: refOf(p) };
-    t.turnList.push(turn); t.turns = t.turnList.length;
-    touchTurn(t, turn); save(t);
+    chat.appendConversationTurn(t, turn);
+    if (!t.mentor) {
+      bringGuests(t);
+      callNamed(t, said.text, p.id);
+      checkConversation(logger, t);
+    }
     if (said.changed) return { sent: true, text: said.text };
   }
   return { sent: true };

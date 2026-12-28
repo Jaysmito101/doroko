@@ -163,6 +163,7 @@ describe("side threads", () => {
     const t = chat.branch(log, PARENT, "aaaaaaaaaaa1");
     expect(t.branch).toMatchObject({ parent: PARENT, turn: "aaaaaaaaaaa1", n: 1, title: "Auth work" });
     expect(t.turns).toBe(0);
+    expect(chat.poll(t.id, 0).thread.branchOrigin).toMatchObject({ text: "first answer" });
     const ctx = readFileSync(join(configDir(), "handovers", `thread-${t.id}.md`), "utf8");
     expect(ctx).toContain("first question"); expect(ctx).toContain("first answer");
     expect(ctx).not.toContain("second question"); // the parent's later turns are not the thread's context
@@ -174,6 +175,20 @@ describe("side threads", () => {
     const sib = chat.branch(log, PARENT, "aaaaaaaaaaa2");
     expect([chat.sameFamily(PARENT, t.id), chat.sameFamily(t.id, PARENT), chat.sameFamily(t.id, sib.id)]).toEqual([true, true, true]);
     expect([chat.sameFamily(PARENT, DONE), chat.sameFamily(t.id, DONE), chat.sameFamily(PARENT, PARENT)]).toEqual([false, false, false]);
+  });
+  test("a thread from the person's message opens with that message even while the reply is running", () => {
+    const parent = chat.kit.threads.get(PARENT)!;
+    const original = parent.turnList[0]!;
+    const state = original.state;
+    original.state = "running";
+    try {
+      const child = chat.branch(log, PARENT, original.id, undefined, "ask");
+      expect(child.branch).toMatchObject({ parent: PARENT, turn: original.id, on: "ask" });
+      expect(chat.poll(child.id, 0)).toMatchObject({ turns: [], thread: { branchOrigin: { name: "You", text: "first question", attachments: original.attachments } } });
+      expect(readFileSync(join(configDir(), "handovers", `thread-${child.id}.md`), "utf8")).not.toContain("first answer");
+      expect(chat.branch(log, PARENT, original.id, undefined, "ask").id).toBe(child.id);
+      chat.del(log, child.id);
+    } finally { original.state = state; }
   });
   test("side threads nest to any depth: one family, activity counts all the way up, and deleting takes everything below", () => {
     const get = (id: string) => chat.list().find((x) => x.id === id)!;
@@ -314,7 +329,18 @@ test("a chat says who is reading along: from when a watch gets new messages unti
   ask({ q: "observe", cursor: two }); expect(names()).toBeUndefined();
   expect(chat.poll(READ, 0).turns[1]!.seen?.map((x) => x.name)).toEqual(["Mo"]);
   ask({ q: "observe", cursor: one }); expect(names()).toEqual(["Mo"]);
-  expect(ask({ q: "deliver", kind: "watch", id: "abababababababab", text: "Check the cookie." })).toEqual({ sent: true }); expect(names()).toBeUndefined();
+  const delivery = { q: "deliver", kind: "watch", id: "abababababababab", text: "Check the cookie." };
+  const target = chat.kit.threads.get(READ)!;
+  target.running = true;
+  try {
+    expect(() => desks.serve(log, "Other", { op: "desk", persona: p.id, thread: READ, ...delivery } as any)).toThrow("unknown agent or home device");
+    expect(ask(delivery)).toEqual({ sent: true }); expect(names()).toBeUndefined();
+    expect(chat.poll(READ, 0).turns.at(-1)).toMatchObject({
+      prompt: "", via: "persona", guest: true, persona: { id: p.id, name: "Mo" }, blocks: [{ k: "text", text: "Check the cookie." }],
+    });
+    expect(ask(delivery)).toEqual({ sent: true });
+    expect(target.turnList.filter((x) => x.id === delivery.id.slice(0, 12))).toHaveLength(1);
+  } finally { target.running = false; }
 });
 
 test("a question left open is answered to the agent that asked, in the chat it was asked in", async () => {
@@ -347,10 +373,17 @@ test("reactions: the person's and an agent's, here or from another device, and w
   await h.react({ mark: "agree" }); expect(turn().reacts).toMatchObject([{ id: p.id, mark: "agree", on: "ask" }]);
   await asked(h, { do: "react", input: { mark: "done", to: "answer", note: "tested" } }); expect(turn().reacts[1]).toMatchObject({ mark: "done", note: "tested" }); expect(turn().reacts[1].on).toBeUndefined();
   await expect(asked(h, { do: "react", input: { mark: "<b>" } })).rejects.toThrow("a reaction is one of"); await expect(h.react({ mark: "agree", to: "@Nobody" })).rejects.toThrow("no agent");
-  await expect(team(log, chat.kit.threads.get(ID)!, () => "", { name: "Claude", left: 0 }).react({ mark: "agree" })).rejects.toThrow("only for agents");
   const rev = turn().rev; chat.react(ID, "aaaaaaaaaad1", "love", undefined, true); expect(turn().rev).toBeGreaterThan(rev);
   expect(chat.nods(turn(), 0, p.id)).toBe("(The person ❤️)"); expect(chat.nods(turn())).toContain('Ria 👍 on "is it safe?"');
   chat.react(ID, "aaaaaaaaaad1", "love", undefined, false); expect(turn().reacts).toHaveLength(2); expect(() => chat.react(ID, "aaaaaaaaaaff", "love", undefined, true)).toThrow("unknown message");
+  const at = chat.kit.threads.get(ID)!;
+  const message = { ...turn(), id: "aaaaaaaaaad3", message: { invited: [] }, prompt: "Here is my update", quiet: true, blocks: [], reacts: [] };
+  const colleague = { ...turn(), id: "aaaaaaaaaad4", via: "agent", prompt: "A message from another agent", reacts: [] };
+  at.turnList.splice(1, 0, message, colleague);
+  await h.react({ mark: "love" });
+  await team(log, at, () => colleague.id, { name: "Claude", left: 0 }).react({ mark: "done" });
+  expect(message.reacts).toMatchObject([{ id: p.id, mark: "love", on: "ask" }, { id: "agent", mark: "done", on: "ask" }]);
+  expect(colleague.reacts).toEqual([]);
 });
 
 test("a question of an agent on another device: the answer goes there, or starts its next message once that reply is over", async () => {

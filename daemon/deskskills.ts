@@ -85,7 +85,8 @@ Do these with the doroko tool, {"action", "input"}, without reading a guide firs
 - what was really done in a chat, with commands and their output: chat.read {"id", "detail": true}
 - something said before that you do not see: chat.search {"about": "two to six words"}
 - do or remind later: triggers.schedule {"task", "inMinutes"}. Watch this chat: triggers.watch {"task"}
-- tell or ask another agent or chat: chat.send {"to": "@name" or a chat id, "message"}
+- post as yourself in an existing chat or side thread: chat.send {"to": "chat id", "message"} (add "device" if it is elsewhere). Start a side thread with chat.post {"where": "thread", "message"}. To ask another agent directly, use chat.send with its "@name".
+- react to the person's message even if you also have a reply: chat.react {"to": "message", "mark": "agree"} for 👍.
 To remember something lasting, append two lines to the end of notes/lessons.md with your shell or file tool: "## The person's taste", "## Facts" or "## My views", then "- topic: what holds". Doroko sorts them in.
 Your skills are files in your home. Read the one that fits first, unless you still have it in front of you:
 ${Object.entries(SKILLS).map(([path, { when }]) => `- ${path}: ${when}`).join("\n")}${own.map((x) => `\n- ${x.path} (yours): ${x.when}`).join("")}

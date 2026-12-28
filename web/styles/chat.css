@@ -102,6 +102,8 @@ h3 > .thread-fold { padding: 0; }
 /* messages may run wide; the message box below them keeps its own, narrower width */
 .chatsplit { --chat-w: 1120px; }
 .transcript-in { max-width: var(--chat-w, 1120px); margin: 0 auto; padding: var(--sp-3) var(--sp-3) var(--sp-5); }
+.thread-opening-message { margin-bottom: var(--sp-3); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-4); background: var(--surface); }
+.thread-opening-message > .chat-origin { margin-bottom: var(--sp-2); color: var(--text-3); font-size: var(--fs-xs); }
 .turn { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-3) 0 var(--sp-4); }
 .turn-wrap:last-child .turn { animation: arrive .18s ease-out; }
 .divider { display: flex; align-items: center; gap: 12px; padding: var(--sp-2) 0; font-size: var(--fs-xs); color: var(--text-3); text-align: center; }

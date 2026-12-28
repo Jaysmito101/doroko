@@ -41,11 +41,12 @@ export const undecided = (blocks: Turn["blocks"]): boolean => blocks.every((b) =
 const bare = (s: string) => s.replace(/\uFE0F/g, "").trim();
 /** A finished reply that is only a reaction, or a wish to stay silent, becomes just that. `silent`: whether it may be the second. `to`: the reply it answers, when that is no message of the person's. */
 export function quiet(turn: Turn, by: { id: string; name: string }, silent = true, to?: Turn): boolean {
-  if (turn.state !== "done" || !turn.prompt && !to) return false;
+  if (turn.state !== "done") return false;
   const said = bare(turn.blocks.map((b) => b.k === "text" ? b.text : "").join("")), mark = EMOTES.find((m) => bare(REACTIONS[m]) === said);
+  if (mark && !turn.prompt && !to) return false;
   if (!mark && !(silent && (/^\(no reply\)\.?$/i.test(said) || said.length < SHORT && /\(no reply\)\W*$/i.test(said)))) return false; // (some say first that they will say nothing)
   turn.blocks = turn.blocks.filter((b) => b.k !== "text"); turn.quiet = true;
-  if (mark) (to ?? turn).reacts = reacted((to ?? turn).reacts, { ...by, mark, at: Date.now(), ...(to ? {} : { on: "ask" as const }) });
+  if (mark) (to ?? turn).reacts = reacted((to ?? turn).reacts, { ...by, mark, at: Date.now(), ...(!to || to.message ? { on: "ask" as const } : {}) });
   return true;
 }
 /** What shows under a message ("ask") or under a reply, by kind: reactions, and the nods of those who only read it. */

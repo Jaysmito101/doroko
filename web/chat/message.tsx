@@ -1,7 +1,7 @@
 import { Preview } from "../local.tsx";
 import type { ComponentChildren } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
-import type { Block, BranchView, Turn } from "../../shared/agentchat.ts";
+import type { Block, BranchOrigin, BranchView, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { Menu } from "../menu.tsx";
@@ -70,7 +70,7 @@ const useAgent = (dev: string, name?: string) => { const p = usePeople(dev, !!na
 const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona" | "round" | "call">, [IconName, string]> = { resume: ["refresh", "Continued after usage reset"], schedule: ["calendar", "Scheduled"], queue: ["calendar", "From the calendar"], handover: ["share", "Handover"], steer: ["send", "Steered"], widget: ["sidebar", "From a widget"], compact: ["minimize", "Compacted"], agent: ["agent", "From an agent"], event: ["history", "Something the agent waited for"], answer: ["check", "Your answer"] };
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
-export function UserMessage({ turn, at, onEdit }: { turn: Turn; at: Place; onEdit?: (text: string) => void }) {
+export function UserMessage({ turn, at, onEdit, threads, onThread }: { turn: Turn; at: Place; onEdit?: (text: string) => void; threads?: BranchView[]; onThread?: (open?: string) => void }) {
   const devId = at.devId;
   const asked = turn.via === "agent", long = asked ? turn.prompt.length > 480 || turn.prompt.split("\n").length > 6 : turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
   const [open, setOpen] = useState(false), from = useAgent(devId, asked ? turn.by : undefined), to: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, [profile, setProfile] = useState(false);
@@ -83,6 +83,7 @@ export function UserMessage({ turn, at, onEdit }: { turn: Turn; at: Place; onEdi
         <div class="msg-tools">
           {at.who && <ReactButton {...spot} />}
           <CopyButton text={turn.prompt} label="Copy message" />
+          {onThread && !threads?.length && <IconButton icon="thread" label="Start a thread from your message" onClick={() => onThread()} />}
           {onEdit && <IconButton icon="pencil" label="Edit and send again" onClick={() => onEdit(turn.prompt)} />}
         </div>
       </Head>
@@ -92,8 +93,21 @@ export function UserMessage({ turn, at, onEdit }: { turn: Turn; at: Place; onEdi
         {long && <button type="button" class="more-text" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}
       </div>
       <Reactions {...spot} can={!!at.who} />
+      {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={onThread} />}
     </div>
   );
+}
+
+export function ThreadOpeningMessage({ message, at, onOpen }: { message: BranchOrigin; at: Place; onOpen?: () => void }) {
+  return <div class="thread-opening-message">
+    {onOpen && <button type="button" class="chat-origin" onClick={onOpen}>Original message</button>}
+    <div class="msg">
+      <Head name={message.name} face={<Face icon={message.name === "You" ? "user" : "message"} you={message.name === "You"} />} time={message.at} />
+      {!!message.attachments?.length && <div class="atts">{message.attachments.map((a) => a.file ? <span key={a.id} class="chip"><Icon name="file" size={12} />{a.name} · {fmtSize(a.size)}</span> : <Attached key={a.id} devId={at.devId} id={a.id} name={a.name} size={a.size} />)}</div>}
+      {message.text && (message.name === "You" ? <div class="bubble"><p>{message.text}</p></div> : <div class="reply"><Markdown text={message.text} fileHref={(path) => fileHref(at, path)} /></div>)}
+      {message.media?.map((b) => <MediaCard key={b.id} devId={at.devId} b={b} />)}
+    </div>
+  </div>;
 }
 
 const short = (n: number) => (n >= 1_000_000 ? (n / 1_000_000).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(n >= 10_000 ? 0 : 1) + "k" : String(n));

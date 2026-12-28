@@ -644,7 +644,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       for (const x of p.pins) { const r = relPath(x); if (!r) return null; pins.push(r); }
       return { thread: p.thread, pins };
     }
-    case "chat.branch": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
+    case "chat.branch": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) && (p.on === undefined || p.on === "ask") ? { thread: p.thread, turn: p.turn, ...(p.on === "ask" ? { on: "ask" } : {}) } : null;
     case "chat.undo": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
     case "chat.queue.move":
       return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && HEX16.test(p.id) && Number.isInteger(p.to) && (p.to as number) >= 0 && (p.to as number) < 100

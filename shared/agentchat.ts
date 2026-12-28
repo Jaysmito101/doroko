@@ -231,6 +231,8 @@ export type ThreadSummary = {
   pins?: string[];
   /** A side thread: opened from one reply of another conversation, with that conversation's history up to it as its starting context. */
   branch?: BranchOf;
+  /** The parent message shown above the side thread's own messages. */
+  branchOrigin?: BranchOrigin;
   /** This conversation's side threads, by the reply each was opened from. */
   threads?: BranchView[];
   /** Put away: by the person, or (`auto`) after RESOLVE_AFTER_MS without activity. A new message, or reopening it, brings it back. */
@@ -246,8 +248,9 @@ export type TreeNode = { id: string; parent?: string; n?: number; depth: number;
 export type SharedNote = { id: string; from: string; title: string; text: string; at: number };
 /** A main conversation and everything below it, each parent before its threads. */
 export type ThreadTree = { root: string; nodes: TreeNode[]; notes: SharedNote[] };
-export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number };
-export type BranchView = { /** When its own last message was, and those of the threads below it. */ at?: number; below?: { id: string; at: number }[]; id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
+export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number; on?: "ask" };
+export type BranchOrigin = { name: string; at: number; text: string; attachments?: Attachment[]; media?: Extract<Block, { k: "media" }>[] };
+export type BranchView = { /** When its own last message was, and those of the threads below it. */ at?: number; below?: { id: string; at: number }[]; id: string; turn: string; on?: "ask"; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
 export type QueuedView = { id: string; prompt: string; /** Pictures and files. */ images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
 export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer";

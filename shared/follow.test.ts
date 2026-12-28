@@ -87,6 +87,10 @@ test("a reply that is only a reaction or a wish to stay silent leaves no reply; 
   const none = t("(no reply)"); expect(quiet(none, by)).toBe(true); expect(none.reacts).toBeUndefined(); expect(quiet(t("(no reply)"), by, false)).toBe(false); expect(quiet(t("They asked us to stop. (no reply)"), by)).toBe(true); expect(quiet(t("They asked us to stop. (no reply)"), by, false)).toBe(false);
   for (const s of ["👍 Done", "👍👍", "", "no reply"]) expect(quiet(t(s), by)).toBe(false);
   expect(quiet(t("👍", { state: "error" }), by)).toBe(false); expect(quiet(t("👍", { prompt: "" }), by)).toBe(false);
+  const silentRound = t("(no reply)", { prompt: "", via: "round" });
+  expect(quiet(silentRound, by)).toBe(true);
+  expect(silentRound).toMatchObject({ quiet: true, blocks: [] });
+  expect(silentRound.reacts).toBeUndefined();
 });
 
 test("the main agent hears others: nothing, a reaction, or it answers", async () => {

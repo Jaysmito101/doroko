@@ -298,7 +298,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.queue.send": return chat.sendQueued(logger, p.thread as string, p.id as string);
     case "chat.queue.remove": return chat.removeQueued(p.thread as string, p.id as string);
     case "chat.pins": return chat.setPins(p.thread as string, p.pins as string[]);
-    case "chat.branch": return chat.branch(logger, p.thread as string, p.turn as string);
+    case "chat.branch": return chat.branch(logger, p.thread as string, p.turn as string, undefined, p.on === "ask" ? "ask" : undefined);
     case "chat.undo": return chat.undoTurn(logger, p.thread as string, p.turn as string);
     case "chat.queue.edit": return chat.editQueued(p.thread as string, p.id as string, p.prompt as string);
     case "chat.queue.move": return chat.moveQueued(p.thread as string, p.id as string, p.to as number);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { unprompted, type BranchView, type HandoverFrom, type ThreadPoll, type ThreadSummary, type Turn } from "../../shared/agentchat.ts";
+import { unprompted, type BranchOrigin, type BranchView, type HandoverFrom, type ThreadPoll, type ThreadSummary, type Turn } from "../../shared/agentchat.ts";
 import type { DeskPlace } from "../../shared/desk.ts";
 import { rpc, toast } from "../api.ts";
 import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
@@ -9,7 +9,7 @@ import { IconButton } from "../ui.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
 import { uploadFile, uploadImage } from "./images.ts";
-import { AssistantMessage, type Place, type Speaker, UserMessage } from "./message.tsx";
+import { AssistantMessage, ThreadOpeningMessage, type Place, type Speaker, UserMessage } from "./message.tsx";
 import { DeskContext } from "../agents.tsx";
 import { ReadingNow } from "../persona.tsx";
 import { markSeen, seenAt } from "../unread.ts";
@@ -178,7 +178,7 @@ type DeskHistory = { sourceLink?: (place: DeskPlace) => string | undefined };
 const TASK_HEADER = "[Scheduled task. Do this now, without scheduling it again.]";
 
 function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread, onSendBack, inDesk, sourceLink }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void; inDesk: boolean; sourceLink?: string;
-  threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void; onSendBack?: (turn: Turn, direct: boolean) => void }) {
+  threads?: BranchView[]; onThread?: (turn: Turn, open?: string, on?: "ask") => void; onSendBack?: (turn: Turn, direct: boolean) => void }) {
   const fn = useRef({ onRetry, onEdit, onThread, onSendBack }); fn.current = { onRetry, onEdit, onThread, onSendBack };
   const edit = !!onEdit && latest && turn.state !== "running";
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
@@ -193,12 +193,14 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
     // Older DM history stores scheduled runs as ordinary prompts with a daemon-authored preamble.
     const scheduled = inDesk && turn.prompt.startsWith(TASK_HEADER + "\n");
     const task = scheduled ? turn.prompt.slice(TASK_HEADER.length).trimStart().split("\n\n[Source chat ", 1)[0] : "";
-    const user = !unprompted(turn) && <UserMessage turn={turn} at={at} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />;
+    const ownMessage = !turn.imported && (turn.message || (!turn.via || turn.via === "queue" || turn.via === "steer" || turn.via === "call" || turn.via === "answer") && (turn.prompt.trim() || turn.attachments.length));
+    const user = !unprompted(turn) && <UserMessage turn={turn} at={at} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined}
+      threads={threads?.filter((k) => k.on === "ask")} onThread={ownMessage && onThread ? (open) => fn.current.onThread?.(turn, open, "ask") : undefined} />;
     return <div class={"turn" + (inDesk && source ? " desk-from-chat" : "")}>
       {context}
       {!scheduled && (inDesk && source && user && turn.state !== "running" ? <details class="desk-prompt"><summary>Original message</summary>{user}</details> : user)}
       <AssistantMessage turn={turn} at={at} latest={latest} compactWork={inDesk} scheduledTask={scheduled ? task : undefined} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
-        threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
+        threads={threads?.filter((k) => k.on !== "ask")} onThread={!turn.message && onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
         onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
     </div>;
   }, [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, at.who?.name, at.who?.persona?.v, tKey, !!onThread, !!onSendBack, inDesk, sourceLink]);
@@ -241,13 +243,13 @@ export function takeJump(q: URLSearchParams, main: string) {
   setTimeout(() => { for (const f of wantSubs) f(); }); // it may be open already
 }
 
-export function Transcript({ turns, at: place, who, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack, desk }: { turns: Turn[]; at: Place; who: Speaker; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void; desk?: DeskHistory;
+export function Transcript({ turns, at: place, who, reading, from, origin, onOrigin, onRetry, onEdit, onQuote, threads, onThread, onSendBack, desk }: { turns: Turn[]; at: Place; who: Speaker; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; origin?: BranchOrigin; onOrigin?: () => void; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void; desk?: DeskHistory;
   /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
   onSendBack?: (turn: Turn, direct: boolean) => void;
   /** This conversation's side threads, and opening one (or a new one, without `open`) from a reply. */
-  threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void }) {
+  threads?: BranchView[]; onThread?: (turn: Turn, open?: string, on?: "ask") => void }) {
   const at: Place = { ...place, who };
-  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null), rows = useRef<HTMLDivElement>(null), newMark = useRef<HTMLDivElement>(null);
   // "New since you left": the replies that arrived while this conversation was not open here
   // (only replies from while you were away: ones that start while it is open here, your own included, you watch arrive)
   const lastSeen = useLastSeen(at.threadId, turns);
@@ -286,14 +288,14 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
   const shownTurns = useRef(turns); shownTurns.current = turns;
   const seek = () => {
     if (wanted?.thread !== at.threadId) return;
-    const n = wanted.turn ? shownTurns.current.findIndex((t) => t.id === wanted!.turn) + 1 : wanted.reply, reply = inner.current?.children[n - 1];
+    const n = wanted.turn ? shownTurns.current.findIndex((t) => t.id === wanted!.turn) + 1 : wanted.reply, reply = rows.current?.children[n - 1];
     const el = wanted.turn && reply?.querySelector(".ask-open") || reply; // a question: its card, not the start of a long reply
     if (!el) { if (wanted.turn && shownTurns.current.length) wanted = null; return; }
     wanted = null; back.current = undefined; held.current = true; follow.current = false; setAway(true);
     el.scrollIntoView({ block: el === reply ? "start" : "center" }); el.classList.remove("found"); void (el as HTMLElement).offsetWidth; el.classList.add("found");
   };
   const goBack = () => {
-    const p = back.current, el = p && inner.current?.children[p.reply] as HTMLElement | undefined, b = box.current;
+    const p = back.current, el = p && rows.current?.children[p.reply] as HTMLElement | undefined, b = box.current;
     if (!p || !el || !b) return;
     back.current = undefined; held.current = true; follow.current = false; setAway(true);
     b.scrollTop += el.getBoundingClientRect().top - b.getBoundingClientRect().top + p.into; top.current = b.scrollTop;
@@ -312,14 +314,16 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
     setAway(gap >= NEAR && !follow.current);
     if (back.current) return; // not there yet
     if (follow.current) { places.delete(at.threadId); return; }
-    const y = b.getBoundingClientRect().top, rows = [...inner.current!.children], i = rows.findIndex((r) => r.getBoundingClientRect().bottom > y);
-    if (i >= 0) places.set(at.threadId, { reply: i, into: y - rows[i]!.getBoundingClientRect().top });
+    const y = b.getBoundingClientRect().top, items = [...rows.current!.children], i = items.findIndex((r) => r.getBoundingClientRect().bottom > y);
+    if (i >= 0) places.set(at.threadId, { reply: i, into: y - items[i]!.getBoundingClientRect().top });
   };
   const jump = () => { const b = box.current!; setFresh(false); b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }); };
   return (
     <div class="transcript-wrap">
       <div class="transcript" ref={box} onScroll={onScroll} role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
         <div class="transcript-in" ref={inner}>
+          {origin && <ThreadOpeningMessage message={origin} at={at} onOpen={onOrigin} />}
+          <div class="transcript-turns" ref={rows}>
           {turns.map((t, i) => {
             const prev = turns[i - 1], hidden = t.participating && t.quiet && !t.blocks.length;
             return (
@@ -332,6 +336,7 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
               </div>
             );
           })}
+          </div>
           {!!reading?.length && <ReadingNow dev={at.devId} who={reading} />}
         </div>
       </div>
