@@ -5,4 +5,4 @@ export type Live = { proc: Bun.Subprocess | null; stopped: boolean; steered?: bo
 export const threads = new Map<string, Thread>();
 export const live = new Map<string, Live>(); // thread id -> its running turn's process
 /** Agents with a session of their own: desks.ts puts itself here. */
-export const hooks: { desks?: Pick<typeof import("./desks.ts"), "call" | "talk" | "nextIn" | "stopIn" | "stopTurn" | "compact" | "stop" | "deskOf" | "reachable" | "closed" | "lurk" | "readingIn" | "forget" | "widgetAway" | "answerAway" | "joinConversation" | "bringGuests" | "presenceOf" | "checkConversation" | "leaveConversation"> & { teamOf: typeof import("./team.ts").team } } = {};
+export const hooks: { desks?: Pick<typeof import("./desks.ts"), "call" | "talk" | "nextIn" | "callNamed" | "stopIn" | "stopTurn" | "compact" | "stop" | "deskOf" | "reachable" | "closed" | "lurk" | "readingIn" | "forget" | "widgetAway" | "answerAway" | "joinConversation" | "bringGuests" | "presenceOf" | "checkConversation" | "leaveConversation"> & { teamOf: typeof import("./team.ts").team } } = {};

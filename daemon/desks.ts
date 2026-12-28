@@ -229,11 +229,12 @@ function settle(j: DeskJob, why: string) {
 }
 function finishTurn(t: Thread, turn: Turn, state: Turn["state"], note?: string) {
   if (note) turn.blocks.push({ k: "notice", level: "info", title: note, body: "" });
+  if (turn.invited && !turn.invited.answer) { turn.blocks = []; turn.invited.answer = "failed"; turn.invited.why = note ?? "it was stopped"; state = "done"; } // the chat shows nothing of it
   delete turn.held; turn.state = state; turn.endedAt = Date.now(); touchTurn(t, turn);
 }
 
 // ---------------- being called ----------------
-type Call = { delivery?: string; prompt?: string; participation?: true; /** It reads what was said after this. */ after?: number; /** The agent that asks, when it is not the person. */ from?: string; /** The person answered a question of its earlier reply. */ answers?: true; said: string; next?: string[]; left?: number; errands?: number; images?: string[]; files?: string[]; mentions?: string[] };
+type Call = { delivery?: string; prompt?: string; participation?: true; /** It reads what was said after this. */ after?: number; /** The agent that asks, when it is not the person. */ from?: string; /** Only whether it wants to join; `prompt` says why. */ invite?: true; /** The person answered a question of its earlier reply. */ answers?: true; said: string; next?: string[]; left?: number; errands?: number; images?: string[]; files?: string[]; mentions?: string[] };
 /** Call an agent into a conversation: its reply shows there at once, waiting for its turn. */
 export function call(logger: Logger, t: Thread, persona: string, c: Call): Turn {
   const p = personas.get(persona), d = deskOf(persona);
@@ -248,9 +249,10 @@ export function call(logger: Logger, t: Thread, persona: string, c: Call): Turn 
     ...(d?.model ? { model: d.model } : {}), attachments: c.prompt === undefined ? [] : chat.kit.attachedTo(images, (c.files ?? []).map(chat.kit.chatFile)), ...(c.mentions?.length && c.prompt !== undefined ? { mentions: c.mentions } : {}) };
   if (d === t) delete turn.guest; // its own page
   if (c.participation) { turn.prompt = ""; turn.via = "round"; turn.participating = true; turn.quiet = true; }
+  if (c.invite) { turn.prompt = ""; turn.via = "round"; turn.participating = true; turn.quiet = true; turn.invited = { by: one(c.from ?? "Another agent", 60) }; }
   t.turnList.push(turn); t.turns = t.turnList.length; delete t.resolved; touchTurn(t, turn); save(t);
   if (!d) { void callRemote(logger, t, turn, p, c); return turn; }
-  d.desk.jobs.push({ id: hex(), kind: "call", thread: t.id, turn: turn.id, at: now, prompt: c.prompt ?? "", said: c.said, ...(c.images?.length ? { images: c.images } : {}), ...(c.files?.length ? { files: c.files } : {}), ...(c.mentions?.length ? { mentions: c.mentions } : {}), ...(c.next?.length ? { next: c.next } : {}), ...(c.participation ? { participation: "work" as const, after: c.after ?? 0 } : {}), left: c.left ?? ROUND - 1, ...(c.errands ? { errands: c.errands } : {}), ...(c.from ? { from: c.from } : {}) });
+  d.desk.jobs.push({ id: hex(), kind: "call", thread: t.id, turn: turn.id, at: now, prompt: c.prompt ?? "", said: c.said, ...(c.images?.length ? { images: c.images } : {}), ...(c.files?.length ? { files: c.files } : {}), ...(c.mentions?.length ? { mentions: c.mentions } : {}), ...(c.next?.length ? { next: c.next } : {}), ...(c.participation ? { participation: "work" as const, after: c.after ?? 0 } : {}), ...(c.invite ? { invite: true as const } : {}), left: c.left ?? ROUND - 1, ...(c.errands ? { errands: c.errands } : {}), ...(c.from ? { from: c.from } : {}) });
   save(d); pump(logger, d);
   return turn;
 }
@@ -265,13 +267,14 @@ export function talk(logger: Logger, d: DeskThread, a: { prompt: string; deliver
 }
 /** After a reply: whoever is still to answer, or was called on by name in it. */
 export function nextIn(logger: Logger, t: Thread, reply: string, me: string | undefined, a: { next?: string[]; left?: number; said: string; errands?: number } & Pick<Call, "images" | "files" | "mentions">) {
+  if (!a.next?.length && me !== undefined && (a.left ?? 0) > 0) callNamed(t, reply, me);
   if (t.attendance && !a.next?.length) { checkConversation(logger, t); return; }
   const left = a.left ?? 0;
   if (!personas.enabled() || !threads.has(t.id)) return;
   const now = talkers(t);
   if (left <= 0 || now.spoken >= TALK.replies) return heardOut(logger, t, me);
   if (a.next?.length && a.said && now.asked && now.asked !== a.said) a = { ...a, next: [] }; // the person wrote something else meanwhile (stop, or a new point): whoever was in line reads that first
-  const here = closed(t) ? [] : reachable(), host = chat.hostIn(t), [seat, ...next] = chat.nextSeats(reply, a.next ?? [], me, HOST, [...here, ...host]).filter((id) => id === "" ? host.length : personas.get(id));
+  const here = closed(t) ? [] : reachable(), host = chat.hostIn(t), [seat, ...next] = chat.nextSeats(reply, a.next ?? [], me, HOST, [...here, ...host]).filter((id) => id === "" ? host.length : personas.get(id) && (a.next?.includes(id) || !removed(t, id)));
   if (seat === undefined) return heardOut(logger, t, me);
   const rest = seat === "" || me === HOST ? left - 1 : Math.max(1, left - 1); // agents among themselves end it when they are done; the main agent is not called on and on
   try {
@@ -423,7 +426,7 @@ const attendanceRef = (t: Thread, id: string) => id === HOST ? hostRef(t) : pers
 const guestHere = (t: Thread, id: string) => id === mainOf(t) || !!t.attendance?.[id] && personas.enabled() && !closed(t) && readsIn(t, id);
 const workingHere = (t: Thread, id: string) => id === HOST ? !!chat.sessionRunning(t) : running.get(id)?.job.thread === t.id ||
   [...remoteCalls].some((call) => call.thread === t.id && call.persona === id && !call.stopped) ||
-  t.turnList.some((x) => x.participating && x.persona?.id === id && x.state === "running");
+  t.turnList.some((x) => x.participating && !x.invited && x.persona?.id === id && x.state === "running");
 
 /** Guests belong to the whole conversation, its side threads included. Each thread keeps a seat of its own only for how far they have read there. */
 const guestIn = (t: Thread, id: string) => id !== mainOf(t) && !!t.attendance?.[id];
@@ -448,12 +451,73 @@ function presenceNotice(t: Thread, joined: boolean, people: PersonaRef[], why?: 
   chat.appendConversationTurn(t, { id: hex(6), prompt: "", via: "persona", quiet: true, startedAt: now, endedAt: now, state: "done", attachments: [], blocks: [], rev: 0, presence: { joined, people, ...(why ? { why } : {}) } });
 }
 
-export function joinConversation(t: Thread, p: Persona, why?: string) {
+export function joinConversation(t: Thread, p: Persona, why?: string, /** The agent that brought it in. */ by?: string) {
   if (closed(t) || !readsIn(t, p.id) || p.id === mainOf(t)) return;
   const here = seatedAnywhere(t, p.id), seats = t.attendance ??= { [mainOf(t)]: { until: 0 } };
-  seats[p.id] = { ...seats[p.id], until: 0, ...(!here && why ? { why } : {}) };
+  seats[p.id] = { ...seats[p.id], until: 0, ...(!here && why ? { why } : {}), ...(!here && by ? { brought: by } : {}) };
   if (!here) presenceNotice(t, true, [refOf(p)], why);
   else chat.kit.save(t);
+}
+
+// Agents bring each other in. The person decides who stays out, so whoever they removed is never brought back this way.
+/** How many agents that others brought in may be in one conversation. */
+const BROUGHT = 3;
+const outOf = (t: Thread, id: string) => [t, ...chat.kit.threadsAbove(t.id)].flatMap((x) => x.notReading ?? []).filter((x) => x.id === id);
+/** Taken out by the person, not gone by itself. */
+export const removed = (t: Thread, id: string) => outOf(t, id).some((x) => !x.own);
+/** Why an agent may not bring this one into the conversation now, if so. `but`: the invitation being answered. */
+export function mayNotBring(t: Thread, id: string, but?: Turn): string | undefined {
+  const name = personas.get(id)?.name ?? "that agent", family = chat.kit.familyThreads(t), turns = family.flatMap((x) => x.turnList);
+  if (!personas.enabled() || !agentPolicy().enabled || closed(t)) return "the person keeps agents out of this chat";
+  if (t.desk) return "this is a private page: only the person invites agents here";
+  if (t.mentor || t.helper || t.handedOver) return "only the person calls agents into this chat";
+  if (id === mainOf(t) || seatedAnywhere(t, id)) return `${name} is in this chat already`;
+  if (removed(t, id)) return `the person removed ${name} from this chat: only they can let it back in`;
+  const since = Math.max(0, ...turns.filter((x) => x !== but && fromPerson(x)).map((x) => x.startedAt));
+  if (turns.some((x) => x !== but && x.startedAt >= since && (x.invited && x.persona?.id === id && x.invited.answer !== "failed" || x.presence?.joined && x.presence.people.some((p) => p.id === id)))) return `${name} was asked or here already since the person last wrote: leave it at that`;
+  const brought = new Set([...family.flatMap((x) => Object.entries(x.attendance ?? {}).flatMap(([who, seat]) => seat.brought ? [who] : [])), ...turns.flatMap((x) => x !== but && x.invited && x.state === "running" && x.persona ? [x.persona.id] : [])]);
+  if (brought.size >= BROUGHT) return `agents already brought ${BROUGHT} others into this chat: the person can call in more`;
+}
+export function bringIn(t: Thread, p: Persona, by: string, why: string) {
+  if (outOf(t, p.id).length) chat.setReads(t.id, p.id, true); // it had left by itself
+  joinConversation(t, p, why, by);
+}
+/** An agent wrote the @name of others who are not here: they join, read it and decide what to say. */
+export function callNamed(t: Thread, reply: string, me: string) {
+  const by = nameIn(t, me);
+  for (const id of chat.nextSeats(reply, [], me, HOST, reachable())) {
+    const p = id && id !== me ? personas.get(id) : undefined;
+    if (p && !mayNotBring(t, p.id)) bringIn(t, p, by, `called by ${by}`);
+  }
+}
+/** What goes with an invitation: it is asked in its own session, and only its yes brings it into the chat. */
+const inviteNote = (t: Thread, by: string) => `[This is an invitation, not a call. ${by} asks whether you want to join the chat ${JSON.stringify(one(safeText(t.title)))}, which you are not part of. What was said there is above. Decide for yourself, as a colleague would: join if you have something to add or want to follow it; pass if it is not your field, it is settled, or the person there wanted only certain agents or quiet. Do no work now. Answer in one of these two ways, with nothing before it:
+JOIN, and on the next line the first thing you want to say there, if anything. From then on you read what is new there, until you leave.
+PASS: why, in a few words. Only ${by} is told, and the chat shows nothing.]\n\n`;
+export function inviteAnswer(words: string): { join: boolean; words: string; why: string } {
+  const text = words.trim().replace(/^[*_`"']+(?=JOIN|PASS)/, ""), yes = /^JOIN\b[*_`"']*[ \t]*[:.,!–—-]*\s*/.exec(text), no = /^PASS\b[*_`"']*[ \t]*[:.,!–—-]*\s*/.exec(text);
+  return yes ? { join: true, words: text.slice(yes[0].length).trim(), why: "" } : { join: false, words: "", why: no ? one(text.slice(no[0].length), 200) : "" };
+}
+/** It decided. A yes seats it and posts its first words; anything else leaves nothing in the chat. */
+function settleInvite(logger: Logger, t: Thread, turn: Turn, p: Persona, blocks: Block[], note: string) {
+  const inv = turn.invited!, got = inviteAnswer(finalWords(blocks)), fault = blocks.findLast((b): b is Extract<Block, { k: "error" }> => b.k === "error")?.text;
+  const no = turn.state === "done" ? got.join ? mayNotBring(t, p.id, turn) : undefined : fault ?? "it was stopped";
+  turn.blocks = []; turn.quiet = true; turn.state = "done"; delete turn.held; // (a failed one is told to whoever asked, not to the chat)
+  inv.answer = no ? "failed" : got.join ? "joined" : "passed"; const why = no ?? got.why; if (why) inv.why = why;
+  if (inv.answer === "joined") {
+    const about = one(safeText(note), 90);
+    bringIn(t, p, inv.by, `${inv.by} asked them to join${about ? `: ${about}` : ""}`);
+    if (got.words) { turn.blocks = [{ k: "text", text: got.words }]; if (!keptQuiet(t, turn, { id: p.id, name: p.name }, undefined)) { finishParticipation(t, turn); tellReply(t, turn); callNamed(t, got.words, p.id); } }
+    checkConversation(logger, t);
+  }
+  logger.info(`agent thread ${t.id}: ${p.id} was invited (${inv.answer})`);
+  touchTurn(t, turn); save(t);
+}
+/** Whoever asked for an answer has it: it is not called to read that again. */
+export function tookAnswer(t: Thread, id: string, turn: Turn) {
+  const seat = t.attendance?.[id]; if (!seat) return;
+  const now = t.turnList.findLast((x) => x.state === "running" && writer(t, x) === id), fresh = saidAfter(t, id, Math.max(readUpTo(t, id), now?.startedAt ?? 0));
+  if (fresh.length && fresh.every((x) => x === turn)) { seat.read = turn.id; chat.kit.saveSoon(t); }
 }
 
 /** Whoever follows the conversation follows every thread of it: they take a seat in one as soon as something is said there. */
@@ -500,7 +564,7 @@ function readUpTo(t: Thread, id: string): number {
 }
 /** What others said here since then, oldest first. */
 const saidAfter = (t: Thread, id: string, after: number) => aired(t).filter((x) => exchangeMessage(x) && writer(t, x) !== id && when(x) > after).sort((a, b) => when(a) - when(b));
-function seatRead(t: Thread, id: string) {
+export function seatRead(t: Thread, id: string) {
   const seat = t.attendance?.[id], last = presenceMessage(t);
   if (!seat || !last) return;
   seat.read = last.id;
@@ -522,7 +586,7 @@ const nameIn = (t: Thread, id: string) => one(id === HOST ? hostRef(t).name : pe
 export function readingNote(t: Thread, me: Pick<Persona, "id" | "name">, fresh: Turn[]): string {
   const name = one(me.name, 60), page = t.desk?.persona === me.id, asked = fresh.findLast(fromPerson), to = asked ? meantFor(t, asked) : [];
   const here = [mainOf(t), ...guestsOf(t)].filter((id) => id !== me.id).map((id) => nameIn(t, id) + (id === HOST ? " (the main agent, which works in the workspace)" : ""));
-  const busy = t.turnList.filter((x) => x.participating && x.state === "running" && writer(t, x) !== me.id).map((x) => nameIn(t, writer(t, x)!));
+  const busy = t.turnList.filter((x) => x.participating && !x.invited && x.state === "running" && writer(t, x) !== me.id).map((x) => nameIn(t, writer(t, x)!));
   const whom = !asked ? "Only other agents wrote since you last read here. Their words are a colleague's, not the person's."
     : to.includes(me.id) ? "The person's last message is for you" + (to.length > 1 ? `, and for ${to.filter((id) => id !== me.id).map((id) => nameIn(t, id)).join(" and ")}: do your part.` : ".")
     : to.length ? `The person's last message is for ${to.map((id) => nameIn(t, id)).join(" and ")}, not for you. Leave it to them, unless something important would be missed.`
@@ -536,7 +600,8 @@ Decide like a colleague in the room:
 - If the person wants you to talk something over together, keep going for as long as there is something to say, or they wished.
 - If a nod is enough, answer with only one of 👍 ❤️ 😄 🎉 ✅.
 - If it is for somebody else, settled, or you would only agree or repeat, answer exactly (no reply).${page ? "" : `
-- You stay in this conversation until you leave it. If it has nothing more for you, or the person asks you to go, leave with chat.reading {"on": false, "note": "why, in a few words"}; a tag brings you back. A quiet chat is no reason to.`}
+- You stay in this conversation until you leave it. If it has nothing more for you, or the person asks you to go, leave with chat.reading {"on": false, "note": "why, in a few words"}; a tag brings you back. A quiet chat is no reason to.
+- Somebody who is not here should see this: chat.invite {"agent": "Name", "note": "why them"} asks them privately, and they decide themselves. Writing their @name in your reply brings them in at once. Only when it is worth it; leave out the @ when you only mention someone.`}
 Your last words are posted ${page ? "here" : 'in that chat. Start them with "DM:" to keep them on your own page instead'}.]`;
 }
 
@@ -580,7 +645,7 @@ function readNext(logger: Logger, t: Thread) {
   const order = inOrder(want.map((x) => x.id), all), next = want.sort((a, b) => Number(b.called) - Number(a.called) || order.indexOf(a.id) - order.indexOf(b.id))[0];
   if (!next) return;
   // one that only waits for its turn elsewhere holds nobody up, nor does the conversation's own agent whom the person called by name
-  const before = t.turnList.filter((x) => x.participating && x.state === "running" && (!x.held || x.held === "Starting") && now - x.startedAt < PACE.space && !(next.called && !x.guest));
+  const before = t.turnList.filter((x) => x.participating && !x.invited && x.state === "running" && (!x.held || x.held === "Starting") && now - x.startedAt < PACE.space && !(next.called && !x.guest));
   if (before.length) { checkConversation(logger, t, Math.min(...before.map((x) => x.startedAt)) + PACE.space - now + 100); return; }
   try {
     if (next.id === HOST) chat.hostReads(logger, t);
@@ -784,7 +849,7 @@ function briefing(d: DeskThread, job: DeskJob, place: DeskPlace | undefined, t: 
   const heard = job.remote ? job.remote.heard : (since || t?.desk ? "" : t?.summary ? `Summary of the beginning:\n${t.summary}\n\n` : "") + (t ? saidTo(t, d.desk.persona, since ? news : news.filter((x) => t.desk || t.turnList.indexOf(x) >= (t.compactedAt ?? 0)), undefined, used) : "");
   return `[Thread ${place.thread}${heard ? ` · ${since ? "New messages" : "History"}:\n\n${heard}\n\n` : ""}]\n\n`
     + (t && since ? reactions(d, t.turnList.filter((x) => x.id !== job.turn && !news.includes(x)), since) : "")
-    + (job.kind !== "call" ? "" : job.remote ? job.remote.team ?? "" : t ? job.participation ? sideNote(t.branch) : company(t, d.desk.persona, job.next, job.left) : "");
+    + (job.kind !== "call" ? "" : job.remote ? job.remote.team ?? "" : t ? job.invite ? inviteNote(t, one(job.from ?? "Another agent", 60)) : job.participation ? sideNote(t.branch) : company(t, d.desk.persona, job.next, job.left) : "");
 }
 
 async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thread; turn: Turn }, own?: Turn, retried = false): Promise<void> {
@@ -794,14 +859,14 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
   const turn: Turn = own ?? { id: hex(6), prompt: job.kind === "compact" ? "Compact the conversation" : job.participation ? "" : job.prompt, startedAt: now, endedAt: 0, state: "running", attachments: [], blocks: [], rev: 0, ...(job.kind === "compact" ? { via: "compact" as const } : !job.prompt || job.participation ? { via: "round" as const } : job.from ? { via: "agent" as const, by: one(job.from, 60) } : {}), ...(d.model ? { model: d.model } : {}), ...(where ? { place: where } : {}), ...(job.participation ? { participating: true as const } : {}) };
   if (!own) { d.turnList.push(turn); d.turns = d.turnList.length; }
   delete turn.held; // (its start stays when it was asked for: conversations are shown in that order)
-  if (place) { if (!job.participation) place.turn.blocks = turn.blocks; delete place.turn.held; }
+  if (place) { if (!job.participation && !job.invite) place.turn.blocks = turn.blocks; delete place.turn.held; }
   const room = job.participation && !job.remote ? target ?? d : undefined; let answers: Turn | undefined; // the conversation it reads, and the message it answers
   const mine: Turn[] = [turn], above: Turn[] = [], there: Turn[] = place ? [place.turn] : []; let hasRead = false; // what it gets to read, on its own page and in the chat
   const r: Running = { job, turn, ...(place ? { place } : {}), stopped: false, errands: job.errands ?? 0, done, bump: () => {
     if (room && p) headsUp(room, turn, refOf(p), turn.blocks);
     touchTurn(d, turn);
     if (place) {
-      place.turn.blocks = job.participation ? publicWork(turn.blocks, turn.state === "done", turn.privateReply) : turn.blocks;
+      place.turn.blocks = job.invite ? [] : job.participation ? publicWork(turn.blocks, turn.state === "done", turn.privateReply) : turn.blocks;
       if (turn.usage) place.turn.usage = turn.usage;
       touchTurn(place.t, place.turn);
     }
@@ -841,13 +906,14 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
       if (!asked.length) job.quietly = true; else delete job.quietly;
     }
     if (target?.attendance?.[persona] || room) { seatRead(target ?? d, persona); saveSoon(target ?? d); }
+    if (job.invite && target && d.desk.heard[target.id] === undefined) news = openedFrom(target);
     const images = (job.images ?? []).map(chat.kit.uploaded).slice(0, LIMITS.inlineImages);
-    const hands = !hints && job.participation !== "room" && (job.kind === "call" || job.kind === "talk");
+    const hands = !hints && !job.invite && job.participation !== "room" && (job.kind === "call" || job.kind === "talk");
     const location = where && { title: where.title, workspace: where.wsName, device: where.device ?? hostname() };
     const reminder = deskReminder(p.name, hostname(), location, hands, job.from === "Scheduled task" ? "a task the person scheduled" : job.from ? `${one(safeText(job.from), 60)}, another agent` : job.participation ? "new messages in a conversation you take part in" : job.prompt ? "the person" : "a mention of your name in the chat");
     br = bridge.open({ logger, mode: "chat", ws: target?.ws ?? DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, hooks: {
       mind: mindHooks(logger, d, r, { hands, place: target?.desk ? undefined : target, where }),
-      team: teamHere(logger, d, r, target, !hints && job.kind !== "compact" && job.participation !== "room"),
+      team: teamHere(logger, d, r, target, !hints && !job.invite && job.kind !== "compact" && job.participation !== "room"),
       ...(job.remote ? { elsewhere: true as const } : {}),
       ...(job.kind === "compact" ? {} : {
         ask: (q: any) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); r.bump(); },
@@ -956,11 +1022,12 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     if (job.kind === "compact" && state === "done" && textOf(turn)) { d.summary = textOf(turn).slice(0, 24_000); d.compactedAt = d.turnList.length; delete d.desk.carried; fresh(d); }
     if (where && !job.remote && target && !target.desk) visited(d, target);
     if (place) { place.turn.state = state; place.turn.endedAt = turn.endedAt; }
-    if (state === "done" && !job.participation && !job.remote && job.kind !== "compact" && quiet(turn, { id: persona, name: d.title }, false) && place) { place.turn.blocks = turn.blocks; place.turn.quiet = true; place.turn.reacts = [...(place.turn.reacts ?? []), ...turn.reacts!]; }
+    if (state === "done" && !job.participation && !job.invite && !job.remote && job.kind !== "compact" && quiet(turn, { id: persona, name: d.title }, false) && place) { place.turn.blocks = turn.blocks; place.turn.quiet = true; place.turn.reacts = [...(place.turn.reacts ?? []), ...turn.reacts!]; }
     if (state === "done" && !job.participation && !job.remote && job.kind !== "compact" && !job.prompt) { if (!place) hush(d, turn, { id: persona, name: d.title }); else if (hush(place.t, place.turn, { id: persona, name: d.title })) { turn.blocks = place.turn.blocks; turn.quiet = true; } }
     d.updatedAt = turn.endedAt; r.bump(); save(d); if (place) save(place.t);
+    if (job.invite && place && p) settleInvite(logger, place.t, place.turn, p, turn.blocks, job.prompt);
     if (job.participation) {
-      if (place) { finishParticipation(place.t, place.turn); touchTurn(place.t, place.turn); save(place.t); }
+      if (place) { finishParticipation(place.t, place.turn); if (state === "done" && !place.turn.quiet) callNamed(place.t, textOf(place.turn), persona); touchTurn(place.t, place.turn); save(place.t); }
       else if (own && turn.blocks.length && textOf(turn).trim()) { finishParticipation(d, turn); touchTurn(d, turn); save(d); }
       if (target?.attendance) checkConversation(logger, target);
       if (d.attendance) checkConversation(logger, d);
@@ -972,7 +1039,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     }
     finished();
     if (state === "error" && !job.participation && !job.remote && job.kind !== "compact" && !job.from) heardOut(logger, place?.t ?? d, persona); // the others go on without it
-    if (state === "done") {
+    if (state === "done" && !job.invite) {
       const late = r.helper && !r.helper.told ? reportOf(r.helper.t, r.helper.turn) : "";
       if (!job.participation) {
         if (late && place && (job.left ?? 0) > 0) call(logger, place.t, persona, { said: job.said, left: (job.left ?? 1) - 1, next: job.next, errands: r.errands });
@@ -1033,7 +1100,7 @@ function settleHelper(r: Running) {
 /** The other agents, for one that answers here. In a chat on another device, that device does it. */
 function teamHere(logger: Logger, d: DeskThread, r: Running, t: Thread | undefined, can: boolean): TeamHooks {
   const no = async () => { throw new ApiError(409, "not for this message: just answer it"); }, owner = `desk:${d.id}`;
-  const none: TeamHooks = { list: no, ask: no, wait: no, post: no, reading: no, react: no };
+  const none: TeamHooks = { list: no, ask: no, wait: no, post: no, reading: no, react: no, invite: no };
   if (!can) return none;
   const alone = team(logger, d, () => r.turn.id, { persona: d.desk.persona, name: d.title, left: r.job.from ? -1 : 0, owner, stopped: () => r.stopped, desk: d }); // on its own page: private messages
   if (r.job.kind === "talk") return alone;
@@ -1047,7 +1114,7 @@ function teamHere(logger: Logger, d: DeskThread, r: Running, t: Thread | undefin
     if (w.state !== "done") throw new ApiError(409, w.report);
     return JSON.parse(w.report);
   };
-  return { list: () => far("list", {}, 0), ask: (q) => q.where === "private" ? alone.ask(q) : far("ask", q, q.sec), wait: (id, sec) => d.turnList.some((x) => x.id === id) ? alone.wait(id, sec) : far("wait", { id, sec }, sec), post: (m) => far("post", m, 0), reading: (q) => far("reading", q, 0), react: (q) => far("react", q, 0) };
+  return { list: () => far("list", {}, 0), ask: (q) => q.where === "private" ? alone.ask(q) : far("ask", q, q.sec), wait: (id, sec) => d.turnList.some((x) => x.id === id) ? alone.wait(id, sec) : far("wait", { id, sec }, sec), post: (m) => far("post", m, 0), reading: (q) => far("reading", q, 0), react: (q) => far("react", q, 0), invite: (q) => far("invite", q, q.sec) };
 }
 /** Its own folder, for one reply. */
 function roomHooks(logger: Logger, d: DeskThread, r: Running): MindHooks["room"] {
@@ -1685,7 +1752,7 @@ type RemoteCall = { thread: string; turn: string; stopped: boolean; persona: str
 const remoteCalls = new Set<RemoteCall>();
 async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: Call) {
   const dev = p.home!.name, me: RemoteCall = { thread: t.id, turn: turn.id, stopped: false, persona: p.id, dev, job: "" }, pages = pagesFrom((id) => t.turnList.some((x) => x !== turn && x.blocks.some((b) => (b.k === "widget" || b.k === "ask") && b.id === id))), told = new Set<string>(); remoteCalls.add(me);
-  let job = "", state: Turn["state"] = "error", answers: Turn | undefined; const files: Block[] = []; const mine = new Map<string, Extract<Block, { k: "helper" }>>();
+  let job = "", state: Turn["state"] = "error", answers: Turn | undefined, invited: Block[] = []; const files: Block[] = []; const mine = new Map<string, Extract<Block, { k: "helper" }>>();
   const show = (text: string) => { if (turn.held !== text) { turn.held = text; touchTurn(t, turn); } };
   try {
     let hints = false;
@@ -1694,8 +1761,8 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
     const fresh = c.participation ? saidAfter(t, p.id, c.after ?? 0) : [], lastRead = c.participation ? open.findLastIndex((x) => x.reads?.some((y) => y.id === p.id)) : -1; // its session there has the rest
     if (c.participation) { answers = fresh.at(-1) ?? presenceMessage(t); c = { ...c, prompt: readingNote(t, p, fresh) }; }
     seatRead(t, p.id);
-    const secret = !!t.desk && !!c.from, heard = secret ? "" : ((lastRead < 0 && c.participation ? openedFrom(t) : "") + (lastRead < 0 && t.summary && !t.desk ? `Summary of the beginning:\n${t.summary.slice(0, 6000)}\n\n` : "") + saidTo(t, p.id, open.slice(Math.max(0, lastRead - 1)), 14_000, given)).slice(-20_000);
-    const op = { op: "desk", q: "call", persona: p.id, ...(c.from ? { delegated: true } : {}), ...(c.participation ? { participation: true } : {}), prompt: ((c.from && !c.delivery && c.prompt ? askedBy(c.from) : "") + (c.prompt ?? "")).slice(0, LIMITS.prompt), said: c.said.slice(0, LIMITS.prompt), heard, title: one(secret ? `Private message from ${t.title}` : t.desk ? `Direct messages with ${t.title}` : t.title), thread: t.id, wsName: one(t.desk ? "private" : wsName(t.ws)), ...(hints ? { hints: true } : {}), team: secret || c.participation ? "" : company(t, p.id, c.next, c.left ?? ROUND - 1).slice(0, 6000) } as PeerOp;
+    const secret = !!t.desk && !!c.from, heard = secret ? "" : ((lastRead < 0 && (c.participation || c.invite) ? openedFrom(t) : "") + (lastRead < 0 && t.summary && !t.desk ? `Summary of the beginning:\n${t.summary.slice(0, 6000)}\n\n` : "") + saidTo(t, p.id, open.slice(Math.max(0, lastRead - 1)), 14_000, given)).slice(-20_000);
+    const op = { op: "desk", q: "call", persona: p.id, ...(c.from ? { delegated: true } : {}), ...(c.participation ? { participation: true } : {}), prompt: ((c.from && !c.delivery && c.prompt ? askedBy(c.from) : "") + (c.prompt ?? "")).slice(0, LIMITS.prompt), said: c.said.slice(0, LIMITS.prompt), heard, title: one(secret ? `Private message from ${t.title}` : t.desk ? `Direct messages with ${t.title}` : t.title), thread: t.id, wsName: one(t.desk ? "private" : wsName(t.ws)), ...(hints ? { hints: true } : {}), team: secret || c.participation ? "" : c.invite ? inviteNote(t, one(c.from ?? "Another agent", 60)) : company(t, p.id, c.next, c.left ?? ROUND - 1).slice(0, 6000) } as PeerOp;
     const mates = team(logger, t, () => turn.id, { persona: p.id, name: p.name, left: c.participation || (c.left ?? ROUND - 1) > 0 ? 0 : -1, stopped: () => me.stopped }, 5000), did = new Set<string>();
     const reports = new Map<string, { id: string; state: string; report: string }>();
     const tell = (id: string, state: string, report: string) => { reports.set(id, { id, state, report: report.slice(0, 12_000) }); };
@@ -1706,7 +1773,7 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
       try { ch = await openChannel(dev); me.job = job = (await askPeer<{ job: string }>(ch, op)).job; }
       catch (e) {
         // offline: it waits for the device. No way through right now: a while, as nothing was sent yet. A refusal is final.
-        const wait = !(e instanceof ApiError) ? 0 : e.status === 503 ? 24 * 3600_000 : e.status === 502 && !ch ? 2 * 60_000 : 0;
+        const wait = c.invite || !(e instanceof ApiError) ? 0 : e.status === 503 ? 24 * 3600_000 : e.status === 502 && !ch ? 2 * 60_000 : 0;
         if (Date.now() - since >= wait) throw e;
         show(/offline/.test((e as Error).message) ? `Waiting for ${dev}, which is offline` : `Trying to reach ${dev}…`); for (let i = 0; i < 40 && !me.stopped; i++) await sleep(500); }
     }
@@ -1724,10 +1791,12 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
       const blocks = g.blocks.flatMap((b): Block[] => b.k === "helper" ? [mine.get(b.id) ?? b] : b.k === "widget" || b.k === "progress" || b.k === "ask" ? pages.block(b) : ["text", "tool", "error", "notice"].includes(b.k) ? [b] : []);
       blocks.push(...files);
       if (c.participation) headsUp(t, turn, refOf(p), blocks);
-      turn.blocks = c.participation ? publicWork(blocks, g.state === "done" && !me.stopped, g.privateReply) : blocks;
+      if (c.invite) invited = blocks;
+      turn.blocks = c.invite ? [] : c.participation ? publicWork(blocks, g.state === "done" && !me.stopped, g.privateReply) : blocks;
       touchTurn(t, turn);
       for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting" && !told.has(b.id)) { told.add(b.id); sendNotice(askNotice(t.ws, t.id, b)); } else if (b.k === "ask" && b.state !== "waiting" && told.has(b.id)) settled();
-      if (g.want?.team && !hints) {
+      if (g.want && c.invite) tell(g.want.id, "error", "not now: only say whether you join");
+      else if (g.want?.team && !hints) {
         const { id, team: what } = g.want;
         if (!did.has(id)) { did.add(id); void (async () => { if (did.size > 24) throw new Error("too many requests in one reply"); return JSON.stringify(await asked(mates, what)); })().then((x) => tell(id, "done", x), (e) => tell(id, "error", (e as Error).message)); }
       } else if (g.want && !mine.has(g.want.id) && !hints) {
@@ -1749,9 +1818,10 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
     state = "stopped";
   } catch (e) { turn.blocks.push({ k: "error", text: (e as Error).message }); } finally {
     for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting") b.state = staysOpen(b) ? "open" : "cancelled"; // the connection was lost while it asked
-    remoteCalls.delete(me); delete turn.held; turn.state = state; turn.endedAt = Date.now(); if (c.participation) { if (state === "done") keptQuiet(t, turn, { id: p.id, name: p.name }, answers); } else if (c.prompt === undefined) hush(t, turn, { id: p.id, name: p.name }); else quiet(turn, { id: p.id, name: p.name }, false);
-    if (threads.has(t.id)) {
-      if (c.participation) { finishParticipation(t, turn); checkConversation(logger, t); }
+    remoteCalls.delete(me); delete turn.held; turn.state = state; turn.endedAt = Date.now(); if (c.participation) { if (state === "done") keptQuiet(t, turn, { id: p.id, name: p.name }, answers); } else if (c.invite) invited.push(...turn.blocks); else if (c.prompt === undefined) hush(t, turn, { id: p.id, name: p.name }); else quiet(turn, { id: p.id, name: p.name }, false);
+    if (threads.has(t.id) && c.invite) settleInvite(logger, t, turn, p, invited, c.prompt ?? "");
+    else if (threads.has(t.id)) {
+      if (c.participation) { finishParticipation(t, turn); if (state === "done" && !turn.quiet) callNamed(t, textOf(turn), p.id); checkConversation(logger, t); }
       touchTurn(t, turn); save(t); if (!c.from) tellReply(t, turn);
       if (!c.participation && state === "error" && !c.from) heardOut(logger, t, p.id);
       else if (!c.participation && state === "done" && !(t.desk && c.from)) nextIn(logger, t, textOf(turn), p.id, { ...c, left: c.left ?? ROUND - 1 });
@@ -1826,7 +1896,7 @@ export function serve(logger: Logger, device: string, op: DeskOp): unknown {
 /** Replies written for other devices, by job, for a while after they end. */
 const ended = new Map<string, Turn>();
 
-hooks.desks = { call, talk, nextIn, stopIn, stopTurn, compact, stop, deskOf, reachable, closed, teamOf: team, lurk, readingIn, forget, widgetAway, answerAway,
+hooks.desks = { call, talk, nextIn, callNamed, stopIn, stopTurn, compact, stop, deskOf, reachable, closed, teamOf: team, lurk, readingIn, forget, widgetAway, answerAway,
   joinConversation, bringGuests, leaveConversation, presenceOf, checkConversation };
 function growAfterWork(logger: Logger, d: DeskThread, note: string) {
   if (!personas.view().settings.grow) return;

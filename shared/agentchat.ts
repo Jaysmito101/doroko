@@ -87,6 +87,8 @@ export type Turn = {
   message?: { invited: string[]; host?: true };
   presence?: { joined: boolean; people: PersonaRef[]; /** What made them come or go, in a few words. */ why?: string };
   participating?: true;
+  /** Another agent asked this one to join: who, and what it decided. */
+  invited?: { by: string; answer?: "joined" | "passed" | "failed"; why?: string };
   /** A line on what it is about to do, posted while it works: nobody is called to read it. */
   update?: true;
   /** When a work result was posted into the conversation, if work started earlier. */
@@ -196,7 +198,7 @@ export type ThreadSummary = {
   /** The person keeps agents out of it: they cannot read it or write here. */
   agentsOut?: true;
   /** Agents the person asked not to read along here. They still answer when called. */
-  notReading?: { id: string; name: string }[];
+  notReading?: { id: string; name: string; /** It left by itself: another agent may ask it back. */ own?: true }[];
   /** An agent's own desk: whose. */
   deskOf?: string;
   /** The agents that are reading along right now. */
@@ -284,7 +286,7 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
-  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string; /** What brought it here. */ why?: string }>;
+  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string; /** What brought it here. */ why?: string; /** The agent that brought it in, when it was not the person. */ brought?: string }>;
   /** When the agent session it owns began, and (on each thread that shares one) the beginning of the session that knows what was said here. */
   sessionAt?: number; sessionKnows?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */

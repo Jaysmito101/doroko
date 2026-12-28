@@ -279,7 +279,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
-  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = meta?.busyIn ? `Answering in “${meta.busyIn.title.replace(/^↳\s*/, "")}”…` : speaker?.persona ? `${speaker.persona.name} is working…` : turns.some((t) => t.participating && t.state === "running" && !t.guest && t.quiet && !t.blocks.length) ? "Reading…" : "Working…";
+  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held && !t.invited), typing = meta?.busyIn ? `Answering in “${meta.busyIn.title.replace(/^↳\s*/, "")}”…` : speaker?.persona ? `${speaker.persona.name} is working…` : turns.some((t) => t.participating && t.state === "running" && !t.guest && t.quiet && !t.blocks.length) ? "Reading…" : "Working…";
   const alertsItem: MenuItem = { icon: "bell", label: "Notifications", hint: rule === "mute" ? "muted" : rule === "needed" ? "only when needed" : undefined, onClick: () => setSheet("alerts") };
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;

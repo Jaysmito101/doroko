@@ -548,6 +548,35 @@ test("coming and going says why: called, drawn by the topic or by chance; sent a
   } finally { for (const x of [t, side]) chat.kit.threads.delete(x.id); P.remove(ann.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
 });
 
+test("agents bring each other in: asked privately they decide, named they join, and whom the person removed stays out", async () => {
+  const desks = await import("./desks.ts"), { team, asked } = await import("./team.ts"), P = await import("./persona.ts"), had = P.enabled(), id = "5e5e5e5e5e5e5e5e", now = Date.now();
+  P.setSettings({ enabled: true, updatedAt: now });
+  const all = ["Annika", "Benno", "Carla", "Dario", "Edda"].map((name) => { const p = P.create({ name, voice: "calm", work: ["maps"], field: "maps" }, "you"); P.setHome(p.id, "elsewhere"); return P.get(p.id)!; }), [ann, ben, carla, dario, edda] = all as [any, any, any, any, any];
+  let n = 0; const person = () => ({ id: "p" + ++n, prompt: "go on", attachments: [], startedAt: Date.now() + n, endedAt: Date.now() + n, state: "done", quiet: true, blocks: [], rev: 1, message: { invited: [] } });
+  const t = thread(id, { ws: "bring", turnList: [person()] }) as any; chat.kit.threads.set(id, t);
+  const last = () => t.turnList.findLast((y: any) => y.presence)?.presence, seated = (p: any) => !!t.attendance?.[p.id];
+  try {
+    expect(desks.inviteAnswer("JOIN\nHello, I know maps.")).toEqual({ join: true, words: "Hello, I know maps.", why: "" });
+    expect(desks.inviteAnswer("**JOIN**")).toMatchObject({ join: true, words: "" }); expect(desks.inviteAnswer("PASS: not my field")).toEqual({ join: false, words: "", why: "not my field" });
+    for (const s of ["", "(no reply)", "Join the two tables.", "I would JOIN, but no", "JOINED"]) expect(desks.inviteAnswer(s).join).toBe(false); // only a clear yes
+
+    desks.callNamed(t, "Ask `@Carla` or Benno. @Annika, what do you think?", "agent");
+    expect([ann, ben, carla].map(seated)).toEqual([true, false, false]); expect(last()).toMatchObject({ joined: true, why: "called by Claude Code" }); expect(desks.mayNotBring(t, ann.id)).toContain("already");
+    chat.setReads(id, ann.id, false); desks.callNamed(t, "@Annika come back", ben.id); t.turnList.push(person()); desks.callNamed(t, "@Annika come back", ben.id);
+    expect(seated(ann)).toBe(false); expect(desks.mayNotBring(t, ann.id)).toContain("removed"); // by the person, for good
+    const hooks = team(log, t, () => "none", { name: "Claude Code", left: 1 }), refused = async (p: Promise<unknown>) => p.then(() => "", (e) => (e as Error).message);
+    expect(await refused(hooks.invite({ agent: "Annika", note: "maps", sec: 0 }))).toContain("removed"); expect(await refused(hooks.ask({ agent: "Annika", message: "maps?", sec: 0 }))).toContain("removed");
+    expect(await refused(asked(hooks, { do: "invite", input: { agent: "Annika" } }))).toContain("invalid"); expect(await refused(asked(hooks, { do: "invite", input: { agent: "@Annika", note: "maps" } }))).toContain("removed");
+
+    desks.callNamed(t, "@Benno look", "agent"); await team(log, t, () => "none", { persona: ben.id, name: "Benno", left: 0 }).reading({ on: false, note: "done" });
+    expect(desks.mayNotBring(t, ben.id)).toContain("leave it at that"); t.turnList.push(person()); expect(desks.mayNotBring(t, ben.id)).toBeUndefined(); // gone by itself: once more after the person wrote
+    desks.callNamed(t, "@Benno @Carla @Dario @Edda", "agent"); expect([ben, carla, dario, edda].map(seated)).toEqual([true, true, true, false]); expect(desks.mayNotBring(t, edda.id)).toContain("brought 3");
+    desks.joinConversation(t, edda, "you called them"); expect(seated(edda)).toBe(true); // the person may always
+    const seat = t.attendance.agent, said = { id: "r1", prompt: "", via: "round", guest: true, persona: { id: ben.id, name: "Benno" }, attachments: [], startedAt: Date.now() + 50, endedAt: Date.now() + 60, state: "done", blocks: [{ k: "text", text: "Here." }], rev: 1 } as any;
+    t.turnList.push({ ...said, id: "h1", guest: undefined, persona: undefined, startedAt: Date.now() + 40, state: "running", endedAt: 0 }, said); desks.tookAnswer(t, "agent", said); expect(seat.read).toBe("r1");
+  } finally { chat.kit.threads.delete(id); for (const p of all) P.remove(p.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
+});
+
 test("a message shows every agent that was given it, once, and only what really fitted", () => {
   const id = "1e1e1e1e1e1e1e1e", me = { id: "aa".repeat(8), name: "Ada" }, turn = (n: string, over = {}) => ({ id: n, prompt: "", attachments: [], startedAt: 1, endedAt: 2, state: "done", via: "round", guest: true, persona: me, blocks: [{ k: "text", text: n.repeat(300) }], rev: 1, ...over });
   const t = thread(id, { turnList: [turn("o"), turn("p", { prompt: "asked", via: undefined, guest: undefined, persona: undefined }), turn("q")] }) as any; chat.kit.threads.set(id, t);

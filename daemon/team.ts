@@ -48,12 +48,13 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     if (turn.state === "running") return { status: sec ? "working" : "sent", ...base, note: turn.held ?? "It is writing its answer." };
     const me = who.persona ? personas.get(who.persona) : undefined;
     if (me || !who.persona) chat.received(at, me ? refOf(me) : chat.mainRef(t, at.desk ? undefined : at.id), [turn]);
+    desks.tookAnswer(at, who.persona ?? "agent", turn);
     const said = turn.blocks.flatMap((b: Block) => b.k === "text" ? [b.text] : b.k === "error" || b.k === "notice" ? [`(${b.k === "error" ? b.text : `${b.title}${b.body ? `: ${b.body}` : ""}`})`] : []).join("\n").trim();
     const calls = at.desk || who.left <= 0 ? [] : chat.nextSeats(said, [], turn.persona?.id, undefined, others()).map((id) => personas.get(id)?.name).filter(Boolean);
     return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use chat.wait with the name if you need what they say.` } : {}) };
   };
   /** Its latest reply here since the one that is asking began. */
-  const lately = (persona: string) => { const from = t.turnList.find((x) => x.id === turnId())?.startedAt ?? 0; return t.turnList.findLast((x) => x.guest && x.persona?.id === persona && x.startedAt >= from); };
+  const lately = (persona: string) => { const from = t.turnList.find((x) => x.id === turnId())?.startedAt ?? 0; return t.turnList.findLast((x) => x.guest && !x.invited && x.persona?.id === persona && x.startedAt >= from); };
   const known = (name: string) => { const q = name.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q); return all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined); };
   return {
     list: async () => {
@@ -70,13 +71,30 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (!p) throw new ApiError(404, `no agent by that name can be called; there are: ${all.map((x) => x.name).join(", ") || "none"}`);
       const at = place(where, `${p.name}: ${message}`);
       if (where !== "private" && at.desk && at.attendance && !at.attendance[p.id]) throw new ApiError(403, "the person has not invited that agent into this DM");
+      if (!at.desk && desks.removed(at, p.id)) throw new ApiError(403, `the person removed ${p.name} from this chat: only they can let it back in`);
       if (at === t && !t.desk && (lately(p.id)?.state === "running" || desks.awaited(t, p.id))) return { status: "already", note: `${p.name} was called on here already and is about to answer. Nothing was sent. Use chat.wait with its name, and ask only if something is still open then.` };
+      if (!at.desk && !desks.mayNotBring(at, p.id)) { desks.bringIn(at, p, who.name, `called by ${who.name}`); desks.seatRead(at, p.id); } // it stays, and has this question to answer, not what came before
       try { return await answer(at, desks.call(logger, at, p.id, { prompt: message, from: who.name, said: "", left: who.left }), sec); }
       catch (e) { throw e instanceof ApiError ? e : new ApiError(409, (e as Error).message); }
     },
+    invite: async ({ agent, note, sec }) => {
+      open();
+      if (who.left < 0) throw new ApiError(409, "this is the last reply of the round: bring in nobody");
+      const p = known(agent), no = p && desks.mayNotBring(t, p.id);
+      if (!p) throw new ApiError(404, `no agent by that name can be asked; there are: ${others().map((x) => x.name).join(", ") || "none"}`);
+      if (no) throw new ApiError(409, no);
+      let turn: Turn; try { turn = desks.call(logger, t, p.id, { prompt: line(note, 600), from: who.name, said: "", left: 0, invite: true }); } catch (e) { throw new ApiError(409, (e as Error).message); }
+      const until = Date.now() + sec * 1000;
+      if (who.owner) agentlock.pause(who.owner, true);
+      try { while (!turn.invited?.answer && threads.has(t.id) && Date.now() < until && !who.stopped?.()) await Bun.sleep(300); } finally { if (who.owner) agentlock.pause(who.owner, false); }
+      const { answer: got, why } = turn.invited ?? {};
+      return got === "joined" ? { status: got, note: `${p.name} joined and reads along here. ${turn.quiet ? "It said nothing yet." : "Its first words are in the chat."}` }
+        : got === "passed" ? { status: got, ...(why ? { why } : {}), note: `${p.name} would rather not. Leave it at that, and go on without it.` }
+        : got ? { status: got, why } : { status: "asked", note: `${p.name} has not decided yet. If it says yes, it joins by itself: do not wait for it.` };
+    },
     wait: async (id, sec) => {
       open();
-      for (const at of family()) { const turn = at.turnList.find((x) => x.id === id && x.guest); if (turn) return answer(at, turn, sec); }
+      for (const at of family()) { const turn = at.turnList.find((x) => x.id === id && x.guest && !x.invited); if (turn) return answer(at, turn, sec); }
       const p = known(id), until = Date.now() + sec * 1000;
       if (!p) throw new ApiError(404, "there is no such question in this chat, and no agent by that name");
       if (who.owner) agentlock.pause(who.owner, true);
@@ -92,9 +110,9 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       const all = name?.toLowerCase() === "all" ? desks.reachable() : it ? [it] : [];
       if (!all.length) throw new ApiError(404, `say which agent, or "all": ${desks.reachable().map((x) => x.name).join(", ") || "there are none"}`);
       const said = line(note, FOLLOW.note);
-      for (const p of all) chat.setReads(t.id, p.id, on, p.id === me?.id ? `their own choice${said ? `: ${said}` : ""}` : `${who.name} sent them away${said ? `: ${said}` : ""}`);
+      for (const p of all) chat.setReads(t.id, p.id, on, p.id === me?.id ? `their own choice${said ? `: ${said}` : ""}` : `${who.name} sent them away${said ? `: ${said}` : ""}`, p.id === me?.id);
       const now = t.turnList.find((x) => x.id === turnId()); if (now && !on) { chat.markLeft(now, all.map(refOf)); now.rev = ++t.rev; }
-      return { ok: true, agents: all.map((p) => p.name), reading: on, note: on ? "They read along here again." : "They no longer read along here or in its side threads. They still answer when called with @." };
+      return { ok: true, agents: all.map((p) => p.name), reading: on, note: on ? "They read along here again." : "They no longer read along here or in its side threads. The person's @ brings them back." };
     },
     react: async ({ mark, to = "message", note }) => {
       open(); const p = who.persona ? personas.get(who.persona) : undefined;
@@ -137,6 +155,7 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   if (v.do === "reading" && typeof i.on === "boolean") return h.reading({ on: i.on, ...(i.agent === undefined ? {} : { agent: text(i.agent, 60) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });
   if (v.do === "react") return h.react({ mark: text(i.mark, 16), ...(i.to === undefined ? {} : { to: text(i.to, 61) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });
   if (v.do === "ask") return h.ask({ agent: text(i.agent, 60), message: text(i.message, 6000), where, sec });
+  if (v.do === "invite") return h.invite({ agent: text(i.agent, 60), note: text(i.note, 600), sec });
   if (v.do === "wait") return h.wait(text(i.id, 60), sec);
   if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread" });
   throw new Error(`${hostname()} does not know that request`);

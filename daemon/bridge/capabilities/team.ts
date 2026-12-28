@@ -11,6 +11,12 @@ export const reading: Action = {
   input: [{ name: "on", type: "boolean", required: true, desc: "false: stop. true: read along again." }, { name: "agent", type: "string", max: 60, desc: 'Its name, or "all". An agent leaves this out for itself.' }, { name: "note", type: "string", max: 90, desc: "When it stops: why, in a few words. The person sees it." }],
   run: (s, i) => { spend(s, "reading", 6, "changes to who reads along"); return teamOf(s).reading({ on: i.on, ...(i.agent ? { agent: i.agent } : {}), ...(i.note ? { note: i.note } : {}) }); },
 };
+export const invite: Action = {
+  name: "invite", method: "POST", path: "/invite", summary: "Ask one of the person's agents privately whether it wants to join this chat. It reads what was said here and decides for itself: if it joins, it stays and reads along; if not, only you are told.",
+  input: [{ name: "agent", type: "string", max: 60, required: true, desc: "Its name, from chat.people." }, { name: "note", type: "string", max: 600, required: true, desc: "Why you want it here, in a sentence. If it joins, the person sees the beginning." }, { name: "timeoutSec", type: "integer", min: 0, maxValue: 100, desc: "Most seconds to wait for its decision (default 45, 0: do not wait)." }],
+  answer: '{"status": "joined" | "passed" | "asked" (not decided yet) | "failed", "why"?, "note"?}',
+  run: (s, i) => { spend(s, "invite", 3, "invitations"); return teamOf(s).invite({ agent: i.agent, note: i.note.trim(), sec: i.timeoutSec ?? 45 }); },
+};
 export const react: Action = {
   name: "react", method: "POST", path: "/react", summary: "Put a reaction on a message, as people do when a word would be too much. Your reply still stands beside it.",
   input: [{ name: "mark", type: "enum", values: [...EMOTES], required: true, desc: EMOTES.map((e) => `${e} ${REACTIONS[e]}`).join(", ") }, { name: "to", type: "string", max: 61, desc: '"message": the one you answer (default). "answer": the coding agent\'s last reply. "@name": that agent\'s last reply.' }, { name: "note", type: "string", max: 90, desc: "Why, in a few words." }],
