@@ -48,7 +48,7 @@ export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "observe"; thread: string; cursor?: string; /** Of its own accord, not because the person asked for a watch. */ follow?: true }
   | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
   | { q: "call"; delegated?: true; participation?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string }
-  | { q: "consider"; heard: string; invited?: true }
+  | { q: "consider"; heard: string; invited?: true; review?: true }
   | { q: "updates"; thread: string; job: string; after: number }
   | { q: "poll"; job: string; /** The widget pages it has. */ have?: string[] }
   | { q: "stop"; job: string }
@@ -136,7 +136,7 @@ export function validPeerOp(v: unknown): PeerOp | null {
     if (v.q === "report") { const report = text(v.report, 12_000), helper = id(v.id); return job && helper && report !== null && (v.state === "done" || v.state === "error" || v.state === "stopped") ? { op: "desk", q: "report", persona, job, id: helper, state: v.state, report } : null; }
     if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, v.opened === true ? 10_000 : 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}), ...(v.opened === true ? { opened: true as const } : {}), ...(typeof v.brought === "string" && text(v.brought, 60) ? { brought: v.brought } : {}) } : null; }
     if (v.q === "forget") { const l = Array.isArray(v.threads) && v.threads.length <= 200 ? v.threads.map(id) : []; return l.length && l.every(Boolean) ? { op: "desk", q: "forget", persona, threads: l as string[] } : null; }
-    if (v.q === "consider") { const heard = text(v.heard, 12_000, false); return heard ? { op: "desk", q: "consider", persona, heard, ...(v.invited === true ? { invited: true as const } : {}) } : null; }
+    if (v.q === "consider") { const heard = text(v.heard, 12_000, false); return heard ? { op: "desk", q: "consider", persona, heard, ...(v.invited === true ? { invited: true as const } : {}), ...(v.review === true ? { review: true as const } : {}) } : null; }
     if (v.q === "updates") { const thread = id(v.thread); return job && thread && typeof v.after === "number" && Number.isSafeInteger(v.after) && v.after >= 0 ? { op: "desk", q: "updates", persona, thread, job, after: v.after } : null; }
     if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;

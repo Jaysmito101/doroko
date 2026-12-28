@@ -117,6 +117,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (at === t) throw new ApiError(400, "that is this conversation: just reply");
       at.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: ++at.rev, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
       at.turns = at.turnList.length; at.updatedAt = now; chat.kit.save(at); notify(at.ws, "chat");
+      if (at.attendance) desks.checkConversation(logger, at);
       return { thread: at.id, link: linkTo(at) };
     },
   };

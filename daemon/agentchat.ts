@@ -167,6 +167,7 @@ function saveSoon(t: Thread) {
 }
 /** The latest reply's closing words (or the message still being answered) as one plain line. */
 export function turnPreview(turn: Turn | undefined): string {
+  if (turn?.participating && turn.state === "running") return "";
   const text = turn?.blocks.findLast((b) => b.k === "text" && b.text.trim()) as Extract<Block, { k: "text" }> | undefined;
   return (text?.text ?? turn?.prompt ?? "").slice(0, 600).replace(/```[\s\S]*?(```|$)/g, " ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/^[#>\-*\s]+|[*_`|]+/gm, "").replace(/\s+/g, " ").trim().slice(0, 140);
 }
@@ -175,7 +176,7 @@ export function messageAt(t: Thread): number {
   const last = t.turnList.findLast((x) => !x.presence);
   return Math.max(last ? last.quiet ? last.startedAt : last.endedAt || last.startedAt : t.createdAt, t.queue?.at(-1)?.at ?? 0);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.notReading?.length ? { notReading: t.notReading } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.attendance || t.desk ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.notReading?.length ? { notReading: t.notReading } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.attendance || t.desk ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -623,7 +624,7 @@ export function tree(id: string, q = ""): ThreadTree {
     const hits = words.length ? hitsIn(t, words) : [];
     const named = words.length > 0 && words.every((w) => t.title.toLowerCase().includes(w));
     nodes.push({ id: t.id, depth, title: t.title, turns: t.turnList.length, running: t.running, updatedAt: t.updatedAt, ...(t.branch && t !== root ? { parent: t.branch.parent, n: t.branch.n } : {}),
-      ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt))) } : {}), resolved: resolvedOf(t),
+      ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))) } : {}), resolved: resolvedOf(t),
       ...(named || hits.length ? { match: true as const } : {}), ...(hits.length ? { hits } : {}) });
     for (const c of all.filter((x) => x !== root && x.branch!.parent === t.id).sort((a, b) => a.branch!.n - b.branch!.n || a.createdAt - b.createdAt)) add(c, depth + 1);
   };
@@ -672,7 +673,9 @@ export function poll(id: string, rev: number): ThreadPoll {
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
   if (t.mentor) { const learning = learningOf(t); if (sweep(learning)) setLearning(t, learning); }
-  return { thread: { ...summary(t), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns: t.turnList.filter((x) => x.rev > rev), total: t.turnList.length, boot: BOOT };
+  const turns = t.turnList.filter((x) => x.rev > rev).map((turn) => turn.participating && turn.state === "running" && !turn.place ?
+    { ...turn, prompt: "", blocks: turn.blocks.filter((b) => b.k !== "text") } : turn);
+  return { thread: { ...summary(t), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
 }
 
 /** Stored pictures and videos a block shows. */
@@ -1614,7 +1617,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     if (buf.trim()) line(buf);
   };
-  lv.done = Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(() => {
+  lv.done = Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>, false), pump(proc.stderr as ReadableStream<Uint8Array>, true), proc.exited]).then(async () => {
     br.close(); // the token stops working; open questions become "cancelled"
     // Codex no longer has this session (cleaned up, or its folder moved): the same reply starts again in a new one, with the history.
     if (a.agent === "codex" && resume && !lv.stopped && !sessionSeen && proc.exitCode !== 0 && /no rollout found|thread\/resume failed/i.test(errTail) && threads.has(thread.id)) {
@@ -1627,6 +1630,12 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     }
     turn.blocks = turn.blocks.filter((b) => b.k !== "progress");
     const hadError = turn.blocks.some((b) => b.k === "error");
+    if (a.participating && !lv.stopped && proc.exitCode === 0 && !hadError && hooks.desks) {
+      const before = turn.blocks;
+      turn.blocks = await hooks.desks.reviewConversationPost(thread, HOST, turn, before, () => lv.stopped);
+      if (turn.blocks !== before && !turn.blocks.some((b) => b.k === "text")) turn.quiet = true;
+    }
+    if (a.participating && lv.stopped) turn.blocks = turn.blocks.filter((b) => b.k !== "text");
     turn.endedAt = Date.now();
     // Codex can emit a transient error before turn.completed. A successful completion must not run again.
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
@@ -1647,6 +1656,10 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       }
     }
     if (turn.state === "error" && !hadError) turn.blocks.push({ k: "error", text: (errTail.replace(/\x1b\[[0-9;]*m/g, "").trim() || `The agent exited with code ${proc.exitCode}.`).slice(-300) });
+    if (a.participating && turn.state === "done" && !turn.quiet && !turn.blocks.some((b) => b.k === "ask" || b.k === "widget")) {
+      const index = thread.turnList.indexOf(turn);
+      if (index >= 0) { thread.turnList.splice(index, 1); thread.turnList.push(turn); turn.postedAt = turn.endedAt; }
+    }
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
     live.delete(thread.id); thread.running = false; delete thread.proc; agentlock.release(owner); touch();
     if (thread.autoContinue && !thread.handedOver && threads.has(thread.id) && (thread.limitWait = limitWait(turn))) armContinuation(logger, thread);
