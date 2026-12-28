@@ -402,8 +402,9 @@ const HEARS = { after: 10_000, reads: 4, speaks: 2 };
 const hearing = new Map<string, ReturnType<typeof setTimeout>>(), hostReading = new Set<string>();
 const hostRef = (t: Thread): PersonaRef => ({ id: HOST, name: chat.hostIn(t)[0]?.name ?? t.agent, emoji: "", hue: 0, v: 0, agent: t.agent });
 
-// A seat belongs to a conversation, independently of the agent's work queue.
-const PRESENCE_IDLE = 30 * 60_000;
+// A seat belongs to a conversation, independently of the agent's work queue. It is kept until the agent leaves or is sent away: nobody is timed out.
+/** For how long something new is tried again when an agent could not read it at once. */
+const LATELY = 30 * 60_000;
 const presenceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const presenceRetry = new WeakMap<{ until: number }, number>();
 /** How agents take turns: messages this close together are read as one; the next agent reads once the one before it is done, or has been at it this long.
@@ -428,7 +429,6 @@ const workingHere = (t: Thread, id: string) => id === HOST ? !!chat.sessionRunni
 const guestIn = (t: Thread, id: string) => id !== mainOf(t) && !!t.attendance?.[id];
 const seatedAnywhere = (t: Thread, id: string) => chat.kit.familyThreads(t).some((x) => guestIn(x, id));
 const guestsOf = (t: Thread) => [...new Set(chat.kit.familyThreads(t).flatMap((x) => Object.keys(x.attendance ?? {}).filter((id) => guestIn(x, id) && guestHere(x, id))))];
-const seatedUntil = (t: Thread, id: string) => Math.max(...chat.kit.familyThreads(t).map((x) => guestIn(x, id) ? x.attendance![id]!.until : 0));
 
 export function presenceOf(t: Thread): NonNullable<import("../shared/agentchat.ts").ThreadSummary["participants"]> {
   const main = mainOf(t), family = chat.kit.familyThreads(t);
@@ -447,20 +447,20 @@ function presenceNotice(t: Thread, joined: boolean, people: PersonaRef[]) {
   chat.appendConversationTurn(t, { id: hex(6), prompt: "", via: "persona", quiet: true, startedAt: now, endedAt: now, state: "done", attachments: [], blocks: [], rev: 0, presence: { joined, people } });
 }
 
-export function joinConversation(t: Thread, p: Persona, now = Date.now()) {
+export function joinConversation(t: Thread, p: Persona) {
   if (closed(t) || !readsIn(t, p.id) || p.id === mainOf(t)) return;
   const here = seatedAnywhere(t, p.id), seats = t.attendance ??= { [mainOf(t)]: { until: 0 } };
-  seats[p.id] = { ...seats[p.id], until: now + PRESENCE_IDLE };
+  seats[p.id] = { ...seats[p.id], until: 0 };
   if (!here) presenceNotice(t, true, [refOf(p)]);
   else chat.kit.save(t);
 }
 
 /** Whoever follows the conversation follows every thread of it: they take a seat in one as soon as something is said there. */
-export function bringGuests(t: Thread, now = Date.now()) {
+export function bringGuests(t: Thread) {
   if (t.mentor || t.handedOver || closed(t)) return;
   const seats = t.attendance ??= { [mainOf(t)]: { until: 0 } };
   let came = false;
-  for (const id of guestsOf(t)) if (!seats[id] && readsIn(t, id) && personas.get(id)) { seats[id] = { until: now + PRESENCE_IDLE }; came = true; }
+  for (const id of guestsOf(t)) if (!seats[id] && readsIn(t, id) && personas.get(id)) { seats[id] = { until: 0 }; came = true; }
   if (came) chat.kit.save(t);
 }
 
@@ -502,12 +502,12 @@ const saidAfter = (t: Thread, id: string, after: number) => aired(t).filter((x) 
 function seatRead(t: Thread, id: string) {
   const seat = t.attendance?.[id], last = presenceMessage(t);
   if (!seat || !last) return;
-  seat.read = last.id; if (seat.until) seat.until = Date.now() + PRESENCE_IDLE;
+  seat.read = last.id;
 }
 /** Everything new reaches everyone, for as long as they talk. Only one that failed or was stopped waits for the person's next message. */
 export function mayRead(t: Thread, id: string, fresh: Turn[], now = Date.now()): boolean {
   if (fresh.some(fromPerson)) return true;
-  const all = aired(t), own = all.slice(all.findLastIndex(fromPerson) + 1).findLast((x) => writer(t, x) === id && !x.update && (x.state === "running" || when(x) > now - PRESENCE_IDLE));
+  const all = aired(t), own = all.slice(all.findLastIndex(fromPerson) + 1).findLast((x) => writer(t, x) === id && !x.update && (x.state === "running" || when(x) > now - LATELY));
   return own?.state !== "error" && own?.state !== "stopped";
 }
 /** Whom a message of the person is for, tagged or just named. */
@@ -534,7 +534,8 @@ Decide like a colleague in the room:
 - If the person asked you for work, do it (helper.run) and then say what came of it, and what is unfinished. A line you write right before helper.run is posted at once. Do not start what somebody else is doing or has done.
 - If the person wants you to talk something over together, keep going for as long as there is something to say, or they wished.
 - If a nod is enough, answer with only one of 👍 ❤️ 😄 🎉 ✅.
-- If it is for somebody else, settled, or you would only agree or repeat, answer exactly (no reply).
+- If it is for somebody else, settled, or you would only agree or repeat, answer exactly (no reply).${page ? "" : `
+- You stay in this conversation until you leave it. If it has nothing more for you, or the person asks you to go, leave with chat.reading {"on": false}; a tag brings you back. A quiet chat is no reason to.`}
 Your last words are posted ${page ? "here" : 'in that chat. Start them with "DM:" to keep them on your own page instead'}.]`;
 }
 
@@ -1278,10 +1279,9 @@ export function startTicks(logger: Logger) {
     const now = Date.now();
     for (const t of threads.values()) {
       if (!t.attendance) continue;
-      if (t.handedOver || t.mentor || chat.kit.resolvedOf(t, now)) { if (Object.keys(t.attendance).some((id) => id !== mainOf(t))) leaveConversation(t, undefined, true); continue; }
-      for (const [id, seat] of Object.entries(t.attendance)) if (seat.until && seat.until < now && seatedUntil(t, id) < now) leaveConversation(t, id);
+      if (t.handedOver || t.mentor || t.resolved) { if (Object.keys(t.attendance).some((id) => id !== mainOf(t))) leaveConversation(t, undefined, true); continue; }
       const latest = presenceMessage(t);
-      if (latest && now - latest.startedAt < PRESENCE_IDLE && !presenceTimers.has(t.id) && Object.values(t.attendance).some((seat) => seat.read !== latest.id)) checkConversation(logger, t);
+      if (latest && now - latest.startedAt < LATELY && !presenceTimers.has(t.id) && Object.values(t.attendance).some((seat) => seat.read !== latest.id)) checkConversation(logger, t);
     }
   }, 10_000).unref?.();
   setInterval(() => { try { tick(logger); } catch (e) { logger.warn(`agents: ${(e as Error).message}`); } }, TICK).unref?.(); }
@@ -1301,7 +1301,7 @@ export function tick(logger: Logger, now = Date.now(), roll = Math.random): stri
       // The host already handled the previous prompt if this chat used the old flow.
       t.attendance ??= { [HOST]: { until: 0, read: presenceMessage(t)?.id } };
       d.desk.looks.push(now); save(d);
-      joinConversation(t, p, now); checkConversation(logger, t);
+      joinConversation(t, p); checkConversation(logger, t);
       return t.id;
     }
     if (p && roomInitiative(logger, d, p, now)) { d.desk.looks.push(now); save(d); return d.id; }
@@ -1315,7 +1315,7 @@ export function tick(logger: Logger, now = Date.now(), roll = Math.random): stri
     if (!t) continue;
     if (seatedAnywhere(t, p.id)) continue;
     t.attendance ??= { [HOST]: { until: 0, read: presenceMessage(t)?.id } };
-    away.push(now); joinConversation(t, p, now); checkConversation(logger, t);
+    away.push(now); joinConversation(t, p); checkConversation(logger, t);
     return t.id;
   }
   return null;

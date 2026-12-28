@@ -469,9 +469,9 @@ test("who takes part is shared by a conversation and all its side threads", asyn
   const [main, side, other] = ids.map((id, i) => { const t = thread(id, { ws, ...(i ? { branch: { parent: ids[0], turn: "t1", n: 1, title: "main", at: 1 } } : {}) }) as any; chat.kit.threads.set(id, t); return t; });
   const here = (t: any) => chat.kit.summary(t).participants?.map((p) => p.name).slice(1).sort(), notes = (t: any) => t.turnList.filter((x: any) => x.presence).length;
   try {
-    desks.joinConversation(side, ann, now); desks.joinConversation(main, ben, now); // from either side
+    desks.joinConversation(side, ann); desks.joinConversation(main, ben); // from either side
     for (const t of [main, side, other]) expect(here(t)).toEqual(["Annika", "Benno"]);
-    desks.joinConversation(main, ann, now); desks.bringGuests(other, now); // already here: a seat, and no second announcement
+    desks.joinConversation(main, ann); desks.bringGuests(other); // already here: a seat, and no second announcement
     expect(Object.keys(other.attendance)).toContain(ann.id); expect([notes(main), notes(side), notes(other)]).toEqual([1, 1, 0]);
 
     desks.leaveConversation(side, undefined, true); // one thread is done, the conversation goes on
@@ -481,7 +481,7 @@ test("who takes part is shared by a conversation and all its side threads", asyn
 
     expect(chat.setReads(side.id, ann.id, false).notReading).toEqual([{ id: ann.id, name: "Annika" }]);
     for (const t of [main, side, other]) expect(here(t)).toEqual([]);
-    desks.joinConversation(other, ann, now); expect(here(other)).toEqual([]);
+    desks.joinConversation(other, ann); expect(here(other)).toEqual([]);
     expect(chat.setReads(other.id, ann.id, true).notReading).toBeUndefined(); expect(main.notReading).toBeUndefined();
     chat.setAgentsOut(side.id, true); expect(chat.kit.summary(main).agentsOut).toBe(true); expect(chat.kit.summary(other).agentsOut).toBe(true);
     chat.setAgentsOut(other.id, false); expect(chat.kit.summary(main).agentsOut).toBeUndefined();
@@ -521,7 +521,7 @@ test("an agent reads in its own session: its lines are its own, it knows whom a 
   const person = (prompt: string, invited: string[] = []) => { const x = at(); return { id: "p" + n, prompt, attachments: [], startedAt: x, endedAt: x, state: "done", quiet: true, blocks: [], rev: 1, message: { invited } } as any; };
   const says = (p: any, text: string, over = {}) => { const x = at(); return { id: "s" + n, prompt: "", via: "round", guest: true, participating: true, persona: ref(p), attachments: [], startedAt: x, endedAt: x, state: "done", blocks: [{ k: "text", text }], rev: 1, ...over } as any; };
   const ask = person("Benno you might want to talk to her"), hey = says(ben, "Hey Annika!"), hi = says(ann, "Hi Benno");
-  const t = thread(id, { ws: "reading", attendance: { agent: { until: 0 }, [ann.id]: { until: now + 1e6 }, [ben.id]: { until: now + 1e6 } }, turnList: [ask, hey, hi] }) as any; chat.kit.threads.set(id, t);
+  const t = thread(id, { ws: "reading", attendance: { agent: { until: 0 }, [ann.id]: { until: 1 }, [ben.id]: { until: 1 } }, turnList: [ask, hey, hi] }) as any; chat.kit.threads.set(id, t);
   try {
     expect(chat.saidHere(t.turnList, undefined, "Main", undefined, ann.id)).toBe("The person: Benno you might want to talk to her\n\n\n\nBenno: Hey Annika!\n\nYou (Annika): Hi Benno");
     expect(desks.meantFor(t, ask)).toEqual([ben.id]); // named, without an @
@@ -535,6 +535,7 @@ test("an agent reads in its own session: its lines are its own, it knows whom a 
     const words = says(ann, "A point."); words.blocks.push({ k: "tool", id: "x", name: "Edit", input: "{}", status: "ok", output: "" }); // it wrote a note after its answer
     expect(desks.keptQuiet(t, words, ann, hey)).toBe(false); expect(words.blocks[0].text).toBe("A point.");
 
+    expect(chat.kit.summary(t).participants?.map((p) => p.name)).toEqual(["Claude Code", "Annika", "Benno"]); // seats from before, long past their time: they still count
     expect(desks.mayRead(t, ann.id, [hey])).toBe(true);
     for (let i = 0; i < 40; i++) t.turnList.push(says(ann, "again"));
     expect(desks.mayRead(t, ann.id, [hey])).toBe(true); // no limit

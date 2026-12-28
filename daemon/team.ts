@@ -86,8 +86,9 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       return desks.awaited(t, p.id) ? { status: "working", note: "Others answer before it." } : { status: "none", note: `${p.name} was not called on in this chat since your reply began.` };
     },
     reading: async ({ agent, on }) => {
-      open(); if (t.desk) throw new ApiError(400, "this is a private page: nobody reads along here");
+      open();
       const me = who.persona ? personas.get(who.persona) : undefined, name = agent?.trim().replace(/^@/, ""), it = !name ? me : me && [me.name, handleOf(me.name)].some((x) => x.toLowerCase() === name.toLowerCase()) ? me : known(name);
+      if (t.desk && (on || !me || it !== me || me.id === t.desk.persona)) throw new ApiError(400, "this is a private page: a guest here can only leave it");
       const all = name?.toLowerCase() === "all" ? desks.reachable() : it ? [it] : [];
       if (!all.length) throw new ApiError(404, `say which agent, or "all": ${desks.reachable().map((x) => x.name).join(", ") || "there are none"}`);
       for (const p of all) chat.setReads(t.id, p.id, on);

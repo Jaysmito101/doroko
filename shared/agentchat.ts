@@ -284,7 +284,7 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
-  attendance?: Record<string, { until: number; read?: string }>;
+  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string }>;
   /** When the agent session it owns began, and (on each thread that shares one) the beginning of the session that knows what was said here. */
   sessionAt?: number; sessionKnows?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
