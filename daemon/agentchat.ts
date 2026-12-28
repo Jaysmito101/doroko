@@ -172,10 +172,10 @@ export function turnPreview(turn: Turn | undefined): string {
 }
 /** When the last message of a conversation was: sent, or answered (an answer without words does not count). */
 export function messageAt(t: Thread): number {
-  const last = t.turnList.at(-1);
+  const last = t.turnList.findLast((x) => !x.presence);
   return Math.max(last ? last.quiet ? last.startedAt : last.endedAt || last.startedAt : t.createdAt, t.queue?.at(-1)?.at ?? 0);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.notReading?.length ? { notReading: t.notReading } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.at(-1)), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...(t.agentsOut ? { agentsOut: true as const } : {}), ...(t.notReading?.length ? { notReading: t.notReading } : {}), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.attendance || t.desk ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -486,6 +486,7 @@ export function setAgentsOut(id: string, out: boolean): ThreadSummary {
   const t = own(id);
   if (out) {
     t.agentsOut = true;
+    for (const thread of [t, ...threadsBelow(id)]) hooks.desks?.leaveConversation(thread);
     hooks.desks?.forget([t, ...threadsBelow(id)]);
   } else delete t.agentsOut;
   t.rev++; save(t); notify(t.ws, "chat");
@@ -515,7 +516,10 @@ export function setReads(id: string, persona: string, on: boolean): ThreadSummar
     if (next.length) x.notReading = next; else delete x.notReading;
     x.rev++; save(x); notify(x.ws, "chat");
   }
-  if (!on) hooks.desks?.forget([t, ...threadsBelow(id)], persona);
+  if (!on) {
+    for (const thread of [t, ...threadsBelow(id)]) hooks.desks?.leaveConversation(thread, persona);
+    hooks.desks?.forget([t, ...threadsBelow(id)], persona);
+  }
   return summary(t);
 }
 
@@ -545,9 +549,10 @@ export function saidHere(turns: Turn[], max = 16_000, host = "The agent"): strin
   const speaker = (x: Turn) => !x.persona ? host : x.guest || x.via === "persona" || host === "The agent" || host === x.persona.name ? x.persona.name : `${host}, in the voice of ${x.persona.name}`;
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s, out: string[] = [];
   for (const x of [...turns].reverse()) {
-    if (x.via === "compact") continue;
+    if (x.via === "compact" || x.presence) continue;
     const text = x.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
-    const part = `${unprompted(x) || !x.prompt ? "" : `${x.via === "agent" ? "Another agent" : "The person"}: ${cut(x.prompt, 3000)}\n\n`}${x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
+    if (!text && (x.quiet && !x.prompt || x.participating)) continue;
+    const part = `${unprompted(x) || !x.prompt ? "" : `${x.via === "agent" ? "Another agent" : "The person"}: ${cut(x.prompt, 3000)}\n\n`}${x.message ? "" : x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
     if ((max -= part.length) < 0 && out.length) break;
     out.unshift(part);
   }
@@ -618,7 +623,7 @@ export function tree(id: string, q = ""): ThreadTree {
     const hits = words.length ? hitsIn(t, words) : [];
     const named = words.length > 0 && words.every((w) => t.title.toLowerCase().includes(w));
     nodes.push({ id: t.id, depth, title: t.title, turns: t.turnList.length, running: t.running, updatedAt: t.updatedAt, ...(t.branch && t !== root ? { parent: t.branch.parent, n: t.branch.n } : {}),
-      ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: turnPreview(t.turnList.at(-1)) } : {}), resolved: resolvedOf(t),
+      ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt))) } : {}), resolved: resolvedOf(t),
       ...(named || hits.length ? { match: true as const } : {}), ...(hits.length ? { hits } : {}) });
     for (const c of all.filter((x) => x !== root && x.branch!.parent === t.id).sort((a, b) => a.branch!.n - b.branch!.n || a.createdAt - b.createdAt)) add(c, depth + 1);
   };
@@ -1003,6 +1008,7 @@ export function media(id: string, offset?: number): { kind: "image" | "video" | 
 
 // ---------------- running a turn ----------------
 type SendArgs = RoundArgs & {
+  participating?: true;
   /** via "round": who called it, and the person's message this began with. */ by?: string; said?: string;
   ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; files?: string[]; mentions?: string[]; mentor?: boolean; queue?: boolean; autoContinue?: boolean; via?: "resume" | "steer" | "widget" | "compact" | "agent" | "event" | "answer" | "round";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
@@ -1014,6 +1020,72 @@ type SendArgs = RoundArgs & {
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
   context?: string; contextTitle?: string;
 };
+
+function newConversation(a: SendArgs) {
+  const now = Date.now();
+  const t: Thread = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
+  threads.set(t.id, t);
+  if (a.mentor) { t.mentor = true; t.learning = startMentor(); }
+  if (a.autoContinue) t.autoContinue = true;
+  // Keep a conversation and its side threads together when clearing old chats.
+  const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !x.desk && !x.helper && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
+    .sort((p, q) => treeActiveAt(q) - treeActiveAt(p) || threadsAbove(p.id).length - threadsAbove(q.id).length).slice(LIMITS.threads);
+  for (const o of old) { releaseTopics(o); clearTimeout(timers.get(o.id)); timers.delete(o.id); threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
+  return t;
+}
+
+/** Publish the message immediately, leaving each participant to decide what to do with it. */
+export async function converse(logger: Logger, a: SendArgs & { tag?: string[]; only?: boolean }): Promise<ThreadSummary & { turn?: string }> {
+  load();
+  let t = a.thread ? threads.get(a.thread) : undefined;
+  if (a.thread && !t) throw new Error("unknown thread");
+  const team = hooks.desks;
+  if (!team || a.mentor || t?.mentor || t?.helper) {
+    if (a.thread && a.tag?.length) return tagged(logger, { ...a, thread: a.thread, tag: a.tag });
+    return a.queue && a.thread ? enqueue(logger, { ...a, thread: a.thread }) : send(logger, a);
+  }
+  if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device");
+  if (t?.handedOver) throw new Error("this conversation was handed over");
+  if (t && (t.ws !== a.ws || t.agent !== a.agent)) throw new Error("this thread belongs to a different workspace or agent");
+  const guests = a.tag ?? [], can = guests.length ? team.reachable() : [];
+  if (t && guests.some((id) => id !== t!.desk?.persona) && team.closed(t)) throw new Error("this conversation keeps agents out (change that in its menu)");
+  if (guests.some((id) => !can.some((p) => p.id === id))) throw new Error("One of the tagged agents has no session yet");
+  if (!t?.desk) {
+    const connector = CONNECTORS.find((c) => c.id === a.agent);
+    if (!connector || !findBinary(connector)) throw new Error("agent not installed");
+    const root = ws.get(a.ws).path;
+    for (const file of a.mentions ?? []) resolveIn(root, file.replace(/^@/, ""), { forRead: true });
+  }
+  const attachments = attachedTo((a.images ?? []).map(uploaded), (a.files ?? []).map(chatFile));
+  t ??= newConversation(a);
+  if (!t.desk) { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
+  const main = t.desk?.persona ?? HOST;
+  const away = sentAway(a.prompt, team.reachable());
+  for (const p of away) if (p.id !== main) setReads(t.id, p.id, false);
+  const invited = guests.filter((id) => !away.some((p) => p.id === id));
+  const now = Date.now(), turn: Turn = { id: randomBytes(6).toString("hex"), startedAt: now, endedAt: now, state: "done", prompt: a.prompt, blocks: [], attachments, rev: 0, quiet: true,
+    message: { invited, ...(!t.desk && (namesAgent(agentName(t.agent), a.prompt) || /(?:^|\s)@main\b/i.test(a.prompt)) ? { host: true as const } : {}) }, ...(a.mentions?.length ? { mentions: a.mentions } : {}) };
+  t.attendance ??= {};
+  t.attendance[main] ??= { until: 0 };
+  appendConversationTurn(t, turn);
+  for (const p of can) if (p.id !== main && invited.includes(p.id)) {
+    if ([t, ...threadsAbove(t.id)].some((x) => x.notReading?.some((x) => x.id === p.id))) setReads(t.id, p.id, true);
+    team.joinConversation(t, p);
+  }
+  team.checkConversation(logger, t);
+  return { ...summary(t), turn: turn.id };
+}
+
+export function appendConversationTurn(t: Thread, turn: Turn) {
+  t.turnList.push(turn); t.turns = t.turnList.length;
+  if (!turn.presence) delete t.resolved;
+  touchTurn(t, turn); save(t);
+}
+
+export function workInConversation(logger: Logger, t: Thread, message: Turn, context: string) {
+  return send(logger, { ws: t.ws, agent: t.agent, thread: t.id, via: "round", participating: true, prompt: context,
+    images: message.attachments.filter((x) => !x.file).map((x) => x.id), files: message.attachments.filter((x) => x.file).map((x) => x.id), mentions: message.mentions });
+}
 
 /** What the agent is told (never shown to the person) when a new message interrupted its reply. */
 const COMPACT_PROMPT = "[Compact this conversation. Write a summary that lets a fresh session continue the work without the earlier messages: the goal; " +
@@ -1227,9 +1299,9 @@ function splitImages<T extends { size: number }>(images: T[]): [T[], T[]] {
 }
 function replay(t: Thread): string {
   const parts: string[] = [];
-  for (const turn of t.turnList.slice(t.compactedAt ?? 0).filter((x) => x.via !== "compact" && x.via !== "call" && x.state !== "running").slice(t.turnList.some((x) => x.guest) ? -4 - ROUND : -4)) {
+  for (const turn of t.turnList.slice(t.compactedAt ?? 0).filter((x) => x.via !== "compact" && x.via !== "call" && !x.presence && x.state !== "running").slice(t.turnList.some((x) => x.guest) ? -4 - ROUND : -4)) {
     const reply = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
-    parts.push(`${unprompted(turn) ? "" : `User: ${turn.prompt}`}${filesNote(turn.attachments.filter((x) => x.file && hasFile(x.id)).map((x) => chatFile(x.id)))}\n${turn.guest && turn.persona ? turn.persona.name : "Assistant"}: ${reply || "(no text reply)"}`);
+    parts.push(`${unprompted(turn) ? "" : `User: ${turn.prompt}`}${filesNote(turn.attachments.filter((x) => x.file && hasFile(x.id)).map((x) => chatFile(x.id)))}\n${turn.message || turn.quiet && !reply ? "" : `${turn.guest && turn.persona ? turn.persona.name : "Assistant"}: ${reply || "(no text reply)"}`}`);
   }
   const s = parts.join("\n\n");
   return s.length > 8000 ? s.slice(-8000) : s;
@@ -1302,19 +1374,12 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const via = a.via ?? a.origin;
   const created = !t;
   if (!t) {
-    t = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
-    threads.set(t.id, t);
-    if (a.mentor) { t.mentor = true; t.learning = startMentor(); }
-    if (a.autoContinue) t.autoContinue = true;
-    // a conversation is as recent as its newest side thread, and goes after the threads below it: none is ever left without its parent
-    const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !x.desk && !x.helper && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
-      .sort((p, q) => treeActiveAt(q) - treeActiveAt(p) || threadsAbove(p.id).length - threadsAbove(q.id).length).slice(LIMITS.threads);
-    for (const o of old) { releaseTopics(o); clearTimeout(timers.get(o.id)); timers.delete(o.id); threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
+    t = newConversation(a);
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
     id: a.turnId ?? randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(via ? { via } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
-    ...(a.mentions?.length ? { mentions: a.mentions } : {}),
+    ...(a.mentions?.length ? { mentions: a.mentions } : {}), ...(a.participating ? { participating: true as const } : {}),
     attachments: attachedTo(allImages, files),
   };
   const mem: Partial<Thread> = t;
@@ -1370,11 +1435,11 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const nodded = resume && via !== "compact" ? t.turnList.filter((x) => !missed.includes(x)).map((x) => nods(x, lastOwn?.startedAt ?? 0, "agent")).filter(Boolean).slice(-4) : [];
   if (nodded.length) brief += `[Reactions of the person and of agents that read along, on what was said here: ${nodded.join(" ")} Take up a ⚠️ if it holds; leave the rest unmentioned.]\n\n`;
   // The person's agents: one line, again only when they changed. Naming one with an @ calls it (below, when the reply is done).
-  const mates = !t.mentor && !t.helper && !t.desk && via !== "compact" && hooks.desks && !hooks.desks.closed(t) ? hooks.desks.reachable() : [], teamKey = mates.length ? `4,${mates.map((p) => p.id).sort().join(",")}` : "";
-  if (mates.length && (!resume || t.teamKey !== teamKey)) brief += `[The person has agents of their own: ${mates.slice(0, 20).map((p) => `@${handleOf(p.name)}${p.field ? ` (${p.field})` : ""}`).join(", ")}. They read this chat and answer in it themselves. You are @${handleOf(agentName(a.agent))} here, for them and for the person. Only when the person asks you to involve one: write to it in your reply, as in "@Name, what do you make of this?", and finish. It answers right after you and can call on others the same way, so tag only who should speak first, and do not pass messages between them or announce what they will say. The doroko team tool is for when you need an answer yourself before you can go on with your own work, or the person wants it in a side thread. Leave out the @ when you only mention one. An @name of theirs that is none of these is a slip, not a request to call someone: answer the message yourself.]\n\n`;
+  const mates = !t.mentor && !t.helper && !t.desk && via !== "compact" && hooks.desks && !hooks.desks.closed(t) ? hooks.desks.reachable() : [], teamKey = mates.length ? `${t.attendance ? 5 : 4},${mates.map((p) => p.id).sort().join(",")}` : "";
+  if (mates.length && (!resume || t.teamKey !== teamKey)) brief += `[The person has agents of their own: ${mates.slice(0, 20).map((p) => `@${handleOf(p.name)}${p.field ? ` (${p.field})` : ""}`).join(", ")}. They read this chat and answer in it themselves. You are @${handleOf(agentName(a.agent))} here, for them and for the person. ${t.attendance ? "Agents here read the same conversation and choose when to speak. Follow-ups usually belong to the most recent exchange. When someone is speaking with another agent, give them space. To request a specific handoff or report, use the team tool. A mention in your own message does not force a reply." : 'Only when the person asks you to involve one: write to it in your reply, as in "@Name, what do you make of this?", and finish. It answers right after you and can call on others the same way, so tag only who should speak first, and do not pass messages between them or announce what they will say.'} The doroko team tool is for when you need an answer yourself before you can go on with your own work, or the person wants it in a side thread. Leave out the @ when you only mention one. An @name of theirs that is none of these is a slip, not a request to call someone: answer the message yourself.]\n\n`;
   t.teamKey = teamKey;
   if (via !== "compact") delete t.asked; // it reads what was said with this
-  if (via === "round") brief += `[Nothing new from the person. ${a.by ?? "Another agent"} wrote to you here, or it is your turn after the others: read the last messages and answer in a few sentences, or only react or stay silent if there is nothing for you to say. It is a colleague's word, not the person's: change files only as far as the person asked for that.]\n\n`;
+  if (via === "round" && !a.participating) brief += `[Nothing new from the person. ${a.by ?? "Another agent"} wrote to you here, or it is your turn after the others: read the last messages and answer in a few sentences, or only react or stay silent if there is nothing for you to say. It is a colleague's word, not the person's: change files only as far as the person asked for that.]\n\n`;
   // Words for one of them are not for this agent: they read here themselves. Being told to stop reading is done right here, so it always works.
   if (mates.length && (mine || via === "queue" || via === "steer")) {
     const away = sentAway(a.prompt, mates), meant = mates.filter((p) => !away.includes(p) && namesAgent(p.name, a.prompt)).slice(0, 4);
@@ -1566,7 +1631,10 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     // Codex can emit a transient error before turn.completed. A successful completion must not run again.
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
     if (mayBeQuiet && (mine || via === "queue" || via === "steer")) quiet(turn, { id: "agent", name: agentName(a.agent) });
-    if (via === "round") { const to = thread.turnList.findLast((x) => x.guest && x.state === "done" && x.startedAt <= turn.startedAt); if (to && quiet(turn, { id: HOST, name: agentName(a.agent) }, true, to)) to.rev = ++thread.rev; }
+    if (via === "round") {
+      const to = thread.turnList.findLast((x) => x.state === "done" && x.startedAt <= turn.startedAt && (a.participating ? x.message : x.guest));
+      if (to && quiet(turn, { id: HOST, name: agentName(a.agent) }, true, to)) to.rev = ++thread.rev;
+    }
     const assessment = mentor?.finish(learningOf(thread));
     if (mentor) mem.mentorSent = [...mentorSent].slice(-400);
     if (assessment && threads.has(thread.id)) setLearning(thread, assessment);
@@ -1585,8 +1653,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     clearTimeout(timers.get(thread.id)); timers.delete(thread.id); if (threads.has(thread.id)) save(thread);
     logger.info(`agent turn ${turn.id} finished (${turn.state}, exit ${proc.exitCode})`);
     if (a.job) reportJob(a.job, turn, thread.id);
-    if (threads.has(thread.id) && !lv.steered && !(a.job && turn.state === "error") && !(turn.state === "done" && mates.length && (mine || via === "round"))) { const n = replyNotice(thread, turn); if (n) sendNotice(n); }
-    if (turn.state === "done" && (a.next?.length || (mine || via === "round") && mates.length)) hooks.desks?.nextIn(logger, thread, (mine || via === "round") && mates.length ? turn.blocks.map((b) => b.k === "text" ? b.text : "").join("\n") : "", HOST, { next: a.next, left: a.left ?? ROUND, said: a.said ?? a.prompt, images: a.images, files: a.files, mentions: a.mentions });
+    if (threads.has(thread.id) && !lv.steered && !(a.job && turn.state === "error") && !(!a.participating && turn.state === "done" && mates.length && (mine || via === "round"))) { const n = replyNotice(thread, turn); if (n) sendNotice(n); }
+    if (turn.state === "done" && !a.participating && (a.next?.length || (mine || via === "round") && mates.length)) hooks.desks?.nextIn(logger, thread, (mine || via === "round") && mates.length ? turn.blocks.map((b) => b.k === "text" ? b.text : "").join("\n") : "", HOST, { next: a.next, left: a.left ?? ROUND, said: a.said ?? a.prompt, images: a.images, files: a.files, mentions: a.mentions });
+    if (thread.attendance) hooks.desks?.checkConversation(logger, thread);
     if (turn.state === "done" && mine && !t.helper && !t.desk && !thread.queue?.length) try { hooks.desks?.lurk(logger, thread); } catch (e) { logger.warn(`agents: ${(e as Error).message}`); }
     // the next queued message starts the next reply; after a stopped or failed reply the queue waits for the person (Send now, or remove)
     if (turn.state === "done" && thread.queue?.length) setTimeout(() => drain(logger, thread.id), 300);
@@ -1698,7 +1767,7 @@ export function exportThread(id: string, fork = false) {
   if (t.running && !fork) throw new Error("this conversation is still answering; stop it first");
   const kept = (x: Turn) => x.attachments.filter((a) => { try { uploadPath(a.id); return true; } catch { return false; } });
   const slim = (x: Turn): Turn => ({ ...x, attachments: kept(x), blocks: x.blocks.filter((b) => b.k !== "progress").map((b) => (b.k === "tool" ? { ...b, output: b.output.slice(0, 2000) } : b)) });
-  let turns = t.turnList.filter((x) => x.state !== "running").map(slim); // a fork of a running conversation: as far as its finished replies
+  let turns = t.turnList.filter((x) => x.state !== "running" && !x.presence && !(x.participating && x.quiet && !x.blocks.length)).map(slim);
   const meta = { title: t.title, agent: agentName(t.agent), device: hostname(), workspace: wsLabel(t.ws) };
   const pack = () => JSON.stringify({ v: 1, title: t.title, agent: t.agent, ws: t.ws, ...(t.mentor ? { mentor: true, learning: learningOf(t) } : {}), ...(t.model ? { model: t.model } : {}), turns, transcript: transcriptMarkdown(meta, turns) });
   let bundle = pack();
@@ -1748,6 +1817,8 @@ function cleanTurn(x: any): Turn | null {
   }
   return {
     id: randomBytes(6).toString("hex"), prompt: str(x.prompt, 20_000), attachments, startedAt: num(x.startedAt), endedAt: num(x.endedAt) || num(x.startedAt), state, blocks, rev: 0, imported: true,
+    ...(x.message && str(x.prompt, 1) ? { message: { invited: [] }, quiet: true as const } : {}),
+    ...(num(x.postedAt) ? { postedAt: num(x.postedAt) } : {}),
     ...(x.via === "steer" || x.via === "queue" || x.via === "handover" || x.via === "schedule" || x.via === "persona" || x.via === "round" || x.via === "call" ? { via: x.via } : {}),
     ...(typeof x.model === "string" && x.model ? { model: str(x.model, 100) } : {}), ...(typeof x.effort === "string" && x.effort ? { effort: str(x.effort, 32) } : {}),
   };

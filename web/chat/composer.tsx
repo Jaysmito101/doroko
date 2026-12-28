@@ -49,10 +49,11 @@ export function mentionsIn(text: string, chosen: Set<string>): string[] {
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
  */
-export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands, people }: {
+export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running, liveChat, disabled, placeholder, suggestFiles, allowImages = true, maxLength = 8000, tools, more = [], notice, foot, floating, prefill, commands, people }: {
   dev?: string; workspace?: string; id: string; onSend: (o: Outgoing) => Promise<boolean | void> | boolean | void; onStop?: () => void; running?: boolean; disabled?: boolean;
   /** While running: queue the message to be sent when the reply finishes. Without it, a running reply can only be stopped. */
   onQueue?: (o: Outgoing) => Promise<boolean | void> | boolean | void;
+  liveChat?: boolean;
   placeholder?: string; suggestFiles?: (q: string) => Promise<string[]>; allowImages?: boolean; maxLength?: number; tools?: ComponentChildren; notice?: ComponentChildren;
   /** More entries behind "+" on phones, where `tools` does not fit. */
   more?: MenuItem[];
@@ -161,8 +162,8 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     else runCommand(cmd, "");
   };
 
-  const queueing = !!running && !!onQueue;
-  const canSend = !disabled && !sending && (!running || queueing || !!commandIn(text)) && (text.trim().length > 0) && text.length <= maxLength;
+  const queueing = !!running && !!onQueue && !liveChat;
+  const canSend = !disabled && !sending && (!running || liveChat || queueing || !!commandIn(text)) && (text.trim().length > 0) && text.length <= maxLength;
   const [launched, setLaunched] = useState(0); // plays the send animation, once per message
   const send = async () => {
     const c = commandIn(text);
@@ -186,7 +187,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.ctrlKey || e.metaKey || !coarse())) { e.preventDefault(); void send(); }
   };
 
-  const queueNow = running && queueing && text.trim().length > 0;
+  const canSendWhileWorking = running && (queueing || liveChat) && text.trim().length > 0;
   return (
     <div class={"composer" + (floating ? " floating" : "") + (dragging ? " drag" : "") + (running ? " running" : "")}
       onDragOver={(e) => { if (!disabled && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
@@ -248,10 +249,10 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
           {text.length > maxLength * 0.9 && <span class="faint xs">{maxLength - text.length} left</span>}
           <div class="composer-actions">
             {launched > 0 && <span class="send-burst" key={launched} aria-hidden="true"><Icon name="arrow-up" size={18} /></span>}
-            {running && (queueNow
+            {running && (canSendWhileWorking
               ? <button type="button" class="btn btn-ghost btn-icon composer-stop" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>
               : <button type="button" class="btn btn-icon composer-send stopping" onClick={onStop} aria-label="Stop" title="Stop the agent"><Icon name="stop" size={16} /></button>)}
-            {(!running || queueNow) && <button type="button" class="btn btn-primary btn-icon composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : running ? "Queue" : "Send"} title={running ? "Queue: sent when the agent finishes (Send now on it interrupts)" : coarse() ? "Send" : "Send (Enter)"}><Icon name="send" size={16} /></button>}
+            {(!running || canSendWhileWorking) && <button type="button" class="btn btn-primary btn-icon composer-send" disabled={!canSend} onClick={send} aria-label={sending ? "Sending" : queueing ? "Queue" : "Send"} title={queueing ? "Queue: sent when the agent finishes (Send now on it interrupts)" : coarse() ? "Send" : "Send (Enter)"}><Icon name="send" size={16} /></button>}
           </div>
         </div>
       </div>

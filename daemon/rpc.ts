@@ -285,7 +285,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "account.revoke": { const r = account.revoke(p.revoked); endSessionsSoon(); return r; }
     case "agent.list": return agentrun.list();
     case "agent.status": return agentlock.active(typeof p.ws === "string" ? p.ws : undefined);
-    case "chat.send": return (!p.tag && chat.dismiss(logger, p as any)) || (p.tag ? chat.tagged(logger, p as any) : p.steer ? chat.steer(logger, p as any) : p.queue ? chat.enqueue(logger, p as any) : chat.send(logger, p as any));
+    case "chat.send": return p.participate ? chat.converse(logger, p as any) : (!p.tag && chat.dismiss(logger, p as any)) || (p.tag ? chat.tagged(logger, p as any) : p.steer ? chat.steer(logger, p as any) : p.queue ? chat.enqueue(logger, p as any) : chat.send(logger, p as any));
     case "chat.queue.send": return chat.sendQueued(logger, p.thread as string, p.id as string);
     case "chat.queue.remove": return chat.removeQueued(p.thread as string, p.id as string);
     case "chat.pins": return chat.setPins(p.thread as string, p.pins as string[]);

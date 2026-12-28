@@ -166,7 +166,7 @@ export function ChatsPage({ route }: { route: Route }) {
   if (kept.current.id !== opened) { const t = rows.find((r) => r.id === opened); if (t || !opened) kept.current = { id: opened, fresh: !!t && wasNew(t) }; }
   const place = (t: Row) => newChat(t) || t.id === kept.current.id && kept.current.fresh;
   const newDm = (d: DeskOn, at: number) => d.thread !== dm && isNew({ id: d.thread, updatedAt: at, turns: d.turns, running: isBusy(d) && !d.now }, since);
-  const selected = contacts.find(({ desk }) => desk.thread === dm);
+  const selected = contacts.find(({ desk }) => desk.thread === dm) ?? contacts.find(({ p }) => p.id === dm);
   usePageTitle(selected?.p.name, dm ? "Direct messages" : "Chats");
   const [profile, setProfile] = useState("");
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
@@ -189,7 +189,7 @@ export function ChatsPage({ route }: { route: Route }) {
         <aside class="agent-side" aria-label="Chats">
           <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Conversation lists" onChange={showList}
             options={[["chats", "Chats", rows.filter(newChat).length], ["notifications", "Notifications", unread]]} /></div>
-          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : dm ?? ""} fresh={fresh} />}</div>
+          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : selected?.desk.thread ?? ""} fresh={fresh} />}</div>
           <SideResizer />
         </aside>
         <section class="agent-main">

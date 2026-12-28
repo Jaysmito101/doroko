@@ -5,10 +5,12 @@ import { unprompted, type Turn } from "../../shared/agentchat.ts";
  * note for each tool call (name and what it touched, never the tool's output, which can be long and may contain file contents).
  */
 export function conversationMarkdown(title: string, agent: string, turns: Turn[], toolSummary: (input: string) => string): string {
-  const out: string[] = [`# ${title}`, "", `_${agent}, ${turns.length} message${turns.length === 1 ? "" : "s"}_`, ""];
-  for (const t of turns) {
+  const visible = turns.filter((t) => !t.presence && !(t.participating && t.quiet && !t.blocks.length));
+  const out: string[] = [`# ${title}`, "", `_${agent}, ${visible.length} message${visible.length === 1 ? "" : "s"}_`, ""];
+  for (const t of visible) {
     if (!unprompted(t)) out.push("## You", "", t.prompt.trim(), "");
     if (t.attachments.length) out.push(`_Attached: ${t.attachments.map((a) => a.name).join(", ")}_`, "");
+    if (t.message) continue;
     if (t.via === "call") { out.push("_Answered in a side thread._", ""); continue; }
     out.push(`## ${t.guest && t.persona ? t.persona.name : "Agent"}`, "");
     for (const b of t.blocks) {

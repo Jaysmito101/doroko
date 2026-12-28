@@ -83,6 +83,14 @@ export type Turn = {
   held?: string;
   /** On an agent's desk: the chat this reply went to. */
   place?: DeskPlace;
+  /** A message posted into the conversation before anyone decides whether to answer. */
+  message?: { invited: string[]; host?: true };
+  presence?: { joined: boolean; people: PersonaRef[] };
+  participating?: true;
+  /** When a work result was posted into the conversation, if work started earlier. */
+  postedAt?: number;
+  /** Work reported only in the agent's own DM. */
+  privateReply?: true;
   /** Written by an agent called into this conversation, in a session of its own: the conversation's own agent did not see it happen. */
   guest?: true;
   /** Brought over from another agent in a handover (shown as history; the new agent never ran it). */
@@ -189,6 +197,7 @@ export type ThreadSummary = {
   deskOf?: string;
   /** The agents that are reading along right now. */
   reading?: PersonaRef[];
+  participants?: (PersonaRef & { status: "reading" | "working"; dm?: string })[];
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   /** When its own last message was (its side threads say theirs). Unlike `updatedAt`, being read, reacted to or renamed does not move it. */
   at?: number;
@@ -237,7 +246,7 @@ export type QueuedMessage = { id: string; prompt: string; images?: string[]; fil
 /** Who answers a message in a conversation several personalities take part in. A seat is a personality's id, or "" for the conversation's own agent. */
 export type RoundArgs = { seat?: string; /** Who answers after this one, in order. */ next?: string[]; /** How many more replies this message may lead to. */ left?: number };
 /** The last one an agent answered (or is answering): messages only for tagged personalities do not count. */
-export const lastReplied = (turns: Turn[]) => turns.findLast((t) => t.via !== "call" && !t.guest);
+export const lastReplied = (turns: Turn[]) => turns.findLast((t) => t.via !== "call" && !t.guest && !t.message && !t.presence);
 /** A reply without a message of the person's right above it. */
 export const unprompted = (t: Pick<Turn, "via">) => t.via === "persona" || t.via === "round";
 export type HandedOver = { dev: string; device: string; ws: string; thread: string; agent: string; at: number };
@@ -268,6 +277,7 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
+  attendance?: Record<string, { until: number; read?: string }>;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
   queue?: QueuedMessage[];
   /** When the person last reopened it: it counts as activity, so an old conversation is not resolved again at once. */

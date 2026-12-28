@@ -1,5 +1,5 @@
 import { handleOf, taggedIn } from "../../shared/persona.ts";
-import { usePeople, ReadersSheet } from "../persona.tsx";
+import { ChatParticipants, usePeople, ReadersSheet } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -235,7 +235,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
     const who = taggedIn(o.text, people, new Set(o.mentions));
-    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, ...(queue ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, participate: !meta.mentor, ...(queue ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
     if (!t) return false;
     void refresh(); onChanged();
     return true;
@@ -279,8 +279,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
-  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = speaker?.persona ? `${speaker.persona.name} is typing…` : "Working…";
-  const agentsItem: MenuItem | false = !!meta?.agents && { icon: "smile", label: "Agents reading here", hint: meta.agentsOut ? "kept out" : meta.notReading?.length ? `${meta.notReading.length} stopped` : undefined, onClick: () => setSheet("readers") };
+  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = speaker?.persona ? `${speaker.persona.name} is working…` : "Working…";
   const alertsItem: MenuItem = { icon: "bell", label: "Notifications", hint: rule === "mute" ? "muted" : rule === "needed" ? "only when needed" : undefined, onClick: () => setSheet("alerts") };
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
@@ -353,7 +352,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
-          agentsItem, alertsItem,
+          alertsItem,
           resolveItem,
           { icon: "trash", label: "Delete thread", danger: true, onClick: () => onDelete(meta) },
         ]} />}
@@ -391,22 +390,23 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
-          agentsItem, alertsItem,
+          alertsItem,
           resolveItem,
           { icon: "trash", label: "Delete conversation", danger: true, onClick: () => onDelete(meta) },
         ]} />}
       </BarHeader>}
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
+        {meta && !moved && !meta.mentor && <ChatParticipants dev={devId} meta={meta} onSettings={() => setSheet("readers")} />}
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={(turn, open) => void openThread(turn, open)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}
-        {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
+        {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} liveChat={!!meta?.participants} disabled={!meta}
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          people={[...(people.length && meta && !meta.mentor ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `answers here · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          people={[...(people.length && meta && !meta.mentor ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `invite to this chat · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.participants ? "Message the conversation…" : meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
@@ -582,7 +582,7 @@ export function NewChat({ devId, wsId, wsName, base, installed, choice, head, on
   const usage: MenuItem = { icon: "list", label: "Usage limits", onClick: () => setUsageOpen(true) };
   const off = installed.every((a) => a.enabled === false);
   const send = async (o: Outgoing) => {
-    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options, autoContinue, mentor });
+    const t = await sendMessage(devId, wsId, o, { agent: choice.sel, ...choice.options, autoContinue, mentor, participate: !mentor });
     if (!t) return false;
     onSent(); if (open) open(t); else go(base, { t: t.id });
     return true;

@@ -90,12 +90,25 @@ export function ReactButton(at: On) {
 export function ReadersSheet({ dev, meta, people, onClose, onChanged }: { dev: string; meta: ThreadSummary; people: Persona[]; onClose: () => void; onChanged: () => void }) {
   const [busy, setBusy] = useState(""), all = people.filter((p) => p.home), out = new Set(meta.notReading?.map((x) => x.id));
   const call = async (key: string, method: string, more: object) => { setBusy(key); try { await rpc(dev, method, { thread: meta.id, ...more }); onChanged(); } catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to choose who reads here" : (e as Error).message, true); } setBusy(""); };
-  return <Sheet title="Agents reading here" onClose={onClose}>
-    <p class="small faint">They read once it is quiet, one at a time. Those you stop here still answer when you call them with @.</p>
+  return <Sheet title="Chat participants" onClose={onClose}>
+    <p class="small faint">Tag an agent to invite it back after you ask it to stop reading.</p>
     {!meta.agentsOut && <ul class="readers">{all.map((p) => <li key={p.id}><Avatar p={p} svg={p.avatar} size={26} /><span class="truncate">{p.name}</span><Button sm disabled={!!busy} onClick={() => void call(p.id, "chat.agentReads", { persona: p.id, on: out.has(p.id) })}>{out.has(p.id) ? "Let it read" : "Stop reading"}</Button></li>)}</ul>}
     {!meta.agentsOut && !all.length && <p class="small">No agent has a session yet.</p>}
     <Button sm disabled={!!busy} onClick={() => void call("all", "chat.agentsOut", { out: !meta.agentsOut })}>{meta.agentsOut ? "Let agents in again" : "Keep all agents out, also when called"}</Button>
   </Sheet>;
+}
+export function ChatParticipants({ dev, meta, onSettings }: { dev: string; meta: ThreadSummary; onSettings: () => void }) {
+  const people = meta.participants ?? [];
+  if (!meta.participants && !meta.agents) return null;
+  return <div class="chat-presence" role="group" aria-label="Chat participants">
+    {people.map((p) => {
+      const label = `${p.name} · ${p.status === "working" ? "Working" : "Reading along"}`;
+      const face = <><RefAvatar dev={dev} p={p} size={19} /><i class={p.status} /></>;
+      return p.agent || p.id === meta.deskOf ? <span class="presence-person" key={p.id} role="img" aria-label={label} title={label}>{face}</span> :
+        <a class="presence-person" key={p.id} href={href([], { dm: p.dm ?? p.id })} aria-label={`${label} · Open DM`} title={label}>{face}</a>;
+    })}
+    <button type="button" class="presence-settings" aria-label="Manage chat participants" title="Manage chat participants" onClick={onSettings}><Icon name="agent" size={14} />{!people.length && <span>Participants</span>}</button>
+  </div>;
 }
 /** Under the latest reply while agents read along; "read this" takes its place. */
 export function ReadingNow({ dev, who }: { dev: string; who: PersonaRef[] }) {

@@ -37,6 +37,14 @@
 .desk-pill button { width: 26px; min-width: 26px; height: 24px; min-height: 24px; padding: 0; }
 .desk-chat { flex: 1; min-height: 0; }
 .seen-by, .reading-now { display: flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-3); }
+.chat-presence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px var(--sp-3); min-height: 34px; border-bottom: 1px solid var(--border); }
+.presence-person { position: relative; display: inline-flex; align-items: center; min-height: 24px; }
+.presence-person i { position: absolute; right: -2px; bottom: 0; width: 8px; height: 8px; border: 2px solid var(--bg); border-radius: 50%; background: var(--ok); }
+.presence-person i.working { background: var(--accent); }
+.presence-settings { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 6px; border: 0; border-radius: var(--r-2); background: none; color: var(--text-2); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.presence-settings:hover { background: var(--surface-2); }
+.chat-presence-event { display: flex; align-items: center; gap: 6px; padding: 3px 0 3px 10px; margin: 3px 0; border-left: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); }
+.chat-presence-event time { margin-left: 4px; }
 .seen-by .faces, .reading-now .faces { display: inline-flex; flex: none; } .faces .mark { width: 18px; height: 18px; border-radius: 28%; font-size: 8px; } .faces > * + * { margin-left: -5px; box-shadow: 0 0 0 2px var(--bg); }
 .reading-now { min-width: 0; animation: arrive .18s ease-out; }
 button.seen-by { min-width: 0; min-height: 28px; padding: 2px 0; border: 0; background: none; font: inherit; font-size: var(--fs-xs); cursor: pointer; text-align: left; } button.seen-by:hover { color: var(--text-2); }

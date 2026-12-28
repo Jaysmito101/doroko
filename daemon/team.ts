@@ -55,8 +55,11 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
   const known = (name: string) => { const q = name.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q); return all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined); };
   return {
     list: async () => {
-      open(); const here = desks.view();
-      return others().map((p) => { const d = here.find((x) => x.id === p.id); return `- **${p.name}** (@${handleOf(p.name)}): ${p.field || "any work"}${p.from ? `; ${p.from}` : ""}. ${d ? `${d.state === "limit" ? "Out of quota" : d.state === "idle" ? "Free" : "Busy"}${d.queue.length ? `, ${d.queue.length} waiting` : ""}` : `On ${p.home?.name ?? "another device"}`}.`; }).join("\n") || "The person has started no other agents.";
+      open(); const here = desks.view(), present = t.attendance ? desks.presenceOf(t) : [];
+      return others().map((p) => {
+        const d = here.find((x) => x.id === p.id), status = present.find((x) => x.id === p.id)?.status;
+        return `- **${p.name}** (@${handleOf(p.name)}): ${p.field || "any work"}${p.from ? `; ${p.from}` : ""}. ${status ? `${status === "working" ? "Working" : "Reading"} in this chat` : d ? `${d.state === "limit" ? "Out of quota" : d.state === "idle" ? "Free" : "Busy"}${d.queue.length ? `, ${d.queue.length} waiting` : ""}` : `On ${p.home?.name ?? "another device"}`}.`;
+      }).join("\n") || "The person has started no other agents.";
     },
     ask: async ({ agent, message, where, sec }) => {
       open();
@@ -64,6 +67,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       const all = others(), p = known(agent);
       if (!p) throw new ApiError(404, `no agent by that name can be called; there are: ${all.map((x) => x.name).join(", ") || "none"}`);
       const at = place(where, `${p.name}: ${message}`);
+      if (where !== "private" && at.desk && at.attendance && !at.attendance[p.id]) throw new ApiError(403, "the person has not invited that agent into this DM");
       if (at === t && !t.desk && (lately(p.id)?.state === "running" || desks.awaited(t, p.id))) return { status: "already", note: `${p.name} was called on here already and is about to answer. Nothing was sent. Use chat.wait with its name, and ask only if something is still open then.` };
       try { return await answer(at, desks.call(logger, at, p.id, { prompt: message, from: who.name, said: "", left: who.left }), sec); }
       catch (e) { throw e instanceof ApiError ? e : new ApiError(409, (e as Error).message); }

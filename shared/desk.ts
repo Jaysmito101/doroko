@@ -23,6 +23,8 @@ export type Looked = { day: string; n: number; tokens: number; };
 export type DeskJob = {
   id: string; kind: "call" | "talk" | "compact"; /** The chat ("" for one on another device) and the reply there that shows the answer. */ thread: string; turn: string; at: number;
   prompt: string; /** What the person themselves wrote: only that can name an errand's destination. */ said: string;
+  /** Work chosen after reading an open conversation. The prompt is private to this run. */
+  participation?: "work" | "room";
   images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Started again because the device restarted in the middle. */ restarts?: number; /** Another agent asked, not the person: its name. */ from?: string;
   /** A chat on another device: that device sent what was said there, and runs the helpers itself. */
   remote?: { delegated?: true; place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string };
@@ -37,6 +39,7 @@ export type DeskPlan = {
 };
 export type Desk = {
   plans?: DeskPlan[];
+  roomWorkDay?: string;
   /** The message it is answering now, so that a restart does not lose it. */ active?: DeskJob;
   persona: string; jobs: DeskJob[]; /** When it last heard each chat. */ heard: Record<string, number>; workspaces: { id: string; name: string; at: number }[];
   speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** Which daemon version its session began under. */ daemon?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;
@@ -48,7 +51,7 @@ export type DeskView = {
   now?: DeskPlace; queue: { id: string; title: string; prompt: string; at: number }[]; workspaces: Desk["workspaces"]; helpers: { thread: string; wsName: string; running: boolean; at: number }[]; errands: { id: string; device: string; to: string; at: number }[];
 };
 /** What a device tells another about a reply its agent is writing for it. `want`: a helper the asking device should run, or (`team`) something to do with the other agents there. */
-export type DeskProgress = { state: Turn["state"]; held?: string; blocks: Block[]; /** The page of one widget among them, which the asking device does not have yet (daemon/deskfollow.ts). */ page?: { key: string; html: string; data?: string }; want?: { id: string; task: string; team?: { do: string; input: Record<string, unknown> } } };
+export type DeskProgress = { state: Turn["state"]; held?: string; blocks: Block[]; privateReply?: true; /** The page of one widget among them, which the asking device does not have yet (daemon/deskfollow.ts). */ page?: { key: string; html: string; data?: string }; want?: { id: string; task: string; team?: { do: string; input: Record<string, unknown> } } };
 
 export const compactAt = (window?: number) => Math.min(DESK.compactAt, Math.round((window ?? DESK.window) * DESK.compactPart));
 

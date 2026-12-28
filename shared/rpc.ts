@@ -482,7 +482,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.origin !== undefined && p.origin !== "queue" && p.origin !== "handover") return null;
       if (p.context !== undefined && (typeof p.context !== "string" || !p.context.trim() || p.context.length > CAL_LIMITS.context || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.context))) return null;
       if (p.contextTitle !== undefined && (typeof p.contextTitle !== "string" || p.contextTitle.length > 120 || CTRL.test(p.contextTitle))) return null;
+      if (p.participate !== undefined && (p.participate !== true || p.job || p.origin || p.context || p.steer)) return null;
       return { ws: w, agent: p.agent, prompt: p.prompt.trim(), ...(p.mentor ? { mentor: true } : {}), ...(p.autoContinue ? { autoContinue: true } : {}), ...(p.thread ? { thread: p.thread } : {}), ...(p.steer ? { steer: true } : {}), ...(p.queue ? { queue: true } : {}), ...(tag.length ? { tag } : {}), ...(p.only ? { only: true } : {}),
+        ...(p.participate ? { participate: true } : {}),
         ...(p.job ? { job: p.job } : {}), ...(p.origin ? { origin: p.origin } : {}), ...(typeof p.context === "string" ? { context: p.context, contextTitle: typeof p.contextTitle === "string" ? p.contextTitle : "" } : {}), ...(typeof p.model === "string" ? { model: p.model } : {}), ...(typeof p.effort === "string" ? { effort: p.effort } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(mentions.length ? { mentions } : {}) };
     }
     case "chat.file": {

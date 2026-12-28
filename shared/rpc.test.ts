@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { refName, relPath, validateRpc } from "./rpc.ts";
 import { initiateKeyExchange } from "./pqc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
+import { validPeerOp } from "./peerops.ts";
 
 describe("relPath", () => {
   test("accepts normal relative paths", () => {
@@ -20,6 +21,20 @@ describe("refName", () => {
 
 describe("validateRpc", () => {
   const ws = "abcDEF123_-";
+  test("participation can publish a chat message, without changing jobs and explicit steering", () => {
+    const input = { ws, agent: "codex", prompt: "Check this", participate: true };
+    expect(validateRpc("chat.send", input)).toMatchObject(input);
+    expect(validateRpc("chat.send", { ...input, thread: "2".repeat(16), steer: true })).toBeNull();
+    expect(validateRpc("chat.send", { ...input, job: "2".repeat(16) })).toBeNull();
+  });
+  test("peer decisions and live work updates carry bounded conversation data", () => {
+    const base = { op: "desk" as const, persona: "1".repeat(16) };
+    expect(validPeerOp({ ...base, q: "consider", heard: "Person: are you here?", invited: true })).toMatchObject({ q: "consider", invited: true });
+    expect(validPeerOp({ ...base, q: "consider", heard: "x".repeat(12_001) })).toBeNull();
+    const updates = { ...base, q: "updates" as const, job: "2".repeat(16), thread: "3".repeat(16), after: 0 };
+    expect(validPeerOp(updates)).toEqual(updates);
+    expect(validPeerOp({ ...updates, after: -1 })).toBeNull();
+  });
   test("unknown methods are rejected (no generic exec)", () => {
     for (const m of ["shell.exec", "exec", "git.raw", "fs.chown", "fs.chmod", "", undefined, 5]) expect(validateRpc(m, {})).toBeNull();
   });

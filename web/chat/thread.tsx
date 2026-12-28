@@ -16,7 +16,7 @@ import { markSeen, seenAt } from "../unread.ts";
 import type { PersonaRef } from "../../shared/persona.ts";
 
 /** Upload attached images, then start (or continue) a turn. Returns the thread summary, or null if it failed (already reported). */
-export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean; /** Personalities to answer here too; `only`: them alone. */ tag?: string[]; only?: boolean }): Promise<ThreadSummary | null> {
+export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: { agent: string; thread?: string; model?: string; effort?: string; steer?: boolean; queue?: boolean; autoContinue?: boolean; mentor?: boolean; participate?: boolean; tag?: string[]; only?: boolean }): Promise<ThreadSummary | null> {
   try {
     const ids: string[] = [], files: string[] = [], all = o.images.reduce((n, x) => n + x.blob.size, 0);
     let sent = 0;
@@ -27,6 +27,7 @@ export async function sendMessage(devId: string, wsId: string, o: Outgoing, a: {
     }
     return await rpc<ThreadSummary>(devId, "chat.send", {
       ws: wsId, agent: a.agent, prompt: o.text, ...(a.mentor ? { mentor: true } : {}), ...(a.autoContinue ? { autoContinue: true } : {}), ...(a.thread ? { thread: a.thread } : {}), ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}),
+      ...(a.participate && !a.mentor ? { participate: true } : {}),
       ...(ids.length ? { images: ids } : {}), ...(files.length ? { files } : {}), ...(o.mentions.length ? { mentions: o.mentions } : {}), ...(a.steer ? { steer: true } : {}), ...(a.queue ? { queue: true } : {}), ...(a.tag?.length ? { tag: a.tag, ...(a.only ? { only: true } : {}) } : {}),
     });
   } catch (e) {
@@ -66,7 +67,8 @@ export function forgetConversation(devId: string, threadId: string) { seen.delet
 /** Sign-out: drop this tab's copies (the browser cache is cleared separately). */
 export function forgetConversations() { seen.clear(); }
 
-const byStart = (a: Turn, b: Turn) => a.startedAt - b.startedAt;
+const shownAt = (turn: Turn) => turn.postedAt ?? turn.startedAt;
+const byStart = (a: Turn, b: Turn) => shownAt(a) - shownAt(b);
 
 /**
  * What an open conversation last heard from its device, for lists that show the same conversation: the list asks every device now and
@@ -181,6 +183,10 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
   const edit = !!onEdit && latest && turn.state !== "running";
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => {
+    if (turn.presence) return <div class="chat-presence-event"><Icon name={turn.presence.joined ? "arrow-right" : "arrow-left"} size={13} />
+      <span>{turn.presence.people.map((p) => p.name).join(", ")} {turn.presence.joined ? "joined" : "left"}</span>
+      <time dateTime={new Date(turn.startedAt).toISOString()}>{new Date(turn.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+    </div>;
     const source = turn.place && (turn.read || turn.place.device || turn.place.thread !== at.threadId);
     const context = (source || !inDesk) && <DeskContext dev={at.devId} turn={turn} source={sourceLink} />;
     if (turn.read) return <div class="turn desk-reading">{context}</div>;
@@ -315,10 +321,10 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
       <div class="transcript" ref={box} onScroll={onScroll} role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
         <div class="transcript-in" ref={inner}>
           {turns.map((t, i) => {
-            const prev = turns[i - 1];
+            const prev = turns[i - 1], hidden = t.participating && t.quiet && !t.blocks.length;
             return (
-              <div class={"turn-wrap" + (t === lastTurn && !known.has(t.id) ? " entering" : "")} key={t.id}>
-                {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
+              <div class={"turn-wrap" + (t === lastTurn && !known.has(t.id) ? " entering" : "")} key={t.id} hidden={hidden}>
+                {(!prev || dayKey(shownAt(prev)) !== dayKey(shownAt(t))) && <div class="divider day">{dayLabel(shownAt(t))}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
                 <TurnView turn={t} at={at} inDesk={!!desk} sourceLink={t.place && desk?.sourceLink?.(t.place)} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
                   threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={onThread} onSendBack={onSendBack} />
