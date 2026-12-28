@@ -77,6 +77,7 @@ export async function ask(engine: Engine, system: string, prompt: string, web: b
     // opencode and Antigravity keep every session: this one is not the person's, so it does not stay in their list
     const forget = !session ? null : engine.agent === "opencode" ? ["session", "delete", session] : engine.agent === "antigravity" ? ["conversations", "clean", "--yes", session] : null;
     if (forget) await Bun.spawn([bin, ...forget], { cwd, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).exited;
+    if (engine.agent === "claude-code" && !got.tokens) throw new Error(got.text.trim().slice(0, 200) || "the model was not reached"); // a usage limit is written as if it were the answer
     if (acted) throw new Error("the background agent tried to use a tool it was not given"); // nothing it says is kept
     return got;
   } finally { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open somewhere: the system clears its temporary folder */ } }

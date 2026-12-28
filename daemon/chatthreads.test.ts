@@ -460,3 +460,85 @@ test("an agent can see what a reply ran, with the output, without keys", async (
   expect(desks.readable(id, 8000)).not.toContain("3 pass"); expect(() => desks.readable(id, 8000, { reply: 9 })).toThrow("no finished reply 9");
   expect(chat.workOf(chat.kit.threads.get(id)!.turnList[0]!, 60)).toContain("earlier calls left out"); chat.kit.threads.delete(id);
 });
+
+test("who takes part is shared by a conversation and all its side threads", async () => {
+  const desks = await import("./desks.ts"), P = await import("./persona.ts"), had = P.enabled(), now = Date.now();
+  P.setSettings({ enabled: true, updatedAt: now });
+  const ann = P.create({ name: "Annika", voice: "calm", work: ["maps"], field: "maps" }, "you"), ben = P.create({ name: "Benno", voice: "calm", work: ["logs"], field: "logs" }, "you");
+  const ids = ["4a4a4a4a4a4a4a4a", "4b4b4b4b4b4b4b4b", "4c4c4c4c4c4c4c4c"], ws = "shared-people";
+  const [main, side, other] = ids.map((id, i) => { const t = thread(id, { ws, ...(i ? { branch: { parent: ids[0], turn: "t1", n: 1, title: "main", at: 1 } } : {}) }) as any; chat.kit.threads.set(id, t); return t; });
+  const here = (t: any) => chat.kit.summary(t).participants?.map((p) => p.name).slice(1).sort(), notes = (t: any) => t.turnList.filter((x: any) => x.presence).length;
+  try {
+    desks.joinConversation(side, ann, now); desks.joinConversation(main, ben, now); // from either side
+    for (const t of [main, side, other]) expect(here(t)).toEqual(["Annika", "Benno"]);
+    desks.joinConversation(main, ann, now); desks.bringGuests(other, now); // already here: a seat, and no second announcement
+    expect(Object.keys(other.attendance)).toContain(ann.id); expect([notes(main), notes(side), notes(other)]).toEqual([1, 1, 0]);
+
+    desks.leaveConversation(side, undefined, true); // one thread is done, the conversation goes on
+    expect(here(side)).toEqual(["Annika", "Benno"]);
+    desks.leaveConversation(other, ben.id);
+    for (const t of [main, side, other]) expect(here(t)).toEqual(["Annika"]);
+
+    expect(chat.setReads(side.id, ann.id, false).notReading).toEqual([{ id: ann.id, name: "Annika" }]);
+    for (const t of [main, side, other]) expect(here(t)).toEqual([]);
+    desks.joinConversation(other, ann, now); expect(here(other)).toEqual([]);
+    expect(chat.setReads(other.id, ann.id, true).notReading).toBeUndefined(); expect(main.notReading).toBeUndefined();
+    chat.setAgentsOut(side.id, true); expect(chat.kit.summary(main).agentsOut).toBe(true); expect(chat.kit.summary(other).agentsOut).toBe(true);
+    chat.setAgentsOut(other.id, false); expect(chat.kit.summary(main).agentsOut).toBeUndefined();
+  } finally { for (const id of ids) chat.kit.threads.delete(id); P.remove(ann.id); P.remove(ben.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
+});
+
+test("Claude Code has one session for a conversation and the side threads the person opens; one an agent opened has its own", () => {
+  const ids = ["1a1a1a1a1a1a1a1a", "1b1b1b1b1b1b1b1b", "1c1c1c1c1c1c1c1c", "1d1d1d1d1d1d1d1d"], up = (parent: string, ctx = {}) => ({ branch: { parent, turn: "t1", n: 1, title: "x", at: 1 }, branchCtx: { file: "", briefed: true, ...ctx } });
+  const [main, side, task, below] = [{ context: 900 }, up(ids[0]!), up(ids[0]!, { by: "Claude Code" }), up(ids[2]!)].map((over, i) => { const t = thread(ids[i]!, { ws: "one-session", ...over }) as any; chat.kit.threads.set(t.id, t); return t; });
+  try {
+    expect(chat.sameSession(main.id, side.id)).toBe(true); expect(chat.sameSession(task.id, below.id)).toBe(true);
+    expect(chat.sameSession(main.id, task.id)).toBe(false); expect(chat.sameSession(side.id, below.id)).toBe(false);
+    expect(chat.kit.summary(side).context).toBe(900);
+    main.agent = side.agent = "opencode"; expect(chat.sameSession(main.id, side.id)).toBe(false);
+  } finally { for (const id of ids) chat.kit.threads.delete(id); }
+});
+
+test("a message shows every agent that was given it, once, and only what really fitted", () => {
+  const id = "1e1e1e1e1e1e1e1e", me = { id: "aa".repeat(8), name: "Ada" }, turn = (n: string, over = {}) => ({ id: n, prompt: "", attachments: [], startedAt: 1, endedAt: 2, state: "done", via: "round", guest: true, persona: me, blocks: [{ k: "text", text: n.repeat(300) }], rev: 1, ...over });
+  const t = thread(id, { turnList: [turn("o"), turn("p", { prompt: "asked", via: undefined, guest: undefined, persona: undefined }), turn("q")] }) as any; chat.kit.threads.set(id, t);
+  try {
+    const used: any[] = []; chat.saidHere(t.turnList, 700, "Main", used); expect(used.map((x) => x.id)).toEqual(["q", "p"]);
+    chat.received(t, me, used); chat.received(t, me, used); chat.received(t, chat.mainRef(t), t.turnList);
+    const by = (i: number) => (t.turnList[i].reads ?? []).map((r: any) => `${r.name}${r.on ? " " + r.on : ""}`);
+    expect(by(0)).toEqual(["Claude Code"]); expect(by(1)).toEqual(["Ada ask", "Ada", "Claude Code ask"]); expect(by(2)).toEqual(["Claude Code"]); // nobody reads its own words
+    const rev = t.rev; chat.received(t, me, used); expect(t.rev).toBe(rev);
+    expect(chat.tookInput("claude-code", { t: "text", delta: "You've hit your limit" })).toBe(false); expect(chat.tookInput("claude-code", { t: "context", tokens: 5 })).toBe(true);
+  } finally { chat.kit.threads.delete(id); }
+});
+
+test("an agent reads in its own session: its lines are its own, it knows whom a message is for, and agents may talk on until one is stopped", async () => {
+  const desks = await import("./desks.ts"), P = await import("./persona.ts"), had = P.enabled(), id = "3a3a3a3a3a3a3a3a", now = Date.now();
+  P.setSettings({ enabled: true, updatedAt: now });
+  const make = (name: string) => { const p = P.create({ name, voice: "calm", work: ["maps"], field: "maps" }, "you"); P.setHome(p.id, "elsewhere"); return P.get(p.id)!; };
+  const ann = make("Annika"), ben = make("Benno"), ref = (p: any) => ({ id: p.id, name: p.name, emoji: "", hue: 0, v: 0 });
+  let n = 0; const at = () => now - 60_000 + ++n * 10;
+  const person = (prompt: string, invited: string[] = []) => { const x = at(); return { id: "p" + n, prompt, attachments: [], startedAt: x, endedAt: x, state: "done", quiet: true, blocks: [], rev: 1, message: { invited } } as any; };
+  const says = (p: any, text: string, over = {}) => { const x = at(); return { id: "s" + n, prompt: "", via: "round", guest: true, participating: true, persona: ref(p), attachments: [], startedAt: x, endedAt: x, state: "done", blocks: [{ k: "text", text }], rev: 1, ...over } as any; };
+  const ask = person("Benno you might want to talk to her"), hey = says(ben, "Hey Annika!"), hi = says(ann, "Hi Benno");
+  const t = thread(id, { ws: "reading", attendance: { agent: { until: 0 }, [ann.id]: { until: now + 1e6 }, [ben.id]: { until: now + 1e6 } }, turnList: [ask, hey, hi] }) as any; chat.kit.threads.set(id, t);
+  try {
+    expect(chat.saidHere(t.turnList, undefined, "Main", undefined, ann.id)).toBe("The person: Benno you might want to talk to her\n\n\n\nBenno: Hey Annika!\n\nYou (Annika): Hi Benno");
+    expect(desks.meantFor(t, ask)).toEqual([ben.id]); // named, without an @
+    expect(desks.meantFor(t, person("anyone?"))).toEqual([]); expect(desks.meantFor(t, person("look", [ann.id]))).toEqual([ann.id]);
+    expect(desks.readingNote(t, ann, [ask])).toContain("is for Benno, not for you"); expect(desks.readingNote(t, ben, [ask])).toContain("is for you.");
+    expect(desks.readingNote(t, ann, [hey])).toContain("Only other agents wrote"); expect(desks.readingNote(t, ann, [hey])).toContain('Lines marked "You (Annika)" are your own');
+
+    const nod = says(ann, "👍"); expect(desks.keptQuiet(t, nod, ann, hey)).toBe(true); expect([nod.quiet, nod.blocks, hey.reacts[0].id]).toEqual([true, [], ann.id]);
+    const heart = says(ann, "❤️"); desks.keptQuiet(t, heart, ann, ask); expect(ask.reacts[0]).toMatchObject({ id: ann.id, on: "ask" });
+    const silent = says(ann, "(no reply)"); expect(desks.keptQuiet(t, silent, ann, hey)).toBe(true);
+    const words = says(ann, "A point."); words.blocks.push({ k: "tool", id: "x", name: "Edit", input: "{}", status: "ok", output: "" }); // it wrote a note after its answer
+    expect(desks.keptQuiet(t, words, ann, hey)).toBe(false); expect(words.blocks[0].text).toBe("A point.");
+
+    expect(desks.mayRead(t, ann.id, [hey])).toBe(true);
+    for (let i = 0; i < 40; i++) t.turnList.push(says(ann, "again"));
+    expect(desks.mayRead(t, ann.id, [hey])).toBe(true); // no limit
+    for (const state of ["error", "stopped"]) { t.turnList.push(says(ben, "", { state })); expect(desks.mayRead(t, ben.id, [hi])).toBe(false); } // it waits for the person
+    expect(desks.mayRead(t, ben.id, [person("go on")])).toBe(true);
+  } finally { chat.kit.threads.delete(id); P.remove(ann.id); P.remove(ben.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
+});

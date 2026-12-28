@@ -63,9 +63,10 @@ function blockLine(b: Block): string | null {
  * A conversation as Markdown, for sharing it with another agent (a calendar task's context, a handover). Your messages and the agent's
  * text in full, one line per tool call (never tool output). When `max` is given, the oldest turns are dropped to fit, and it says so.
  */
-export function transcriptMarkdown(meta: { title: string; agent: string; device?: string; workspace?: string; model?: string; effort?: string }, turns: Turn[], max?: number): string {
+export function transcriptMarkdown(meta: { title: string; agent: string; device?: string; workspace?: string; model?: string; effort?: string }, turns: Turn[], max?: number, /** Gets the ones that fitted. */ used?: Turn[]): string {
   const head = `# ${meta.title}\n\nConversation with ${meta.agent}${meta.device ? ` on ${meta.device}` : ""}${meta.workspace ? `, workspace ${meta.workspace}` : ""}. Next replies use ${meta.model ? `${meta.model}${meta.effort ? `, ${meta.effort}` : ""}` : "the agent's default model"}.\n`;
-  const parts = turns.filter((t) => !t.presence && !(t.participating && t.quiet && !t.blocks.length)).map((t) => {
+  const kept = turns.filter((t) => !t.presence && !(t.participating && t.quiet && !t.blocks.length));
+  const parts = kept.map((t) => {
     if (t.message) return `## You (${new Date(t.startedAt).toISOString()})\n\n${t.prompt.trim()}\n`;
     const out = [...(unprompted(t) ? [] : [`## You (${new Date(t.startedAt).toISOString()})${t.via ? ` [${t.via}]` : ""}`, "", t.prompt.trim(), ""]), ...(t.via === "call" ? ["_Answered in a side thread._", ""] : [`## ${t.guest && t.persona ? t.persona.name : "Agent"}${t.via === "persona" ? " (wrote first)" : ""}${t.model ? ` (${t.model}${t.effort ? `, ${t.effort}` : ""})` : ""}`, ""])];
     for (const b of t.blocks) { const l = blockLine(b); if (l) out.push(l, ""); }
@@ -73,11 +74,12 @@ export function transcriptMarkdown(meta: { title: string; agent: string; device?
     if (t.state === "error") out.push("_Ended with an error._", "");
     return out.join("\n");
   });
+  if (max === undefined) used?.push(...kept);
   if (max === undefined) return head + "\n" + parts.join("\n");
   let body = "", dropped = 0;
   for (let i = parts.length - 1; i >= 0; i--) {
     if (head.length + body.length + parts[i]!.length + 80 > max) { dropped = i + 1; break; }
-    body = parts[i] + "\n" + body;
+    body = parts[i] + "\n" + body; used?.push(kept[i]!);
   }
   const note = dropped ? `\n_(${dropped} earlier message${dropped === 1 ? "" : "s"} left out to fit.)_\n` : "";
   return (head + note + "\n" + body).slice(0, max);

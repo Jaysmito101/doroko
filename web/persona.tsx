@@ -3,7 +3,7 @@ import { AgentPage, stateOf, useDesks } from "./agents.tsx";
 import { RoomFiles, TextFile } from "./room.tsx";
 import type { ThreadSummary, Turn } from "../shared/agentchat.ts";
 import { PERSONA, cleanPersona, mergePersonas, revised, revOf, type Persona, type PersonaEvent, type PersonaRef, type PersonaSettings, type PersonaState } from "../shared/persona.ts";
-import { EMOTES, REACTIONS, YOU, reactionsOn, type Emote } from "../shared/follow.ts";
+import { EMOTES, REACTIONS, YOU, reactionsOn, type Emote, type Seen } from "../shared/follow.ts";
 import { CHARACTER, characterEdit, characterText } from "../shared/character.ts";
 import { api, rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
@@ -54,9 +54,11 @@ const SAYS: Record<Emote, string> = { agree: "agrees", look: "keeps an eye on it
 type On = { dev: string; thread: string; turn: Turn; /** On the message itself, not the reply. */ on?: "ask" };
 const setReaction = ({ dev, thread, turn, on }: On, mark: Emote, set: boolean) =>
   rpc(dev, "chat.react", { thread, turn: turn.id, mark, set, ...(on ? { on } : {}) }).catch((e) => toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to react" : (e as Error).message, true));
-/** Under a message or a reply: one quiet line with the reactions, and under a reply who read it. Tap one to add or take back yours; the names say who and why. */
+/** Who read a message, or (without `on`) a reply. A message of its own that nobody answers in place has what was noted on it as well. */
+const readersOn = (turn: Turn, on?: "ask"): Seen[] => [...new Map<string, Seen>([...(turn.reads ?? []).filter((r) => r.on === on).map((r) => ({ ...r, on: undefined })), ...(!!turn.message === !!on ? turn.seen ?? [] : [])].map((r) => [r.id, r])).values()];
+/** Under a message or a reply: one quiet line with the reactions, and who read it. Tap one to add or take back yours; the names say who and why. */
 export function Reactions({ can, ...at }: On & { /** Whether the person can react here. */ can: boolean }) {
-  const { dev, turn, on } = at, [open, setOpen] = useState(false), marks = reactionsOn(turn, on), readers = on ? [] : turn.seen ?? [];
+  const { dev, turn, on } = at, [open, setOpen] = useState(false), marks = reactionsOn(turn, on), readers = readersOn(turn, on);
   if (!marks.length && !readers.length) return null;
   const who = new Map<string, { name: string; marks: { mark: Emote; note?: string }[] }>(readers.map((p) => [p.id, { name: p.name, marks: [] }]));
   for (const { mark, by } of marks) for (const p of by) { const x = who.get(p.id) ?? { name: p.name, marks: [] }; x.marks.push({ mark, note: p.note }); who.set(p.id, x); }
@@ -70,7 +72,7 @@ export function Reactions({ can, ...at }: On & { /** Whether the person can reac
         <span class="truncate">{label}</span>
       </button>}
     </div>
-    {open && <ul class="seen-list">{[...who].map(([id, x]) => <li key={id}><b>{x.name}</b><span>{x.marks.map((m) => `${REACTIONS[m.mark]} ${m.note || SAYS[m.mark]}`).join(", ") || (moved.has(id) ? "read this" : "read this and left it at that")}{moved.has(id) && ", then went to read something else"}</span></li>)}</ul>}
+    {open && <ul class="seen-list">{[...who].map(([id, x]) => { const at = readers.find((r) => r.id === id)?.at, said = x.marks.map((m) => `${REACTIONS[m.mark]} ${m.note || SAYS[m.mark]}`).join(", "); return <li key={id}><b>{x.name}</b><span>{[at && `read ${new Date(at).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`, said].filter(Boolean).join(" · ")}{moved.has(id) && ", then went to read something else"}</span></li>; })}</ul>}
   </div>;
 }
 /** Adds a reaction: the choices open in place of the button, so nothing covers the message. */
@@ -91,7 +93,7 @@ export function ReadersSheet({ dev, meta, people, onClose, onChanged }: { dev: s
   const [busy, setBusy] = useState(""), all = people.filter((p) => p.home), out = new Set(meta.notReading?.map((x) => x.id));
   const call = async (key: string, method: string, more: object) => { setBusy(key); try { await rpc(dev, method, { thread: meta.id, ...more }); onChanged(); } catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to choose who reads here" : (e as Error).message, true); } setBusy(""); };
   return <Sheet title="Chat participants" onClose={onClose}>
-    <p class="small faint">Tag an agent to invite it back after you ask it to stop reading.</p>
+    <p class="small faint">These choices cover this chat and all its side threads. Tag an agent to invite it back after you ask it to stop reading.</p>
     {!meta.agentsOut && <ul class="readers">{all.map((p) => <li key={p.id}><Avatar p={p} svg={p.avatar} size={26} /><span class="truncate">{p.name}</span><Button sm disabled={!!busy} onClick={() => void call(p.id, "chat.agentReads", { persona: p.id, on: out.has(p.id) })}>{out.has(p.id) ? "Let it read" : "Stop reading"}</Button></li>)}</ul>}
     {!meta.agentsOut && !all.length && <p class="small">No agent has a session yet.</p>}
     <Button sm disabled={!!busy} onClick={() => void call("all", "chat.agentsOut", { out: !meta.agentsOut })}>{meta.agentsOut ? "Let agents in again" : "Keep all agents out, also when called"}</Button>

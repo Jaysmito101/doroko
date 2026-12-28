@@ -3,6 +3,7 @@ import { ApiError, spend, type Action, type Capability, type Field, type Session
 import { people, post, reading, teamOf, where } from "./team.ts";
 import { AGENT_IDS, CAL_LIMITS } from "../../../shared/calendar.ts";
 import { EFFORT_ID, MODEL_ID } from "../../../shared/peerops.ts";
+import { HOST } from "../../../shared/persona.ts";
 import { approve, digest, preview, requireApproval } from "./ask.ts";
 import { ask, openChannel, trustLine } from "./peerutil.ts";
 
@@ -33,9 +34,14 @@ async function allow(s: Session, dev: string | undefined) {
   if (ok === "waiting") throw new ApiError(409, "Waiting for the person to approve: repeat the same call to keep waiting.");
   if (ok === "no") throw new ApiError(403, `The person did not allow reading conversations on ${here(dev) ? "this device" : dev}. Continue without them.`);
 }
-async function remote<T>(dev: string, op: "list" | "read", extra: { limit?: number; thread?: string; max?: number }): Promise<T> {
+async function remote<T>(dev: string, op: "list" | "read", extra: { limit?: number; thread?: string; max?: number; from?: string }): Promise<T> {
   const ch = await openChannel(dev);
-  return ask<T>(ch, op === "list" ? { op: "query", q: "conversations", limit: extra.limit ?? 20 } : { op: "query", q: "transcript", thread: extra.thread!, max: extra.max! });
+  return ask<T>(ch, op === "list" ? { op: "query", q: "conversations", limit: extra.limit ?? 20 } : { op: "query", q: "transcript", thread: extra.thread!, max: extra.max!, ...(await asReader(extra.from, extra.thread!)) });
+}
+/** Says who reads, for the messages on the other device. */
+async function asReader(from: string | undefined, at: string) {
+  const r = (await import("../../agentchat.ts")).readerFrom(from, at);
+  return r && r.id !== HOST ? { reader: { id: r.id, name: r.name, ...(r.agent ? { agent: r.agent } : {}) } } : {};
 }
 const CHAT_ID = /^[0-9a-f]{16}$/;
 const quiet = { info() {}, warn() {}, error() {} } as never;
@@ -91,7 +97,7 @@ async function waitOnDevice(s: Session, dev: string, id: string, timeoutSec: num
   t = await status();
   while ((t.running || t.queued > 0) && !t.waiting && Date.now() < until) { await sleep(3000); t = await status(); }
   const state = standing(t), still = t.running || t.queued > 0;
-  const text = (await ask<{ text: string }>(ch, { op: "query", q: "transcript", thread: id, max })).text;
+  const text = (await ask<{ text: string }>(ch, { op: "query", q: "transcript", thread: id, max, ...(await asReader(s.thread, id)) })).text;
   return `**"${one(t.title)}" on "${one(ch.contact.name)}" is ${state}**${t.queued ? ` (${t.queued} queued)` : ""}.${still && state !== "needs the person" ? " Still busy: call chat.wait again." : ""}${state === "needs the person" ? " It is waiting for the person to answer it there." : ""}\n\n${text}`;
 }
 
@@ -223,9 +229,9 @@ export const chat: Capability = {
         const own = here(i.device) && !!s.thread && chat.sameFamily(i.id, s.thread); // any conversation of its own tree (chat.wait shows the same)
         if (!own) await allow(s, i.device);
         if (here(i.device)) {
-          try { return i.reply ? chat.transcriptOf(i.id, i.reply, Math.max(i.reply, i.to ?? i.reply), max) : chat.transcript(i.id, max).text; } catch (e) { throw new ApiError(404, (e as Error).message); }
+          try { return i.reply ? chat.transcriptOf(i.id, i.reply, Math.max(i.reply, i.to ?? i.reply), max, chat.readerFrom(s.thread, i.id)) : chat.transcript(i.id, max, chat.readerFrom(s.thread, i.id)).text; } catch (e) { throw new ApiError(404, (e as Error).message); }
         }
-        return (await remote<{ text: string }>(i.device!, "read", { thread: i.id, max })).text;
+        return (await remote<{ text: string }>(i.device!, "read", { thread: i.id, max, from: s.thread })).text;
       },
     },
     {
@@ -341,7 +347,7 @@ export const chat: Capability = {
         const chat = await import("../../agentchat.ts");
         const target = chat.list().find((t) => t.id === i.id);
         if (!target) throw new ApiError(404, "unknown conversation on this device (chat.list shows the ids)");
-        if (!target.running) return { id: target.id, title: target.title, status: standing(target) };
+        if (!target.running || s.thread && chat.sameSession(s.thread, i.id)) return { id: target.id, title: target.title, status: target.busyIn ? "idle" : standing(target) };
         if (!(s.thread && chat.sameFamily(s.thread, i.id))) await control(s, `stop:${target.id}`, `Let this ${s.agent} agent stop the reply running in your conversation "${one(target.title)}" (${target.agent})?`, "The person did not allow stopping it. Continue without.");
         spend(s, "stop", 20, "stops");
         try { chat.stop(s.logger ?? quiet, target.id); } catch (e) { throw new ApiError(409, (e as Error).message); }
@@ -365,6 +371,7 @@ export const chat: Capability = {
         if (i.id === s.thread) throw new ApiError(400, "that is this conversation");
         if (i.device && !here(i.device)) return waitOnDevice(s, i.device, i.id, i.timeoutSec ?? 90, i.max ?? 4000);
         const chat = await import("../../agentchat.ts");
+        if (s.thread && chat.sameSession(s.thread, i.id)) throw new ApiError(409, "you answer in that thread yourself, once this reply is done: do not wait for it, finish here");
         if (!(s.thread && chat.sameFamily(s.thread, i.id))) await allow(s, undefined);
         const find = () => chat.list().find((t) => t.id === i.id);
         if (!find()) throw new ApiError(404, "unknown conversation on this device (chat.list shows the ids)");
@@ -377,7 +384,7 @@ export const chat: Capability = {
         if (!t) throw new ApiError(404, "that conversation was deleted");
         const state = standing(t), still = t.running || !!t.queued?.length;
         let text = "";
-        try { text = chat.transcript(t.id, i.max ?? 4000).text; } catch { /* nothing to show */ }
+        try { text = chat.transcript(t.id, i.max ?? 4000, chat.readerFrom(s.thread, t.id)).text; } catch { /* nothing to show */ }
         return `**"${one(t.title)}" is ${state}**${t.queued?.length ? ` (${t.queued.length} queued)` : ""}.${still && state !== "needs the person" ? " Still busy: call chat.wait again." : ""}${state === "needs the person" ? " It is waiting for the person to answer it there." : ""}\n\n${text}`;
       },
     },

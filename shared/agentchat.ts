@@ -1,7 +1,7 @@
 import type { AskKind, FormField } from "./asks.ts";
 import type { PersonaPick, PersonaRef } from "./persona.ts";
 import type { Desk, DeskPlace } from "./desk.ts";
-import type { Kept, Reaction, Seen } from "./follow.ts";
+import type { Kept, Reaction, Receipt, Seen } from "./follow.ts";
 
 // Agent chat: the normalised shape of a conversation with a coding agent, shared by the daemon (which produces it from each
 // CLI's own output format) and the dashboard (which renders it). Every agent, however different its CLI, ends up as these blocks.
@@ -87,6 +87,8 @@ export type Turn = {
   message?: { invited: string[]; host?: true };
   presence?: { joined: boolean; people: PersonaRef[] };
   participating?: true;
+  /** A line on what it is about to do, posted while it works: nobody is called to read it. */
+  update?: true;
   /** When a work result was posted into the conversation, if work started earlier. */
   postedAt?: number;
   /** Work reported only in the agent's own DM. */
@@ -109,6 +111,8 @@ export type Turn = {
   by?: string;
   /** Agents that read this exchange on their own and left it at that, or at a nod. */
   seen?: Seen[];
+  /** Every agent that was given this message to read, however it came to it. */
+  reads?: Receipt[];
   /** Reactions of the person and of agents that were called here. */
   reacts?: Reaction[];
   /** It had nothing to say, and at most left a reaction. */
@@ -197,6 +201,8 @@ export type ThreadSummary = {
   deskOf?: string;
   /** The agents that are reading along right now. */
   reading?: PersonaRef[];
+  /** Its agent is answering in another thread of this conversation: what is sent here waits for that. */
+  busyIn?: { id: string; title: string };
   participants?: (PersonaRef & { status: "reading" | "working"; dm?: string })[];
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   /** When its own last message was (its side threads say theirs). Unlike `updatedAt`, being read, reacted to or renamed does not move it. */
@@ -279,6 +285,8 @@ export type Thread = ThreadSummary & {
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
   attendance?: Record<string, { until: number; read?: string }>;
+  /** When the agent session it owns began, and (on each thread that shares one) the beginning of the session that knows what was said here. */
+  sessionAt?: number; sessionKnows?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
   queue?: QueuedMessage[];
   /** When the person last reopened it: it counts as activity, so an old conversation is not resolved again at once. */

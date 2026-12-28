@@ -46,6 +46,8 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     try { while (turn.state === "running" && threads.has(at.id) && Date.now() < until && !who.stopped?.()) await Bun.sleep(300); } finally { if (who.owner) agentlock.pause(who.owner, false); }
     const base = { id: turn.id, ...(at.desk ? {} : { thread: at.id, link: linkTo(at) }) };
     if (turn.state === "running") return { status: sec ? "working" : "sent", ...base, note: turn.held ?? "It is writing its answer." };
+    const me = who.persona ? personas.get(who.persona) : undefined;
+    if (me || !who.persona) chat.received(at, me ? refOf(me) : chat.mainRef(t, at.desk ? undefined : at.id), [turn]);
     const said = turn.blocks.flatMap((b: Block) => b.k === "text" ? [b.text] : b.k === "error" || b.k === "notice" ? [`(${b.k === "error" ? b.text : `${b.title}${b.body ? `: ${b.body}` : ""}`})`] : []).join("\n").trim();
     const calls = at.desk || who.left <= 0 ? [] : chat.nextSeats(said, [], turn.persona?.id, undefined, others()).map((id) => personas.get(id)?.name).filter(Boolean);
     return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use chat.wait with the name if you need what they say.` } : {}) };

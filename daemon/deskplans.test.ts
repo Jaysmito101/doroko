@@ -65,3 +65,10 @@ test("a repeating task runs an interval at a time, skips what it missed and ends
   expect(nextRun({ ...p, every: undefined }, now + h)).toBeUndefined();
   expect(() => makePlan(id, "later", { task: "x", afterSec: 60, until: "2027-01-01T00:00:00Z" }, undefined, "Home", now)).toThrow(/every/);
 });
+
+test("a transcript op says who reads it, and only in a form that can be shown", () => {
+  const op = { op: "query", q: "transcript", thread, max: 4000 } as const;
+  expect(validPeerOp({ ...op, reader: { id, name: "Ada\n", more: 1 } })).toEqual({ ...op, reader: { id, name: "Ada" } });
+  expect(validPeerOp({ ...op, reader: { id: `agent:${thread}`, name: "Claude Code", agent: "claude-code" } })).toEqual({ ...op, reader: { id: `agent:${thread}`, name: "Claude Code", agent: "claude-code" } });
+  for (const reader of [{ id: "agent", name: "x" }, { id, name: " " }, "Ada", { id: "<b>", name: "x" }]) expect(validPeerOp({ ...op, reader })).toEqual(op);
+});

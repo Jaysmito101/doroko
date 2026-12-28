@@ -27,11 +27,9 @@ describe("validateRpc", () => {
     expect(validateRpc("chat.send", { ...input, thread: "2".repeat(16), steer: true })).toBeNull();
     expect(validateRpc("chat.send", { ...input, job: "2".repeat(16) })).toBeNull();
   });
-  test("peer decisions and live work updates carry bounded conversation data", () => {
+  test("live work updates carry bounded conversation data", () => {
     const base = { op: "desk" as const, persona: "1".repeat(16) };
-    expect(validPeerOp({ ...base, q: "consider", heard: "Person: are you here?", invited: true })).toMatchObject({ q: "consider", invited: true });
-    expect(validPeerOp({ ...base, q: "consider", heard: "An unsent draft", review: true })).toMatchObject({ q: "consider", review: true });
-    expect(validPeerOp({ ...base, q: "consider", heard: "x".repeat(12_001) })).toBeNull();
+    expect(validPeerOp({ ...base, q: "consider", heard: "Person: are you here?" })).toBeNull(); // agents read in their own session
     const updates = { ...base, q: "updates" as const, job: "2".repeat(16), thread: "3".repeat(16), after: 0 };
     expect(validPeerOp(updates)).toEqual(updates);
     expect(validPeerOp({ ...updates, after: -1 })).toBeNull();

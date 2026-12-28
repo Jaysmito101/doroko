@@ -41,7 +41,7 @@ export function makeHandlers(logger: () => Logger): PeerHandlers {
           let ws = t.ws; try { ws = workspaces.get(t.ws).name; } catch { /* the id stays */ }
           return { id: t.id, title: t.title, agent: t.agent, ws, turns: t.turns, updatedAt: t.updatedAt, running: t.running, ...(t.waiting ? { waiting: true } : {}), ...(t.last ? { last: t.last } : {}), ...(t.model ? { model: t.model } : {}), ...(t.queued?.length ? { queued: t.queued.length } : {}) };
         });
-        case "transcript": logger().info(`conversation ${op.thread} read by an agent on "${clean(peer.name)}"`); if (op.agents) return { text: desks.readable(op.thread, op.max, op.detail ? { reply: op.reply } : undefined) }; return { text: chat.transcript(op.thread, op.max).text.slice(0, op.max) };
+        case "transcript": logger().info(`conversation ${op.thread} read by an agent on "${clean(peer.name)}"`); if (op.agents) return { text: desks.readable(op.thread, op.max, op.detail ? { reply: op.reply } : undefined, op.reader) }; return { text: chat.transcript(op.thread, op.max, op.reader).text.slice(0, op.max) };
         case "status": { // how one conversation stands, for an agent there waiting on it (no transcript: that is a separate, logged read)
           const t = chat.list().find((x) => x.id === op.thread);
           if (!t) throw new Error("no such conversation on this device");

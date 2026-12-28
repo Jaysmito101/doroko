@@ -15,6 +15,8 @@ export const FOLLOW = {
 export type Mark = "agree" | "look" | "warn";
 export const MARKS: Record<Mark, string> = { agree: "👍", look: "👀", warn: "⚠️" };
 export const isMark = (v: unknown): v is Mark => v === "agree" || v === "look" || v === "warn";
+/** An agent was given this message, or (`on`: "ask") the prompt of a reply. Written down by Doroko itself, when the words really went into that agent's model. */
+export type Receipt = PersonaRef & { at: number; on?: "ask" };
 export type Seen = PersonaRef & { at: number; /** It nodded, is keeping an eye on it, or sees a risk. */ mark?: Mark; /** In a few words. */ note?: string; /** It had enough of this chat and went to read something else. */ moved?: true };
 
 /** What anyone can put on a message or a reply: the person, and the agents called there. Readers keep to the first three. */
