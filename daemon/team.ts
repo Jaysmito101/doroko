@@ -85,13 +85,14 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (turn) return answer(t, turn, Math.max(0, (until - Date.now()) / 1000));
       return desks.awaited(t, p.id) ? { status: "working", note: "Others answer before it." } : { status: "none", note: `${p.name} was not called on in this chat since your reply began.` };
     },
-    reading: async ({ agent, on }) => {
+    reading: async ({ agent, on, note }) => {
       open();
       const me = who.persona ? personas.get(who.persona) : undefined, name = agent?.trim().replace(/^@/, ""), it = !name ? me : me && [me.name, handleOf(me.name)].some((x) => x.toLowerCase() === name.toLowerCase()) ? me : known(name);
       if (t.desk && (on || !me || it !== me || me.id === t.desk.persona)) throw new ApiError(400, "this is a private page: a guest here can only leave it");
       const all = name?.toLowerCase() === "all" ? desks.reachable() : it ? [it] : [];
       if (!all.length) throw new ApiError(404, `say which agent, or "all": ${desks.reachable().map((x) => x.name).join(", ") || "there are none"}`);
-      for (const p of all) chat.setReads(t.id, p.id, on);
+      const said = line(note, FOLLOW.note);
+      for (const p of all) chat.setReads(t.id, p.id, on, p.id === me?.id ? `their own choice${said ? `: ${said}` : ""}` : `${who.name} sent them away${said ? `: ${said}` : ""}`);
       const now = t.turnList.find((x) => x.id === turnId()); if (now && !on) { chat.markLeft(now, all.map(refOf)); now.rev = ++t.rev; }
       return { ok: true, agents: all.map((p) => p.name), reading: on, note: on ? "They read along here again." : "They no longer read along here or in its side threads. They still answer when called with @." };
     },
@@ -133,7 +134,7 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   const text = (x: unknown, max: number) => { if (typeof x !== "string" || !x.trim() || x.length > max) throw new Error("invalid request"); return x; };
   const sec = typeof i.sec === "number" && i.sec >= 0 ? Math.min(100, i.sec) : 0, where = i.where === undefined ? undefined : text(i.where, 16);
   if (v.do === "list") return h.list();
-  if (v.do === "reading" && typeof i.on === "boolean") return h.reading({ on: i.on, ...(i.agent === undefined ? {} : { agent: text(i.agent, 60) }) });
+  if (v.do === "reading" && typeof i.on === "boolean") return h.reading({ on: i.on, ...(i.agent === undefined ? {} : { agent: text(i.agent, 60) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });
   if (v.do === "react") return h.react({ mark: text(i.mark, 16), ...(i.to === undefined ? {} : { to: text(i.to, 61) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });
   if (v.do === "ask") return h.ask({ agent: text(i.agent, 60), message: text(i.message, 6000), where, sec });
   if (v.do === "wait") return h.wait(text(i.id, 60), sec);

@@ -85,7 +85,7 @@ export type Turn = {
   place?: DeskPlace;
   /** A message posted into the conversation before anyone decides whether to answer. */
   message?: { invited: string[]; host?: true };
-  presence?: { joined: boolean; people: PersonaRef[] };
+  presence?: { joined: boolean; people: PersonaRef[]; /** What made them come or go, in a few words. */ why?: string };
   participating?: true;
   /** A line on what it is about to do, posted while it works: nobody is called to read it. */
   update?: true;
@@ -203,7 +203,7 @@ export type ThreadSummary = {
   reading?: PersonaRef[];
   /** Its agent is answering in another thread of this conversation: what is sent here waits for that. */
   busyIn?: { id: string; title: string };
-  participants?: (PersonaRef & { status: "reading" | "working"; dm?: string })[];
+  participants?: (PersonaRef & { status: "reading" | "working"; dm?: string; /** What brought it here. */ why?: string })[];
   id: string; agent: string; ws: string; title: string; createdAt: number; updatedAt: number; turns: number; running: boolean;
   /** When its own last message was (its side threads say theirs). Unlike `updatedAt`, being read, reacted to or renamed does not move it. */
   at?: number;
@@ -284,7 +284,7 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
-  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string }>;
+  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string; /** What brought it here. */ why?: string }>;
   /** When the agent session it owns began, and (on each thread that shares one) the beginning of the session that knows what was said here. */
   sessionAt?: number; sessionKnows?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */

@@ -8,7 +8,7 @@ import { fingerprint, verifySignature, type Identity } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import { credValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
 import { verifyPq } from "../shared/pqsig.ts";
-import { NoPath, type PeerTransport, type Wire } from "./peerrtc.ts";
+import { NoPath, Unanswered, type PeerTransport, type Wire } from "./peerrtc.ts";
 import { relayWire } from "./sealedwire.ts";
 import { byName } from "./deviceinfo.ts";
 import { RELAY_ID } from "../shared/relay.ts";
@@ -432,7 +432,7 @@ export class PeerNode {
       open: (id, body) => this.overlay.signal(id, "open", body, r),
       rpc: (id, env) => this.overlay.signal(id, "rpc", env, r),
     });
-    let last: unknown = new PeerError("the other device could not be reached"), path = true;
+    let last: unknown = new Unanswered("the other device did not answer"), path = true;
     const attempt = async (signaling: string, link: PeerLink, finish: (ch: Channel) => Promise<void>): Promise<Channel | undefined> => {
       let ch: Channel | undefined;
       try {
@@ -443,7 +443,7 @@ export class PeerNode {
       } catch (e) {
         ch?.wire?.close();
         if (e instanceof NoPath) path = false; // set up fine, but no path: another way of setting it up finds the same
-        last = e;
+        if (!(e instanceof Unanswered) || last instanceof Unanswered) last = e;
       }
     };
     const rtc = (signaling: string, link: PeerLink) => !path ? undefined : attempt(signaling, link, async (ch) => {

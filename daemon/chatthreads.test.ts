@@ -488,15 +488,64 @@ test("who takes part is shared by a conversation and all its side threads", asyn
   } finally { for (const id of ids) chat.kit.threads.delete(id); P.remove(ann.id); P.remove(ben.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
 });
 
-test("Claude Code has one session for a conversation and the side threads the person opens; one an agent opened has its own", () => {
+test("Codex has one session for a conversation and the side threads the person opens, one an agent opened has its own; Claude Code has one per thread", () => {
   const ids = ["1a1a1a1a1a1a1a1a", "1b1b1b1b1b1b1b1b", "1c1c1c1c1c1c1c1c", "1d1d1d1d1d1d1d1d"], up = (parent: string, ctx = {}) => ({ branch: { parent, turn: "t1", n: 1, title: "x", at: 1 }, branchCtx: { file: "", briefed: true, ...ctx } });
-  const [main, side, task, below] = [{ context: 900 }, up(ids[0]!), up(ids[0]!, { by: "Claude Code" }), up(ids[2]!)].map((over, i) => { const t = thread(ids[i]!, { ws: "one-session", ...over }) as any; chat.kit.threads.set(t.id, t); return t; });
+  const [main, side, task, below] = [{ context: 900 }, up(ids[0]!), up(ids[0]!, { by: "Claude Code" }), up(ids[2]!)].map((over, i) => { const t = thread(ids[i]!, { ws: "one-session", agent: "codex", ...over }) as any; chat.kit.threads.set(t.id, t); return t; });
   try {
     expect(chat.sameSession(main.id, side.id)).toBe(true); expect(chat.sameSession(task.id, below.id)).toBe(true);
     expect(chat.sameSession(main.id, task.id)).toBe(false); expect(chat.sameSession(side.id, below.id)).toBe(false);
     expect(chat.kit.summary(side).context).toBe(900);
-    main.agent = side.agent = "opencode"; expect(chat.sameSession(main.id, side.id)).toBe(false);
+    for (const agent of ["claude-code", "opencode"]) {
+      main.agent = side.agent = agent; expect(chat.sameSession(main.id, side.id)).toBe(false);
+      main.running = true; expect(chat.kit.summary(side)).toMatchObject({ running: false }); expect(chat.kit.summary(side).busyIn).toBeUndefined(); main.running = false; // they work at the same time
+    }
   } finally { for (const id of ids) chat.kit.threads.delete(id); }
+});
+
+test("a side thread is told what the person asked, also when the reply stands apart from the message", () => {
+  const id = "2e2e2e2e2e2e2e2e", base = { attachments: [], startedAt: 1, endedAt: 2, state: "done", rev: 1 }, guest = { via: "round", guest: true, persona: { id: "ab".repeat(8), name: "Ada" } };
+  const t = thread(id, { title: "Main", turnList: [{ ...base, id: "m1", prompt: "is it safe?", blocks: [], quiet: true, message: { invited: [] } }, { ...base, ...guest, id: "g1", prompt: "a guest's words", blocks: [] }, { ...base, id: "r1", prompt: "", via: "round", blocks: [{ k: "text", text: "Yes, it is." }] }] }) as any;
+  chat.kit.threads.set(id, t);
+  try {
+    const side = chat.branch(log, id, "r1");
+    expect(side.title).toBe("↳ is it safe?");
+    expect(chat.kit.threads.get(side.id)!.branchCtx!.excerpt).toBe("You asked: is it safe?\nThe agent answered: Yes, it is.");
+  } finally { for (const x of chat.kit.threadsBelow(id)) chat.kit.threads.delete(x.id); chat.kit.threads.delete(id); }
+});
+
+test("the main agent's reply shows once it does or says something, unless the message is surely for it", () => {
+  const id = "3e3e3e3e3e3e3e3e", base = { attachments: [], startedAt: 1, endedAt: 2, state: "done", rev: 1 }, ada = "ab".repeat(8);
+  const shown = (message: any, blocks: any[] = [], prompt = "were you reading?") => {
+    const t = thread(id, { turnList: [{ ...base, id: "m1", prompt, blocks: [], quiet: true, message }, { ...base, id: "p1", prompt: "", blocks: [], quiet: true, presence: { joined: true, people: [] } }, { ...base, id: "r1", prompt, via: "round", participating: true, state: "running", endedAt: 0, blocks }] }) as any;
+    chat.kit.threads.set(id, t);
+    const got = chat.poll(id, 0).turns.at(-1)!; return !(got.quiet && !got.blocks.length);
+  };
+  const text = (s: string) => ({ k: "text", text: s }), tool = { k: "tool", id: "x", name: "Read", input: "{}", status: "running", output: "" };
+  try {
+    expect(shown({ invited: [ada] })).toBe(false);
+    for (const s of ["", "(no re", "(no reply)", "👍", "That one is for Ada. (no reply)"]) expect(shown({ invited: [ada] }, [text(s)])).toBe(false);
+    expect(shown({ invited: [ada] }, [text("A real answer. ".repeat(30))])).toBe(true); expect(shown({ invited: [ada] }, [text("Let me look."), tool])).toBe(true);
+    expect(shown({ invited: [ada], host: true })).toBe(true); expect(shown({ invited: [] })).toBe(true); // for it, or nobody else is here
+  } finally { chat.kit.threads.delete(id); }
+});
+
+test("coming and going says why: called, drawn by the topic or by chance; sent away, its own choice, or the chat was closed to agents", async () => {
+  const desks = await import("./desks.ts"), { team } = await import("./team.ts"), P = await import("./persona.ts"), had = P.enabled(), id = "4e4e4e4e4e4e4e4e";
+  P.setSettings({ enabled: true, updatedAt: Date.now() });
+  const p = P.create({ name: "Annika", voice: "calm", work: ["cartography"], field: "cartography" }, "you"); P.setHome(p.id, "elsewhere"); const ann = P.get(p.id)!;
+  const t = thread(id, { ws: "why" }) as any, side = thread("4f4f4f4f4f4f4f4f", { ws: "why", branch: { parent: id, turn: "t1", n: 1, title: "x", at: 1 } }) as any; for (const x of [t, side]) chat.kit.threads.set(x.id, x);
+  const last = (x = t) => x.turnList.findLast((y: any) => y.presence)?.presence, why = (x = t) => chat.kit.summary(x).participants?.find((y) => y.id === ann.id)?.why;
+  try {
+    desks.joinConversation(t, ann, "you called them"); expect(last()).toMatchObject({ joined: true, why: "you called them" });
+    desks.joinConversation(side, ann, "dropped in by chance"); expect([why(), why(side)]).toEqual(["you called them", "you called them"]); // it was here already
+    chat.setReads(id, ann.id, false); expect(last()).toMatchObject({ joined: false, why: "you removed them" }); chat.setReads(id, ann.id, true);
+    desks.joinConversation(t, ann); expect(last()).toEqual({ joined: true, people: last().people });
+    const hooks = (who: any) => team(log, t, () => "none", { left: 1, ...who });
+    await hooks({ persona: ann.id, name: "Annika" }).reading({ on: false, note: "nothing about maps\nhere" }); expect(last().why).toBe("their own choice: nothing about maps here"); chat.setReads(id, ann.id, true);
+    desks.joinConversation(t, ann); await hooks({ name: "Claude Code" }).reading({ agent: "Annika", on: false }); expect(last().why).toBe("Claude Code sent them away"); chat.setReads(id, ann.id, true);
+    desks.joinConversation(t, ann); chat.setAgentsOut(id, true); expect(last().why).toBe("you keep agents out of this chat");
+    expect(desks.whyDrawn(["cartography", undefined, "sailing"], "Draw the cartography layer")).toBe("drawn by the topic: cartography"); expect(desks.whyDrawn([], "x")).toBe("dropped in by chance"); expect(desks.whyDrawn(["sailing"], "maps")).toBe("dropped in by chance");
+  } finally { for (const x of [t, side]) chat.kit.threads.delete(x.id); P.remove(ann.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
 });
 
 test("a message shows every agent that was given it, once, and only what really fitted", () => {

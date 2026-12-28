@@ -34,12 +34,16 @@ export function reacted(list: readonly Reaction[] | undefined, r: Reaction, set 
 }
 /** Told to a chat's coding agent. quiet() below does what it says. */
 export const QUIET = `Be a colleague, not an answering machine. When the person's message leaves you nothing to do or say (thanks, "ok", "it works", a remark meant for someone else), do not write a reply. Send only one of ${["👍", "❤️", "😄", "🎉", "✅"].join(" ")} and nothing else: Doroko puts it on their message as your reaction. Or send exactly (no reply) to stay silent. This also holds when you had asked something and they did not answer it: "it works" after "Shall I commit?" gets a 👍, not the question again, a reminder, or word that you are still waiting. Your question stays open by itself. A question, a request, a decision you were waiting for or a go-ahead always gets work or words.`;
+/** A longer text is an answer, whatever it ends with. */
+const SHORT = 300;
+/** Whether a running reply may still come to nothing, or to a reaction only: it did nothing yet and wrote little. */
+export const undecided = (blocks: Turn["blocks"]): boolean => blocks.every((b) => b.k === "text") && bare(blocks.map((b) => b.k === "text" ? b.text : "").join("")).length < SHORT;
 const bare = (s: string) => s.replace(/\uFE0F/g, "").trim();
 /** A finished reply that is only a reaction, or a wish to stay silent, becomes just that. `silent`: whether it may be the second. `to`: the reply it answers, when that is no message of the person's. */
 export function quiet(turn: Turn, by: { id: string; name: string }, silent = true, to?: Turn): boolean {
   if (turn.state !== "done" || !turn.prompt && !to) return false;
   const said = bare(turn.blocks.map((b) => b.k === "text" ? b.text : "").join("")), mark = EMOTES.find((m) => bare(REACTIONS[m]) === said);
-  if (!mark && !(silent && (/^\(no reply\)\.?$/i.test(said) || said.length < 300 && /\(no reply\)\W*$/i.test(said)))) return false; // (some say first that they will say nothing)
+  if (!mark && !(silent && (/^\(no reply\)\.?$/i.test(said) || said.length < SHORT && /\(no reply\)\W*$/i.test(said)))) return false; // (some say first that they will say nothing)
   turn.blocks = turn.blocks.filter((b) => b.k !== "text"); turn.quiet = true;
   if (mark) (to ?? turn).reacts = reacted((to ?? turn).reacts, { ...by, mark, at: Date.now(), ...(to ? {} : { on: "ask" as const }) });
   return true;

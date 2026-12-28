@@ -8,8 +8,8 @@ import { RelayPipe, type RelayBody, type RelayIn } from "../shared/relay.ts";
 import { makeRelay } from "../server/relay.ts";
 import { loadIdentity } from "./identity.ts";
 import { Mesh } from "./mesh.ts";
-import { PeerNode, PinStore, type PeerHandlers } from "./peer.ts";
-import { inbox, NoPath, type PeerTransport, type Wire } from "./peerrtc.ts";
+import { PeerError, PeerNode, PinStore, type PeerHandlers } from "./peer.ts";
+import { inbox, NoPath, Unanswered, type PeerTransport, type Wire } from "./peerrtc.ts";
 import { Replica } from "./replica.ts";
 import type { Shelf } from "./shelf.ts";
 
@@ -255,4 +255,18 @@ test("a command takes the name a device was given in the shared settings, withou
   expect(ch.contact.id).toBe("c");
   expect(ch.contact.name).toBe("c");
   await expect(w.node("a").connect({ name: "cellar" })).rejects.toThrow();
+});
+
+test("a way that nobody answered on never hides why another one failed, and a device out of reach is worth waiting for", async () => {
+  const { ask: askPeer } = await import("./bridge/capabilities/peerutil.ts"), w = world(["a", "b", "c"]), a = w.node("a"), link = (a as any).opts.link;
+  const c = { id: "c", idpk: w.devices.get("c")!.identity.publicHex, name: "c" };
+  a.overlay.find = () => ({ info: c, lan: false, route: { ...c, path: ["b", "c"] } }); // a route it was told of, through a device that is gone
+  const said = async () => { (a as any).backoff.clear(); return a.connect({ id: "c" }).then(() => undefined, (e: Error) => e); };
+  const status = (e: unknown) => askPeer({ call: async () => { throw e; } } as any, ask as any).catch((x) => x.status);
+  link.open = async () => { throw new Error("c is offline"); };
+  const offline = await said(); expect(offline?.message).toBe("c is offline"); expect(await status(offline)).toBe(503);
+  link.open = async () => { throw new PeerError("the encryption key is not the one this device remembers"); }; // a warning above all
+  const changed = await said(); expect(changed?.message).toContain("encryption key"); expect(await status(changed)).toBe(400);
+  link.open = async () => { throw new Unanswered("the other device did not answer"); };
+  const silent = await said(); expect(silent?.message).toBe("the other device did not answer through the mesh"); expect(await status(silent)).toBe(503);
 });

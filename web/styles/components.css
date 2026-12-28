@@ -145,6 +145,7 @@
 .menu-item:disabled { opacity: .5; cursor: default; }
 .menu-item.danger, .menu-item.danger > svg { color: var(--danger); }
 .menu-sep { height: 1px; margin: 4px 0; background: var(--border); }
+.menu-note { margin: 0; padding: 8px var(--sp-4); font-size: var(--fs-xs); color: var(--text-2); overflow-wrap: anywhere; } .menu-pop .menu-note { padding: 6px 10px; }
 .menu-label { padding: 10px var(--sp-4) 2px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-3); }
 @media (hover: hover) { .menu-item:hover:not(:disabled) { background: var(--surface-2); } }
 .toasts { position: fixed; left: var(--sp-3); right: var(--sp-3); bottom: calc(var(--nav-h) + var(--sab) + 12px); z-index: 60; display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }

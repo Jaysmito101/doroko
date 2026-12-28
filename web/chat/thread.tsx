@@ -184,7 +184,7 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
   return useMemo(() => {
     if (turn.presence) return <div class="chat-presence-event"><Icon name={turn.presence.joined ? "arrow-right" : "arrow-left"} size={13} />
-      <span>{turn.presence.people.map((p) => p.name).join(", ")} {turn.presence.joined ? "joined" : "left"}</span>
+      <span>{turn.presence.people.map((p) => p.name).join(", ")} {turn.presence.joined ? "joined" : "left"}{turn.presence.why && <span class="presence-why"> · {turn.presence.why}</span>}</span>
       <time dateTime={new Date(turn.startedAt).toISOString()}>{new Date(turn.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
     </div>;
     const source = turn.place && (turn.read || turn.place.device || turn.place.thread !== at.threadId);

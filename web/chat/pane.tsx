@@ -1,5 +1,5 @@
 import { handleOf, taggedIn } from "../../shared/persona.ts";
-import { ChatParticipants, usePeople, ReadersSheet } from "../persona.tsx";
+import { ChatParticipants, usePeople } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -98,7 +98,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "readers" | "alerts">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts">("");
   const [prefill, setPrefill] = useState<Prefill | undefined>(startWith), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -279,7 +279,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       } catch (e) { toast((e as Error).message, true); }
     },
   };
-  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = meta?.busyIn ? `Answering in “${meta.busyIn.title.replace(/^↳\s*/, "")}”…` : speaker?.persona ? `${speaker.persona.name} is working…` : "Working…";
+  const speaker = running ? undefined : turns.findLast((t) => t.guest && t.state === "running" && !t.held), typing = meta?.busyIn ? `Answering in “${meta.busyIn.title.replace(/^↳\s*/, "")}”…` : speaker?.persona ? `${speaker.persona.name} is working…` : turns.some((t) => t.participating && t.state === "running" && !t.guest && t.quiet && !t.blocks.length) ? "Reading…" : "Working…";
   const alertsItem: MenuItem = { icon: "bell", label: "Notifications", hint: rule === "mute" ? "muted" : rule === "needed" ? "only when needed" : undefined, onClick: () => setSheet("alerts") };
   const mentoring = meta?.mentor ? " mentoring" : "";
   const check = meta?.mentor ? openCheck(meta.learning, threadId)?.phase : undefined;
@@ -396,7 +396,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         ]} />}
       </BarHeader>}
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
-        {meta && !moved && !meta.mentor && <ChatParticipants dev={devId} meta={meta} onSettings={() => setSheet("readers")} />}
+        {meta && !moved && !meta.mentor && <ChatParticipants dev={devId} meta={meta} onChanged={() => { void refresh(); onChanged(); }} />}
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
         {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           onSendBack={onSendBack ? sendReply : undefined}
@@ -438,7 +438,6 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {model.sheet}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {sheet === "alerts" && <ChatAlerts chat={mainId ?? threadId} onClose={() => setSheet("")} />}
-      {meta && sheet === "readers" && <ReadersSheet dev={devId} meta={meta} people={people} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}

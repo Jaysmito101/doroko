@@ -1,7 +1,7 @@
 import { summarize, difference, type Summary } from "./replica.ts";
 import { acceptSignal } from "./peersignal.ts";
 import type { PeerInfo, PeerLink, PeerNode } from "./peer.ts";
-import type { Wire } from "./peerrtc.ts";
+import { Unanswered, type Wire } from "./peerrtc.ts";
 import type { Roster } from "./mesh.ts";
 import { Lan } from "./peerlan.ts";
 import type { Shelf } from "./shelf.ts";
@@ -202,7 +202,7 @@ export class Overlay {
       const finish = (value?: unknown) => {
         clearTimeout(timer);
         this.pending.delete(token);
-        if (value) resolve(value); else reject(Error("mesh signaling failed"));
+        if (value) resolve(value); else reject(new Unanswered("the other device did not answer through the mesh"));
       };
       const timer = setTimeout(finish, kind === "open" ? 6000 : 12000);
       this.pending.set(token, { path, finish });

@@ -51,6 +51,8 @@ export function inbox() {
 }
 /** The two devices agreed on a WebRTC connection, but no path between them worked: asking again another way finds the same. */
 export class NoPath extends Error {}
+/** Nobody answered along one way to the other device. It says nothing about why, so it never hides what another way found out. */
+export class Unanswered extends Error {}
 
 function wrap(pc: RTCPeerConnection, ch: RTCDataChannel): Wire {
   const asm = new Reassembler();

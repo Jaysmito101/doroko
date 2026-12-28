@@ -8,8 +8,8 @@ export const where: Field = { name: "where", type: "string", max: 16, desc: 'Wit
 export const people: Action = { name: "people", method: "GET", path: "/people", summary: "The person's agents: who there is, what they are good at, and what they are doing.", markdown: true, run: (s) => teamOf(s).list() };
 export const reading: Action = {
   name: "reading", method: "POST", path: "/reading", summary: "Have an agent stop reading along in this chat and its side threads, or start again. Only when the person asks for it.",
-  input: [{ name: "on", type: "boolean", required: true, desc: "false: stop. true: read along again." }, { name: "agent", type: "string", max: 60, desc: 'Its name, or "all". An agent leaves this out for itself.' }],
-  run: (s, i) => { spend(s, "reading", 6, "changes to who reads along"); return teamOf(s).reading({ on: i.on, ...(i.agent ? { agent: i.agent } : {}) }); },
+  input: [{ name: "on", type: "boolean", required: true, desc: "false: stop. true: read along again." }, { name: "agent", type: "string", max: 60, desc: 'Its name, or "all". An agent leaves this out for itself.' }, { name: "note", type: "string", max: 90, desc: "When it stops: why, in a few words. The person sees it." }],
+  run: (s, i) => { spend(s, "reading", 6, "changes to who reads along"); return teamOf(s).reading({ on: i.on, ...(i.agent ? { agent: i.agent } : {}), ...(i.note ? { note: i.note } : {}) }); },
 };
 export const react: Action = {
   name: "react", method: "POST", path: "/react", summary: "Put a reaction on a message, as people do when a word would be too much. Your reply still stands beside it.",

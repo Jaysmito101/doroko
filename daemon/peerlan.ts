@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { verifySignature } from "./identity.ts";
 import type { PeerInfo, PeerNode } from "./peer.ts";
 import { acceptSignal } from "./peersignal.ts";
+import { Unanswered } from "./peerrtc.ts";
 
 const group = "239.255.68.75", port = 42675;
 const tag = (pk: string, minute: number) => createHash("sha256").update("doroko-lan-v1/" + pk + "/" + minute).digest("hex").slice(0, 32);
@@ -85,7 +86,7 @@ export class Lan {
       const finish = (value?: unknown) => {
         this.pending.delete(nonce);
         clearTimeout(timer);
-        if (value) resolve(value); else reject(Error("LAN signaling failed"));
+        if (value) resolve(value); else reject(new Unanswered("the other device did not answer on the local network"));
       };
       const timer = setTimeout(finish, kind === "open" ? 2500 : 15000);
       this.pending.set(nonce, { id, finish });

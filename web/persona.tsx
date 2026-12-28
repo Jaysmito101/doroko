@@ -10,7 +10,7 @@ import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
 import { useDirectory } from "./calendar/directory.tsx";
 import { Icon, type IconName } from "./icons.tsx";
-import { Menu } from "./menu.tsx";
+import { Menu, type MenuItem } from "./menu.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { go, href, type Route } from "./router.ts";
 import { Badge, Button, Card, Empty, Field, Header, IconButton, Notice, Segmented, Select, Sheet, Spinner } from "./ui.tsx";
@@ -88,28 +88,26 @@ export function ReactButton(at: On) {
   if (!open) return <IconButton icon="smile" label="React" aria-expanded={false} onClick={() => setOpen(true)} />;
   return <span class="emotes" role="group" aria-label="React" ref={root}>{EMOTES.map((m) => { const mine = !!had.find((x) => x.mark === m)?.by.some((p) => p.id === YOU); return <button type="button" key={m} class={mine ? "mine" : ""} aria-pressed={mine} aria-label={SAYS[m]} title={SAYS[m]} onClick={() => { setOpen(false); void setReaction(at, m, !mine); }}>{REACTIONS[m]}</button>; })}</span>;
 }
-/** Who reads along in one conversation: each can be asked to stop, without keeping it from answering when called. */
-export function ReadersSheet({ dev, meta, people, onClose, onChanged }: { dev: string; meta: ThreadSummary; people: Persona[]; onClose: () => void; onChanged: () => void }) {
-  const [busy, setBusy] = useState(""), all = people.filter((p) => p.home), out = new Set(meta.notReading?.map((x) => x.id));
-  const call = async (key: string, method: string, more: object) => { setBusy(key); try { await rpc(dev, method, { thread: meta.id, ...more }); onChanged(); } catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to choose who reads here" : (e as Error).message, true); } setBusy(""); };
-  return <Sheet title="Chat participants" onClose={onClose}>
-    <p class="small faint">These choices cover this chat and all its side threads. Tag an agent to invite it back after you ask it to stop reading.</p>
-    {!meta.agentsOut && <ul class="readers">{all.map((p) => <li key={p.id}><Avatar p={p} svg={p.avatar} size={26} /><span class="truncate">{p.name}</span><Button sm disabled={!!busy} onClick={() => void call(p.id, "chat.agentReads", { persona: p.id, on: out.has(p.id) })}>{out.has(p.id) ? "Let it read" : "Stop reading"}</Button></li>)}</ul>}
-    {!meta.agentsOut && !all.length && <p class="small">No agent has a session yet.</p>}
-    <Button sm disabled={!!busy} onClick={() => void call("all", "chat.agentsOut", { out: !meta.agentsOut })}>{meta.agentsOut ? "Let agents in again" : "Keep all agents out, also when called"}</Button>
-  </Sheet>;
-}
-export function ChatParticipants({ dev, meta, onSettings }: { dev: string; meta: ThreadSummary; onSettings: () => void }) {
-  const people = meta.participants ?? [];
+/** Who is in the conversation, its side threads included. An agent's face opens what can be done with it; the button at the end is about all of them. */
+export function ChatParticipants({ dev, meta, onChanged }: { dev: string; meta: ThreadSummary; onChanged: () => void }) {
+  const people = meta.participants ?? [], out = meta.notReading ?? [];
   if (!meta.participants && !meta.agents) return null;
+  const call = async (method: string, more: object) => { try { await rpc(dev, method, { thread: meta.id, ...more }); onChanged(); } catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to choose who reads here" : (e as Error).message, true); } };
   return <div class="chat-presence" role="group" aria-label="Chat participants">
     {people.map((p) => {
-      const label = `${p.name} · ${p.status === "working" ? "Working" : "Reading along"}`;
+      const doing = p.status === "working" ? "Working" : "Reading along", label = `${p.name} · ${doing}`;
       const face = <><RefAvatar dev={dev} p={p} size={19} /><i class={p.status} /></>;
       return p.agent || p.id === meta.deskOf ? <span class="presence-person" key={p.id} role="img" aria-label={label} title={label}>{face}</span> :
-        <a class="presence-person" key={p.id} href={href([], { dm: p.dm ?? p.id })} aria-label={`${label} · Open DM`} title={label}>{face}</a>;
+        <Menu key={p.id} start class="presence-person" face={face} label={label} title={p.name} note={`${doing}${p.why ? ` · ${p.why}` : ""}`} items={[
+          { icon: "message", label: "Open DM", onClick: () => go([], { dm: p.dm ?? p.id }) },
+          { icon: "x", label: "Remove from chat", hint: "until you tag it again", onClick: () => void call("chat.agentReads", { persona: p.id, on: false }) },
+        ]} />;
     })}
-    <button type="button" class="presence-settings" aria-label="Manage chat participants" title="Manage chat participants" onClick={onSettings}><Icon name="agent" size={14} />{!people.length && <span>Participants</span>}</button>
+    <Menu start class="presence-settings" icon="agent" label="Manage agents in this chat" title="Agents in this chat" note={meta.agentsOut ? "Agents are kept out of this chat." : undefined} items={[
+      ...(meta.agentsOut ? [] : out.map((x): MenuItem => ({ icon: "agent", label: `Let ${x.name} back in`, hint: "or tag it to call it now", onClick: () => void call("chat.agentReads", { persona: x.id, on: true }) }))),
+      meta.agentsOut ? { icon: "check", label: "Let agents in again", onClick: () => void call("chat.agentsOut", { out: false }) }
+        : { icon: "x", label: "Keep all agents out", hint: "also when tagged", onClick: () => void call("chat.agentsOut", { out: true }) },
+    ]} />
   </div>;
 }
 /** Under the latest reply while agents read along; "read this" takes its place. */
