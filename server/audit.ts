@@ -1,4 +1,5 @@
 import { db } from "./db.ts";
+import { sawActivity } from "./usage.ts";
 
 /**
  * Per-user security activity log: sign-ins, identity and session changes, and device lifecycle. Visible
@@ -15,6 +16,7 @@ const KEEP = 1000;
 let n = 0;
 
 export function audit(userId: string, event: string, detail = "", ip = "") {
+  sawActivity(userId, event, ip); // its name only, never the detail
   try {
     const clean = (s: string, max: number) => s.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, max);
     db.query("INSERT INTO audit (ts, user_id, event, detail, ip) VALUES (?,?,?,?,?)").run(Date.now(), userId, clean(event, 40), clean(detail, 200), clean(ip, 64));

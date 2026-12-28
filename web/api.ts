@@ -1,4 +1,5 @@
 import { githubApi } from "./githubvault.ts";
+import { configureUsage, didOnDevice } from "./usage.ts";
 import { noteDeviceNames } from "./devicekeys.ts";
 import { ServerAway, dashboardApi, dashboardRpc, deviceOnline, devicePairRpc, devicesChanged, noteDevices, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
 import { openDevices } from "./rtcrpc.ts";
@@ -9,6 +10,7 @@ import { browserSigner, configureAccountKey } from "./accountkey.ts";
 
 
 configureAccountKey((path, method, body) => api(path, method, body), (dev, method, params) => rpc(dev, method, params), devicePairRpc);
+configureUsage((path, method, body) => api(path, method, body));
 
 
 export type ApiResult<T> = { ok: boolean; status: number; data: T };
@@ -98,7 +100,7 @@ export async function rpc<T = any>(deviceId: string, method: string, params: Rec
   // A device runs only a few requests at once and answers "device busy" BEFORE running anything, so asking again is always safe.
   // (A screen that wants many things at once, like a commit with several images, just waits its turn.)
   for (let attempt = 0; ; attempt++) {
-    try { return await dashboardRpc<T>(deviceId, method, params); }
+    try { const r = await dashboardRpc<T>(deviceId, method, params); didOnDevice(method, params); return r; }
     catch (e) {
       if (attempt >= 6 || !(e instanceof Error) || e.message !== "device busy") throw e;
       await new Promise((r) => setTimeout(r, 150 * (attempt + 1) + Math.random() * 120));

@@ -10,9 +10,13 @@
 .agent-main { display: none; flex: 1; min-width: 0; min-height: 0; flex-direction: column; background: var(--bg); }
 .agentview.has-main .agent-side { display: none; }
 .agentview.has-main .agent-main { display: flex; }
-.side-toggle { display: none; }
+.side-toggle, .side-resize { display: none; }
 @media (min-width: 1000px) {
-  .agent-side, .agentview.has-main .agent-side { display: flex; flex: 0 0 clamp(300px, 23vw, 360px); border-right: 1px solid var(--border); }
+  .agent-side, .agentview.has-main .agent-side { display: flex; position: relative; flex: 0 0 min(var(--side-w, clamp(300px, 23vw, 360px)), 50vw); border-right: 1px solid var(--border); }
+  .side-resize { display: block; position: absolute; top: 0; bottom: 0; right: -4px; z-index: 12; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
+  .side-resize::after { content: ""; position: absolute; top: 0; bottom: 0; right: 3px; width: 1px; background: transparent; transition: background .12s, width .12s; }
+  .side-resize:hover::after, .side-resize:focus-visible::after, .side-resize.dragging::after { width: 3px; background: var(--accent); }
+  .agentview:has(.side-resize.dragging) { cursor: col-resize; user-select: none; }
   .agentview.no-side .agent-side { display: none; }
   .agent-main, .agentview.has-main .agent-main { display: flex; }
   .chat-back, .narrow-only { display: none; }
@@ -95,7 +99,7 @@ h3 > .thread-fold { padding: 0; }
 .transcript-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .transcript-wrap::after { content: ""; position: absolute; left: 0; right: 14px; bottom: 0; height: 18px; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
 .transcript { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; }
-/* the conversation and its message box share one width */
+/* messages may run wide; the message box below them keeps its own, narrower width */
 .chatsplit { --chat-w: 1120px; }
 .transcript-in { max-width: var(--chat-w, 1120px); margin: 0 auto; padding: var(--sp-3) var(--sp-3) var(--sp-5); }
 .turn { display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-3) 0 var(--sp-4); }
@@ -287,7 +291,7 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .composer-file > span { display: grid; min-width: 0; }
 .composer-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .composer-img button { position: absolute; top: 2px; right: 2px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-1); background: var(--overlay); color: #fff; }
-.composer.floating { width: 100%; max-width: calc(var(--chat-w, 1120px) + var(--sp-3) * 2); margin: 0 auto; padding-top: 0; padding-bottom: var(--sp-3); }
+.composer.floating { width: 100%; max-width: calc(760px + var(--sp-3) * 2); margin: 0 auto; padding-top: 0; padding-bottom: var(--sp-3); }
 .composer.floating .composer-box { box-shadow: var(--shadow-soft); }
 .composer.floating .composer-box:focus-within { box-shadow: var(--shadow-soft), 0 0 0 3px var(--accent-soft); }
 /* phones: one row (+, message, send) until it needs more, so the conversation keeps the screen */

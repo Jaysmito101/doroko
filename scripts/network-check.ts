@@ -17,6 +17,10 @@ let passed = 0, failed = 0;
 const ok = (c: unknown, name: string, detail: unknown = "") => { if (c) { passed++; console.log("PASS", name); } else { failed++; console.log("FAIL", name, typeof detail === "string" ? detail.replace(/\s+/g, " ").slice(0, 700) : detail); } };
 process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS = "1"; process.env.DOROKO_TASK = "DorokoNetNoSuchTask";
 process.env.DOROKO_DATA = join(tmp, "data"); process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
+// a stand-in for Umami, to see what usage statistics say (server/usage.ts)
+const counted: any[] = [];
+const umami = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { counted.push(((await r.json()) as any).payload); return Response.json({ cache: "x" }); } });
+process.env.DOROKO_UMAMI_URL = `http://127.0.0.1:${umami.port}`; process.env.DOROKO_UMAMI_WEBSITE = "00000000-0000-4000-8000-000000000000";
 const procs: Bun.Subprocess[] = [];
 const startServer = async () => {
   const p = Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" });
@@ -89,10 +93,51 @@ try {
   let l = await links();
   ok(/^direct/.test(l.alpha ?? "") || await until(`[...document.querySelectorAll('.conn-what')].some((x) => /^direct/.test(x.textContent))`), "and the top bar says it is direct", l);
 
+  // ---------- the network map: the server and what is connected to it ----------
+  const openMap = async () => { await go("#/devices"); await until(both); await ev(`[...document.querySelectorAll('button')].find((b) => /network map/i.test(b.getAttribute('aria-label') ?? b.textContent)).click()`); return until(`!!document.querySelector('.nmap')`); };
+  const closeMap = () => ev(`document.querySelector('.nmap').closest('[role=dialog]').querySelector('[aria-label="Close"]').click()`);
+  await openMap();
+  const uplinks = `[...document.querySelectorAll('.nconn-row[data-route="server"]')].map((r) => r.innerText)`;
+  ok(await until(`document.querySelector('.nmap-server')?.innerText.includes('2 devices, 1 browser') && document.querySelector('.nmap-server').innerText.includes('${VERSION}')`), "the network map shows the server", await text());
+  ok(await until(`${uplinks}.length === 3 && ${uplinks}.every((x) => / ms/.test(x) && /· for .* · from /.test(x))`, 15_000), "and for each of its connections how long, how far and from where", await ev(uplinks));
+  await Bun.sleep(400); await shot("map");
+  await closeMap();
+
+  // ---------- the chat list ----------
+  await go("#/");
+  await until(`!!document.querySelector('.side-resize') && !!document.querySelector('.composer-box')`);
+  const wide = (sel: string) => ev(`Math.round(document.querySelector('${sel}').getBoundingClientRect().width)`) as Promise<number>;
+  const before = await wide(".agent-side"), edge = (await ev(`document.querySelector('.agent-side').getBoundingClientRect().right`)) as number;
+  const mouse = (type: string, x: number, more = {}) => cdp.send("Input.dispatchMouseEvent", { type, x, y: 400, button: "left", ...more }, sid);
+  await mouse("mousePressed", edge, { buttons: 1, clickCount: 1 }); for (const d of [30, 60, 100]) await mouse("mouseMoved", edge + d, { buttons: 1 });
+  await mouse("mouseReleased", edge + 100, { clickCount: 1 });
+  const after = await wide(".agent-side");
+  ok(Math.abs(after - before - 100) <= 2, "the chat list is dragged wider", { before, after });
+  await shot("chat-list");
+  await cdp.send("Page.reload", {}, sid); await until(`!!document.querySelector('.side-resize')`);
+  ok(await until(`Math.round(document.querySelector('.agent-side').getBoundingClientRect().width) === ${after}`, 5000), "and stays that wide", await wide(".agent-side"));
+  await ev(`document.querySelector('.side-resize').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  ok(await wide(".agent-side") === before, "until it is double-clicked", await wide(".agent-side"));
+  await go(`#/d/${alpha.id}`); await until(says("proj-alpha")); await links();
+
+  // ---------- usage statistics ----------
+  await go("#/account");
+  ok(await until(says("Usage statistics")), "the account page says that usage is counted", await text());
+  await ev(`[...document.querySelectorAll('h2')].find((h) => /usage statistics/i.test(h.textContent)).scrollIntoView({ block: "center" })`); await shot("usage");
+  for (let i = 0; i < 80 && !counted.some((e) => e.url === "/account"); i++) await Bun.sleep(150);
+  const names = new Set(counted.map((e) => e.name ?? e.url));
+  ok(["/devices", "/device", "/chats", "/account", "Signed in", "Device added", "Device connected"].every((n) => names.has(n)), "pages, sign-ins and devices are counted", [...names]);
+  ok(new Set(counted.map((e) => e.id)).size === 1 && counted.every((e) => /^[0-9a-f]{16}$/.test(e.id)), "under one ID for the account", counted.map((e) => e.id));
+  ok(!Object.values(ids).concat("alpha", "bravo", "proj-").some((x) => JSON.stringify(counted).includes(x)), "and without device IDs or names", counted);
+  await go(`#/d/${alpha.id}`); await until(says("proj-alpha"));
+
   // ---------- the server goes away while the app is open ----------
   server.kill(); await server.exited;
   ok(await until(says("Server unreachable"), 40_000), "with the server stopped the app says so and stays", await text());
   await shot("server-down");
+  await openMap();
+  ok(await until(says("The server does not answer"), 40_000) && await until(`!document.querySelector('.nconn-row[data-route="server"]')`), "the map says the server is away", await text());
+  await shot("map-down"); await closeMap();
   await go(`#/d/${bravo.id}`);
   ok(await until(says("proj-bravo"), 20_000), "both devices still work without the server", await text());
   l = await links();

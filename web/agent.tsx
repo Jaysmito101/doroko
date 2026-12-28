@@ -7,6 +7,7 @@ import { type AgentInfo, useAgentChoice } from "./chat/picker.tsx";
 import { ImportSheet } from "./chat/nativeimport.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
 import { forgetConversation, setResolved } from "./chat/thread.tsx";
+import { SideResizer } from "./chat/sideresize.tsx";
 import { ThreadList } from "./chat/threadlist.tsx";
 import { ContinuousPanel, WorkspaceNotesSheet } from "./continuous.tsx";
 import { ContinuousPatchPage } from "./patchreview.tsx";
@@ -104,6 +105,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
                   onResolve={(t, v) => void setResolved(devId, t, v).then(threads.reload)} />
               )}
             </div>
+            <SideResizer />
           </aside>
           <section class="agent-main">
             {current

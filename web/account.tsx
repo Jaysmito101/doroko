@@ -133,6 +133,19 @@ function EncryptedDashboard() {
   );
 }
 
+/** Shown only where the server keeps statistics: what it counts about this account, said plainly. */
+function UsageStatistics() {
+  const { data } = useLoad(async () => (await api<{ on: boolean; host?: string; as?: string }>("/api/usage")).data, []);
+  if (!data?.on) return null;
+  return (
+    <Section title="Usage statistics">
+      <Card>
+        <div class="faint small">Whoever runs this server counts which pages and features each account uses, together with the browser, screen size, language, an approximate location and your devices' system and version. They are kept at <b>{data.host}</b> under the start of your account ID, <code>{data.as}</code>. Names, messages, files and code are never part of it.</div>
+      </Card>
+    </Section>
+  );
+}
+
 const Notifications = () => <Section title="Notifications"><Card><AlertSettingsForm /></Card></Section>;
 
 export function AccountPage({ onLogout, browserRequests }: { onLogout: () => void; browserRequests: ApprovalRequest[] }) {
@@ -157,6 +170,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <TurnRelays />
           <DeviceKeys />
           <Notifications />
+          <UsageStatistics />
           <SharedLinks />
           <Section title="Security">
             <Disclosure icon="shield" title="Security activity" meta={<span class="small">last 100 events</span>}><Activity /></Disclosure>

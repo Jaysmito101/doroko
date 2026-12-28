@@ -10,6 +10,20 @@ if (publicUrl.protocol !== "https:" && !isLocal) {
   process.exit(1);
 }
 
+/** Usage statistics (server/usage.ts): both or neither, so a typo does not go unnoticed. */
+function umami(): { url: string; website: string; waitMs?: number } | null {
+  const at = process.env.DOROKO_UMAMI_URL?.trim(), website = process.env.DOROKO_UMAMI_WEBSITE?.trim();
+  if (!at && !website) return null;
+  let url: URL | null = null;
+  try { url = new URL(at ?? ""); } catch { /* said below */ }
+  const local = !!url && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (!url || (url.protocol !== "https:" && !(local && url.protocol === "http:")) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(website ?? "")) {
+    console.error("Usage statistics are off: DOROKO_UMAMI_URL must be an https:// address and DOROKO_UMAMI_WEBSITE the website ID.");
+    return null;
+  }
+  return { url: url.origin + url.pathname.replace(/\/$/, ""), website: website! };
+}
+
 export const config = {
   publicUrl,
   origin: publicUrl.origin,
@@ -22,6 +36,7 @@ export const config = {
   trustProxy: process.env.DOROKO_TRUST_PROXY === "1",
   // How many times one address may try to enroll a device per 15 minutes (a guard against guessing install tokens); raise it for a large rollout from one address.
   redeemLimit: Math.min(1000, Math.max(1, Math.floor(Number(process.env.DOROKO_REDEEM_LIMIT) || 10))),
+  umami: umami(),
   ipGeolocation: process.env.DOROKO_IP_GEOLOCATION !== "0",
   dataDir: resolve(process.env.DOROKO_DATA ?? "./data"),
   distDir: resolve(process.env.DOROKO_DIST ?? "./dist"),

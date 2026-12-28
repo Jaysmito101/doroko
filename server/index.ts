@@ -21,11 +21,12 @@ import { slog } from "./slog.ts";
 import { authenticateRequest, authorized, type Session } from "./auth.ts";
 import { socketText } from "../shared/identity.ts";
 import { verifySig } from "../shared/account.ts";
-import { broadcastOnline, closeDash, connectedBrowsers, openDash, revalidate, sendDash, type DashData } from "./live.ts";
+import { broadcastOnline, closeDash, connectedBrowsers, openDash, revalidate, sendDash, type DashData, browserWires, timeWire, wireAnswered, type Wire } from "./live.ts";
 import { parseDashMsg, parseDeviceMsg, validName, validOs, MAX_WS_BYTES, HEARTBEAT_MS, type DashApiMsg, type DashMsg } from "../shared/protocol.ts";
 import { acceptKeyExchange } from "../shared/pqc.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import { makeRelay } from "./relay.ts";
+import { handleUsage, noteBrowser, sawDevice } from "./usage.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
@@ -84,9 +85,10 @@ function clientIp(req: Request, srv: Bun.Server<WsData>): string {
   return srv.requestIP(req)?.address ?? "unknown";
 }
 // ---------- device connections ----------
-type DeviceData = { kind: "device"; deviceId: string; ip: string; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
+type DeviceData = Wire & { kind: "device"; deviceId: string; ip: string; verified?: boolean; helloTimer?: ReturnType<typeof setTimeout> };
 type WsData = DeviceData | DashData;
 const conns = new Map<string, ServerWebSocket<DeviceData>>();
+const startedAt = Date.now();
 /** Sealed channels this server carries for accounts that asked it to, when WebRTC cannot connect two ends: passed on, never read. */
 const relay = makeRelay({
   on: relayOn,
@@ -102,6 +104,8 @@ function activateDevice(ws: ServerWebSocket<DeviceData>) {
   relay.dropDevice(ws.data.deviceId);
   conns.get(ws.data.deviceId)?.close(4000, "replaced");
   conns.set(ws.data.deviceId, ws);
+  ws.data.since = Date.now();
+  timeWire(ws);
   broadcastOnline(ws.data.deviceId, true);
   slog("device_connected", { device: ws.data.deviceId });
   db.query("UPDATE devices SET last_seen = 0 WHERE id = ? AND last_seen > 0").run(ws.data.deviceId); // the devices keep that themselves now (daemon/deviceinfo.ts)
@@ -149,13 +153,14 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   const pathname = new URL(path, config.origin).pathname;
   if (pathname === "/api/enroll") return method === "POST";
   if (pathname === "/api/enroll/status") return method === "GET";
-  if (pathname === "/api/devices" || pathname === "/api/network/browsers") return method === "GET";
+  if (pathname === "/api/devices" || pathname === "/api/network/browsers" || pathname === "/api/network/server") return method === "GET";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}$/.test(pathname)) return method === "DELETE";
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
   if (pathname === "/api/account" || pathname === "/api/account/audit") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
   if (["/api/account/key/creds", "/api/account/key/revocations", "/api/account/key/inbox", "/api/account/key/pq"].includes(pathname)) return method === "POST";
   if (pathname === "/api/ice") return method === "GET";
+  if (pathname === "/api/usage") return method === "GET" || method === "POST";
   if (pathname === "/api/shares") return method === "GET" || method === "POST";
   if (pathname === "/api/shares/upload") return method === "POST";
   if (pathname === "/api/account/relay") return method === "GET" || method === "POST";
@@ -175,7 +180,7 @@ async function dashboardApi(
 ): Promise<DashboardApiReply> {
   if (!dashboardApiAllowed(m.path, m.method)) return { status: 404, data: { error: "not found" } };
   const url = new URL(m.path, config.origin);
-  const headers = new Headers({ origin: config.origin });
+  const headers = new Headers({ origin: config.origin, "user-agent": dash.data.ua });
   const hasBody = m.body !== undefined && m.method !== "GET";
   if (hasBody) headers.set("content-type", "application/json");
   const req = new Request(url, {
@@ -448,7 +453,22 @@ async function handleApi(c: Ctx): Promise<Response> {
     const r = await handleShares(req, s, path, ip);
     return r ?? err(404, "not found");
   }
+  if (path === "/api/usage" && (method === "GET" || method === "POST")) return handleUsage(req, s.userId, ip);
   if (path === "/api/network/browsers" && method === "GET") return json(connectedBrowsers(s.userId, s.principalId));
+  if (path === "/api/network/server" && method === "GET") { // the server's own side of the network map: only this account's connections
+    const mine = db.query<{ id: string }, [string]>("SELECT id FROM devices WHERE owner_id = ?").all(s.userId);
+    return json({
+      version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, startedAt, now: Date.now(),
+      relay: { allowed: config.relay, on: relayOn(s.userId), channels: relay.channels(s.userId) },
+      devices: mine.flatMap(({ id }) => {
+        const c = conns.get(id);
+        if (!c) return [];
+        timeWire(c);
+        return [{ id, since: c.data.since ?? Date.now(), ms: c.data.ms ?? null, ips: [c.data.ip] }];
+      }),
+      browsers: browserWires(s.userId),
+    });
+  }
   if (path === "/api/devices" && method === "GET") {
     const rows = db.query<any, [string]>(
       "SELECT id, name, os, arch, version, protocol, created_at, last_seen, idpk FROM devices WHERE owner_id = ? ORDER BY name, created_at, id").all(s.userId);
@@ -604,6 +624,7 @@ const server = Bun.serve<WsData>({
     maxPayloadLength: MAX_WS_BYTES,
     idleTimeout: Math.ceil((HEARTBEAT_MS * 3) / 1000) + 5,
     sendPings: true,
+    pong(ws, data) { wireAnswered(ws, data); },
     open(ws) {
       if (ws.data.kind === "dash") {
         const data = ws.data;
@@ -630,6 +651,7 @@ const server = Bun.serve<WsData>({
             return;
           }
           Object.assign(dash.data, owner, { root });
+          noteBrowser(dash.data.userId, dash.data.ua);
         }
         const dispatchDash = (msg: DashMsg, session: Session) => {
           if (msg.t === "terminal") {
@@ -750,6 +772,8 @@ const server = Bun.serve<WsData>({
         }
         activateDevice(ws as ServerWebSocket<DeviceData>);
         refused.delete(ws.data.deviceId);
+        const owned = db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(ws.data.deviceId);
+        if (owned) sawDevice(owned.owner_id, ws.data.deviceId, ws.data.ip, m);
         const approval = approvalFor(ws.data.deviceId);
         if (approval) { // approved while it was offline: passed on once (a failed update is approved again)
           forgetApproval(ws.data.deviceId);

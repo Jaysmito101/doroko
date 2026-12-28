@@ -8,7 +8,9 @@ import { db } from "./db.ts";
  * The authenticated dashboard websocket carries dashboard API requests and says which devices come and go. Changes in a workspace come
  * from the device itself, over the tab's own channel to it.
  */
-export type DashData = { kind: "dash"; network?: { name: string; routes: BrowserRoute[] }; root: string; ua: string; challenge?: string; userId: string; principalId: string; ip: string; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
+/** When a socket connected, and how long its last ping took. */
+export type Wire = { since?: number; pinged?: number; ms?: number };
+export type DashData = Wire & { kind: "dash"; network?: { name: string; routes: BrowserRoute[] }; root: string; ua: string; challenge?: string; userId: string; principalId: string; ip: string; e2e?: PqSession; e2ePending?: boolean; tx?: Promise<void>; rx?: Promise<void> };
 type Sock = ServerWebSocket<DashData>;
 
 const MAX_SOCKS_PER_USER = 6;
@@ -35,6 +37,34 @@ export function connectedBrowsers(userId: string, current: string) {
   }
   return [...groups.values()];
 }
+/** Time a socket: the ping carries a mark, so the pings Bun sends by itself are not mistaken for it. */
+const MARK = "rtt";
+export function timeWire(ws: { data: Wire; ping(data?: string): unknown }) {
+  if (ws.data.pinged && performance.now() - ws.data.pinged < 10_000) return; // still out
+  ws.data.pinged = performance.now();
+  try { ws.ping(MARK); } catch { /* its close follows */ }
+}
+export function wireAnswered(ws: { data: Wire }, data: { toString(): string }) {
+  if (!ws.data.pinged || data.toString() !== MARK) return;
+  ws.data.ms = Math.round(performance.now() - ws.data.pinged);
+  ws.data.pinged = undefined;
+}
+
+/** A user's own browsers as the server sees them: since when, how far, and from which addresses. */
+export function browserWires(userId: string) {
+  const out = new Map<string, { id: string; since: number; ms: number | null; ips: string[] }>();
+  for (const s of socks) {
+    const d = s.data;
+    if (d.userId !== userId || !d.e2e || s.readyState !== 1) continue;
+    timeWire(s);
+    const b = out.get(d.principalId) ?? { id: d.principalId, since: Infinity, ms: null, ips: [] };
+    b.since = Math.min(b.since, d.since ?? Date.now());
+    if (d.ms !== undefined) b.ms = b.ms === null ? d.ms : Math.min(b.ms, d.ms);
+    if (!b.ips.includes(d.ip)) b.ips.push(d.ip);
+    out.set(d.principalId, b);
+  }
+  return [...out.values()];
+}
 export const sendDash = (s: Sock, e: DashEvent) => {
   if (e.t === "e2e_open") {
     try { s.send(JSON.stringify(e)); } catch {}
@@ -55,6 +85,8 @@ export function openDash(ws: Sock) {
   const mine = [...socks].filter((s) => s.data.userId === ws.data.userId);
   while (mine.length >= MAX_SOCKS_PER_USER) mine.shift()!.close(4000, "too many tabs"); // oldest goes
 
+  ws.data.since = Date.now();
+  timeWire(ws);
   socks.add(ws);
 }
 

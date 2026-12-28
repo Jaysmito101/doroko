@@ -43,6 +43,9 @@
 .nmap-kind { width: 10px; height: 10px; border-radius: var(--r-1); background: var(--ok); flex: none; }
 .nmap-kind[data-kind="browser"] { background: var(--accent); } .nmap-kind[data-kind="server"] { background: var(--text); }
 .nmap .seg { display: flex; } .nmap .seg button { flex: 1; padding: 0 6px; }
+.nmap-server { margin: 0; border: 1px solid var(--border); border-radius: var(--r-3); font-size: var(--fs-sm); }
+.nmap-server > div { display: flex; gap: var(--sp-3); padding: 7px 12px; } .nmap-server > div + div { border-top: 1px solid var(--border); }
+.nmap-server dt { flex: 0 0 88px; color: var(--text-3); } .nmap-server dd { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .nmap-name { display: flex; flex-direction: column; gap: 6px; padding-top: var(--sp-4); border-top: 1px solid var(--border); }
 .nmap-name label { color: var(--text-2); }
 

@@ -69,6 +69,8 @@ export function makeRelay(deps: RelayDeps) {
     dropDevice(id: string) { for (const [ch, r] of where((x) => x.dev === id || x.a.key === id)) end(ch, "gone", r.dev === id ? "a" : "dev"); },
     dropAccount(owner: string) { for (const [ch] of where((r) => r.owner === owner)) end(ch, "off", "both"); },
     sweep() { const t = now(); for (const [ch] of where((r) => t - r.at > IDLE_MS)) end(ch, "gone", "both"); for (const [o, b] of budget) if (t - b.at > IDLE_MS) budget.delete(o); },
+    /** How many channels an account has open here. */
+    channels: (owner: string) => where((r) => r.owner === owner).length,
     get size() { return routes.size; },
   };
 }

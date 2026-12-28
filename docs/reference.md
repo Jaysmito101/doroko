@@ -37,6 +37,7 @@ For each previously paired machine, stop the daemon with `doroko stop`, run `dor
 | `DOROKO_DIST` | `./dist` | Where the built dashboard (`web/`) and daemon binaries (`daemon/`) are served from; the server hashes the daemon builds once at startup, so restart it after rebuilding |
 | `DOROKO_MIN_DAEMON_PROTOCOL` | the current protocol | Oldest daemon protocol the server accepts (a protocol bump already requires older daemons to update; this can only raise it further). Raise it to keep every older daemon out until its update is approved |
 | `DOROKO_RELAY` | on | Lets accounts turn on *Account → Relay → Doroko server*, which forwards their sealed channels when no direct path exists (off for every account until its owner turns it on). Set to `0` to never relay |
+| `DOROKO_UMAMI_URL`, `DOROKO_UMAMI_WEBSITE` | off | Usage statistics in your own [Umami](https://umami.is): its `https://` address (without `/script.js`) and the website ID. See [Usage statistics](#usage-statistics) |
 
 Variables the device side reads (you rarely need these):
 
@@ -51,6 +52,19 @@ Variables the device side reads (you rarely need these):
 Add a device from the dashboard: it gives a one-time command (Windows PowerShell, or `curl | sh` for Linux/macOS). On an enrolled device the installer leaves the binary in place. Use the device page to approve updates.
 
 See [SECURITY.md](../SECURITY.md) for Ed25519 release signing keys, out-of-band fingerprints, key rotation/revocation, and hardening details.
+
+### Usage statistics
+
+Off unless both variables above are set. The dashboard tells the Doroko server which page was opened or which feature was used, and the server
+passes it on to Umami together with sign-ins, devices added or connected (once a day each) and shared links. Umami's script is not loaded: no
+outside code runs in the page that holds an account's keys.
+
+- **Who:** each account is one Umami session, whose distinct ID is the first 16 characters of the account ID (shown on the Account page).
+- **Sent:** the page or feature name, which agent CLI was messaged, the browser, screen size, language, a device's system and version, and the
+  IP address, which Umami uses for an approximate location.
+- **Never sent:** names of people, devices or projects, messages, file names, code, or addresses with IDs in them. `shared/usage.ts` lists every
+  name a browser can report, and the server refuses anything else.
+- People see on their Account page that the server keeps these statistics and where.
 
 ## The device daemon and the `doroko` command
 

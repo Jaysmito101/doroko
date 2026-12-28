@@ -10,6 +10,9 @@ import { Badge, Button, IconButton, Segmented, Sheet } from "./ui.tsx";
 
 type Link = { id: string; name: string; via: string[]; transport: string; signaling: string; ms: number | null };
 type Browser = { id: string; name: string; tabs: number; current: boolean; routes?: BrowserRoute[] };
+/** One of the account's connections as the server sees it. */
+type Wire = { id: string; since: number; ms: number | null; ips: string[] };
+type ServerInfo = { version: string; protocol: number; startedAt: number; now: number; relay: { allowed: boolean; on: boolean; channels: number }; devices: Wire[]; browsers: Wire[] };
 type Kind = "server" | "device" | "browser";
 type Route = "server" | "direct" | "relay" | "mesh" | "connecting";
 type NodeData = { id: string; name: string; detail: string; kind: Kind; device?: string };
@@ -25,6 +28,7 @@ const RANK: Route[] = ["direct", "relay", "mesh", "connecting", "server"];
 const NODE_H = 44;
 const ms = (v: number | null | undefined) => v == null ? "" : v === 0 ? "<1 ms" : v + " ms";
 const nodeWidth = (n: NodeData) => Math.round(Math.min(210, Math.max(100, Math.max(clip(n.name).length * 7.6, n.detail.length * 6) + 28)));
+const lasted = (t: number) => { const m = Math.max(0, Math.floor(t / 60_000)); return m < 1 ? "less than a minute" : m < 60 ? m + " min" : m < 2880 ? Math.floor(m / 60) + " h" : Math.floor(m / 1440) + " days"; };
 const clip = (s: string, max = 24) => s.length > max ? s.slice(0, max - 1) + "…" : s;
 
 function usePoll<T,>(key: string, read: () => Promise<T>) {
@@ -46,9 +50,10 @@ function usePoll<T,>(key: string, read: () => Promise<T>) {
   return snapshot?.key === key ? snapshot.data : undefined;
 }
 
-/** Everything the map draws, from the server's browser list and each online device's own view of its peers. */
-function buildGraph(online: Device[], browsers: Browser[] | null | undefined, links: Map<string, Link[] | null> | null | undefined, alias?: { id: string; name: string }) {
-  const nodes = new Map<string, NodeData>([["server", { id: "server", name: "Doroko", detail: "Server", kind: "server" }]]);
+/** Everything the map draws, from the server's own connections, its browser list and each online device's own view of its peers. */
+function buildGraph(online: Device[], browsers: Browser[] | null | undefined, links: Map<string, Link[] | null> | null | undefined, alias?: { id: string; name: string }, server?: ServerInfo | null) {
+  const down = browsers === null; // the server does not answer: the devices are still reached directly
+  const nodes = new Map<string, NodeData>([["server", { id: "server", name: "Doroko", detail: down ? "Server · not reachable" : "Server" + (server ? " · v" + server.version : ""), kind: "server" }]]);
   for (const b of browsers ?? []) nodes.set("b:" + b.id, { id: "b:" + b.id, kind: "browser", name: alias?.id === b.id ? alias.name : b.name,
     detail: (b.current ? "You · " : "") + b.tabs + (b.tabs === 1 ? " tab" : " tabs") });
   for (const d of online) nodes.set("d:" + d.id, { id: "d:" + d.id, kind: "device", name: d.name, detail: d.os + (d.arch ? "/" + d.arch : ""), device: d.id });
@@ -64,7 +69,13 @@ function buildGraph(online: Device[], browsers: Browser[] | null | undefined, li
     if (hop.ms != null) e.ms = e.ms == null ? hop.ms : Math.min(e.ms, hop.ms);
     edges.set(key, e);
   };
-  for (const n of nodes.values()) if (n.kind !== "server") add("server", n.id, { route: "server", text: n.kind === "browser" ? "Dashboard connection" : "Device uplink" });
+  const wires = new Map<string, Wire>([...(server?.browsers ?? []).map((w) => ["b:" + w.id, w] as const), ...(server?.devices ?? []).map((w) => ["d:" + w.id, w] as const)]);
+  for (const n of nodes.values()) {
+    if (n.kind === "server" || down) continue;
+    const w = wires.get(n.id);
+    if (server && !w) continue; // reached through another device, not connected to the server
+    add("server", n.id, { route: "server", ms: w?.ms, text: (n.kind === "browser" ? "Dashboard connection" : "Device uplink") + (w ? ` · for ${lasted(server!.now - w.since)} · from ${w.ips.join(", ")}` : "") });
+  }
   for (const b of browsers ?? []) for (const r of b.routes ?? [])
     add("b:" + b.id, "d:" + r.dev, { route: r.kind === "server" ? "relay" : r.kind, from: name("b:" + b.id),
       text: r.kind === "direct" ? "WebRTC, browser to device" : r.kind === "relay" ? "WebRTC through a TURN relay" : r.kind === "server" ? "Through the Doroko server's relay" : "Negotiating a route" });
@@ -87,11 +98,16 @@ export function NetworkMap({ devices, close }: { devices: Device[]; close: () =>
   });
   const links = usePoll(JSON.stringify(online.map((d) => d.id)), async () =>
     new Map(await Promise.all(online.map(async (d) => [d.id, await rpc<Link[]>(d.id, "network.status").catch(() => null)] as const))));
+  const server = usePoll("server", async () => {
+    const result = await api<ServerInfo>("/api/network/server");
+    if (!result.ok) throw Error();
+    return result.data;
+  });
   const [alias, setAlias] = useState<{ id: string; name: string }>();
   const [sel, setSel] = useState<{ node?: string; edge?: string }>({});
   const [hot, setHot] = useState<string>();
   const [filter, setFilter] = useState<"all" | "peer" | "relay" | "server">("all");
-  const graph = buildGraph(online, browsers, links, alias);
+  const graph = buildGraph(online, browsers, links, alias, server);
   const current = browsers?.find((b) => b.current);
   const offline = devices.filter((d) => !d.online);
   const unavailable = online.filter((d) => links?.get(d.id) === null);
@@ -123,12 +139,24 @@ export function NetworkMap({ devices, close }: { devices: Device[]; close: () =>
           {selNode.device && <Button sm icon="arrow-right" onClick={() => { close(); go(["d", selNode.device!]); }}>Open device</Button>}
         </div>}
 
+        {(!selNode || selNode.kind === "server") && <section class="stack tight">
+          <h3>Server</h3>
+          {browsers === null ? <p class="small warn-text">The server does not answer. Devices you are already connected to keep working.</p>
+            : server ? <dl class="nmap-server">
+              <div><dt>Address</dt><dd>{location.host}</dd></div>
+              <div><dt>Version</dt><dd>{server.version} <span class="faint">(protocol {server.protocol})</span></dd></div>
+              <div><dt>Running for</dt><dd>{lasted(server.now - server.startedAt)}</dd></div>
+              <div><dt>Connected</dt><dd>{server.devices.length} {server.devices.length === 1 ? "device" : "devices"}, {server.browsers.length} {server.browsers.length === 1 ? "browser" : "browsers"}</dd></div>
+              <div><dt>Relay</dt><dd>{!server.relay.allowed ? "Not offered by this server" : !server.relay.on ? "Off" : server.relay.channels ? `Carrying ${server.relay.channels} ${server.relay.channels === 1 ? "channel" : "channels"}` : "On, not in use"}</dd></div>
+            </dl> : <p class="small faint">{server === null ? "This server does not report its connections yet." : "Checking the server…"}</p>}
+        </section>}
+
         <section class="stack tight">
           <div class="row nmap-head"><h3 class="grow">{selNode ? "Connections of " + selNode.name : "Connections"}</h3><span class="xs faint">Updates every 10s</span></div>
           <Segmented value={filter} label="Show connections" onChange={(v) => setFilter(v as typeof filter)} options={[
             ["all", `All ${mine.length}`], ["peer", `Peer ${count(isPeer)}`], ["relay", `Relay ${count((e) => e.route === "relay")}`], ["server", `Server ${count((e) => e.route === "server")}`]]} />
           {browsers === undefined || links === undefined ? <p class="small faint">Checking routes…</p> : null}
-          {browsers === null && <p class="small warn-text">Browser status unavailable.</p>}
+          {browsers === null && selNode && selNode.kind !== "server" && <p class="small warn-text">Browser status unavailable.</p>}
           {!!unavailable.length && <p class="small warn-text">No route report from {unavailable.map((d) => d.name).join(", ")}.</p>}
           {links !== undefined && !shown.length && <p class="small faint">No connections here.</p>}
           <ul class="nconn">
@@ -195,6 +223,8 @@ function Graph({ nodes, edges, sel, focusEdge, onSelect }: {
     return g;
   });
   for (const id of [...store.current.keys()]) if (!nodes.some((n) => n.id === id)) store.current.delete(id);
+  // The server sits in the middle of its connections. Without any it moves aside, or lines between devices would seem to run through it.
+  const homeY = edges.some((e) => e.a === "server") ? 0 : -150;
   const shape = list.map((n) => n.id).join(",") + "#" + edges.map((e) => e.key).join(",");
 
   const fit = () => {
@@ -223,13 +253,15 @@ function Graph({ nodes, edges, sel, focusEdge, onSelect }: {
     const el = host.current!, aspect = el.clientWidth / Math.max(1, el.clientHeight);
     s.force("x", forceX<GNode>(0).strength(aspect < 1 ? 0.22 : 0.05)).force("y", forceY<GNode>(0).strength(aspect < 1 ? 0.03 : 0.08));
     let fresh = false;
+    const hub = store.current.get("server");
+    if (hub?.fx === 0 && hub.fy !== homeY && (hub.fy === 0 || hub.fy === -150)) { hub.fy = hub.y = homeY; fresh = true; } // not where someone dragged it
     for (const n of list) {
       if (n.x != null) continue;
       fresh = true;
       const near = edges.map((e) => e.a === n.id ? e.b : e.b === n.id ? e.a : "").map((id) => store.current.get(id)).find((m) => m?.x != null && m.id !== "server");
       const a = Math.random() * Math.PI * 2;
       n.x = (near?.x ?? 0) + Math.cos(a) * 120; n.y = (near?.y ?? 0) + Math.sin(a) * 120;
-      if (n.id === "server") { n.fx = 0; n.fy = 0; }
+      if (n.id === "server") { n.fx = 0; n.fy = homeY; }
     }
     s.nodes(list).force("link", forceLink<GNode, GLink>(edges.map((e) => ({ source: e.a, target: e.b, route: e.route })))
       .id((d) => d.id)
@@ -294,7 +326,7 @@ function Graph({ nodes, edges, sel, focusEdge, onSelect }: {
     if (d?.mode === "node" && !d.moved) { [d.node.fx, d.node.fy] = d.pin; onSelect(sel.node === d.node.id ? undefined : d.node.id); }
     if (d?.mode === "pan" && !d.moved) onSelect(undefined);
   };
-  const release = (n: GNode) => { if (n.id === "server") { n.fx = 0; n.fy = 0; } else { n.fx = null; n.fy = null; } sim.current?.alpha(0.5).restart(); };
+  const release = (n: GNode) => { if (n.id === "server") { n.fx = 0; n.fy = homeY; } else { n.fx = null; n.fy = null; } sim.current?.alpha(0.5).restart(); };
   const relayout = () => { for (const n of list) release(n); touched.current = false; const s = sim.current!; s.alpha(1); for (let i = 0; i < 300; i++) s.tick(); fit(); };
   const zoomBy = (f: number) => zoomAt(size.w / 2, size.h / 2, view.current.k * f);
 
@@ -320,7 +352,7 @@ function Graph({ nodes, edges, sel, focusEdge, onSelect }: {
           const on = edgeLit(e);
           return <g key={e.key} class="ngraph-edge" data-route={e.route} data-lit={on || undefined} data-dim={dimming && !on || undefined}>
             <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
-            {e.route !== "server" && (e.ms != null || e.route !== "direct") && v.k > 0.55 &&
+            {(e.ms != null || e.route !== "direct" && e.route !== "server") && v.k > 0.55 &&
               <text x={(a.x + b.x!) / 2} y={(a.y! + b.y!) / 2 - 6}>{e.ms != null ? ms(e.ms) : ROUTE_LABEL[e.route]}</text>}
           </g>;
         })}

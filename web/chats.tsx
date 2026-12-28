@@ -18,6 +18,7 @@ import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { chatIsNew, isNew, useUnread } from "./unread.ts";
 import { readCachedChats, takeCarriedChats, writeCachedChats } from "./chats-cache.ts";
+import { SideResizer } from "./chat/sideresize.tsx";
 import { useFlag, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
@@ -158,6 +159,7 @@ export function ChatsPage({ route }: { route: Route }) {
           <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Conversation lists" onChange={showList}
             options={[["chats", "Chats", rows.filter(newChat).length], ["notifications", "Notifications", unread]]} /></div>
           <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : dm ?? ""} fresh={fresh} />}</div>
+          <SideResizer />
         </aside>
         <section class="agent-main">
           {dm ? <>

@@ -15,6 +15,7 @@ import { KeyGate } from "./keygate.tsx";
 import { useBrowserApprovals } from "./browserpairui.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
+import { sawPage } from "./usage.ts";
 import { SharedAssetsPage } from "./shared-assets.tsx";
 import { chordTarget, isTyping } from "./shortcuts.ts";
 import { useFlag } from "./prefs.ts";
@@ -66,6 +67,7 @@ function Connecting() {
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const route = useRoute();
   const [a, b, c, d] = route.parts;
+  useEffect(() => sawPage(route), [route]);
   const [RemoteShellPage, setRemoteShellPage] = useState<ComponentType | null>(null);
   const [RemoteDesktopPage, setRemoteDesktopPage] = useState<ComponentType | null>(null);
   const [BrowserPage, setBrowserPage] = useState<ComponentType | null>(null);
