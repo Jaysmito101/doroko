@@ -81,8 +81,9 @@ export async function showBrowserNotification(title: string, body: string, tag: 
 
 let focusUsers = 0;
 /** While mounted, phones give this view the whole screen: the app's bottom bar and the workspace header step aside (styles: .focus-view). The view must offer its own way back. */
-export function useFocusView() {
+export function useFocusView(active = true) {
   useEffect(() => {
+    if (!active) return;
     const html = document.documentElement, vv = window.visualViewport;
     focusUsers++; html.classList.add("focus-view");
     // iOS lays its keyboard over the page instead of shrinking it, and scrolls the page to reach the field. Follow the part that is really visible.
@@ -97,5 +98,5 @@ export function useFocusView() {
       vv?.removeEventListener("resize", fit); vv?.removeEventListener("scroll", fit);
       if (--focusUsers === 0) { html.classList.remove("focus-view", "keyboard"); html.style.removeProperty("--view-h"); }
     };
-  }, []);
+  }, [active]);
 }

@@ -140,34 +140,47 @@ function DeskStrip({ desk, device, call, onFiles }: { desk: DeskOn; device: stri
     {desk.errands.map((e) => <span class="desk-pill" key={e.id}><Icon name="share" size={12} />Waiting for {e.device}<IconButton icon="x" label="Cancel this errand" onClick={() => void call("desk.cancel", { id: e.id })} /></span>)}
   </section>;
 }
-export function DeskChat({ desk, p, onChange }: { desk: DeskOn; p: Persona; onChange: () => void }) {
+export function DeskChat({ desk, p, onChange, sourceLink }: { desk: DeskOn; p: Persona; onChange: () => void; sourceLink?: (place: DeskPlace) => string | undefined }) {
   const name = p.name;
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
   const people = usePeople(desk.dev, !!meta?.agents);
   useSeenThread(desk.dev, desk.thread);
   return <div class="chat desk-chat"><div class="chat-body">
     {error && <Notice tone="danger">{error}</Notice>}
-    {!meta ? <Spinner /> : !turns.length ? <Empty icon="message" title={`Say something to ${name}`}>Or tag it with @ in any chat. Everything it does shows up here.</Empty> : <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} reading={meta.reading} />}
+    {meta ? !turns.length ? <Empty icon="message" title={`Message ${name}`}>You can also tag @{handleOf(name)} in another chat.</Empty> :
+      <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} reading={meta.reading} desk={{ sourceLink }} /> :
+      !error && <Spinner />}
     <Composer people={people.filter((x) => x.id !== p.id).map((x) => ({ id: handleOf(x.name), label: x.name, hint: x.home ? `joins in here, and sees what you two wrote on this page · on ${x.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))} dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const who = taggedIn(o.text, people); const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread, ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) }); if (!t) return false; void refresh(); onChange(); return true; }} />
   </div></div>;
 }
 
 // ---------------- in a conversation ----------------
 /** On an agent's own page: which chat a reply went to. */
-export function PlaceLine({ dev, turn }: { dev: string; turn: Turn }) {
+export function DeskContext({ dev, turn, source }: { dev: string; turn: Turn; source?: string }) {
   const p = turn.place;
   if (!p) return null;
-  const to = placeHref(dev, p), text = <><Icon name={turn.read ? "eye" : "message"} size={12} />{turn.read ? `Read ${p.title}` : p.title}<span class="faint">{p.wsName}{p.device ? ` on ${p.device}` : ""}{turn.read ? ` · ${new Date(turn.startedAt).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}</span></>;
-  const line = to ? <a class="place-line" href={to}>{text}</a> : <span class="place-line">{text}</span>, k = turn.kept;
-  if (!k || !Object.keys(k).length) return line;
-  return <>{line}<ul class="kept">
-    {(k.mark || k.note) && <li>{k.mark && MARKS[k.mark]} {k.note || (k.mark === "agree" ? "Agreed" : k.mark === "warn" ? "Saw a risk" : "Keeps an eye on it")}</li>}
-    {k.thought && <li>{k.thought}</li>}
-    {k.learn && <li><b>Learned</b> {k.learn.topic}: {k.learn.text}</li>}
-    {k.drawn && <li><b>Drawn to</b> {k.drawn}</li>}
-    {k.back && <li><b>Looks again</b> in {k.back.days} {k.back.days === 1 ? "day" : "days"}: {k.back.what}</li>}
-    {k.moved && <li class="faint">Then went to read something else</li>}
-  </ul></>;
+  const to = source ?? (p.ws === DESK_WS && !p.device ? href([], { dm: p.thread }) : placeHref(dev, p));
+  const title = p.title || "Conversation", k = turn.kept, date = new Date(turn.startedAt);
+  return <div class="desk-context">
+    <div class="desk-source">
+      <Icon name={turn.read ? "eye" : "message"} size={14} />
+      <span class="desk-source-label">{turn.read ? "Read in" : turn.via === "persona" ? "From" : "Reply in"}</span>
+      {to ? <a href={to} class="desk-source-link truncate" title={title}>{title}<Icon name="external" size={12} /></a> : <span class="truncate" title={title}>{title}</span>}
+      {turn.read && <time dateTime={date.toISOString()} title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}
+    </div>
+    {(p.wsName || p.device) && <div class="desk-source-meta faint truncate">{[p.wsName, p.device].filter(Boolean).join(" · ")}</div>}
+    {k && Object.keys(k).length > 0 && <details>
+      <summary>Reading notes</summary>
+      <ul class="kept">
+        {(k.mark || k.note) && <li>{k.mark && MARKS[k.mark]} {k.note || (k.mark === "agree" ? "Agreed" : k.mark === "warn" ? "Saw a risk" : "Keeps an eye on it")}</li>}
+        {k.thought && <li>{k.thought}</li>}
+        {k.learn && <li><b>Learned</b> {k.learn.topic}: {k.learn.text}</li>}
+        {k.drawn && <li><b>Drawn to</b> {k.drawn}</li>}
+        {k.back && <li><b>Looks again</b> in {k.back.days} {k.back.days === 1 ? "day" : "days"}: {k.back.what}</li>}
+        {k.moved && <li class="faint">Then went to read something else</li>}
+      </ul>
+    </details>}
+  </div>;
 }
 export type HelperBlock = Extract<Block, { k: "helper" }>;
 /** The reply a helper wrote for one task, fetched only while its card is open. */

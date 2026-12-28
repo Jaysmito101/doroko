@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { unprompted, type BranchView, type HandoverFrom, type ThreadPoll, type ThreadSummary, type Turn } from "../../shared/agentchat.ts";
+import type { DeskPlace } from "../../shared/desk.ts";
 import { rpc, toast } from "../api.ts";
 import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
@@ -9,7 +10,7 @@ import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
 import { uploadFile, uploadImage } from "./images.ts";
 import { AssistantMessage, type Place, type Speaker, UserMessage } from "./message.tsx";
-import { PlaceLine } from "../agents.tsx";
+import { DeskContext } from "../agents.tsx";
 import { ReadingNow } from "../persona.tsx";
 import { markSeen, seenAt } from "../unread.ts";
 import type { PersonaRef } from "../../shared/persona.ts";
@@ -171,20 +172,31 @@ export function useThread(devId: string, wsId: string, threadId: string) {
 }
 
 /** One exchange. Redrawn only when it changed: while a reply streams, the rest of a long conversation costs nothing. */
-function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread, onSendBack }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void;
+type DeskHistory = { sourceLink?: (place: DeskPlace) => string | undefined };
+const TASK_HEADER = "[Scheduled task. Do this now, without scheduling it again.]";
+
+function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThread, onSendBack, inDesk, sourceLink }: { turn: Turn; at: Place; latest: boolean; canRetry: boolean; onRetry: (t: Turn) => void; onEdit?: (text: string) => void; inDesk: boolean; sourceLink?: string;
   threads?: BranchView[]; onThread?: (turn: Turn, open?: string) => void; onSendBack?: (turn: Turn, direct: boolean) => void }) {
   const fn = useRef({ onRetry, onEdit, onThread, onSendBack }); fn.current = { onRetry, onEdit, onThread, onSendBack };
   const edit = !!onEdit && latest && turn.state !== "running";
   const tKey = threads?.map((k) => `${k.id}:${k.turns}:${k.running}:${k.last}`).join(",") ?? "";
-  return useMemo(() => turn.read ? <div class="turn"><PlaceLine dev={at.devId} turn={turn} /></div> : (
-    <div class="turn">
-      <PlaceLine dev={at.devId} turn={turn} />
-      {!unprompted(turn) && <UserMessage turn={turn} at={at} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />}
-      <AssistantMessage turn={turn} at={at} latest={latest} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
+  return useMemo(() => {
+    const source = turn.place && (turn.read || turn.place.device || turn.place.thread !== at.threadId);
+    const context = (source || !inDesk) && <DeskContext dev={at.devId} turn={turn} source={sourceLink} />;
+    if (turn.read) return <div class="turn desk-reading">{context}</div>;
+    // Older DM history stores scheduled runs as ordinary prompts with a daemon-authored preamble.
+    const scheduled = inDesk && turn.prompt.startsWith(TASK_HEADER + "\n");
+    const task = scheduled ? turn.prompt.slice(TASK_HEADER.length).trimStart().split("\n\n[Source chat ", 1)[0] : "";
+    const user = !unprompted(turn) && <UserMessage turn={turn} at={at} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />;
+    return <div class={"turn" + (inDesk && source ? " desk-from-chat" : "")}>
+      {context}
+      {scheduled ? <div class="desk-task"><Icon name="calendar" size={16} /><div><b>Scheduled task</b><p>{task}</p></div></div> :
+        inDesk && source && user && turn.state !== "running" ? <details class="desk-prompt"><summary>Original message</summary>{user}</details> : user}
+      <AssistantMessage turn={turn} at={at} latest={latest} compactWork={inDesk} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
         threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
         onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
-    </div>
-  ), [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, at.who?.name, at.who?.persona?.v, tKey, !!onThread, !!onSendBack]);
+    </div>;
+  }, [turn, latest, canRetry, edit, at.devId, at.wsId, at.threadId, at.root, at.who?.name, at.who?.persona?.v, tKey, !!onThread, !!onSendBack, inDesk, sourceLink]);
 }
 
 const NEAR = 60;
@@ -224,7 +236,7 @@ export function takeJump(q: URLSearchParams, main: string) {
   setTimeout(() => { for (const f of wantSubs) f(); }); // it may be open already
 }
 
-export function Transcript({ turns, at: place, who, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack }: { turns: Turn[]; at: Place; who: Speaker; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void;
+export function Transcript({ turns, at: place, who, reading, from, onRetry, onEdit, onQuote, threads, onThread, onSendBack, desk }: { turns: Turn[]; at: Place; who: Speaker; /** Agents reading along right now. */ reading?: PersonaRef[]; from?: HandoverFrom; onRetry?: (turn: Turn) => void; onEdit?: (text: string) => void; onQuote?: (text: string) => void; desk?: DeskHistory;
   /** In a side thread: pass one reply (with what was asked) to the main conversation, now or into its message box. */
   onSendBack?: (turn: Turn, direct: boolean) => void;
   /** This conversation's side threads, and opening one (or a new one, without `open`) from a reply. */
@@ -309,7 +321,7 @@ export function Transcript({ turns, at: place, who, reading, from, onRetry, onEd
               <div class={"turn-wrap" + (t === lastTurn && !known.has(t.id) ? " entering" : "")} key={t.id}>
                 {(!prev || dayKey(prev.startedAt) !== dayKey(t.startedAt)) && <div class="divider day">{dayLabel(t.startedAt)}</div>}
                 {i === firstNew && <div class="divider new-since" ref={newMark} role="separator">New since you left</div>}
-                <TurnView turn={t} at={at} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
+                <TurnView turn={t} at={at} inDesk={!!desk} sourceLink={t.place && desk?.sourceLink?.(t.place)} latest={t === lastTurn} canRetry={!!onRetry && !t.imported && t === lastTurn && t.state !== "done" && t.state !== "running"} onRetry={(x) => onRetry?.(x)} onEdit={onEdit}
                   threads={threads?.filter((k) => k.turn === t.id && (k.turns > 0 || k.running))} onThread={onThread} onSendBack={onSendBack} />
                 {from && t.imported && !turns[i + 1]?.imported && <div class="divider" role="separator">{from.fork ? "Forked from" : "Taken over from"} {from.agent} on {from.device}</div>}
               </div>

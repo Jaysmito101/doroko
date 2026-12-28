@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
+import type { DeskPlace } from "../shared/desk.ts";
 import type { ComponentChildren } from "preact";
 import { rpc, toast } from "./api.ts";
 import { openNotice } from "./accountkey.ts";
@@ -19,7 +20,7 @@ import { useLiveEvents } from "./live.ts";
 import { chatIsNew, isNew, useUnread } from "./unread.ts";
 import { readCachedChats, takeCarriedChats, writeCachedChats } from "./chats-cache.ts";
 import { SideResizer } from "./chat/sideresize.tsx";
-import { useFlag, usePageTitle } from "./prefs.ts";
+import { useFlag, useFocusView, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
 import { BarHeader, Button, Card, Empty, IconButton, Segmented, Select, Spinner } from "./ui.tsx";
 
@@ -27,6 +28,35 @@ type Row = ThreadSummary & { dev: string; cached?: boolean; /** A direct message
 const isBusy = (d: DeskOn) => d.state === "working" || d.state === "helper";
 const PAGE = 25;
 const STATUS = [["", "Any status"], ["new", "New"], ["active", "Working"], ["waiting", "Needs you"], ["resolved", RESOLVED]] as const;
+
+/** Desk records from other devices and watches may only carry the conversation ID. */
+function deskLinks(rows: Row[], dir: Directory, dev: string) {
+  const byId = new Map<string, Row[]>();
+  for (const row of rows) {
+    const matches = byId.get(row.id);
+    if (matches) matches.push(row);
+    else byId.set(row.id, [row]);
+  }
+  return (place: DeskPlace) => {
+    const device = place.device?.toLowerCase();
+    const matches = byId.get(place.thread) ?? [];
+    const byDevice = device ? matches.filter((r) => dir.devices.some((d) => d.id === r.dev && (d.name.toLowerCase() === device || d.id.toLowerCase() === device))) :
+      matches.filter((r) => r.dev === dev);
+    // Device display names can change. The single matching thread still identifies a remote source.
+    const row = byDevice.length === 1 ? byDevice[0] : device && matches.length === 1 ? matches[0] : undefined;
+    if (!row) return undefined; // DeskContext can still use a saved local workspace ID.
+    if (row.dm) return href([], { dm: row.id });
+    const side: string[] = [];
+    let main = row;
+    while (main.branch && !side.includes(main.id)) {
+      const parent = byId.get(main.branch.parent)?.find((r) => r.dev === row.dev);
+      if (!parent) break;
+      side.unshift(main.id);
+      main = parent;
+    }
+    return href(["c", main.dev, main.ws, main.id], side.length ? { side: side.join(".") } : undefined);
+  };
+}
 
 /**
  * Every conversation on every device, newest first. Encrypted browser-local summaries paint while devices are offline or loading; each
@@ -108,7 +138,6 @@ function useAllChats(dir: Directory) {
  * it was, for when you go to a workspace yourself. Direct messages with agents are in the same list; notifications share the sidebar.
  */
 export function ChatsPage({ route }: { route: Route }) {
-  usePageTitle("Chats");
   const dir = useDirectory();
   const unread = useInboxCount();
   const [side, setSide] = useFlag("chat-side", true);
@@ -117,6 +146,7 @@ export function ChatsPage({ route }: { route: Route }) {
   const fresh = route.q.get("new") === "1" || a === "new";
   const notes = route.q.get("view") === "notifications" || a === "inbox";
   const dm = route.q.get("dm");
+  useFocusView(!!dm);
   useMemo(() => takeJump(route.q, open ? thread : dm ?? ""), [route]); // before the conversation is shown, which looks whether it is opened for one message
   const people = useAgentDirectory(dir);
   const sessions = useDesks(people.able, dm ? 4000 : 10_000);
@@ -137,6 +167,7 @@ export function ChatsPage({ route }: { route: Route }) {
   const place = (t: Row) => newChat(t) || t.id === kept.current.id && kept.current.fresh;
   const newDm = (d: DeskOn, at: number) => d.thread !== dm && isNew({ id: d.thread, updatedAt: at, turns: d.turns, running: isBusy(d) && !d.now }, since);
   const selected = contacts.find(({ desk }) => desk.thread === dm);
+  usePageTitle(selected?.p.name, dm ? "Direct messages" : "Chats");
   const [profile, setProfile] = useState("");
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
   const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), m: undefined, view: v === "chats" ? undefined : v });
@@ -163,13 +194,17 @@ export function ChatsPage({ route }: { route: Route }) {
         </aside>
         <section class="agent-main">
           {dm ? <>
-            <BarHeader class="chat-head bare">
-              <IconButton icon="chevron-left" label="Back to chats" class="chat-back" onClick={() => go([])} />{sideToggle}
+            <BarHeader class="chat-head dm-head">
+              <a class="btn btn-ghost btn-icon chat-back" aria-label="Back to chats" href={href([])}><Icon name="chevron-left" size={18} /></a>{sideToggle}
               {selected ? <>
-                <Avatar p={selected.p} svg={selected.p.avatar} size={30} />
-                <div class="grow truncate"><strong>{selected.p.name}</strong><div class="small faint truncate">{selected.status.text} · {selected.device}</div></div>
-                <Button sm onClick={() => setProfile(selected.p.id)}>Profile</Button>
-                <Button sm onClick={() => go(["personalities", selected.p.id])}>Agent page</Button>
+                <button type="button" class="dm-identity" aria-label={`Open ${selected.p.name}'s profile`} onClick={() => setProfile(selected.p.id)}>
+                  <Avatar p={selected.p} svg={selected.p.avatar} size={30} />
+                  <span class="dm-title">
+                    <strong class="truncate">{selected.p.name}</strong>
+                    <span class="dm-status small" title={`${selected.status.text} · ${selected.device}`}><i class={selected.status.tone ?? ""} /> <span class="truncate">{selected.status.text} · {selected.device}</span></span>
+                  </span>
+                </button>
+                <a class="btn btn-ghost btn-sm dm-agent-link" href={href(["personalities", selected.p.id])} aria-label="Open agent page"><Icon name="external" size={15} /><span>Agent page</span></a>
                 <SessionOptions key={selected.desk.thread} p={selected.p} desk={selected.desk}
                   devices={people.able.map((id) => ({ id, name: people.nameOf(id) }))} nameOf={people.nameOf}
                   onChange={() => { sessions.reload(); people.reload(); }}
@@ -177,7 +212,7 @@ export function ChatsPage({ route }: { route: Route }) {
               </> : <strong>Direct messages</strong>}
             </BarHeader>
             {selected && profile === selected.p.id && <ProfileSheet p={selected.p} dir={people} onClose={() => setProfile("")} onDeleted={() => { setProfile(""); go([]); }} />}
-            {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} onChange={sessions.reload} /> :
+            {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} onChange={sessions.reload} sourceLink={deskLinks([...all.rows, ...talks], dir, selected.desk.dev)} /> :
               loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
           </> : open
             ? (agents.length || !dir.loading

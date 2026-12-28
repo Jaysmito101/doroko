@@ -122,11 +122,11 @@ const FOLD_FROM = 3;
  * A finished reply's working-out (steps, and what the agent said between them) folds into one line; its answer does not. Questions, notices and
  * errors are never folded. Short replies, and ones that stopped without an answer, stay as they are.
  */
-export function foldWork(parts: Part[]): { work: Part[]; steps: Step[]; shown: Part[] } {
+export function foldWork(parts: Part[], minimum = FOLD_FROM): { work: Part[]; steps: Step[]; shown: Part[] } {
   let last = -1;
   parts.forEach((p, i) => { if (p.t === "steps") last = i; });
   const steps = parts.flatMap((p) => (p.t === "steps" ? p.steps : []));
-  if (steps.length < FOLD_FROM || !parts.slice(last + 1).some((p) => p.t === "text")) return { work: [], steps, shown: parts };
+  if (steps.length < minimum || !parts.slice(last + 1).some((p) => p.t === "text")) return { work: [], steps, shown: parts };
   return { work: parts.filter((p, i) => i <= last && p.t !== "block"), steps, shown: parts.filter((p, i) => i > last || p.t === "block") };
 }
 

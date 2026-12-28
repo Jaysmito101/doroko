@@ -226,7 +226,7 @@ function HelperCard({ b, at }: { b: HelperBlock; at: Place }) {
     {open && <div class="helper-body"><p class="small">{b.task}</p>{turn ? <Reply turn={turn} at={{ ...at, threadId: b.thread, who: undefined }} latest={false} /> : <p class="faint small">{b.thread ? "Loading its steps…" : "Its steps are on the device the chat is on."}</p>}</div>}
   </div>;
 }
-type ReplyProps = { turn: Turn; at: Place; latest: boolean; onRetry?: () => void;
+type ReplyProps = { turn: Turn; at: Place; latest: boolean; compactWork?: boolean; onRetry?: () => void;
   threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void };
 export function AssistantMessage(p: ReplyProps) {
   const { turn, threads, onThread } = p;
@@ -237,14 +237,14 @@ export function AssistantMessage(p: ReplyProps) {
   if (turn.via !== "call") return left ? <>{left}<Reply {...p} /></> : <Reply {...p} />;
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }
-function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: ReplyProps) {
+function Reply({ turn, at, latest, compactWork, onRetry, threads, onThread, onSendBack }: ReplyProps) {
   const running = turn.state === "running" && !turn.held;
   const watched = useRef(running), [profile, setProfile] = useState(false), asker = turn.via === "agent" && turn.by !== "Scheduled task" ? turn.by : undefined, askedBy = useAgent(at.devId, asker);
   if (running) watched.current = true;
   const [picked, setPicked] = useState<boolean | null>(null);
   const parts = partsOf(turn.blocks), last = turn.blocks[turn.blocks.length - 1];
-  const { work, steps, shown } = running ? { work: [], steps: [], shown: parts } : foldWork(parts);
-  const open = picked ?? (watched.current && latest);
+  const { work, steps, shown } = running ? { work: [], steps: [], shown: parts } : foldWork(parts, compactWork ? 1 : undefined);
+  const open = picked ?? (!compactWork && watched.current && latest);
 
   const draw = (p: Part): ComponentChildren => {
     const isLast = p === parts[parts.length - 1];
@@ -283,7 +283,7 @@ function Reply({ turn, at, latest, onRetry, threads, onThread, onSendBack }: Rep
       {work.length > 0 && <>
         <button type="button" class="work" aria-expanded={open} onClick={() => setPicked(!open)}>
           <Icon name="chevron-right" size={14} class={"chev" + (open ? " open" : "")} />
-          <span>Worked for {duration(turn.endedAt - turn.startedAt)}</span><span class="faint">{steps.length} steps{failed > 0 && `, ${failed} failed`}</span>
+          <span>Worked for {duration(turn.endedAt - turn.startedAt)}</span><span class="faint">{steps.length} {steps.length === 1 ? "step" : "steps"}{failed > 0 && `, ${failed} failed`}</span>
         </button>
         {open && <div class="work-body">{work.map(draw)}</div>}
       </>}
