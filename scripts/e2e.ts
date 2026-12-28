@@ -2,6 +2,7 @@ import { testIdentity } from "./test-identity.ts";
 // Hermetic end-to-end test: real server + real daemon (from source) + a throwaway HOME with a git repo.
 // Run: bun scripts/e2e.ts
 import { PROTOCOL_VERSION } from "../shared/version.ts";
+import { loadIdentity } from "../daemon/identity.ts";
 import { createEncryptedDashboardClient } from "./dashboard-client.ts";
 import { randomBytes } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, utimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -88,8 +89,9 @@ async function call(path: string, method = "GET", body?: unknown, hdr: Record<st
   return { status: r.status, data: (await r.json().catch(() => ({}))) as any };
 }
 let devId = "";
+const pks = new Map<string, string>(); // each device's key, as its credential says
 const dashboardClient = () => {
-  dashboard ??= createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, auth!.proof);
+  dashboard ??= createEncryptedDashboardClient(B, auth!.signer, (deviceId) => pks.get(deviceId), auth!.proof);
   return dashboard;
 };
 const rpcTo = (id: string, method: string, params: any = {}) => dashboardClient().rpc(id, method, params);
@@ -136,7 +138,7 @@ try {
   ok(Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: tok } }).exitCode !== 0, "enrollment token is single-use");
   const cfgOf = (env: Record<string, string | undefined>) => join(process.platform === "win32" ? env.LOCALAPPDATA! : process.platform === "darwin" ? join(env.HOME!, "Library", "Application Support") : env.XDG_CONFIG_HOME!, process.platform === "win32" || process.platform === "darwin" ? "Doroko" : "doroko", "config.json");
   const polDir = dirname(cfgOf(dEnv));
-  await owner.pinDevice(polDir);
+  const mainCred = await owner.pinDevice(polDir); pks.set(mainCred.dev, mainCred.pk);
   procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv, stdout: "ignore", stderr: "inherit" }));
   for (let i = 0; i < 60; i++) { const d = (await call("/api/devices")).data[0]; if (d?.online) { devId = d.id; break; } await Bun.sleep(150); }
   ok(!!devId, "daemon connects and shows online");
@@ -150,7 +152,7 @@ try {
   ok(/connected/.test(cli("logs", "-n", "10").stdout.toString()), "cli logs prints the daemon log");
   ok(cli("bogus").exitCode !== 0, "cli rejects unknown commands");
   const doc = cli("doctor"), docOut = doc.stdout.toString();
-  ok(doc.exitCode === 0 && /connected to the server/.test(docOut) && /accepts this device's credentials/.test(docOut) && /daemon is up to date/.test(docOut) && /git version/.test(docOut), "cli doctor reports a healthy device (exit 0)", docOut);
+  ok(doc.exitCode === 0 && /connected to the server/.test(docOut) && /daemon is up to date/.test(docOut) && /git version/.test(docOut), "cli doctor reports a healthy device (exit 0)", docOut);
   const emptyHome = join(tmp, "home-empty"); mkdirSync(emptyHome, { recursive: true });
   const docNone = Bun.spawnSync([process.execPath, "daemon/main.ts", "doctor"], { cwd: root, env: { ...dEnv, HOME: emptyHome, USERPROFILE: emptyHome, LOCALAPPDATA: join(emptyHome, "AppData", "Local"), XDG_CONFIG_HOME: join(emptyHome, ".config") } as any });
   ok(docNone.exitCode === 1 && /not enrolled/.test(docNone.stdout.toString()), "cli doctor on an un-enrolled machine says so (exit 1)");
@@ -162,57 +164,55 @@ try {
   const en2 = await call("/api/enroll", "POST", { platform: "linux" });
   const tok2 = /DOROKO_TOKEN='([^']+)'/.exec(en2.data.command)![1]!;
   ok(Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv2, DOROKO_TOKEN: tok2 } }).exitCode === 0, "second device enrolls");
+  const listedOnline = async (id: string) => !!((await call("/api/devices")).data as any[]).find((x) => x.id === id)?.online;
   const countDevices = async () => (await call("/api/devices")).data.length;
-  ok((await countDevices()) === 2, "dashboard lists two devices");
+  ok((await countDevices()) === 1 && !("secret" in JSON.parse(readFileSync(cfgOf(dEnv2), "utf8"))), "the server lists only devices that are here, and gives a new one no password");
 
-  // ---- re-running the install command on a machine that is already set up renews it, never adds a duplicate ----
+  // ---- re-running the install command on a machine that is already set up keeps it the same device ----
   const newTok = async () => /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
-
   const enrollAs = async (env: Record<string, string | undefined>) => Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...env, DOROKO_TOKEN: await newTok() } as any });
-  const id2 = JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId as string;
-  const again = await enrollAs(dEnv2);
-  ok(again.exitCode === 0 && /kept this device/.test(again.stdout.toString()), "re-running enroll with a new token keeps the existing device", again.stdout.toString() + again.stderr.toString());
-  ok((await countDevices()) === 2 && JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId === id2, "…and adds no duplicate");
+  const idNow = () => JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")).deviceId as string;
+  const id2 = idNow(), again = await enrollAs(dEnv2);
+  ok(again.exitCode === 0 && idNow() === id2, "re-running enroll with a new token keeps the existing device", again.stdout.toString() + again.stderr.toString());
+  await owner.pinDevice(dirname(cfgOf(dEnv2)));
+  const member = await enrollAs(dEnv2);
+  ok(member.exitCode === 0 && /kept this device/.test(member.stdout.toString()) && idNow() === id2, "and an authorized one stays authorized", member.stdout.toString() + member.stderr.toString());
   if (rawMachineId()) {
-    const cfg2 = () => JSON.parse(readFileSync(cfgOf(dEnv2), "utf8")) as { deviceId: string; secret: string };
-    const devOnline = async (id: string) => !!((await call("/api/devices")).data as any[]).find((x) => x.id === id)?.online;
-    // an ONLINE device with the same machine hash is another live machine (e.g. a cloned VM): never taken over
+    // an ONLINE device under the same id with another key is another live machine (e.g. a cloned VM): never taken over
     const p2 = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv2 as any, stdout: "ignore", stderr: "ignore" });
     procs.push(p2);
-    for (let i = 0; i < 60 && !(await devOnline(id2)); i++) await Bun.sleep(150);
-    const oldSecret = cfg2().secret;
-    rmSync(cfgOf(dEnv2));
+    for (let i = 0; i < 60 && !(await listedOnline(id2)); i++) await Bun.sleep(150);
+    const dir2 = dirname(cfgOf(dEnv2)), keep = ["config.json", "identity.json", "account.json"].map((f) => [join(dir2, f), readFileSync(join(dir2, f))] as const);
+    for (const [f] of keep) rmSync(f);
     const clone = await enrollAs(dEnv2);
-    const cloneId = cfg2().deviceId;
-    ok(clone.exitCode === 0 && cloneId !== id2 && (await countDevices()) === 3, "an online device with the same machine hash is not taken over (a new device is added)", clone.stdout.toString() + clone.stderr.toString());
+    ok(clone.exitCode === 0 && idNow() !== id2 && await listedOnline(id2), "an online device with the same machine hash is not taken over (a new device is added)", clone.stdout.toString() + clone.stderr.toString());
     p2.kill(); await p2.exited;
-    for (let i = 0; i < 60 && (await devOnline(id2)); i++) await Bun.sleep(150);
-    await call(`/api/devices/${cloneId}`, "DELETE");
-    // config lost while the device is offline: the same machine renews it (same id, new secret)
+    for (let i = 0; i < 60 && (await listedOnline(id2)); i++) await Bun.sleep(150);
+    // its settings lost while it is offline: the same machine is the same device
     rmSync(cfgOf(dEnv2));
     const lost = await enrollAs(dEnv2);
-    ok(lost.exitCode === 0 && /renewed this machine's existing device/.test(lost.stdout.toString()) && cfg2().deviceId === id2 && cfg2().secret !== oldSecret, "config lost: the same machine renews its offline device (new secret)", lost.stdout.toString() + lost.stderr.toString());
-    ok((await countDevices()) === 2, "…still no duplicate");
-    ok((await fetch(B + "/api/device/whoami", { headers: { authorization: `Bearer ${id2}.${oldSecret}` } })).status === 401, "…and the old secret no longer works");
+    ok(lost.exitCode === 0 && idNow() === id2, "config lost: the same machine gets its device id back", lost.stdout.toString() + lost.stderr.toString());
+    for (const [f, body] of keep) writeFileSync(f, body);
   } else console.log("  (skipped machine-hash checks: no machine id on this system)");
   const un = Bun.spawnSync([process.execPath, "daemon/main.ts", "uninstall", "--yes"], { cwd: root, env: dEnv2 });
-  ok(un.exitCode === 0 && /removed this device from the dashboard/.test(un.stdout.toString()), "cli uninstall removes the device from the dashboard", un.stdout.toString() + un.stderr.toString());
+  ok(un.exitCode === 0 && !existsSync(cfgOf(dEnv2)), "cli uninstall removes Doroko from the device", un.stdout.toString() + un.stderr.toString());
   ok((await countDevices()) === 1, "uninstalled device is gone from the dashboard");
 
-  // ---- force remove: the server deletes a device (online or offline) and the device's CLI says so ----
+  // ---- removing a device: its key goes on the account's signed list, and the device's CLI says so ----
   const enrollHome = async (name: string) => {
     const h = join(tmp, name); mkdirSync(h, { recursive: true });
     const env = { ...dEnv, HOME: h, USERPROFILE: h, LOCALAPPDATA: join(h, "AppData", "Local"), XDG_CONFIG_HOME: join(h, ".config") };
     const t = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
     Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...env, DOROKO_TOKEN: t } });
-    return { env, id: JSON.parse(readFileSync(cfgOf(env), "utf8")).deviceId as string }; // its own config says which device it is
+    const cred = await owner.pinDevice(dirname(cfgOf(env))); pks.set(cred.dev, cred.pk);
+    return { env, id: cred.dev as string, pk: cred.pk };
   };
   const waitExit = async (p: Bun.Subprocess, ms: number) => { const t0 = Date.now(); while (p.exitCode === null && Date.now() - t0 < ms) await Bun.sleep(200); return p.exitCode; };
   const cliAs = (env: Record<string, string | undefined>, ...a: string[]) => Bun.spawnSync([process.execPath, "daemon/main.ts", ...a], { cwd: root, env: env as any });
 
   // (a) removed while OFFLINE: the daemon is not running when the server deletes it
-  const offDev = await enrollHome("home-offDev");
-  ok((await call(`/api/devices/${offDev.id}`, "DELETE")).status === 200, "force remove works for an offline device");
+  const offDev = await enrollHome("home-offDev"), remove = async (d: { pk: string }) => (await call("/api/account/key/revocations", "POST", { revoked: await owner.revoked(d.pk) })).status;
+  ok((await remove(offDev)) === 200, "force remove works for an offline device");
   const offProc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: offDev.env as any, stdout: "ignore", stderr: "ignore" });
   procs.push(offProc);
   ok((await waitExit(offProc, 20_000)) === 0, "daemon stops (exit 0) once it learns the server removed it");
@@ -222,14 +222,14 @@ try {
   const offStart = cliAs(offDev.env, "start");
   ok(offStart.exitCode !== 0 && /removed/i.test(offStart.stderr.toString()), "cli start refuses for a removed device");
   const docOff = cliAs(offDev.env, "doctor");
-  ok(docOff.exitCode === 1 && /removed this device/.test(docOff.stdout.toString()), "cli doctor diagnoses a device the server removed (exit 1)", docOff.stdout.toString());
+  ok(docOff.exitCode === 1 && /removed from its account/.test(docOff.stdout.toString()), "cli doctor diagnoses a device the server removed (exit 1)", docOff.stdout.toString());
 
   // (b) removed while ONLINE
   const onDev = await enrollHome("home-onDev");
   const onProc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: onDev.env as any, stdout: "ignore", stderr: "ignore" });
   procs.push(onProc);
   for (let i = 0; i < 60; i++) { const d = ((await call("/api/devices")).data as any[]).find((x) => x.id === onDev.id); if (d?.online) break; await Bun.sleep(150); }
-  ok((await call(`/api/devices/${onDev.id}`, "DELETE")).status === 200, "force remove works for an online device");
+  ok((await remove(onDev)) === 200, "force remove works for an online device");
   ok((await waitExit(onProc, 20_000)) === 0, "online daemon stops when removed");
   ok(JSON.parse(cliAs(onDev.env, "status", "--json").stdout.toString()).state === "revoked", "online-removed device also reports revoked");
 
@@ -237,9 +237,8 @@ try {
   const t2 = /DOROKO_TOKEN='([^']+)'/.exec((await call("/api/enroll", "POST", { platform: "linux" })).data.command)![1]!;
   Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...onDev.env, DOROKO_TOKEN: t2 } as any });
   ok(JSON.parse(cliAs(onDev.env, "status", "--json").stdout.toString()).state !== "revoked", "enrolling again clears the removed marker");
-  ok(((await call("/api/devices")).data as any[]).length === 2, "only the main device and the re-enrolled one remain");
-  const reId = ((await call("/api/devices")).data as any[]).find((x) => x.id !== devId)!.id;
-  await call(`/api/devices/${reId}`, "DELETE");
+  ok(loadIdentity(dirname(cfgOf(onDev.env))).publicHex !== onDev.pk, "with a new key: the removed one never counts again");
+  ok((await countDevices()) === 1, "only the main device is left");
 
   // ---- rpc: allowlist + validation ----
   ok((await rpc("shell.bogus", { cmd: "calc" })).status === 400, "unknown rpc method rejected");
@@ -458,9 +457,9 @@ try {
 
   // ---- end-to-end encrypted channels: an agent runs a command on ANOTHER device through the real server; the server never sees it ----
   const peerBox = await enrollHome("home-peerbox");
-  db.query("UPDATE devices SET name = 'peer-box' WHERE id = ?").run(peerBox.id); // both devices go by this machine's name otherwise
   const peerCfgDir = dirname(cfgOf(peerBox.env));
-  await owner.pinDevice(peerCfgDir);
+  const peerCred = await owner.pinDevice(peerCfgDir, "peer-box"); // both devices go by this machine's name otherwise
+   pks.set(peerCred.dev, peerCred.pk);
   writeFileSync(join(peerCfgDir, "policy.json"), JSON.stringify({ agents: { remoteShell: true } })); // that device's owner says yes to commands (and only commands), locally
   const startPeer = async () => {
     const proc = Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: peerBox.env as any, stdout: "ignore", stderr: "ignore" });
@@ -487,7 +486,7 @@ try {
   ok(/run this command on "peer-box"/.test(r1.question) && r1.question.includes("echo peer-e2e-leakcheck") && /End-to-end encrypted/.test(r1.question) && r1.question.includes(fp1 ?? "?"), "the person is shown the exact command, where it runs and the device's key fingerprint", r1.question.slice(0, 300));
   ok(/peershell:200/.test(r1.text) && /exit code 0/.test(r1.text) && /peer-e2e-leakcheck/.test(r1.text), "after the person approves, the command runs on the other device and its output comes back", r1.text.slice(0, 400));
   const dataText = (() => { let all = ""; for (const f of readdirSync(data)) { try { all += readFileSync(join(data, f)).toString("latin1"); } catch {} } return all + serverLog; })();
-  ok(dataText.includes("peer-box") && !dataText.includes("peer-e2e-leakcheck"), "the server (database, logs, everything it stored) never saw the command or its output");
+  ok(dataText.length > 1000 && !dataText.includes("peer-box") && !dataText.includes("peer-e2e-leakcheck"), "the server (database, logs, everything it stored) never saw the command or its output, nor keeps the device's name");
   const activityOf = (dir: string) => { try { return readFileSync(join(dir, "activity.jsonl"), "utf8"); } catch { return ""; } };
   ok(/"device_connected"/.test(activityOf(peerCfgDir)) && !activityOf(peerCfgDir).includes("leakcheck"), "the other device's own security log says who connected, never what was sent");
   ok(readFileSync(join(peerCfgDir, "remote-commands.log"), "utf8").includes("peer-e2e-leakcheck") && !readFileSync(join(peerCfgDir, "daemon.log"), "utf8").includes("leakcheck"), "the device that ran it keeps the command in a local-only record, not in the log it ships to the server");
@@ -498,12 +497,11 @@ try {
   // the other device's key changes (reinstalled / reset): the sender refuses before anyone is asked
   peerProc.kill(); await peerProc.exited;
   rmSync(join(peerCfgDir, "identity.json"));
-  await owner.pinDevice(peerCfgDir); // the replacement key needs its own device credential
+  pks.set(peerBox.id, (await owner.pinDevice(peerCfgDir, "peer-box")).pk); // the replacement key needs its own device credential
   peerProc = await startPeer();
   ok((await fpOf()) !== fp1, "the new key reaches the server at the next connect");
   const r3 = await peerRun(null);
   ok(r3.question === "" && /peershell:400/.test(r3.text) && /not the one this device remembers/.test(r3.text), "a device whose key changed is refused (nobody is asked, nothing is sent)", r3.text.slice(0, 300));
-  ok(serverLog.includes("device_key_changed"), "and the server logs that the key changed");
   // the owner confirms it on purpose, and it works again as a first contact
   ok(/forgot 1/.test(cliAs(dEnv, "peers", "forget", "peer-box").stdout.toString()), "doroko peers forget makes the sender learn the new key");
   const r4 = await peerRun("Allow");
@@ -663,7 +661,7 @@ try {
   await owner.login();
   ok((await call("/api/account/password", "POST", {})).status === 404, "password changes retired");
   const acc = await call("/api/account");
-  ok(acc.status === 200 && acc.data.sessions.length >= 1, "account + sessions");
+  ok(acc.status === 200, "account");
 
   // ---- versioning + self-update (real compiled binaries) ----
   const pkgVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version as string;
@@ -688,7 +686,7 @@ try {
     ok(cu.exitCode !== 0 && /not authorized for its owner's account key/.test(cu.stderr.toString()), "CLI updates require a pinned account");
     ok(run("version").stdout.toString().trim() === "0.0.1", "CLI did not replace the unpaired daemon");
 
-    await owner.pinDevice(instDir);
+    const updCred = await owner.pinDevice(instDir); pks.set(updCred.dev, updCred.pk);
     const oldProc = Bun.spawn([inst, "run"], { env: uEnv as any, cwd: tmp, stdout: "ignore", stderr: "ignore" });
     procs.push(oldProc);
 
@@ -1016,14 +1014,14 @@ try {
   plainDash.sock.send(JSON.stringify({ t: "sub", items: [] }));
   ok(await Promise.race([plainDash.closed, Bun.sleep(3000).then(() => -1)]) === 1008, "a plaintext dashboard message closes the socket");
   { // device presence is pushed too
-    const d2 = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, auth!.proof);
+    const d2 = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => pks.get(deviceId), auth!.proof);
     await d2.connect();
     d2.close();
   }
 
   // ---- API and RPC carried over the dashboard socket obey the same guards as the HTTP ones ----
   {
-    const dws = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, auth!.proof);
+    const dws = createEncryptedDashboardClient(B, auth!.signer, (deviceId) => pks.get(deviceId), auth!.proof);
     await dws.connect();
     const api = (path: string, method: string, body?: any) => dws.api(path, method, body);
     const rpcW = async (dev: string, method: string, params: any = {}) => {

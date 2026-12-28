@@ -18,6 +18,11 @@ export function connect(l: { send: (m: unknown) => void } | null) {
   if (!l) { for (const [id, p] of pending) { clearTimeout(p.timer); pending.delete(id); p.reject(new Error("disconnected from the server")); } }
 }
 
+let again: () => void = () => {};
+/** main.ts: say who this device is once more, over the connection that is open. */
+export const onHello = (f: () => void) => { again = f; };
+/** This device was authorized, or a key was removed: the server only knows what it is shown. */
+export const hello = () => again();
 /** Whether there is a connection to the server right now. */
 export const linked = () => !!link;
 

@@ -5,10 +5,10 @@ import { ServerAway, dashboardApi, dashboardRpc, deviceOnline, devicePairRpc, de
 import { openDevices } from "./rtcrpc.ts";
 import { renewTurn } from "./turn.ts";
 import { sendApprovals } from "./approvals.ts";
-import { differs, mergeDevices, type Listed, type Told } from "./devicelist.ts";
+import { differs, mergeDevices, type Here, type Listed, type Told } from "./devicelist.ts";
 import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { browserSigner, configureAccountKey } from "./accountkey.ts";
+import { accountDevices, browserSigner, configureAccountKey, onAccountChange, retireGone, syncAccount } from "./accountkey.ts";
 
 
 configureAccountKey((path, method, body) => api(path, method, body), (dev, method, params) => rpc(dev, method, params), devicePairRpc);
@@ -44,29 +44,29 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
   return { ok: res.ok, status: res.status, data: data as T };
 }
 
-/** The devices. While the server is away: the list it last gave (encrypted in this browser), and which of them this tab reaches without it. */
-const DEVICES = "@devices";
+/** The devices (web/devicelist.ts). While the server is away: which of them this tab reaches without it. */
+const HERE = "@here";
 type AnyDevice = Listed;
 async function devices(): Promise<ApiResult<AnyDevice[]>> {
-  let r: ApiResult<AnyDevice[]>, live = true;
+  let r: ApiResult<Here>, live = true;
   told ??= (await readCachedSchedule<Told[]>(TOLD))?.value ?? [];
   if (Date.now() - askedAt > 10_000) void askDevices();
   try {
-    r = await dashboardApi<AnyDevice[]>("/api/devices", "GET", undefined);
+    r = await dashboardApi<Here>("/api/devices?here=1", "GET", undefined);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
-    if (!r.ok || !Array.isArray(r.data)) return r;
-    noteDevices(r.data);
+    if (!r.ok || !Array.isArray(r.data?.devices)) return { ...r, ok: false, data: r.data as any };
   } catch (e) {
-    const saved = e instanceof ServerAway ? await readCachedSchedule<AnyDevice[]>(DEVICES) : null;
-    if (!saved || !Array.isArray(saved.value)) throw e;
-    r = { ok: true, status: 200, data: saved.value }; live = false;
-    noteDevices(r.data.map((d) => ({ ...d, online: false })));
+    if (!(e instanceof ServerAway)) throw e;
+    const saved = (await readCachedSchedule<Pick<Here, "latest" | "protocol">>(HERE))?.value;
+    r = { ok: true, status: 200, data: { latest: saved?.latest ?? "", protocol: saved?.protocol ?? 0, devices: [] } }; live = false;
   }
-  const now = Date.now();
-  const list = mergeDevices(r.data, told, live, now).map((d) => { const online = deviceOnline(d.id); return { ...d, online, ...(online ? { last_seen: now } : {}) }; });
-  if (live) { void writeCachedSchedule(DEVICES, list); sendApprovals(list); }
+  const now = Date.now(), account = await accountDevices(), all = mergeDevices(r.data, told, account, now);
+  if (!live && !all.length) throw new ServerAway();
+  noteDevices(all);
+  const list = all.map((d) => { const online = deviceOnline(d.id); return { ...d, online, ...(online ? { last_seen: now } : {}) }; });
+  if (live) { void writeCachedSchedule(HERE, { latest: r.data.latest, protocol: r.data.protocol }); sendApprovals(list); }
   noteDeviceNames(list); // so a first-contact question can name the device
-  return { ...r, data: list };
+  return { ok: true, status: 200, data: list };
 }
 /** What the devices last said about each other (web/devicelist.ts), kept encrypted in this browser. */
 const TOLD = "@told";
@@ -75,14 +75,23 @@ let told: Told[] | undefined, askedAt = 0;
 async function askDevices() {
   askedAt = Date.now();
   for (const dev of openDevices()) {
-    try { heard(await rpc<Told[]>(dev, "mesh.list")); void renewTurn(dev); return; } catch { /* the next one may answer */ }
+    try { heard(await rpc<Told[]>(dev, "mesh.list")); void renewTurn(dev); compare(dev); return; } catch { /* the next one may answer */ }
   }
 }
+/** Who belongs to the account, compared with a device once a minute, or when this browser learned something (web/accountkey.ts). */
+let comparedAt = 0;
+function compare(dev: string, now = false) {
+  if (!now && Date.now() - comparedAt < 60_000) return;
+  comparedAt = Date.now();
+  void syncAccount(dev).then((news) => { if (news) devicesChanged(); }, () => {});
+}
+onAccountChange(() => { const dev = openDevices()[0]; if (dev) compare(dev, true); else comparedAt = 0; });
 function heard(list: Told[]) {
   if (!Array.isArray(list)) return;
   const was = told ?? [];
   told = list; askedAt = Date.now();
   void writeCachedSchedule(TOLD, list);
+  void retireGone(list).catch(() => {});
   if (differs(was, list)) devicesChanged();
 }
 /** Change a device's shared name, group or favorite, on whichever device can be reached: it passes it on to the others. */

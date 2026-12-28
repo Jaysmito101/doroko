@@ -30,7 +30,7 @@ const startServer = async () => {
 };
 let server = await startServer(), viewer: Awaited<ReturnType<typeof launch>> | undefined;
 try {
-  const { signedFetch, code, pinDevice } = await testIdentity(B);
+  const { signedFetch, code, pinDevice, login } = await testIdentity(B);
   const ids: Record<string, string> = {};
   for (const name of ["alpha", "bravo"]) {
     const home = join(tmp, name);
@@ -188,7 +188,8 @@ try {
   await cdp.send("Page.reload", {}, sid); // without WebRTC again
   await until(`!!document.querySelector('.conn-relayed')`); await links();
 
-  await signedFetch(B + "/api/account/relay", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ on: false }) });
+  // a restarted server knows this browser again once it signs in
+  await (await login()).signedFetch(B + "/api/account/relay", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ on: false }) });
   ok(await until(`![...document.querySelectorAll('.conn-what')].some((x) => /^server relay/.test(x.textContent))`, 10_000), "turning it off ends the channels at once", await links());
 } catch (e) { failed++; console.log("CRASH", e); }
 finally {

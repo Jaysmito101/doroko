@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { isPqSeed, newPqSeed, pqSigner, type PqSigner } from "../shared/pqsig.ts";
@@ -13,6 +13,9 @@ export type Identity = { publicHex: string; sign(message: Uint8Array): string; p
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const unhex = (s: string) => Uint8Array.from(Buffer.from(s, "hex"));
+
+/** Give up this device's key: it was removed from its account for good, and the device is being added again. */
+export const dropIdentity = (dir: string) => rmSync(join(dir, "identity.json"), { force: true });
 
 export function loadIdentity(dir: string): Identity {
   const file = join(dir, "identity.json");

@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { configPath } from "./paths.ts";
 
-export type Config = { server: string; deviceId: string; secret: string };
+/** `secret`: from before 0.5.15, when the server gave each device one. Used only until the device is authorized for its account. */
+export type Config = { server: string; deviceId: string; secret?: string };
 
 // Security: refuse cleartext transport to anything but loopback.
 export function checkServer(raw: string): URL {

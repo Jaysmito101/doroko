@@ -40,6 +40,11 @@ export const credText = (c: Omit<AccountCred, "sig" | "pq">) => `doroko-cred-v1|
 export const credPqText = (c: Omit<AccountCred, "sig" | "pq">, pk: string) => `${credText(c)}|pq|${pk}`;
 export const pqRootText = (r: Pick<PqRoot, "acct" | "pk">) => `doroko-pqroot-v1|${r.acct}|${r.pk}`;
 export const revocationsText = (r: Omit<Revocations, "sig" | "pq">) => `doroko-revoke-v1|${r.acct}|${r.seq}|${[...r.revoked].sort().join(",")}`;
+/** What a device says of itself to the others (daemon/deviceinfo.ts). `gone`: Doroko was removed from it. */
+export type DeviceSays = { at: number; os: string; arch: string; version: string; protocol: number; gone?: true };
+export const deviceSaysText = (dev: string, e: DeviceSays) => `doroko-device-info-v1|${dev}|${e.at}|${e.os}|${e.arch}|${e.version}|${e.protocol}${e.gone ? "|gone" : ""}`;
+/** Whether `next` keeps every key that was removed before: a list never takes one back. */
+export const keepsRemoved = (known: Revocations | null | undefined, next: Revocations) => !known || known.revoked.every((pk) => next.revoked.includes(pk));
 /** What a client signs to open a session with a device: bound to that device and to the session's own ephemeral key offer. */
 export const clientProofText = (deviceId: string, scope: string, offer: Pick<PqOffer, "mlkemPk" | "x25519Pk" | "nonce">) =>
   `doroko-client-v1|${deviceId}|${scope}|${offer.mlkemPk}|${offer.x25519Pk}|${offer.nonce}`;
@@ -77,6 +82,8 @@ export const isClientProof = (v: unknown): v is ClientProof =>
   !!v && typeof v === "object" && isAccountCred((v as ClientProof).cred) && typeof (v as ClientProof).sig === "string" && HEX64.test((v as ClientProof).sig)
   && ((v as ClientProof).pq === undefined || isPqSignature((v as ClientProof).pq));
 
+/** Tells credentials apart when two sides compare which they have. */
+export const credId = (c: AccountCred) => c.sig.slice(0, 24) + (c.pq ? "p" : "");
 /** A credential signed by `acct` (the account's root), of the expected kind, not revoked. */
 export function credValid(c: unknown, acct: string, kind: CredKind, revoked: Revocations | null | undefined, pqRoot: PqRootKey): c is AccountCred {
   if (!isAccountCred(c) || c.acct !== acct || c.kind !== kind) return false;

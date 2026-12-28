@@ -1,5 +1,5 @@
 import { identityText, creationText } from "../shared/identity.ts";
-import { accountCode, browserApprovalText, clientProofText, clientSdpText, credPqText, credText, credValid, inboxText, inboxValid, pqRootText, pqRootValid, revocationsText, verifySig, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { accountCode, browserApprovalText, clientProofText, clientSdpText, credPqText, credId, credText, credValid, deviceSaysText, inboxText, inboxValid, isAccountCred, pqRootText, pqRootValid, revocationsText, revocationsValid, verifySig, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { isPqPublic, isPqSeed, newPqSeed, pqSigner, verifyPq, type PqSigner } from "../shared/pqsig.ts";
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
 import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
@@ -11,6 +11,7 @@ import type { PqOffer } from "../shared/pqc.ts";
  *   - Keys are WebCrypto Ed25519 keys stored in IndexedDB as non-extractable CryptoKeys: script on this page can use them, nothing can
  *     read them out. The account root is here only in browsers the owner trusted (by creating the key, or with the recovery code).
  *   - The recovery code never leaves this browser: it decrypts the copy of the root the server keeps, which the server cannot read.
+ *   - Which browsers and devices belong to the account is kept in browsers and on the devices, never by the server.
  *   - Every device session carries a proof: this browser's credential and its signature over that session's own key offer.
  *   - A device must present a credential under the account's root, or the session is refused (unless the owner is authorizing it).
  *   - Post-quantum signatures (shared/pqsig.ts) go beside every Ed25519 one. Browsers have no non-extractable ML-DSA keys, so those seeds are
@@ -71,9 +72,9 @@ async function newKey(extractable: boolean) {
 const sign = async (key: CryptoKey, text: string) => hex(await crypto.subtle.sign({ name: "Ed25519" } as any, key, enc.encode(text)));
 
 /** Re-enrollment needs a fresh key if the previous one was revoked. */
-async function clientKey(revoked?: Revocations | null): Promise<{ priv: CryptoKey; pk: string }> {
+async function clientKey(revoked?: Revocations | null, anew = false): Promise<{ priv: CryptoKey; pk: string }> {
   const s = await me();
-  if (s.client && s.clientPk && !revoked?.revoked.includes(s.clientPk)) return { priv: s.client, pk: s.clientPk };
+  if (!anew && s.client && s.clientPk && !revoked?.revoked.includes(s.clientPk)) return { priv: s.client, pk: s.clientPk };
   const k = await newKey(false);
   await store({ ...s, client: k.priv, clientPk: k.pk, cred: undefined });
   return k;
@@ -145,34 +146,130 @@ type Rpc = <T>(deviceId: string, method: string, params?: Record<string, unknown
 type PairRpc = <T>(deviceId: string, method: "account.status" | "account.pin", params: Record<string, unknown>, expectedKey?: string) => Promise<{ result: T; idpk: string }>;
 let api: Api | null = null, rpc: Rpc | null = null, pairRpc: PairRpc;
 export const configureAccountKey = (a: Api, r: Rpc, p: PairRpc) => { api = a; rpc = r; pairRpc = p; };
+/** Told when this browser learned something about the account that the devices may not know yet. */
+let share: () => void = () => {};
+export const onAccountChange = (f: () => void) => { share = f; };
 let server: { at: number; v: ServerKey } | undefined;
+/**
+ * The account as this browser knows it. Who belongs to it (credentials) and who no longer does (revocations) is kept here and on the
+ * devices, which `syncAccount` compares; the server only has the recovery copy, and remembers the revocations while it runs.
+ */
 export async function serverKey(fresh = false): Promise<ServerKey> {
   if (!fresh && server && Date.now() - server.at < 60_000) return server.v;
-  let r: Awaited<ReturnType<typeof api_key>>;
-  try { r = await api_key(); }
+  let r: { ok: boolean; status: number; data: ServerKey & { /** Browsers it saw lately. */ browsers?: AccountCred[]; old?: { creds: AccountCred[]; removed: string[] } } };
+  try { r = await api!("/api/account/key" + ((await savedRecord())?.moved ? "" : "?old=1")); }
   catch (e) {
-    // The server is away: what it last said will do for opening the app and proving this browser to devices (they check it themselves).
-    // Changing the account asks for a fresh one, and waits for the server.
-    const known = !fresh && (e as Error)?.name === "ServerAway" ? server?.v ?? await savedServerKey() : undefined;
+    // The server is away: what this browser knows will do for opening the app and proving itself to devices (they check it themselves).
+    // Reading the recovery copy asks for a fresh one, and waits for the server.
+    const known = !fresh && (e as Error)?.name === "ServerAway" ? server?.v ?? await savedRecord() : undefined;
     if (!known) throw e;
     server = { at: Date.now() - 45_000, v: known };
     return known;
   }
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not load the account key");
-  server = { at: Date.now(), v: r.data };
-  void saveServerKey(r.data).catch(() => {}); // only for when the server is away
-  return r.data;
+  const { old, browsers, ...got } = r.data;
+  const kept = await learn({ ...got, creds: [...(old?.creds ?? []), ...(Array.isArray(browsers) ? browsers.slice(0, 50) : [])] }, old ? old.removed.length ? "later" : "now" : undefined);
+  const v = { ...got, creds: kept.creds, revoked: kept.revoked };
+  server = { at: Date.now(), v };
+  if (old?.removed.length) void retire(old.removed).catch(() => {}); // removed on a server from before 0.5.15, which kept no signed list of that
+  if (kept.revoked && kept.revoked.seq > (got.revoked?.seq ?? 0)) void api!("/api/account/key/revocations", "POST", { revoked: kept.revoked }).catch(() => {});
+  return v;
 }
-const api_key = () => api!<ServerKey>("/api/account/key");
+/** `moved`: what a server from before 0.5.15 stored about browsers and devices is in here. */
+type AccountRecord = ServerKey & { moved?: boolean };
 /** The account's public record, kept in this browser without the parts only the recovery code opens. */
 const without = <T extends { wrapped: Wrapped }>(b: T | null | undefined) => b ? { ...b, wrapped: { salt: "", iv: "", ct: "" } } : b;
-async function saveServerKey(k: ServerKey) {
-  const db = await openDb();
-  try { db.transaction(STORE, "readwrite").objectStore(STORE).put({ id: "server", v: { ...k, wrapped: null, pq: without(k.pq), inbox: without(k.inbox) } }); } finally { db.close(); }
+/** Of two lists of removed keys: the later one, unless it lacks some of the other (then `both` has to be signed again). */
+export function laterRevocations(a: Revocations | null | undefined, b: Revocations | null | undefined): { list: Revocations | null; both?: string[] } {
+  if (!a || !b) return { list: a ?? b ?? null };
+  const [list, other] = b.seq > a.seq ? [b, a] : [a, b];
+  return other.revoked.every((pk) => list.revoked.includes(pk)) ? { list } : { list, both: [...new Set([...a.revoked, ...b.revoked])] };
 }
-async function savedServerKey(): Promise<ServerKey | undefined> {
+/**
+ * Add to this browser's record what checks out: everything in it was signed by the account's root, whoever passed it on. In one
+ * transaction, as other tabs do the same.
+ */
+async function learn(k: Pick<ServerKey, "rootPk" | "creds" | "revoked"> & Partial<ServerKey>, moved?: "now" | "later"): Promise<AccountRecord> {
+  const s = await me(), had = await savedRecord(), rootPk = k.rootPk;
+  const mine = s.cred?.acct === rootPk ? s.cred : undefined;
+  const pqRoot = rootPk ? pqRootFor(s, { pq: k.pq ?? had?.pq }, rootPk) : null;
+  const known = new Set(had?.rootPk === rootPk ? had?.creds.map(credId) : []);
+  const fresh = rootPk ? [...(mine ? [mine] : []), ...k.creds].filter((x) => isAccountCred(x) && !known.has(credId(x)) && credValid(x, rootPk, x.kind, null, null)) : [];
+  // one signed before the account's post-quantum root still names a device that has to be upgraded; whoever uses it insists on both signatures
+  const revoked = rootPk && k.revoked && revocationsValid(k.revoked, rootPk, pqRoot) ? k.revoked : null;
   const db = await openDb();
-  try { return await new Promise((res, rej) => { const q = db.transaction(STORE).objectStore(STORE).get("server"); q.onsuccess = () => res(q.result?.v); q.onerror = () => rej(q.error); }); } catch { return; } finally { db.close(); }
+  let both: string[] | undefined;
+  try {
+    const out = await new Promise<AccountRecord>((res, rej) => {
+      const t = db.transaction(STORE, "readwrite"), st = t.objectStore(STORE), q = st.get("server");
+      let v: AccountRecord;
+      q.onsuccess = () => {
+        const was = q.result?.v?.rootPk === rootPk ? complete(q.result.v) : undefined, later = laterRevocations(was?.revoked, revoked), by = new Map<string, AccountCred>();
+        both = later.both;
+        for (const x of [...(was?.creds ?? []), ...fresh]) { const o = by.get(x.pk); if (!later.list?.revoked.includes(x.pk) && (!o || x.iat > o.iat)) by.set(x.pk, x); }
+        v = { rootPk, wrapped: null, pq: without(k.pq ?? was?.pq), inbox: without(k.inbox ?? was?.inbox), creds: [...by.values()].sort((a, b) => a.iat - b.iat).slice(-500), revoked: later.list, ...(moved === "now" || was?.moved ? { moved: true } : {}) };
+        st.put({ id: "server", v });
+      };
+      t.oncomplete = () => res(v); t.onerror = t.onabort = () => rej(t.error ?? new Error("this browser's storage is unavailable"));
+    });
+    if (server && server.v.rootPk === rootPk) server = { at: server.at, v: { ...server.v, creds: out.creds, revoked: out.revoked } };
+    if (both) void mend(both).catch(() => {});
+    return out;
+  } finally { db.close(); }
+}
+/** An app from before 0.5.15 kept this without the credentials. */
+const complete = (v: AccountRecord): AccountRecord => ({ ...v, creds: Array.isArray(v.creds) ? v.creds : [], revoked: v.revoked ?? null });
+async function savedRecord(): Promise<AccountRecord | undefined> {
+  const db = await openDb();
+  try { return await new Promise((res, rej) => { const q = db.transaction(STORE).objectStore(STORE).get("server"); q.onsuccess = () => res(q.result?.v && complete(q.result.v)); q.onerror = () => rej(q.error); }); } catch { return; } finally { db.close(); }
+}
+/** Two browsers removed something at the same time: a browser that holds the account key signs one list with both. */
+let mending = false;
+async function mend(all: string[]) {
+  if (mending || !(await me()).root) return;
+  mending = true;
+  try { await revoke(all); } finally { mending = false; }
+}
+/** Keys the old server had already turned away: once they are on the signed list, what it stored is not needed any more. */
+let retiring = false;
+async function retire(pks: string[]) {
+  if (retiring || !(await me()).root) return; // for a browser that holds the account key; until then the server goes on refusing them
+  retiring = true; // signing asks the server for the newest list, which brings this up again
+  try {
+    const k = await savedRecord(), left = pks.filter((pk) => !k?.revoked?.revoked.includes(pk));
+    if (left.length) await revoke(left);
+    if (k) await learn({ rootPk: k.rootPk, creds: [], revoked: null }, "now");
+  } finally { retiring = false; }
+}
+
+/** Devices that say Doroko was removed from them: a browser that holds the account key takes their keys out of the account. */
+export async function retireGone(told: { id: string; pk?: string; gone?: string; seen?: number; os?: string; arch?: string; version?: string; protocol?: number }[]) {
+  const pks = told.flatMap((t) => t.pk && t.gone && verifySig(t.pk, deviceSaysText(t.id, { at: t.seen!, os: t.os!, arch: t.arch!, version: t.version!, protocol: t.protocol!, gone: true }), t.gone) ? [t.pk] : []);
+  if (!pks.length || !(await me()).root) return;
+  const k = await savedRecord(), left = pks.filter((pk) => !k?.revoked?.revoked.includes(pk));
+  if (left.length) await revoke(left);
+}
+
+/** The account's devices as far as this browser knows, and the keys that were removed. */
+export async function accountDevices(): Promise<{ devices: { id: string; name: string; pk: string }[]; removed: string[] }> {
+  const k = server?.v ?? await savedRecord().catch(() => undefined), root = (await me().catch(() => undefined))?.cred?.acct;
+  if (!k || k.rootPk !== root) return { devices: [], removed: [] };
+  const by = new Map<string, AccountCred>();
+  for (const x of k.creds) if (x.kind === "device" && !k.revoked?.revoked.includes(x.pk) && (by.get(x.dev!)?.iat ?? 0) < x.iat) by.set(x.dev!, x);
+  return { devices: [...by.values()].map((x) => ({ id: x.dev!, name: x.label, pk: x.pk })), removed: k.revoked?.revoked ?? [] };
+}
+
+/** Compare what this browser knows of the account with one of its devices: each takes what it lacks. Returns whether this browser learned something. */
+export async function syncAccount(dev: string): Promise<boolean> {
+  const k = await serverKey();
+  if (!k.rootPk || !(await me()).cred) return false;
+  const seq = k.revoked?.seq ?? 0, was = new Set(k.creds.map(credId));
+  const r = await rpc!<{ creds: AccountCred[]; want: string[]; seq: number; revoked?: Revocations }>(dev, "account.record", { have: [...was], seq });
+  const now = await learn({ rootPk: k.rootPk, creds: Array.isArray(r.creds) ? r.creds.slice(0, 600) : [], revoked: r.revoked ?? null });
+  const give = now.creds.filter((x) => r.want.includes(credId(x)) && was.has(credId(x)));
+  for (let i = 0; i < give.length; i += 8) await rpc!(dev, "account.record", { have: [...was], seq: Number.MAX_SAFE_INTEGER, add: give.slice(i, i + 8) });
+  if (now.revoked && now.revoked.seq > r.seq) await rpc!(dev, "account.revoke", { revoked: now.revoked });
+  return now.creds.some((x) => !was.has(credId(x))) || (now.revoked?.seq ?? 0) !== seq;
 }
 
 export type LocalState = { supported: boolean; trusted: boolean; hasRoot: boolean; clientPk?: string;
@@ -367,13 +464,13 @@ async function openPqSeed(k: ServerKey, rootPk: string, expected: PqRootKey, cod
 }
 
 async function trustHere(root: Root, pq: { record: PqRoot; seed: string } | undefined, revoked?: Revocations | null, login = false) {
-  const c = await clientKey(revoked), client = newPqSeed(), pending = (await me()).pq?.pending;
+  const c = await clientKey(revoked, login), client = newPqSeed(), pending = (await me()).pq?.pending;
   const cred = await signCred(root, { kind: "client", pk: c.pk, label: browserLabel().slice(0, 64), iat: Date.now() }, pqSigner(client).pk);
   const kept = pq ? { pq: { root: pq.record, ...await protectSeeds({ client, root: pq.seed }), ...(pending ? { pending } : {}) } } : {};
   if (login) await authenticate(c.priv, cred);
-  else await publishCredential(cred);
   await store({ id: "me", client: c.priv, clientPk: c.pk, root: root.key, rootPk: root.pk, cred, ...kept });
   server = undefined;
+  await publishCredential(cred);
 }
 
 // ---------- turning on post-quantum signatures for an account from before them ----------
@@ -408,6 +505,7 @@ export async function enablePostQuantum(code: string): Promise<void> {
     await store({ ...before, root: key, rootPk, cred, pq: { root: bundle.record, ...await protectSeeds(seeds), pending } });
     const r = await api!("/api/account/key/pq", "POST", { pq: bundle, cred, inbox, revoked });
     if (!r.ok) { await store(before); throw new Error((r.data as any)?.error ?? "Could not turn on post-quantum signatures."); }
+    await learn({ rootPk, creds: [cred], revoked: revoked ?? null, pq: bundle, ...(inbox && k.inbox ? { inbox: { ...k.inbox, record: inbox } } : {}) });
   } finally { codeBytes.fill(0); server = undefined; }
 }
 
@@ -440,7 +538,8 @@ export function upgradeDevice(deviceId: string): Promise<boolean> {
 export async function forgetHere() { const s = await me(); await store({ id: "me", client: s.client, clientPk: s.clientPk }); } // the inbox key goes too
 
 async function rootHere(): Promise<{ root: Root; rootPk: string; k: ServerKey }> {
-  const s = await me(), k = await serverKey(true);
+  // with the server away, what this browser knows is enough: the devices and the server check what comes of it
+  const s = await me(), k = await serverKey(true).catch((e) => { if ((e as Error)?.name === "ServerAway") return serverKey(); throw e; });
   if (!s.root || !s.rootPk || s.rootPk !== k.rootPk) throw new Error("This browser does not hold the account key. Trust it with your recovery code first.");
   if (!pqRootFor(s, k, s.rootPk)) return { root: { key: s.root, pk: s.rootPk }, rootPk: s.rootPk, k };
   const seed = (await loadSeeds(s))?.root;
@@ -448,20 +547,24 @@ async function rootHere(): Promise<{ root: Root; rootPk: string; k: ServerKey }>
   return { root: { key: s.root, pk: s.rootPk, pq: pqSigner(seed) }, rootPk: s.rootPk, k };
 }
 
+/** Keep a credential in this browser's record; the devices hear of it from here, and from the browser or device it is for. */
 async function publishCredential(cred: AccountCred) {
-  const r = await api!("/api/account/key/creds", "POST", { cred });
-  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save the credential");
-  server = undefined;
+  await learn({ rootPk: cred.acct, creds: [cred], revoked: null });
+  share();
 }
 
-/** Revoke credentials (a lost browser, a device given away). Devices learn it now (online ones) or at their next session. */
+/**
+ * Revoke credentials (a lost browser, a device given away). The new list stays in this browser and goes to the server, which closes their
+ * connections; devices learn it now (`pushRevocations`, for those online) or from any browser or device that has it.
+ */
 export async function revoke(pks: string[]): Promise<Revocations> {
   const { root, rootPk, k } = await rootHere();
   const body = { v: 1 as const, acct: rootPk, seq: (k.revoked?.seq ?? 0) + 1, revoked: [...new Set([...(k.revoked?.revoked ?? []), ...pks])] };
   const revoked: Revocations = { ...body, ...await rootSign(root, revocationsText(body)) };
-  const r = await api!("/api/account/key/revocations", "POST", { revoked });
-  if (!r.ok) throw new Error((r.data as any)?.error ?? "could not save the revocation");
+  await learn({ rootPk, creds: [], revoked });
+  await api!("/api/account/key/revocations", "POST", { revoked }).catch(() => {}); // away: it gets the list when this browser connects again
   server = undefined;
+  share();
   return revoked;
 }
 
@@ -511,6 +614,9 @@ export async function pairDevice(deviceId: string, name: string): Promise<PairSt
       const inbox = await currentInbox(), pqRecord = await currentPqRoot();
       await pairRpc(deviceId, "account.pin", { cred, revoked: current.k.revoked ?? undefined, inbox, pqRoot: pqRecord }, idpk);
       await publishCredential(cred);
+      // a device that was added again has a new key: the old one is of no use to anyone
+      const before = current.k.creds.filter((c) => c.kind === "device" && c.dev === deviceId && c.pk !== idpk).map((c) => c.pk);
+      if (before.length) await revoke(before).catch(() => {});
       return idpk;
     },
   };
@@ -616,7 +722,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         }
         if (!st.data.answer) continue;
         const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
-          id?: string; cred?: unknown; pqRoot?: unknown; ice?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
+          id?: string; cred?: unknown; revoked?: Revocations; pqRoot?: unknown; ice?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
         };
         const fresh = invitedRoot ? null : await serverKey(true);
         // the post-quantum root the approving browser holds, which must be the one this browser already knows of
@@ -638,11 +744,12 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         const s = await me();
         if (!invitedRoot && s.clientPk !== client.pk) throw new Error("This browser's key changed. Start a new request.");
         if (invitedRoot) await authenticate(client.priv, v.cred);
-        else await publishCredential(v.cred);
         signal.throwIfAborted();
         const pq = pqRecord ? { pq: { root: pqRecord, ...await protectSeeds({ client: pqSeed }) } } : {};
         if (s.root && s.rootPk === rootPk && !pqRecord) await store({ ...s, client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
         else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...pq, ...inbox });
+        server = undefined;
+        await learn({ rootPk, creds: [v.cred], revoked: v.revoked ?? null });
         await saveTurnCopy(v.ice); // so it can reach a device that needs a relay
         return;
       }
@@ -690,12 +797,13 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
   }
   signal.throwIfAborted();
   const cred = await signCred(root, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() }, req.pqpk);
-  const sealed = await seal(req.box, JSON.stringify({ id: req.id, cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined, ice: (await turnCopy()).ice }));
+  const removed = k.revoked && JSON.stringify(k.revoked).length < 24_000 ? { revoked: k.revoked } : {}; // a longer one it hears from the devices
+  const sealed = await seal(req.box, JSON.stringify({ id: req.id, ...removed, cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined, ice: (await turnCopy()).ice }));
   const sig = await sign(root.key, browserApprovalText(req.id, sealed));
   signal.throwIfAborted();
   const r = await api!("/api/account/pair/answer", "POST", { id: req.id, sealed, sig });
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not send the approval");
-  server = undefined;
+  await publishCredential(cred);
 }
 
 /** Domain-separated key shared only by trusted browsers holding this account's inbox secret. */
@@ -713,7 +821,9 @@ export async function githubKey() {
 export async function browserSigner() {
   const { client, cred } = await me();
   if (!client || !cred) return;
-  return { root: cred.acct, pk: cred.pk, sign: (text: string) => sign(client, text) };
+  // The server goes by the credential, and knows of removed keys only what browsers and devices bring along.
+  const known = server?.v ?? await savedRecord().catch(() => undefined), revoked = known?.rootPk === cred.acct ? known.revoked ?? undefined : undefined;
+  return { root: cred.acct, pk: cred.pk, cred, revoked, sign: (text: string) => sign(client, text) };
 }
 
 export async function clearIdentity() {

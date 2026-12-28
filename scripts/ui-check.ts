@@ -38,7 +38,6 @@ writeFileSync(join(repo, "src", "app.ts"), appLines.join(NL).replace("demo", "de
 writeFileSync(join(repo, "NOTES.md"), "todo" + NL);
 
 process.env.DOROKO_DATA = join(tmp, "data"); process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
-const { db } = await import(join(root, "server", "db.ts"));
 const procs: Bun.Subprocess[] = [];
 procs.push(Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, env: { ...process.env }, stdout: "ignore", stderr: "inherit" }));
 for (let i = 0; i < 50; i++) { try { await fetch(B); break; } catch { await Bun.sleep(100); } }
@@ -59,8 +58,7 @@ const cred = await pinDevice(polDir);
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
 let devId = "";
 for (let i = 0; i < 80 && !devId; i++) { const d = await (await signedFetch(B + "/api/devices")).json(); if (d[0]?.online) devId = d[0].id; else await Bun.sleep(150); }
-await signedFetch(B + "/api/account/key/creds", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ cred }) });
-const dashboard = createEncryptedDashboardClient(B, signer, (deviceId) => db.query<{ idpk: string }, [string]>("SELECT idpk FROM devices WHERE id = ?").get(deviceId)?.idpk || undefined, proof);
+const dashboard = createEncryptedDashboardClient(B, signer, (deviceId) => deviceId === cred.dev ? cred.pk : undefined, proof);
 const rpc = async (method: string, params: any = {}) => (await dashboard.rpc(devId, method, params)).data.result;
 const ws = (await rpc("ws.add", { path: repo })).id;
 const base = `#/d/${devId}/w/${ws}`;

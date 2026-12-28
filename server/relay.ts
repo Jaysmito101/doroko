@@ -7,13 +7,13 @@ import type { RelayBody, RelayEnd, RelayIn } from "../shared/relay.ts";
  * one whose far end does not keep up, is ended, and the ends start another.
  */
 export type RelaySink = { send(m: RelayIn): void; buffered(): number };
-type End = { key: object | string; sink: () => RelaySink | undefined; from?: string };
+type End = { /** A tab's socket, or a device's id. */ key: object | string; sink: () => RelaySink | undefined; from?: string };
 type Route = { owner: string; a: End; dev: string; at: number };
 export type RelayDeps = {
   /** Whether this account has the relay on. */
   on(owner: string): boolean;
-  ownerOf(device: string): string | null;
-  device(id: string): RelaySink | undefined;
+  /** A connected device of that account. Devices choose their own ids, so an id means nothing without the account. */
+  device(owner: string, id: string): RelaySink | undefined;
   now?: () => number;
 };
 const RATE = 8 * 1024 * 1024, BURST = 32 * 1024 * 1024; // characters a second, per account
@@ -36,25 +36,25 @@ export function makeRelay(deps: RelayDeps) {
     if (!r) return;
     routes.delete(ch);
     if (tell !== "dev") r.a.sink()?.send({ t: "relay", ch, ...(typeof r.a.key === "string" ? { from: r.dev } : {}), end: why });
-    if (tell !== "a") deps.device(r.dev)?.send({ t: "relay", ch, from: r.a.from ?? "", end: why });
+    if (tell !== "a") deps.device(r.owner, r.dev)?.send({ t: "relay", ch, from: r.a.from ?? "", end: why });
   };
   const where = (f: (r: Route) => boolean) => [...routes].filter(([, r]) => f(r)).map(([ch, r]) => [ch, r] as const);
 
   /** One frame from an end. `to`: the device it opens this channel to. */
-  function pass(sender: End, owner: string | null, to: string | undefined, ch: string, body: RelayBody) {
+  function pass(sender: End, owner: string, to: string | undefined, ch: string, body: RelayBody) {
     const refuse = (why: RelayEnd) => { if (!("end" in body)) sender.sink()?.send({ t: "relay", ch, ...(typeof sender.key === "string" ? { from: to ?? "" } : {}), end: why }); };
     let r = routes.get(ch);
     if (!r) {
       if ("end" in body) return;
-      if (!owner || !to || to === sender.key || deps.ownerOf(to) !== owner) return refuse("gone"); // not even a hint that another account's device exists
+      if (!to || to === sender.key) return refuse("gone");
       if (!deps.on(owner)) return refuse("off");
-      if (!deps.device(to)) return refuse("offline");
+      if (!deps.device(owner, to)) return refuse("offline"); // or not of this account: no hint which
       if (where((x) => x.owner === owner).length >= MAX_ROUTES) return refuse("busy");
       routes.set(ch, r = { owner, a: sender, dev: to, at: now() });
     }
-    const mine = sender.key === r.a.key ? "a" : sender.key === r.dev ? "dev" : null;
+    const mine = owner !== r.owner ? null : sender.key === r.a.key ? "a" : sender.key === r.dev ? "dev" : null;
     if (!mine) return refuse("gone"); // someone else's channel
-    const far = mine === "a" ? deps.device(r.dev) : r.a.sink();
+    const far = mine === "a" ? deps.device(r.owner, r.dev) : r.a.sink();
     if ("end" in body) return end(ch, "gone", mine === "a" ? "dev" : "a");
     if (!far) return end(ch, "offline", mine);
     if (far.buffered() > MAX_QUEUED || !spend(r.owner, "d" in body ? body.d.length : 32)) return end(ch, "busy", "both");
@@ -63,10 +63,10 @@ export function makeRelay(deps: RelayDeps) {
   }
   return {
     fromBrowser(socket: object, sink: RelaySink, owner: string, to: string | undefined, ch: string, body: RelayBody) { pass({ key: socket, sink: () => sink }, owner, to, ch, body); },
-    fromDevice(id: string, to: string | undefined, ch: string, body: RelayBody) { pass({ key: id, from: id, sink: () => deps.device(id) }, deps.ownerOf(id), to, ch, body); },
+    fromDevice(owner: string, id: string, to: string | undefined, ch: string, body: RelayBody) { pass({ key: id, from: id, sink: () => deps.device(owner, id) }, owner, to, ch, body); },
     /** A browser tab or a device disconnected, or an account turned its relay off. */
     dropBrowser(socket: object) { for (const [ch] of where((r) => r.a.key === socket)) end(ch, "gone", "dev"); },
-    dropDevice(id: string) { for (const [ch, r] of where((x) => x.dev === id || x.a.key === id)) end(ch, "gone", r.dev === id ? "a" : "dev"); },
+    dropDevice(owner: string, id: string) { for (const [ch, r] of where((x) => x.owner === owner && (x.dev === id || x.a.key === id))) end(ch, "gone", r.dev === id ? "a" : "dev"); },
     dropAccount(owner: string) { for (const [ch] of where((r) => r.owner === owner)) end(ch, "off", "both"); },
     sweep() { const t = now(); for (const [ch] of where((r) => t - r.at > IDLE_MS)) end(ch, "gone", "both"); for (const [o, b] of budget) if (t - b.at > IDLE_MS) budget.delete(o); },
     /** How many channels an account has open here. */

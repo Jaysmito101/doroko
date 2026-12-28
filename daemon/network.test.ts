@@ -42,8 +42,8 @@ function world(names: string[]) {
   type Device = { id: string; node: PeerNode; got: any[]; pipes: Map<string, RelayPipe>; identity: ReturnType<typeof loadIdentity>; replica: Replica };
   const devices = new Map<string, Device>();
   const relay = makeRelay({
-    on: () => s.relayOn, ownerOf: (id) => devices.has(id) ? "me" : null,
-    device: (id) => s.up && devices.has(id) ? { buffered: () => 0, send: (m) => {
+    on: () => s.relayOn, 
+    device: (_, id) => s.up && devices.has(id) ? { buffered: () => 0, send: (m) => {
       s.relayed.push(JSON.stringify(m));
       const x = s.tamper?.(m) ?? m;
       queueMicrotask(() => { const { t: _, ch, from: __, ...body } = x; devices.get(id)!.pipes.get(ch)?.receive(body as RelayBody); });
@@ -68,7 +68,7 @@ function world(names: string[]) {
       },
       async answer(sdp) { return { sdp, wire: new Promise<Wire>((res) => offers.set(/ufrag:(\S+)/.exec(sdp)![1]!, { answer: res })) }; },
       relay: { on: async () => s.up && s.relayOn, open(ch, peer) {
-        const p = new RelayPipe(ch, (b) => { if (!s.up) throw new Error("the server is away"); relay.fromDevice(id, peer, ch, b); });
+        const p = new RelayPipe(ch, (b) => { if (!s.up) throw new Error("the server is away"); relay.fromDevice("me", id, peer, ch, b); });
         pipes.set(ch, p);
         return p;
       } },

@@ -145,3 +145,31 @@ test("offline edits converge, survive restart and cannot grant or restore member
     expect(a.settings([])).toHaveLength(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("devices share which browsers belong to the account, and the latest choice about the server's relay", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mesh-"));
+  try {
+    const sk = ed25519.utils.randomSecretKey(), acct = Buffer.from(ed25519.getPublicKey(sk)).toString("hex"), gone: Record<string, string[]> = { a: [], b: [] };
+    const cred = (pk: string, iat: number, dev?: string, by = sk) => { const body = { v: 1 as const, acct, kind: dev ? "device" as const : "client" as const, pk: pk.repeat(64), ...(dev ? { dev } : {}), label: pk, iat }; return { ...body, sig: Buffer.from(ed25519.sign(new TextEncoder().encode(credText(body)), by)).toString("hex") }; };
+    const open = (dev: string) => new Replica(join(dir, dev), () => ({ acct, cred: cred(dev, 1, dev), revoked: { revoked: gone[dev] } as unknown as Revocations }), () => {});
+    const a = open("a"), b = open("b"), names = (r: Replica) => r.snapshot().browsers!.map((c) => c.label).sort();
+    a.addBrowsers([cred("1", 5), cred("2", 6)]); b.addBrowsers([cred("3", 7), cred("4", 8, undefined, ed25519.utils.randomSecretKey())]);
+    expect(names(b)).toEqual(["3"]); // the other one was not signed by the account
+    b.merge(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))); a.merge(b.snapshot());
+    for (const r of [a, b]) expect(names(r)).toEqual(["1", "2", "3"]);
+    expect(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))).toBeUndefined();
+    gone.b = ["1".repeat(64)];
+    expect(names(b)).toEqual(["2", "3"]);
+    b.merge(a.snapshot()); expect(names(b)).toEqual(["2", "3"]); // a copy that did not hear yet does not bring it back
+
+    const now = Date.now();
+    a.serverRelay({ on: true, at: now - 50 }); b.serverRelay({ on: false, at: now - 90 });
+    b.merge(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))); a.merge(b.snapshot());
+    for (const r of [a, b]) expect(r.serverRelay()).toEqual({ on: true, at: now - 50 });
+    a.serverRelay({ on: false, at: now + 86400_000 }); a.serverRelay("nonsense");
+    expect(a.serverRelay()).toEqual({ on: true, at: now - 50 });
+
+    a.addCreds([cred("c", 3, "c")]); a.addCreds([cred("d", 9, "c")]); // the same device added again, with a new key
+    expect(a.settings([]).map((d) => [d.id, d.pk[0]])).toEqual([["a", "a"], ["c", "d"], ["b", "b"]].filter(([id]) => a.settings([]).some((x) => x.id === id)).sort());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

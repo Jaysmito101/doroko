@@ -1,4 +1,5 @@
 // Hermetic check of approved updates: real server, real compiled daemons, throwaway homes. Run: bun scripts/update-check.ts (about a minute and a half)
+import { Database } from "bun:sqlite";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -54,7 +55,7 @@ async function startServer(name: string, port: number, extra: Record<string, str
   const { nonce } = await (await post("challenge", {})).json() as { nonce: string };
   const r = await post("finish", { rootPk: cred.acct, nonce, cred, sig: await sign(client.priv, identityText(B, nonce, cred.acct, cred.pk)), create: { locator, wrapped, inbox, signature: await sign(rootKey, creationText(B, nonce, locator, wrapped, inbox)) } });
   if (!r.ok) throw new Error(await r.text());
-  const signer = { root: cred.acct, pk: cred.pk, sign: (t: string) => sign(client.priv, t) };
+  const signer = { root: cred.acct, pk: cred.pk, cred, sign: (t: string) => sign(client.priv, t) };
   const call = async (path: string, method = "GET", body?: unknown) => { const x = await fetch(await signedRequest(new Request(B + path, { method, headers: { origin: B, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }), signer)); return { status: x.status, data: await x.json().catch(() => ({})) as any }; };
   const approve = async (dev: string, signed: SignedRelease, cliRequest?: string) => { const a = { v: 1 as const, dev, version: signed.manifest.version, release: releaseHash(signed), iat: Date.now() }; return { ...a, client: { cred, sig: await sign(client.priv, updateApprovalText(a, cliRequest)) } }; };
   /** Enrolls a sandboxed old daemon and pins it to this account (as pairing would, without the pairing itself). */
@@ -96,8 +97,13 @@ try {
     ok(d && !d.online, "a refused device shows as waiting for approval");
     await Bun.sleep(4000);
     ok(sb.version() === "0.0.1" && /Approve the update/.test(sb.status().lastError), "it does not update by itself, and says why", sb.log());
-    const cfg = JSON.parse(readFileSync(join(sb.dir, "config.json"), "utf8"));
-    const legacy = () => fetch(strict.B + "/api/device/release", { headers: { authorization: `Bearer ${id}.${cfg.secret}` } });
+    // the same device as a server from before 0.5.15 knew it, by a secret
+    const secret = "s".repeat(43), old = new Database(join(tmp, "d1", "doroko-keys.db"));
+    old.run("PRAGMA busy_timeout = 3000");
+    old.run("CREATE TABLE devices (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, os TEXT NOT NULL, arch TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', protocol INTEGER NOT NULL DEFAULT 1, idpk TEXT NOT NULL DEFAULT '', secret_hash TEXT NOT NULL)");
+    old.query("INSERT INTO devices SELECT ?, user_id, 'check', 'linux', 'x64', '0.0.1', 1, '', ? FROM account_keys").run(id, new Bun.CryptoHasher("sha256").update(secret).digest("hex"));
+    old.close();
+    const legacy = () => fetch(strict.B + "/api/device/release", { headers: { authorization: `Bearer ${id}.${secret}` } });
     ok((await legacy()).status === 403, "older clients cannot fetch an unapproved update through their legacy release lookup");
     const good = await strict.approve(id, signed), foreign = await normal.approve(id, signed);
     ok((await strict.call(`/api/devices/${id}/update`, "POST", { approval: foreign })).status === 400, "another account's approval is refused");
@@ -116,7 +122,7 @@ try {
     ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409, "the server does not take an approval for a connected device");
     await sb.stop();
     await until(async () => !(await normal.device(id))?.online, 20_000);
-    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409 && !(await normal.device(id)).approved, "nor for one that is switched off");
+    ok((await normal.call(`/api/devices/${id}/update`, "POST", { approval })).status === 409 && !(await normal.device(id))?.approved, "nor for one that is switched off");
     sb.start();
     ok(await until(async () => (await normal.device(id))?.online, 20_000), "it is back", sb.log());
     const dash = normal.dash(() => sb.pub());
@@ -140,7 +146,7 @@ try {
       if (p === "/api/device/release") return Response.json({ ...signed.manifest, signed });
       if (p.startsWith("/dl/")) downloads++;
       return new Response(Bun.file(curExe));
-    }, websocket: { message(ws, raw) {
+    }, websocket: { open(ws) { ws.send(JSON.stringify({ t: "challenge", nonce: "n".repeat(43) })); }, message(ws, raw) {
       const m = JSON.parse(String(raw));
       if (m.t === "rpc_res") { answers.set(m.id, m); if (answers.size === 4) ws.close(); return; }
       if (m.t !== "hello") return;

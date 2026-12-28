@@ -1,4 +1,5 @@
 import { Mesh, type Roster } from "./mesh.ts";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { loadIdentity, type Identity } from "./identity.ts";
@@ -15,7 +16,8 @@ import { DAEMON_VERSION, PROTOCOL_VERSION } from "../shared/version.ts";
 import { webrtcTransport } from "./peerrtc.ts";
 import type { RtcIceServer } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
-import { Replica } from "./replica.ts";
+import { newest, Replica } from "./replica.ts";
+import type { AccountCred } from "../shared/account.ts";
 import { DEVICE_TTL_S, turnServers } from "./turn.ts";
 import * as activity from "./activity.ts";
 import { inboxKey, state as accountState, revoke } from "./account.ts";
@@ -41,16 +43,29 @@ export function init(logger: Logger) {
       logger.info(slept ? "this device was asleep: checking its connections" : "the network changed: checking connections");
       n?.wake(); mesh?.reset(); refreshMesh();
     } else if (++ticks % 4 === 0) refreshMesh();
-    if (ticks % 12 === 1) { publishInfo(); void publishChats(); }
+    if (ticks % 12 === 1) { publishInfo(); void publishChats(); if (linked()) void serverRelay.on(true); }
+    if (existsSync(leavingFile())) void leave().finally(() => rmSync(leavingFile(), { force: true }));
   }, TICK_MS);
   timer.unref?.();
 }
 const addresses = () => { try { return JSON.stringify(Object.values(networkInterfaces()).flatMap((l) => (l ?? []).filter((a) => !a.internal && !(a.family === "IPv6" && a.address.startsWith("fe80"))).map((a) => a.family === "IPv6" ? a.address.split(":").slice(0, 4).join(":") : a.address)).sort()); } catch { return ""; } };
 
+/** `doroko uninstall` runs beside the daemon: it leaves this file, and the daemon, which has the connections, tells the others and takes it away. */
+export const leavingFile = () => join(configDir(), "leaving");
+let leaving = false;
+/** Tell the owner's other devices that Doroko is being removed from this one. Returns how many could be told now. */
+export async function leave(): Promise<number> {
+  if (!accountState() || leaving) return 0;
+  leaving = true;
+  deviceinfo.publish(node().opts.id, identity(), { os: platform(), arch: arch(), version: DAEMON_VERSION, protocol: PROTOCOL_VERSION }, Date.now(), true);
+  node().overlay.spread();
+  await new Promise((r) => setTimeout(r, 1200));
+  return node().overlay.reach().length;
+}
 /** What this device says about itself to the others (daemon/deviceinfo.ts). */
 function publishInfo() {
   try {
-    if (accountState() && deviceinfo.publish(node().opts.id, identity(), { os: platform(), arch: arch(), version: DAEMON_VERSION, protocol: PROTOCOL_VERSION })) node().overlay.spread();
+    if (!leaving && accountState() && deviceinfo.publish(node().opts.id, identity(), { os: platform(), arch: arch(), version: DAEMON_VERSION, protocol: PROTOCOL_VERSION })) node().overlay.spread();
   } catch { /* tried again in a minute */ }
 }
 /** The owner's devices as they know each other, without the server: names and groups, what each runs on, when it was last seen, and which can be reached from here now. */
@@ -71,7 +86,7 @@ async function publishChats() {
 }
 
 /** The server is back: channels that failed without it are worth trying at once. */
-export function serverBack() { relayOn = undefined; mesh?.reset(); refreshMesh(); }
+export function serverBack() { relayOn = undefined; void serverRelay.on(true); mesh?.reset(); refreshMesh(); }
 export function refreshMesh() {
   const state = accountState();
   n?.checkAuthorization();
@@ -82,9 +97,17 @@ export function refreshMesh() {
 export const identity = () => (id ??= loadIdentity(configDir()));
 export const pinStore = () => (pins ??= new PinStore(join(configDir(), "peers.json")));
 
+const devicesOf = (list: AccountCred[]): PeerInfo[] => newest(list).map((c) => ({ id: c.dev!, name: c.label, idpk: c.pk }));
 const link: PeerLink = {
-  lookup: (who) => request<PeerInfo>("peer.key", who),
-  open: (to, body) => request("peer.open", { to, ...body }, 30_000),
+  lookup: async (who) => { // the devices know each other; the server only knows who is connected to it
+    const all = devicesOf(members()), found = all.filter((d) => who.id ? d.id === who.id : d.name.toLowerCase() === who.name?.toLowerCase());
+    if (found.length > 1) throw new PeerError(`more than one device is named "${(who.name ?? "").slice(0, 60)}"`);
+    return found[0] ?? request<PeerInfo>("peer.key", who);
+  },
+  open: (to, body) => request<Awaited<ReturnType<PeerLink["open"]>>>("peer.open", { to, ...body }, 30_000).catch((e) => {
+    if (e instanceof Error && e.message === "that device is offline") throw new Error(`${devicesOf(members()).find((d) => d.id === to)?.name ?? "that device"} is offline`);
+    throw e;
+  }),
   rpc: (to, env) => request("peer.rpc", { to, env }, 170_000),
   frame: () => { throw new PeerError("the channel closed"); }, // streams travel on the channel itself, never through the server
 };
@@ -95,10 +118,16 @@ const ice = async (): Promise<RtcIceServer[]> => { try { return turnServers(repl
 /** Whether the owner lets the server carry a channel that cannot be made any other way (Account → Relay). */
 let relayOn: { at: number; on: boolean } | undefined;
 const serverRelay = {
-  async on() {
+  /** The devices keep that choice; the server only remembers it while it runs, and hears of a new one first. So they tell each other. */
+  async on(fresh = false) {
     if (!linked()) return false;
-    if (relayOn && Date.now() - relayOn.at < 60_000) return relayOn.on;
-    const on = await request<{ on?: unknown }>("relay", {}, 8_000).then((r) => r?.on === true, () => false);
+    if (!fresh && relayOn && Date.now() - relayOn.at < 60_000) return relayOn.on;
+    const on = await (async () => {
+      const mine = accountState() ? replica().serverRelay() : undefined;
+      const r = await request<{ on?: unknown; choice?: unknown }>("relay", mine ? { mine } : {}, 8_000);
+      if (accountState()) replica().serverRelay(r?.choice);
+      return r?.on === true;
+    })().catch(() => false);
     relayOn = { at: Date.now(), on };
     return on;
   },
@@ -106,7 +135,7 @@ const serverRelay = {
 };
 
 /** Who belongs to the account, as of a moment ago: checking everyone's signatures each time something is passed on would be wasteful. */
-let known: { at: number; list: import("../shared/account.ts").AccountCred[] } | undefined;
+let known: { at: number; list: AccountCred[] } | undefined;
 function members() {
   if (!known || Date.now() - known.at > 10_000) known = { at: Date.now(), list: replica().snapshot().members };
   return known.list;

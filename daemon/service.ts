@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readlinkSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { configDir, configPath } from "./paths.ts";
-import { pidAlive, readStatus } from "./status.ts";
+import { configDir } from "./paths.ts";
+import { pidAlive, readStatus, runningDaemon } from "./status.ts";
 
 /**
  * OS integration: start/stop/uninstall through whatever supervises the daemon (Windows scheduled task,
@@ -95,25 +95,30 @@ function removeFromWindowsPath(dir: string) {
   return sh(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
 }
 
-/** Tell the server to forget this device (best effort; the dashboard also deletes it when it triggers the uninstall). */
-async function forgetOnServer(steps: string[]) {
+/** Tell the owner's other devices that this one leaves (best effort). The daemon has the connections, so it does the telling. */
+async function sayGoodbye(steps: string[], fromDaemon: boolean) {
+  let told = false;
   try {
-    const c = JSON.parse(readFileSync(configPath(), "utf8")) as { server: string; deviceId: string; secret: string };
-    const r = await fetch(`${c.server}/api/device/self-remove`, {
-      method: "POST", headers: { authorization: `Bearer ${c.deviceId}.${c.secret}` }, redirect: "error", signal: AbortSignal.timeout(8000),
-    });
-    steps.push(r.ok ? "removed this device from the dashboard" : `dashboard removal skipped (server said ${r.status})`);
-  } catch (e) { steps.push(`dashboard removal skipped (${e instanceof Error ? e.message : e})`); }
+    const { leave, leavingFile } = await import("./peerruntime.ts");
+    if (fromDaemon) told = await leave() > 0;
+    else if (runningDaemon()?.state === "connected") {
+      writeFileSync(leavingFile(), "");
+      for (let i = 0; i < 45 && existsSync(leavingFile()); i++) await Bun.sleep(200); // it looks every 5 seconds
+      told = !existsSync(leavingFile());
+      rmSync(leavingFile(), { force: true });
+    }
+  } catch { /* the person can remove it in the dashboard */ }
+  steps.push(told ? "told your other devices" : "your other devices could not be told: remove this one in the dashboard");
 }
 
 /**
- * Remove Doroko from this machine: stop it, delete the service and PATH entry, forget the device on the server,
+ * Remove Doroko from this machine: stop it, delete the service and PATH entry, tell the owner's other devices,
  * delete the binary, config, secrets and logs. When running from source (dev) only the data files are removed.
  */
 export async function uninstall(opts: { fromDaemon?: boolean } = {}): Promise<string[]> {
   const steps: string[] = [];
   const dir = configDir();
-  await forgetOnServer(steps);
+  await sayGoodbye(steps, !!opts.fromDaemon);
   // When the running daemon uninstalls itself it must not stop its own supervisor mid-way: it removes the service
   // definition, then exits (code 0 => nothing restarts it).
   if (!opts.fromDaemon) steps.push("daemon: " + (await stopDaemon()));

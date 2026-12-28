@@ -37,7 +37,7 @@ export async function runDoctor(): Promise<number> {
 
   // 2. the daemon process
   const st = runningDaemon(), persisted = readStatus();
-  if (persisted?.state === "revoked") add("fail", "the server removed this device", "Run `doroko uninstall`, or enroll again with a new install command from the dashboard.");
+  if (persisted?.state === "revoked") add("fail", "this device was removed from its account", "Run `doroko uninstall`, or enroll again with a new install command from the dashboard.");
   else if (!st) add("fail", "the daemon is not running", "Start it with `doroko start`; if it keeps stopping, see `doroko logs`.");
   else {
     add("ok", `daemon running (pid ${st.pid}, v${st.version})`);
@@ -45,7 +45,7 @@ export async function runDoctor(): Promise<number> {
     else add("warn", `daemon state: ${st.state}${st.lastError ? ` (${st.lastError})` : ""}`, "See `doroko logs` for the history.");
   }
 
-  // 3. can we reach the server at all, and does it accept our credentials
+  // 3. can we reach the server at all (whether it lets this device in shows in the daemon's state above), and is there an update
   let reachable = false;
   try {
     const t0 = Date.now();
@@ -57,7 +57,6 @@ export async function runDoctor(): Promise<number> {
   if (reachable) {
     try {
       const rel = await fetchRelease(cfg);
-      add("ok", "the server accepts this device's credentials");
       const c = cmpVersion(DAEMON_VERSION, rel.version);
       if (c < 0) add("warn", `a newer daemon is available (v${rel.version}, this is v${DAEMON_VERSION})`, "Run `doroko update`.");
       else if (c > 0) add("warn", `this daemon (v${DAEMON_VERSION}) is newer than the server's (v${rel.version})`, "Update the server to match.");
@@ -65,7 +64,7 @@ export async function runDoctor(): Promise<number> {
       if (rel.protocol < PROTOCOL_VERSION) add("warn", `the server speaks an older protocol (${rel.protocol} < ${PROTOCOL_VERSION})`, "Some features need a server update.");
     } catch (e) {
       const m = e instanceof Error ? e.message : String(e);
-      add("fail", m, /not recognise/.test(m) ? "The server deleted this device. Run `doroko uninstall` or re-enroll." : undefined);
+      add("fail", m);
     }
   }
 

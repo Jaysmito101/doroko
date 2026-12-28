@@ -38,7 +38,7 @@ export const devices: Capability = {
       const ok = await approve(s, "devices", "Let this agent see your devices and the workspaces on them? (for the rest of this reply)");
       if (ok === "waiting") throw new ApiError(409, "Waiting for the person to approve: repeat the same call to keep waiting.");
       if (ok === "no") throw new ApiError(403, "The person did not allow looking at their devices. Continue without.");
-      const all = peerruntime.devices();
+      const all = peerruntime.devices().filter((d) => !d.gone);
       const list = await Promise.all(all.map(async (known) => {
         const d = { ...known, name: callable(known, all), workspaces: [] as { id: string; name: string }[] }; // the name other calls take
         if (d.self) return { ...d, workspaces: (await workspaces.list()).slice(0, 50).map((w) => ({ id: w.id, name: w.name })) };

@@ -33,6 +33,14 @@ const { identity } = await import("../daemon/peerruntime.ts");
 const { authFor } = await import("../daemon/dashauth.ts");
 const { config } = await import("../server/config.ts");
 g.location = { origin: config.origin };
+// the database of a server from before 0.5.15, which still listed browsers, devices and removed keys
+const { Database } = await import("bun:sqlite"), before = new Database(join(config.dataDir, "doroko-keys.db"), { create: true });
+before.exec(`CREATE TABLE IF NOT EXISTS account_keys (user_id TEXT PRIMARY KEY NOT NULL, root_pk TEXT NOT NULL UNIQUE, wrapped TEXT NOT NULL, revoked TEXT, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS account_creds (user_id TEXT NOT NULL, pk TEXT NOT NULL, cred TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (user_id, pk));
+  CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, os TEXT NOT NULL, arch TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', secret_hash TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+// other tests of this run may have opened it first, as a new server does
+for (const c of ["devices ADD COLUMN protocol INTEGER NOT NULL DEFAULT 1", "devices ADD COLUMN idpk TEXT NOT NULL DEFAULT ''", "account_keys ADD COLUMN revoked TEXT"]) { try { before.exec("ALTER TABLE " + c); } catch { /* already there */ } }
+before.close();
 const { db } = await import("../server/db.ts");
 const { handleAccountKey } = await import("../server/accountkey.ts");
 const { identity: identityApi } = await import("../server/identity.ts");
@@ -48,7 +56,7 @@ let userId = "";
 A.configureAccountKey(async (path, method = "GET", body) => {
   const req = new Request(config.origin + path, method === "GET" ? {} : { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
   const s = { userId, principalId: "p" };
-  const r = path.startsWith("/api/identity/") ? await identityApi(req, path, "ip") : await handleAccountKey(req, s, path) ?? await handlePair(req, s, path);
+  const r = path.startsWith("/api/identity/") ? await identityApi(req, path, "ip") : await handleAccountKey(req, { ...s, principalId: record?.clientPk }, path.split("?")[0]!) ?? await handlePair(req, s, path);
   return { ok: r!.ok, status: r!.status, data: await r!.json() as any };
 }, async () => null as any, async (_dev, method, raw) => {
   const p = validateRpc(method, JSON.parse(JSON.stringify(raw))) as any; // exactly what would cross the wire
@@ -75,10 +83,17 @@ test("an existing account switches over once, its device is upgraded, and Ed2551
   const oldDevice = { ...devBody, sig: await signKey(full.root, credText(devBody)) };
   const oldInbox = { ...inbox.record }; delete oldInbox.pq;
   db.query("UPDATE account_keys SET pq = NULL, inbox = ?, revoked = ? WHERE user_id = ?").run(JSON.stringify({ ...inbox, record: oldInbox }), JSON.stringify(oldList), userId);
-  db.query("UPDATE account_creds SET cred = ? WHERE user_id = ?").run(JSON.stringify(oldCred), userId);
+  const gone = { ...devBody, pk: "a".repeat(64), dev: "devB", label: "sold" }, goneCred = { ...gone, sig: await signKey(full.root, credText(gone)) }; // removed on the server, which only deleted its row
+  for (const x of [oldCred, goneCred]) db.query("INSERT INTO account_creds (user_id, pk, cred, at) VALUES (?,?,?,1)").run(userId, x.pk, JSON.stringify(x));
+  db.query("INSERT INTO devices (id, owner_id, name, os, arch, secret_hash, created_at) VALUES ('devA',?,'laptop','linux','x64','h',1)").run(userId);
   db.query("INSERT INTO account_creds (user_id, pk, cred, at) VALUES (?,?,?,1)").run(userId, oldDevice.pk, JSON.stringify(oldDevice));
+  copy = { v: { rootPk, wrapped: null, pq: null, inbox: null, revoked: null } }; await reloadBrowser(); // a browser that comes from before, too
+  // it takes along who belonged to the account, and signs what the server had only noted
   await A.serverKey(true);
-  await reloadBrowser();
+  for (let i = 0; i < 100 && !copy?.v.moved; i++) await Bun.sleep(10);
+  expect(copy.v.creds.map((x: any) => x.label).sort()).toEqual([oldCred.label, "laptop"].sort());
+  expect([...copy.v.revoked.revoked].sort()).toEqual(["a".repeat(64), "d".repeat(64)]);
+  expect((await A.accountDevices()).devices).toEqual([{ id: "devA", name: "laptop", pk: oldDevice.pk }]);
   device.trust(accountCode(rootPk, null));
   device.pin(oldDevice, oldList, oldInbox);
 
@@ -108,7 +123,7 @@ test("an existing account switches over once, its device is upgraded, and Ed2551
   await A.upgradeDevice("devA"); // (joins the upgrade that session started)
   expect((await A.localState()).pqPending).toEqual([]);
   expect(device.status()).toMatchObject({ pq: true });
-  expect(device.state()!.revoked!.seq).toBe(2);
+  expect(device.state()!.revoked!.seq).toBe(3);
   expect(device.state()!.inbox!.pq).toBeDefined();
 
   // from here the device must sign with its post-quantum key, over this very handshake
@@ -128,7 +143,7 @@ test("an existing account switches over once, its device is upgraded, and Ed2551
 
   // revoking still works, and reaches the device with both signatures
   const list = await A.revoke(["e".repeat(64)]);
-  expect(device.revoke(JSON.parse(JSON.stringify(list)))).toEqual({ seq: 3 });
+  expect(device.revoke(JSON.parse(JSON.stringify(list)))).toEqual({ seq: 4 });
 }, 30_000);
 
 test("another browser joins by approval, and by recovery code; without either it is not trusted", async () => {

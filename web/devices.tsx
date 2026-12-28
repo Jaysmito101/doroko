@@ -11,7 +11,7 @@ import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
 import { approvalHeld, holdApproval, passThrough } from "./approvals.ts";
 import { SpeedLine } from "./topbar.tsx";
 import { usePageTitle } from "./prefs.ts";
-import { approveUpdate, localState, myAccountCode } from "./accountkey.ts";
+import { approveUpdate, localState, myAccountCode, pushRevocations, revoke } from "./accountkey.ts";
 import { PairDevice } from "./pairui.tsx";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
@@ -29,6 +29,8 @@ export type Device = {
   approved?: boolean;
   /** A local update command waiting for this browser to approve its specific request. */
   cliRequest?: string;
+  /** Its public key; and false while it is connected but not authorized for the account yet. */
+  pk?: string; member?: boolean;
 };
 const seen = (at: number) => at ? "Seen " + ago(at) : "Offline";
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= 2;
@@ -401,20 +403,28 @@ export function DevicePage({ id }: { id: string }) {
   };
   const uninstallDevice = async () => {
     if (!dev.data) return;
-    if (!dev.data.online) { toast("The device is offline, so it cannot be uninstalled remotely. Use Force remove, or run `doroko uninstall` on it.", true); return; }
+    if (!dev.data.online) { toast("The device is offline, so it cannot be uninstalled remotely. Use Remove from account, or run `doroko uninstall` on it.", true); return; }
     if (!confirm(`Uninstall Doroko from "${dev.data.name}"? This stops the daemon and removes it, its settings and its logs from that machine, and removes the device from the dashboard. Your repos are not touched.`)) return;
+    const { hasRoot } = await localState();
     try { await rpc(id, "daemon.uninstall"); } catch (e) { toast((e as Error).message, true); return; }
-    await api(`/api/devices/${id}`, "DELETE");
+    // it tells the others itself; its key is taken out of the account here, or by the next browser that holds the account key
+    if (hasRoot) await takeOut().catch(() => {});
     toast("Doroko is being removed from the device");
     go(["devices"]);
   };
+  /** Its key on the account's list of removed ones, which every browser and device checks; and out of the server's sight. */
+  const takeOut = async () => {
+    const pk = dev.data?.pk, others = ((await api<Device[]>("/api/devices")).data ?? []).filter((d) => d.online && d.id !== id && d.shared).map((d) => d.id);
+    if (pk && dev.data?.member !== false) void pushRevocations(await revoke([pk]), others);
+    await api(`/api/devices/${id}`, "DELETE").catch(() => {});
+  };
   const forceRemove = async () => {
     if (!dev.data) return;
-    const note = dev.data.online ? "It will be disconnected now." : "It is offline; it will find out the next time it tries to connect.";
-    if (!confirm(`Force remove "${dev.data.name}" from the server? Its access is deleted immediately, even if it is offline. ${note} The software stays on the machine until you run \`doroko uninstall\` there; \`doroko status\` will say the server removed it.`)) return;
-    const r = await api(`/api/devices/${id}`, "DELETE");
-    if (!r.ok) { toast("Could not remove the device", true); return; }
-    toast("Device removed from the server");
+    if (dev.data.member !== false && !(await localState()).hasRoot) { toast("Removing a device takes the account key. Do it in the browser that holds it, or enter your recovery code in Account first.", true); return; }
+    const note = dev.data.online ? "It is disconnected now." : "It is offline and finds out when it next connects.";
+    if (!confirm(`Remove "${dev.data.name}" from your account? Your browsers and other devices stop accepting it for good. ${note} The software stays on the machine until you run \`doroko uninstall\` there. To use it again, add it like a new device.`)) return;
+    try { await takeOut(); } catch (e) { toast((e as Error).message, true); return; }
+    toast("Device removed");
     go(["devices"]);
   };
 
@@ -525,9 +535,9 @@ export function DevicePage({ id }: { id: string }) {
                   {d.freshness === "current" ? "Reinstall daemon" : "Update daemon"}
                 </Button>
                 <Button block danger icon="power" onClick={uninstallDevice} disabled={!d.online}>Uninstall from device</Button>
-                <Button block danger ghost icon="trash" onClick={forceRemove}>Force remove from server</Button>
+                <Button block danger ghost icon="trash" onClick={forceRemove}>Remove from account</Button>
               </div>
-              <p class="faint xs"><span class="bold">Uninstall</span> removes Doroko from the machine itself (it must be online). <span class="bold">Force remove</span> deletes the device's access on the server right away, even when it is offline; the device learns about it the next time it connects (<code>doroko status</code> shows it) and can finish with <code>doroko uninstall</code>.</p>
+              <p class="faint xs"><span class="bold">Uninstall</span> removes Doroko from the machine itself (it must be online). <span class="bold">Remove from account</span> works even when it is offline: your browsers and other devices stop accepting it right away. The device learns about it when it next connects (<code>doroko status</code> shows it) and can finish with <code>doroko uninstall</code>.</p>
             </Disclosure>
           </aside>
         </div>

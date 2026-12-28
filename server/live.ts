@@ -1,8 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import type { BrowserRoute, DashEvent } from "../shared/protocol.ts";
 import type { PqSession } from "../shared/pqc.ts";
-import { authorized } from "./auth.ts";
-import { db } from "./db.ts";
+import { authorized, browserLabel } from "./auth.ts";
 
 /**
  * The authenticated dashboard websocket carries dashboard API requests and says which devices come and go. Changes in a workspace come
@@ -24,10 +23,7 @@ export function connectedBrowsers(userId: string, current: string) {
     let group = groups.get(socket.data.principalId);
     if (!group) {
       const id = socket.data.principalId;
-      const cred = db.query<{ label: string }, [string, string]>(
-        "SELECT json_extract(cred, '$.label') AS label FROM account_creds WHERE user_id=? AND pk=?"
-      ).get(userId, id);
-      group = { id, name: cred?.label || "Browser", tabs: 0, current: id === current, routes: [] };
+      group = { id, name: browserLabel(id) || "Browser", tabs: 0, current: id === current, routes: [] };
       groups.set(id, group);
     }
     group.tabs++;
@@ -93,10 +89,8 @@ export function openDash(ws: Sock) {
 export const closeDash = (ws: Sock) => { socks.delete(ws); };
 
 /** A device came online or went offline: tell its owner's dashboards. */
-export function broadcastOnline(dev: string, online: boolean) {
-  const row = db.query<{ owner_id: string }, [string]>("SELECT owner_id FROM devices WHERE id = ?").get(dev);
-  if (!row) return;
-  for (const s of socks) if (s.data.userId === row.owner_id) sendDash(s, { t: "online", dev, online });
+export function broadcastOnline(owner: string, dev: string, online: boolean) {
+  for (const s of socks) if (s.data.userId === owner) sendDash(s, { t: "online", dev, online });
 }
 
 /** Remove revoked browsers even if they only receive events. */

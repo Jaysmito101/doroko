@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AccountCred } from "../shared/account.ts";
+import { deviceSaysText, type AccountCred } from "../shared/account.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { verifySignature, type Identity } from "./identity.ts";
 import { configDir } from "./paths.ts";
@@ -11,7 +11,8 @@ import { configDir } from "./paths.ts";
  * when it was last seen. The name, group and favorite a person gives a device are in the shared settings (daemon/replica.ts).
  */
 export type About = { os: string; arch: string; version: string; protocol: number };
-type Entry = About & { at: number; sig: string };
+/** `gone`: Doroko was removed from it. Its key stays valid until a browser that holds the account key takes it out of the account. */
+type Entry = About & { at: number; gone?: true; sig: string };
 export const BEAT_MS = 5 * 60_000;
 const SHORT = /^[\w.+-]{1,32}$/;
 const file = () => join(configDir(), "deviceinfo.json");
@@ -23,13 +24,13 @@ function state() {
   return store;
 }
 const save = () => { mkdirSync(configDir(), { recursive: true, mode: 0o700 }); writeAtomic(file(), JSON.stringify(state())); };
-const signedText = (dev: string, e: Omit<Entry, "sig">) => new TextEncoder().encode(`doroko-device-info-v1|${dev}|${e.at}|${e.os}|${e.arch}|${e.version}|${e.protocol}`);
+const signedText = (dev: string, e: Omit<Entry, "sig">) => new TextEncoder().encode(deviceSaysText(dev, e));
 
 /** Say what this device is, if that changed or was a while ago. Returns whether there is something new to pass on. */
-export function publish(dev: string, identity: Identity, about: About, now = Date.now()): boolean {
+export function publish(dev: string, identity: Identity, about: About, now = Date.now(), gone = false): boolean {
   const s = state(), had = s[dev];
-  if (had && now - had.at < BEAT_MS && had.at <= now && had.os === about.os && had.arch === about.arch && had.version === about.version && had.protocol === about.protocol) return false;
-  const e = { os: about.os, arch: about.arch, version: about.version, protocol: about.protocol, at: Math.max(now, (had?.at ?? 0) + 1) };
+  if (!gone && had && !had.gone && now - had.at < BEAT_MS && had.at <= now && had.os === about.os && had.arch === about.arch && had.version === about.version && had.protocol === about.protocol) return false;
+  const e = { os: about.os, arch: about.arch, version: about.version, protocol: about.protocol, at: Math.max(now, (had?.at ?? 0) + 1), ...(gone ? { gone: true as const } : {}) };
   s[dev] = { ...e, sig: identity.sign(signedText(dev, e)) };
   save();
   return true;
@@ -41,13 +42,14 @@ export function put(dev: string, v: unknown, members: AccountCred[], now = Date.
   const e = v as Partial<Entry> | null, s = state();
   if (!e || !Number.isSafeInteger(e.at) || e.at! > now + 5 * 60_000 || (s[dev]?.at ?? 0) >= e.at! || ![e.os, e.arch, e.version].every((x) => typeof x === "string" && SHORT.test(x))
     || !Number.isSafeInteger(e.protocol) || typeof e.sig !== "string" || !/^[0-9a-f]{128}$/.test(e.sig)) return;
-  const entry: Entry = { os: e.os!, arch: e.arch!, version: e.version!, protocol: e.protocol!, at: e.at!, sig: e.sig };
+  const entry: Entry = { os: e.os!, arch: e.arch!, version: e.version!, protocol: e.protocol!, at: e.at!, ...(e.gone === true ? { gone: true as const } : {}), sig: e.sig };
   if (!members.some((m) => m.dev === dev && verifySignature(m.pk, signedText(dev, entry), entry.sig))) return;
   s[dev] = entry;
   for (const id of Object.keys(s)) if (!members.some((m) => m.dev === id)) delete s[id]; // a device that left takes its record along
   save();
 }
-export const list = (members: AccountCred[]) => new Map<string, About & { seen: number }>(known(members).map(([dev, { os, arch, version, protocol, at }]) => [dev, { os, arch, version, protocol, seen: at }]));
+/** `gone`: its own signature saying so, which a browser checks before it takes the device out of the account for good. */
+export const list = (members: AccountCred[]) => new Map<string, About & { seen: number; gone?: string }>(known(members).map(([dev, { os, arch, version, protocol, at, gone, sig }]) => [dev, { os, arch, version, protocol, seen: at, ...(gone ? { gone: sig } : {}) }]));
 
 type Named = { id: string; name: string; own: string };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();

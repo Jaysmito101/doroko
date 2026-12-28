@@ -13,7 +13,13 @@ export type TurnRelay = { kind: "static" | "secret"; urls: string[]; username?: 
 /** What a browser is shown: never the password or secret. */
 export type TurnView = { id: string; kind: "static" | "secret"; urls: string[]; username?: string; at: number };
 /** `ice`: working credentials for this browser, which keeps a copy: it needs them before it reaches any device. */
-export type TurnSettings = { relays: TurnView[]; ice: RtcIceServer[] };
+export type TurnSettings = { relays: TurnView[]; ice: RtcIceServer[]; /** Whether the Doroko server itself may carry traffic, once someone chose. */ server?: RelayChoice };
+/** Whether the owner lets the Doroko server carry sealed channels, and when they chose: the latest choice counts everywhere. */
+export type RelayChoice = { on: boolean; at: number };
+export function parseRelayChoice(v: unknown): RelayChoice | null {
+  const c = v as Partial<RelayChoice> | null;
+  return !!c && typeof c === "object" && typeof c.on === "boolean" && Number.isSafeInteger(c.at) && c.at! > 0 ? { on: c.on, at: c.at! } : null;
+}
 export const MAX_RELAYS = 3;
 
 const URL_RE = /^(turn|turns):[A-Za-z0-9.\-[\]:]+(\?transport=(udp|tcp))?$/;

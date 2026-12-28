@@ -2,8 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { Database } from "bun:sqlite";
 import * as Y from "yjs";
 import { isRule, parsePush, parseQuiet, type AlertRule, type AlertSettings, type PushTarget } from "../shared/alerts.ts";
-import { credValid, revocationsValid, type AccountCred, type PqRoot, type Revocations } from "../shared/account.ts";
-import { MAX_RELAYS, parseRelay, type TurnRelay } from "../shared/turn.ts";
+import { credValid, isAccountCred, revocationsValid, type AccountCred, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { MAX_RELAYS, parseRelay, parseRelayChoice, type RelayChoice, type TurnRelay } from "../shared/turn.ts";
 
 type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot };
 /**
@@ -12,7 +12,22 @@ type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?
  * that one keeps a trace of everything ever deleted, and filled up for good after about a thousand notifications.
  */
 type Note = { id: number; s?: string; r?: 1; x?: 1 };
-type Snapshot = { members: AccountCred[]; update: string; notices?: Note[]; seen?: Seen };
+type Snapshot = { members: AccountCred[]; update: string; notices?: Note[]; seen?: Seen;
+  /** The browsers trusted for the account, as far as any device met them; and whether the Doroko server may carry traffic (the latest choice counts). */
+  browsers?: AccountCred[]; relay?: RelayChoice };
+const BROWSERS = 100;
+/** Signatures that checked out before: every read goes over all of them, and a post-quantum one takes milliseconds. */
+const checkedCreds = new Set<string>();
+function signedBy(c: AccountCred, acct: string, kind: "device" | "client", pqRoot: PqRootKey): boolean {
+  if (!isAccountCred(c) || c.acct !== acct || c.kind !== kind) return false;
+  const k = digest(JSON.stringify([acct, kind, pqRoot, c.pk, c.dev, c.label, c.iat, c.sig, c.pq?.pk, c.pq?.sig]));
+  if (checkedCreds.has(k)) return true;
+  if (!credValid(c, acct, kind, null, pqRoot)) return false;
+  if (checkedCreds.size >= 2000) checkedCreds.clear();
+  checkedCreds.add(k);
+  return true;
+}
+const laterChoice = (a: RelayChoice | undefined, b: unknown, now = Date.now()): RelayChoice | undefined => { const c = parseRelayChoice(b); return c && c.at < now + 5 * 60_000 && c.at > (a?.at ?? 0) ? c : a; };
 /** Up to when the person has read each conversation, on whichever browser; `since`: when they began to keep track. Merged by the latest (`since`: the earliest). */
 export type Seen = { since?: number; at: Record<string, number> };
 const SEEN = 400;
@@ -62,12 +77,13 @@ function relayOf(v: unknown): TurnRelay | null {
   try { return parseRelay(JSON.parse(v)); } catch { return null; }
 }
 
-export type Summary = { vector: string; members: string; history: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
+export type Summary = { vector: string; members: string; history: string; /** The browsers and the relay choice. */ people?: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 export function summarize(s: Snapshot): Summary {
   return {
     vector: Buffer.from(Y.encodeStateVectorFromUpdate(Buffer.from(s.update, "base64"))).toString("base64"),
     members: digest(JSON.stringify(s.members.map(c => c.sig + (c.pq?.pk ?? "")))),
+    people: digest(JSON.stringify([(s.browsers ?? []).map(c => c.sig + (c.pq?.pk ?? "")), s.relay ?? null])),
     // State vectors alone cannot detect deletions.
     history: digest(s.update),
     notices: digest(JSON.stringify([(s.notices ?? []).map(n => [n.id, n.r ?? 0, n.x ?? 0]), s.seen?.since ?? 0, Object.entries(s.seen?.at ?? {})])),
@@ -77,12 +93,20 @@ export function summarize(s: Snapshot): Summary {
 
 export function difference(s: Snapshot, local: Summary, remote?: Summary) {
   if (!remote) return s;
-  if (remote.history === local.history && remote.members === local.members && remote.notices === local.notices) return undefined;
+  if (remote.history === local.history && remote.members === local.members && remote.notices === local.notices && remote.people === local.people) return undefined;
   return {
     members: remote.members === local.members ? [] : s.members,
     update: Buffer.from(Y.diffUpdate(Buffer.from(s.update, "base64"), Buffer.from(remote.vector, "base64"))).toString("base64"),
+    ...(remote.people === local.people ? {} : { browsers: s.browsers ?? [], ...(s.relay ? { relay: s.relay } : {}) }),
     ...(remote.notices === local.notices ? {} : { notices: (s.notices ?? []).map(({ s: text, ...n }) => text && !remote.have?.includes(n.id) ? { ...n, s: text } : n), ...(s.seen ? { seen: s.seen } : {}) }),
   };
+}
+
+/** One per device: a device that was added again has a newer credential, for a new key. */
+export function newest(members: AccountCred[]): AccountCred[] {
+  const by = new Map<string, AccountCred>();
+  for (const c of members) { const had = by.get(c.dev!); if (!had || c.iat > had.iat) by.set(c.dev!, c); }
+  return members.filter(c => by.get(c.dev!) === c);
 }
 
 // CLI and daemon can both write while disconnected. Serialize read/merge/write across processes.
@@ -108,7 +132,7 @@ export class Replica {
     this.revoke({ v: 1, acct: a.acct, seq: r.seq, revoked: r.revoked, sig: r.sig, ...(r.pq ? { pq: r.pq } : {}) });
   }
 
-  private transaction(incoming?: Snapshot, edit?: (prefs: Y.Map<string>, members: AccountCred[], notes: Note[]) => void, read?: Seen) {
+  private transaction(incoming?: Partial<Snapshot>, edit?: (prefs: Y.Map<string>, members: AccountCred[], notes: Note[]) => void, read?: Seen) {
     const a = this.current();
     const db = new Database(this.file);
     try {
@@ -119,18 +143,21 @@ export class Replica {
         const saved: Snapshot | undefined = row ? JSON.parse(row.data) : undefined;
         const doc = new Y.Doc();
         const prefs = doc.getMap<string>("preferences");
-        const devices = new Map<string, AccountCred>(), lists: Note[][] = [], seens: (Seen | undefined)[] = [read];
+        const devices = new Map<string, AccountCred>(), clients = new Map<string, AccountCred>(), pqRoot = a.pqRoot?.pk ?? null, lists: Note[][] = [], seens: (Seen | undefined)[] = [read];
+        let relay: RelayChoice | undefined;
         for (const source of [saved, incoming]) {
           if (!source) continue;
-          if (!Array.isArray(source.members) || source.members.length > 400 || typeof source.update !== "string" || source.update.length > MAX_HISTORY || (source.notices !== undefined && (!Array.isArray(source.notices) || source.notices.length > 2000))) throw new Error("Invalid replica");
-          for (const c of source.members) {
-            if (!credValid(c, a.acct, "device", a.revoked, a.pqRoot?.pk ?? null)) continue;
-            const old = devices.get(c.pk);
+          const { members: devs = [], browsers = [], update } = source;
+          if (!Array.isArray(devs) || devs.length > 400 || !Array.isArray(browsers) || browsers.length > 400 || (update !== undefined && (typeof update !== "string" || update.length > MAX_HISTORY)) || (source.notices !== undefined && (!Array.isArray(source.notices) || source.notices.length > 2000))) throw new Error("Invalid replica");
+          for (const [creds, kind, into] of [[devs, "device", devices], [browsers, "client", clients]] as const) for (const c of creds) {
+            if (!signedBy(c, a.acct, kind, pqRoot) || a.revoked?.revoked.includes(c.pk)) continue;
+            const old = into.get(c.pk);
             if (!old || c.iat > old.iat || (c.iat === old.iat && c.sig > old.sig)) {
-              devices.set(c.pk, { v: 1, acct: a.acct, kind: "device", dev: c.dev, pk: c.pk, label: c.label, iat: c.iat, sig: c.sig, ...(c.pq ? { pq: { pk: c.pq.pk, sig: c.pq.sig } } : {}) });
+              into.set(c.pk, { v: 1, acct: a.acct, kind, ...(c.dev ? { dev: c.dev } : {}), pk: c.pk, label: c.label, iat: c.iat, sig: c.sig, ...(c.pq ? { pq: { pk: c.pq.pk, sig: c.pq.sig } } : {}) });
             }
           }
-          Y.applyUpdate(doc, Buffer.from(source.update, "base64"));
+          if (update !== undefined) Y.applyUpdate(doc, Buffer.from(update, "base64"));
+          relay = laterChoice(relay, source.relay);
           lists.push(source.notices ?? []); seens.push(source.seen);
         }
         if (Y.getState(doc.store, this.author.id) !== this.author.clock) this.author = { id: new Y.Doc().clientID, clock: 0 };
@@ -154,7 +181,8 @@ export class Replica {
         }
         const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
         if (update.length > MAX_HISTORY) throw new Error("Preference history too large");
-        const snapshot: Snapshot = { members, update, notices, seen: mergeSeen(seens) };
+        const browsers = [...clients.values()].sort((x, y) => y.iat - x.iat || x.pk.localeCompare(y.pk)).slice(0, BROWSERS);
+        const snapshot: Snapshot = { members, update, notices, seen: mergeSeen(seens), browsers, ...(relay ? { relay } : {}) };
         const data = JSON.stringify(snapshot);
         if (row?.data !== data) db.query("INSERT OR REPLACE INTO replicas VALUES (?,?)").run(a.acct, data);
         db.exec("COMMIT");
@@ -170,6 +198,19 @@ export class Replica {
 
   snapshot() { return this.transaction().snapshot; }
   merge(value: unknown) { this.transaction(value as Snapshot); }
+
+  /** Browsers that proved they belong to the account here. Nothing is written for those known already. */
+  addBrowsers(creds: AccountCred[]) {
+    const known = new Set(this.snapshot().browsers!.map(c => c.sig));
+    if (creds.some(c => !known.has(c.sig))) this.transaction({ browsers: creds });
+  }
+  /** Credentials a browser knows of. */
+  addCreds(creds: AccountCred[]) { this.transaction({ members: creds.filter(c => c.kind === "device"), browsers: creds.filter(c => c.kind === "client") }); }
+  /** Whether the Doroko server may carry traffic, after `said`: a choice heard from the server, which has it from one of the browsers. */
+  serverRelay(said?: unknown): RelayChoice | undefined {
+    const now = this.snapshot().relay, next = laterChoice(now, said);
+    return next === now ? now : this.transaction({ relay: next }).snapshot.relay;
+  }
 
   addNotice(id: number, sealed: string) {
     this.transaction(undefined, (_, __, notes) => { notes.push({ id, s: sealed }); });
@@ -231,7 +272,7 @@ export class Replica {
     const { snapshot, prefs } = this.transaction(undefined, (map, members) => {
       if (!args.length) return;
       const [field, id, ...rest] = args;
-      const matches = members.filter(c => c.dev === id);
+      const matches = newest(members).filter(c => c.dev === id);
       if (matches.length !== 1) throw new Error("Choose a unique device id from doroko mesh");
       const k = field + ":" + matches[0]!.pk;
       const value = rest.join(" ");
@@ -240,7 +281,7 @@ export class Replica {
       else if ((field === "favorite" && value === "off") || ((field === "name" || field === "group") && !value)) map.delete(k);
       else throw new Error("usage: doroko mesh name|group <id> [name] or doroko mesh favorite <id> on|off");
     });
-    return snapshot.members.map(c => ({
+    return newest(snapshot.members).map(c => ({
       id: c.dev!, group: prefs.get("group:" + c.pk), alias: prefs.get("name:" + c.pk), name: prefs.get("name:" + c.pk) ?? c.label, own: c.label, favorite: prefs.has("favorite:" + c.pk), pk: c.pk,
     })).sort((a,b) => Number(b.favorite) - Number(a.favorite) || a.id.localeCompare(b.id));
   }

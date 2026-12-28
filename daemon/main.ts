@@ -6,10 +6,14 @@ import { watchServer, retryDelay } from "./serverconnection.ts";
 import { parseServerMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
 import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
+import { createHash, randomBytes } from "node:crypto";
+import * as account from "./account.ts";
+import { enrollPurpose } from "../shared/identity.ts";
 import { machineHash } from "./hwid.ts";
+import { challenge, deviceProof } from "./serverauth.ts";
 import * as peerruntime from "./peerruntime.ts";
 import { sweepLeftovers } from "./browsercdp.ts";
-import { fingerprint } from "./identity.ts";
+import { dropIdentity, fingerprint, loadIdentity } from "./identity.ts";
 import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel, setManager } from "./tunnel.ts";
 import { exposePort, unexposePort } from "./policycli.ts";
 import { tunnelPolicy } from "./policy.ts";
@@ -36,7 +40,7 @@ export const VERSION = DAEMON_VERSION;
 async function trustFromInstall() {
   const code = process.env.DOROKO_ACCOUNT;
   if (!code) return;
-  const t = (await import("./account.ts")).trust(code);
+  const t = account.trust(code);
   console.log(`\nAccount key ${t.fingerprint}\nEnter this pairing code in the dashboard:\n\n     ${t.pairing}\n`);
 }
 
@@ -44,42 +48,45 @@ async function enroll(serverArg: string) {
   const server = checkServer(serverArg).origin;
   const tok = process.env.DOROKO_TOKEN; // via env, never argv (argv is visible to other local users)
   if (!tok) throw new Error("DOROKO_TOKEN not set");
-  // Already set up for this server: prove that identity, so the server keeps this device instead of adding a duplicate.
-  // (A different server, or a broken config, is a fresh enrollment.) The machine hash lets it find this machine's device even
-  // when the config was lost. An older server ignores both and simply adds a device, as before.
+  // Already set up for this server: it stays the device it is. Otherwise its id comes from the machine, so the same one is not added twice
+  // when its settings were lost; only when another device of the account answers to that id, it takes a random one.
   let prev: Config | null = null;
   try { if (enrolled()) { const c = loadConfig(); if (new URL(c.server).origin === server) prev = c; } } catch {}
-  const hw = machineHash(server);
-  const res = await fetch(`${server}/api/enroll/redeem`, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(prev ? { authorization: `Bearer ${prev.deviceId}.${prev.secret}` } : {}) },
-    body: JSON.stringify({ token: tok, name: hostname().slice(0, 64) || "device", os: platform(), arch: arch(), ...(hw ? { hw } : {}) }),
-    redirect: "error",
-    signal: AbortSignal.timeout(20_000),
-  });
-  if (!res.ok) throw new Error(`enrollment rejected (${res.status})`);
-  const r = (await res.json()) as { deviceId?: unknown; secret?: unknown; kept?: unknown; renewed?: unknown };
-  const ID = /^[A-Za-z0-9_-]{1,64}$/, SECRET = /^[A-Za-z0-9_-]{20,100}$/;
-  rmSync(join(configDir(), "status.json"), { force: true }); // the server accepted this machine: clear any old "removed" marker
-  if (r.kept === true) {
-    if (!prev || r.deviceId !== prev.deviceId) throw new Error("the server answered for a different device; nothing was changed");
-    console.log(`already enrolled with ${server}: kept this device (no duplicate added)`);
-    await trustFromInstall();
-    return;
+  const startOver = () => { dropIdentity(configDir()); account.reset(); }; // a removed key never counts again: it takes a new one, and the owner's approval
+  const st = account.state();
+  if (st?.revoked?.revoked.includes(st.cred.pk) || (prev && readStatus()?.state === "revoked")) startOver();
+  const hw = machineHash(server), random = () => randomBytes(12).toString("base64url");
+  let deviceId = prev?.deviceId ?? (hw ? createHash("sha256").update(hw).digest("base64url").slice(0, 16) : random());
+  const purpose = enrollPurpose(createHash("sha256").update(tok).digest("hex")), name = (hostname().slice(0, 64) || "device").replace(/[\x00-\x1f\x7f|]/g, " ");
+  let member: boolean | undefined;
+  for (let attempt = 0; member === undefined; attempt++) {
+    if (attempt === 4) throw new Error("the server kept refusing this device; generate a new install command");
+    const nonce = await challenge(server), identity = loadIdentity(configDir()), cred = account.state()?.cred;
+    const res = await fetch(`${server}/api/enroll/redeem`, {
+      method: "POST", headers: { "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(20_000),
+      body: JSON.stringify({ token: tok, name, nonce, device: deviceProof({ server, deviceId }, purpose, nonce, identity, cred?.dev === deviceId ? cred : undefined) }),
+    });
+    if (!res.ok) throw new Error(`enrollment rejected (${res.status})`);
+    const r = (await res.json()) as { ok?: unknown; member?: unknown; taken?: unknown; revoked?: unknown };
+    if (r.taken === true) deviceId = random();
+    else if (r.revoked === true) startOver();
+    else if (r.ok === true) member = r.member === true;
+    else throw new Error("the server sent an invalid enrollment");
   }
-  if (typeof r.deviceId !== "string" || !ID.test(r.deviceId) || typeof r.secret !== "string" || !SECRET.test(r.secret)) throw new Error("the server sent an invalid enrollment");
+  rmSync(join(configDir(), "status.json"), { force: true }); // the server accepted this machine: clear any old "removed" marker
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(configPath(), JSON.stringify({ server, deviceId: r.deviceId, secret: r.secret } satisfies Config), { mode: 0o600 });
+  writeFileSync(configPath(), JSON.stringify({ server, deviceId } satisfies Config), { mode: 0o600 });
   try { chmodSync(configPath(), 0o600); } catch {}
-  console.log(r.renewed === true ? `enrolled with ${server}: renewed this machine's existing device (no duplicate added)` : "enrolled with " + server);
+  console.log(member ? `already belongs to your account on ${server}: kept this device (no duplicate added)` : "enrolled with " + server);
   await trustFromInstall();
 }
 
-const REMOVED_MSG = "This device was removed from the server, so its access no longer works. Run `doroko uninstall` to clean up, or generate a new install command in the dashboard to enroll again.";
+const REMOVED_MSG = "This device was removed from its account, so its access no longer works. Run `doroko uninstall` to clean up, or generate a new install command in the dashboard to enroll again.";
 
 // ---------------- the daemon (foreground; started by the OS service or `doroko start`) ----------------
 function run() {
   const cfg = loadConfig();
+  account.onChange(() => uplink.hello());
   const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
   const logger = new Logger(configDir());
   assertSafeExecution(logger);
@@ -111,36 +118,33 @@ function run() {
 
   logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}, server ${cfg.server}`);
 
-  /** True only if the server answers 401 for our credentials (anything else, e.g. network errors, is not proof). */
-  const serverForgotUs = async () => {
-    try {
-      const r = await fetch(`${cfg.server}/api/device/whoami`, {
-        headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` }, redirect: "error", signal: AbortSignal.timeout(8000),
-      });
-      return r.status === 401;
-    } catch { return false; }
-  };
   const removedFromServer = () => {
-    logger.warn("the server no longer recognises this device (removed or revoked); stopping. Run `doroko uninstall` to clean up.");
+    logger.warn("this device was removed from its account; stopping. Run `doroko uninstall` to clean up.");
     setStatus({ state: "revoked", lastError: REMOVED_MSG, nextRetryAt: 0 });
-    setTimeout(() => process.exit(0), 300); // exit 0: no supervisor restarts a device the server has removed
+    setTimeout(() => process.exit(0), 300); // exit 0: no supervisor restarts a device its owner removed
   };
 
   const connect = () => {
     setStatus({ state: "connecting", nextRetryAt: 0 });
-    const sock = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } as any);
+    // The old secret is only for a device from before 0.5.15 that was never authorized: it has nothing else to show yet.
+    const sock = new WebSocket(wsUrl, (cfg.secret && !account.pinned() ? { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } : {}) as any);
     ws = sock;
-    let errMsg = "";
-    let welcomed = false;
-    const watchdog = watchServer(sock, reason => { errMsg = reason; });
-    sock.onopen = () => {
-      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: peerruntime.identity().publicHex, ...getDaemonReleaseProof() }));
+    let nonce = "";
+    const hello = () => {
+      if (!nonce || sock.readyState !== 1) return;
+      const s = account.state(), identity = peerruntime.identity();
+      const auth = s || !cfg.secret ? { auth: deviceProof(cfg, "connect", nonce, identity, s?.cred) } : {};
+      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: identity.publicHex, ...auth, ...(s?.revoked ? { revoked: s.revoked } : {}), ...getDaemonReleaseProof() }));
     };
+    uplink.onHello(hello);
+    let errMsg = "";
+    const watchdog = watchServer(sock, reason => { errMsg = reason; });
     sock.onmessage = (ev) => {
       const m = parseServerMsg(ev.data);
       if (!m) return;
-      if (m.t === "welcome") {
-        welcomed = true; watchdog.welcome(); attempt = 0;
+      if (m.t === "challenge") { if (!nonce) { nonce = m.nonce; hello(); } }
+      else if (m.t === "welcome") {
+        watchdog.welcome(); attempt = 0;
         if (!protocolOk(m.protocol, MIN_PEER_PROTOCOL)) { // the SERVER is too old for this daemon
           const msg = `the server is too old for this daemon (server protocol ${m.protocol}, need ${MIN_PEER_PROTOCOL}+). Ask the server admin to update it.`;
           logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, serverVersion: m.version, serverProtocol: m.protocol, latest: m.latest });
@@ -187,17 +191,18 @@ function run() {
         setTimeout(connect, 60_000);
         return;
       }
+      if (ev.code === 4003) {
+        const msg = "the server does not know this device: it was never authorized for an account (or that took too long). Generate a new install command in the dashboard and run it here.";
+        logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, nextRetryAt: Date.now() + 60_000 });
+        setTimeout(connect, 60_000);
+        return;
+      }
       const delay = retryDelay(attempt++);
       const why = errMsg || `closed (code ${ev.code}${ev.reason ? ": " + String(ev.reason).slice(0, 80) : ""})`;
-      void (async () => {
-        // A failed upgrade can't say why. If the server deleted this device (force-removed while we were offline),
-        // retrying forever is pointless: record that clearly and stop.
-        if (!welcomed && (await serverForgotUs())) return removedFromServer();
-        // Keep local jobs and authenticated WebRTC sessions alive even through long outages.
-        logger.warn(`disconnected: ${why}; retry in ${Math.round(delay / 1000)}s`);
-        setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + delay });
-        setTimeout(connect, delay);
-      })();
+      // Keep local jobs and authenticated WebRTC sessions alive even through long outages.
+      logger.warn(`disconnected: ${why}; retry in ${Math.round(delay / 1000)}s`);
+      setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + delay });
+      setTimeout(connect, delay);
     };
     sock.onerror = (ev: any) => { errMsg = String(ev?.message ?? ev?.error?.message ?? "connection failed").slice(0, 160); }; // onclose handles reconnect
   };
@@ -215,7 +220,7 @@ async function probeServer(server: string): Promise<string> {
 }
 
 function describe(st: DaemonStatus | null): string {
-  if (st?.state === "revoked") return "REMOVED from the server (access revoked)";
+  if (st?.state === "revoked") return "REMOVED from its account (access revoked)";
   if (!st) return "not running";
   if (st.state === "connected") return `connected for ${ago(st.since)}`;
   if (st.state === "connecting") return "connecting...";
@@ -243,7 +248,7 @@ async function status(opts: { wait: number; json: boolean }): Promise<number> {
   const revoked = st?.state === "revoked";
   if (opts.json) { console.log(JSON.stringify({ version: VERSION, protocol: PROTOCOL_VERSION, serverVersion: st?.serverVersion ?? "", serverProtocol: st?.serverProtocol ?? 0, latest: st?.latest ?? "", running: !!st && !revoked, state: st?.state ?? "stopped", lastError: st?.lastError ?? "", server: cfg.server, deviceId: cfg.deviceId })); return connected ? 0 : revoked ? 3 : 2; }
   console.log(`Doroko ${VERSION}`);
-  console.log(`  Daemon   ${st && !revoked ? `running (pid ${st.pid}, up ${ago(st.startedAt)})` : revoked ? "stopped (the server removed this device)" : "NOT RUNNING"}${serviceInstalled() ? "" : isInstalledBinary() ? "  [no system service installed]" : ""}`);
+  console.log(`  Daemon   ${st && !revoked ? `running (pid ${st.pid}, up ${ago(st.startedAt)})` : revoked ? "stopped (this device was removed from its account)" : "NOT RUNNING"}${serviceInstalled() ? "" : isInstalledBinary() ? "  [no system service installed]" : ""}`);
   console.log(`  Link     ${describe(st)}`);
   const srvInfo = st?.serverVersion ? ` (v${st.serverVersion}, protocol ${st.serverProtocol})` : "";
   console.log(`  Version  ${VERSION} (protocol ${PROTOCOL_VERSION})${st?.latest && cmpVersion(st.latest, VERSION) > 0 ? `   UPDATE AVAILABLE: ${st.latest}, run \`doroko update\`` : ""}`);
@@ -454,7 +459,7 @@ async function main() {
     }
     case "start": {
       if (!enrolled()) throw new Error("not enrolled; generate an install command in the dashboard");
-      if (readStatus()?.state === "revoked") throw new Error("the server removed this device, so it cannot connect. Run `doroko uninstall`, or enroll again with a new install command from the dashboard");
+      if (readStatus()?.state === "revoked") throw new Error("this device was removed from its account, so it cannot connect. Run `doroko uninstall`, or enroll again with a new install command from the dashboard");
       if (runningDaemon()) { console.log("already running"); return; }
       console.log(startDaemon()); return;
     }
@@ -505,7 +510,6 @@ async function main() {
       return;
     }
     case "account": {
-      const account = await import("./account.ts");
       if (rest[0] === "reset") {
         if (!account.hasState()) { console.log("This device has no account key."); return; }
         if (!rest.includes("--yes") && !rest.includes("-y") && !confirm("Forget this device's account key? Until a trusted browser of an account sets one again, any signed-in dashboard of its owner can reach it. Continue?")) { console.log("cancelled"); return; }

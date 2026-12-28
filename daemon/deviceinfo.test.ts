@@ -45,3 +45,15 @@ test("a shared name finds a device, but never one that goes by another's own nam
   expect(info.byName("box", l)).toBeUndefined(); // two of them
   expect(l.map((d) => info.callable(d, l))).toEqual(["Desk", "server", "nas", "pi"]);
 });
+test("a device that leaves says so itself, and counts again once it is back", async () => {
+  const { deviceSaysText } = await import("../shared/account.ts"), { verifySignature } = await import("./identity.ts");
+  info.publish("b", b, about, T);
+  expect(info.publish("b", b, about, T + 10, true)).toBe(true);
+  const left = info.list(members).get("b")!;
+  expect(verifySignature(b.publicHex, new TextEncoder().encode(deviceSaysText("b", { ...about, at: left.seen, gone: true })), left.gone!)).toBe(true);
+  const said = info.get("b")!;
+  info.put("b", { ...said, at: said.at + 1, gone: undefined }, members, T + 20); // nobody else can say it is back
+  expect(info.list(members).get("b")!.gone).toBeDefined();
+  expect(info.publish("b", b, about, T + 30)).toBe(true);
+  expect(info.list(members).get("b")!.gone).toBeUndefined();
+});

@@ -3,12 +3,14 @@ import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
 import { parseRelay, type RelayIn, type RelayOut } from "./relay.ts";
 import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
-import { isClientProof, type ClientProof } from "./account.ts";
+import { isAccountCred, isClientProof, isRevocations, type AccountCred, type ClientProof, type Revocations } from "./account.ts";
+import { parseDeviceProof, type DeviceProof } from "./identity.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
 import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
 export const HEARTBEAT_MS = 15_000;
 export const MAX_WS_BYTES = 4 * 1024 * 1024; // transport cap (rpc results); everything else is capped lower in parseDeviceMsg
 export const MAX_CTRL_BYTES = 64 * 1024;
+const MAX_HELLO_BYTES = 192 * 1024; // it can bring a long list of removed keys
 
 export type DeviceHello = {
   t: "hello";
@@ -21,6 +23,10 @@ export type DeviceHello = {
   signed?: SignedRelease;
   /** This device's public identity key (Ed25519, hex): other devices use it to authenticate the end-to-end encrypted channel to it. */
   idpk?: string;
+  /** Its answer to the server's challenge (shared/identity.ts). Daemons from before 0.5.15 signed in with a secret instead. */
+  auth?: DeviceProof;
+  /** The account's list of removed keys as this device has it: the server keeps none of its own. */
+  revoked?: Revocations;
 };
 export type DeviceBeat = { t: "beat" };
 export const MAX_LOG_MSG = 500;
@@ -43,6 +49,8 @@ export const MAX_WATCH = 20;
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 // server -> device
 export type ServerMsg =
+  // the first message: what the device signs in its `hello`
+  | { t: "challenge"; nonce: string }
   // welcome also tells the daemon what the server is: its protocol, its software version and the newest daemon it serves.
   // (Servers older than protocol 2 send only lastSeq: treat missing fields as protocol 1 / unknown version.)
   | { t: "welcome"; lastSeq: number; protocol: number; version: string; latest: string }
@@ -127,6 +135,7 @@ export function parseServerMsg(raw: unknown): ServerMsg | null {
     }
     if (m?.t === "rpc" && typeof m.id === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(m.id) && typeof m.method === "string" && m.method.length < 64)
       return { t: "rpc", id: m.id, method: m.method, params: m.params };
+    if (m?.t === "challenge" && typeof m.nonce === "string" && /^[A-Za-z0-9_-]{43}$/.test(m.nonce)) return { t: "challenge", nonce: m.nonce };
     if ((m?.t === "welcome" && Number.isSafeInteger(m.lastSeq) && m.lastSeq >= 0)) {
       const ver = (v: unknown) => (typeof v === "string" && /^[0-9A-Za-z.+-]{1,32}$/.test(v) ? v : "");
       return { t: "welcome", lastSeq: m.lastSeq, protocol: Number.isSafeInteger(m.protocol) && m.protocol > 0 ? m.protocol : 1, version: ver(m.version), latest: ver(m.latest) };
@@ -151,7 +160,7 @@ const short = (v: unknown, max: number): v is string =>
 
 export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
   if (typeof raw !== "string" || raw.length > MAX_WS_BYTES) return null;
-  if (raw.length > MAX_CTRL_BYTES && !raw.startsWith('{"t":"rpc_res"')) return null;
+  if (raw.length > MAX_CTRL_BYTES && !raw.startsWith('{"t":"rpc_res"') && !(raw.length <= MAX_HELLO_BYTES && raw.startsWith('{"t":"hello"'))) return null;
   let m: any;
   try { m = JSON.parse(raw); } catch { return null; }
   if (!m || typeof m !== "object") return null;
@@ -177,6 +186,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
     const exeSha256 = typeof m.exeSha256 === "string" && /^[0-9a-f]{64}$/i.test(m.exeSha256) ? m.exeSha256.toLowerCase() : undefined;
     const signed = m.signed !== undefined && validateSignedReleaseShape(m.signed) ? m.signed : undefined;
     const idpk = typeof m.idpk === "string" && /^[0-9a-f]{64}$/.test(m.idpk) ? m.idpk : undefined;
+    const auth = parseDeviceProof(m.auth);
     // `protocol` is absent from daemons older than protocol 2: they speak protocol 1
     return {
       t: "hello",
@@ -188,6 +198,8 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
       ...(exeSha256 ? { exeSha256 } : {}),
       ...(signed ? { signed } : {}),
       ...(idpk ? { idpk } : {}),
+      ...(auth ? { auth } : {}),
+      ...(isRevocations(m.revoked) ? { revoked: m.revoked } : {}),
     };
   }
   return null;
@@ -206,7 +218,8 @@ export type DashTerminalMsg =
   | { t: "terminal"; dev: string; session: string; action: "resize"; cols: number; rows: number }
   | { t: "terminal"; dev: string; session: string; action: "e2e"; sid: string; seq: number; iv: string; ct: string }
   | { t: "terminal"; dev: string; session: string; action: "close" };
-export type DashE2eOpenMsg = { t: "e2e_open"; root: string; pk: string; sig: string } & PqOffer;
+/** `cred`: this browser's credential, which is all the server goes by; `revoked`: the newest list of removed keys it knows. */
+export type DashE2eOpenMsg = { t: "e2e_open"; root: string; pk: string; sig: string; cred?: AccountCred; revoked?: Revocations } & PqOffer;
 export type DashE2eMsg = { t: "e2e" } & PqEnvelope;
 export type BrowserRoute = { dev: string; kind: "direct" | "relay" | "server" | "connecting" };
 export type DashMsg = { t: "network"; name: string; routes: BrowserRoute[] } | DashRpcMsg | DashApiMsg | DashTerminalMsg | DashE2eOpenMsg | DashE2eMsg | RelayOut;
@@ -272,7 +285,8 @@ export function parseDashMsg(raw: unknown): DashMsg | null {
       return { t: "api", id: m.id, path: m.path, method: m.method, body: m.body };
     if (m?.t === "e2e_open" && typeof m.root === "string" && typeof m.pk === "string" && typeof m.sig === "string"
         && /^[a-f0-9]{64}$/.test(m.root) && /^[a-f0-9]{64}$/.test(m.pk) && /^[a-f0-9]{128}$/.test(m.sig)
-        && isPqOffer(m as unknown)) return { t: "e2e_open", root: m.root, pk: m.pk, sig: m.sig, mlkemPk: m.mlkemPk, x25519Pk: m.x25519Pk, nonce: m.nonce };
+        && isPqOffer(m as unknown)) return { t: "e2e_open", root: m.root, pk: m.pk, sig: m.sig, mlkemPk: m.mlkemPk, x25519Pk: m.x25519Pk, nonce: m.nonce,
+          ...(isAccountCred(m.cred) && m.cred.pk === m.pk ? { cred: m.cred } : {}), ...(isRevocations(m.revoked) ? { revoked: m.revoked } : {}) };
     if (m?.t === "e2e" && isPqEnvelope(m, MAX_DASH_REQUEST_BYTES)) return { t: "e2e", sid: m.sid, seq: m.seq, iv: m.iv, ct: m.ct };
   } catch { return null; }
   return null;

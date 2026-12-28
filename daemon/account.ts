@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { clientAllowed, clientProofText, clientSdpText, credValid, inboxValid, parseAccountCode, pqRootHash, pqRootValid, revocationsValid, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { clientAllowed, clientProofText, clientSdpText, credId, credValid, inboxValid, keepsRemoved, parseAccountCode, pqRootHash, pqRootValid, revocationsValid, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { newPairCode, deviceContext, respondPair } from "../shared/pairing.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
@@ -10,7 +10,7 @@ import { approvalProblem } from "../shared/updateapproval.ts";
 import * as activity from "./activity.ts";
 import { loadConfig } from "./config.ts";
 import { configDir } from "./paths.ts";
-import { identity } from "./peerruntime.ts";
+import { identity, replica } from "./peerruntime.ts";
 
 /**
  * Which account this device belongs to, cryptographically (shared/account.ts). Once a root is pinned here, a dashboard session is accepted
@@ -26,6 +26,9 @@ import { identity } from "./peerruntime.ts";
 type State = { v: 1; acct: string; cred: AccountCred; revoked?: Revocations; inbox?: InboxRecord; pqRoot?: PqRoot };
 const file = () => join(configDir(), "account.json");
 let cache: { at: number; s: State | null } | undefined;
+let changed: () => void = () => {};
+/** Told when this device's credential or the list of removed keys changed: the server only knows what it is shown. */
+export const onChange = (f: () => void) => { changed = f; };
 
 export function state(): State | null {
   if (cache && Date.now() - cache.at < 2000) return cache.s;
@@ -46,6 +49,7 @@ function save(s: State) {
   try { chmodSync(tmp, 0o600); } catch {}
   renameSync(tmp, file());
   cache = undefined;
+  changed();
 }
 
 export const pinned = () => state()?.acct ?? null;
@@ -118,7 +122,7 @@ export function pin(cred: unknown, revoked?: unknown, inbox?: unknown, pqRoot?: 
   if (cur?.pqRoot && offered && offered.pk !== cur.pqRoot.pk) throw new Error("this device already has another post-quantum key for its account; to replace it, run on the device: doroko account reset");
   const root = cur?.pqRoot ?? offered, pq = root?.pk ?? null;
   if (pq && (!credValid(cred, cred.acct, "device", null, pq) || cred.pq?.pk !== identity().pq.pk)) throw new Error("that credential has no valid post-quantum signature for this device");
-  const r = revocationsValid(revoked, cred.acct, pq) && (!cur?.revoked || revoked.seq >= cur.revoked.seq) ? revoked : cur?.revoked;
+  const r = revocationsValid(revoked, cred.acct, pq) && (!cur?.revoked || (revoked.seq >= cur.revoked.seq && keepsRemoved(cur.revoked, revoked))) ? revoked : cur?.revoked;
   if (r?.revoked.includes(cred.pk)) throw new Error("this device's credential was revoked");
   const ib = inboxValid(inbox, cred.acct, pq) ? inbox : cur?.acct === cred.acct ? cur.inbox : undefined;
   save({ v: 1, acct: cred.acct, cred, ...(r ? { revoked: r } : {}), ...(ib ? { inbox: ib } : {}), ...(root ? { pqRoot: root } : {}) });
@@ -132,6 +136,7 @@ export function revoke(r: unknown): { seq: number } {
   if (!cur) throw new Error("this device has no account key yet");
   if (!revocationsValid(r, cur.acct, pqOf(cur))) throw new Error("not a valid revocation list for this device's account");
   if (cur.revoked && r.seq <= cur.revoked.seq) return { seq: cur.revoked.seq };
+  if (!keepsRemoved(cur.revoked, r)) throw new Error("that list lacks keys that were removed before");
   save({ ...cur, revoked: r });
   const more = r.revoked.length - (cur.revoked?.revoked.length ?? 0);
   if (more > 0) activity.note("access_revoked", `${more} more no longer trusted by this account`);
@@ -179,8 +184,27 @@ export function requireClient(proof: unknown, scope: string, offer: Pick<PqOffer
   const s = state();
   if (!s) { if (unpinnedOk) return false; throw new Error(NOT_AUTHORIZED); }
   if (!clientAllowed(proof, s.acct, s.revoked ?? null, clientProofText(loadConfig().deviceId, scope, offer), pqOf(s))) { activity.browserRefused(); throw new Error(REFUSED); }
-  if (scope === "rpc") activity.browserIn(proof);
+  if (scope === "rpc") { activity.browserIn(proof); remember((proof as ClientProof).cred); }
   return true;
+}
+/** The account's browsers are known by having been here: the devices keep that list between them. */
+const met = new Set<string>();
+function remember(cred: AccountCred) {
+  if (met.has(cred.sig)) return;
+  met.add(cred.sig);
+  setTimeout(() => { try { replica().addBrowsers([cred]); } catch { met.delete(cred.sig); /* at its next session */ } }, 0);
+}
+/**
+ * What a browser and this device each know of the account: credentials (by the start of their signature) and the list of removed keys.
+ * `want`: those the browser has and this device does not.
+ */
+export function record(p: { have: string[]; seq: number; add?: AccountCred[] }) {
+  const s = state();
+  if (!s) throw new Error(NOT_AUTHORIZED);
+  const r = replica();
+  if (p.add?.length) r.addCreds(p.add);
+  const { members, browsers = [] } = r.snapshot(), all = [...members, ...browsers], here = new Set(all.map(credId)), there = new Set(p.have);
+  return { creds: all.filter((c) => !there.has(credId(c))), want: p.have.filter((id) => !here.has(id)), seq: s.revoked?.seq ?? 0, ...(s.revoked && s.revoked.seq >= p.seq ? { revoked: s.revoked } : {}) };
 }
 /** Gate for the desktop, whose session starts from a WebRTC offer. */
 export function requireClientSdp(proof: unknown, scope: string, sdp: string) {

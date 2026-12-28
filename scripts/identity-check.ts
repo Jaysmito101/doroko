@@ -33,7 +33,7 @@ try {
         if (m.t === "challenge") {
           if (!replay) {
             const sig = await sign(socketText(origin, m.nonce, acct, pk, offer));
-            captured = JSON.stringify({ t: "e2e_open", ...offer, root: acct, pk, sig });
+            captured = JSON.stringify({ t: "e2e_open", ...offer, root: acct, pk, sig, cred: test.signer.cred });
           }
           ws.send(captured);
         } else {

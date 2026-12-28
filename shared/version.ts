@@ -8,9 +8,11 @@
 //    Bumping it also needs a package.json version bump: PROTOCOL_FIRST_VERSION records which release introduced each protocol (a test enforces it).
 import pkg from "../package.json" with { type: "json" };
 export { platformKey } from "./platform.ts";
+export { cmpVersion, freshness, type Freshness } from "./compareversion.ts";
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
-export const PROTOCOL_VERSION = 56; // 56: TURN relays are among the settings devices share (`turn:` preferences, turn.*), each device keeps its own security log (activity.list), and an update approval comes only from the browser itself
+export const PROTOCOL_VERSION = 57; // 57: devices and browsers show the server the credential their account signed (`auth`, `cred` and `revoked` in "hello" and "e2e_open", after a "challenge"), and devices keep the account's browsers, removed keys and relay choice themselves (`browsers` in "replica1", account.record)
+// 56: TURN relays are among the settings devices share (`turn:` preferences, turn.*), each device keeps its own security log (activity.list), and an update approval comes only from the browser itself
 // 55: an agent asks another one to join a chat (`do: "invite"` in what the peer op "desk" wants from the team)
 // 54: a transcript asked for by an agent says who reads it (`reader`), shown on the messages there (`reads`); an agent reads a chat in its own session, so the small question apart from it is gone (the peer op "desk" no longer takes `q: "consider"`)
 // 53: desk consider can review an unsent message before publishing it
@@ -39,29 +41,7 @@ export const PROTOCOL_VERSION = 56; // 56: TURN relays are among the settings de
 // 29: local browser detection, native actions and clipboard file reads and create-only writes; 28: CLI updates request a trusted browser signature for each invocation via /api/device/update-request; 27: conversations can continue automatically after a usage limit resets (chat.autoContinue and chat.send); 26: an update from outside needs a trusted browser's signed approval of that exact release (daemon.update takes `approval`, and `incompatible` carries it); 25: conversations can be resolved and reopened (chat.resolve), and side threads nest, with a searchable tree and shared notes (chat.tree, chat.unshare); 24: an agent can send a file to another device (it pulls it, if its owner allowed agents.remoteFiles); 23: devices stop, wait on and switch the model of each other's conversations, list each other's agents and models, an on-demand speed test over the direct channel, and git that can no longer hang a device; 22: account keys required, device requests and change hints over the direct WebRTC channel only, tasks on the devices, device-to-device channels over WebRTC; 21: authenticated E2E shell I/O over a direct WebRTC DataChannel; 20: widgets (sandboxed agent-written UI with events back); 19: account calendar, agent queues and handovers; 18: steering a running agent reply, per-topic bridge skills; 17: agent bridge notices (inbox); 16: remote desktop mouse/keyboard control over a WebRTC data channel; 15: direct WebRTC H.264 live desktop video; 14: direct WebRTC remote desktop signaling; 13: lossless binary terminal input for xterm mouse protocols; 12: Git remote management and submodule lifecycle; 11: interactive remote shell; 10: GitHub-aware remote publishing for approved patches; 9: editing continuous patches by hand; 8: unified continuous work prompts and unbounded run progress; 7: continuous tasks and workspace notes
 export const MIN_PEER_PROTOCOL = PROTOCOL_VERSION;
 /** The release that introduced each protocol level. Add a line (and bump package.json) whenever PROTOCOL_VERSION changes. */
-export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3", 9: "0.3.8", 10: "0.3.11", 11: "0.3.12", 12: "0.3.13", 13: "0.3.15", 14: "0.3.17", 15: "0.3.18", 16: "0.3.21", 17: "0.3.22", 18: "0.3.23", 19: "0.3.24", 20: "0.3.25", 21: "0.3.26", 22: "0.3.28", 23: "0.4.2", 24: "0.4.4", 25: "0.4.5", 26: "0.4.6", 27: "0.4.9", 28: "0.4.10", 29: "0.4.13", 30: "0.4.16", 31: "0.4.17", 32: "0.4.23", 33: "0.4.24", 34: "0.4.26", 35: "0.4.29", 36: "0.4.30", 37: "0.4.32", 38: "0.4.33", 39: "0.4.34", 40: "0.4.35", 41: "0.4.36", 42: "0.4.37", 43: "0.4.40", 44: "0.4.41", 45: "0.4.43", 46: "0.4.53", 47: "0.4.54", 48: "0.4.58", 49: "0.4.61", 50: "0.4.64", 51: "0.4.65", 52: "0.5.0", 53: "0.5.1", 54: "0.5.4", 55: "0.5.6", 56: "0.5.7" };
-
-/** Compare dotted numeric versions ("0.10.2" > "0.9.9"); ignores any "-prerelease" suffix. */
-export function cmpVersion(a: string, b: string): -1 | 0 | 1 {
-  const parse = (v: string) => v.split("-")[0]!.split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const x = parse(a), y = parse(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d) return d < 0 ? -1 : 1;
-  }
-  return 0;
-}
-
-export type Freshness = "current" | "outdated" | "ahead";
-/**
- * Where `mine` stands relative to `latest`. When both protocols are given they count first: a lower protocol is outdated
- * (and a higher one ahead) whatever the version numbers say, so a protocol change always forces an update.
- */
-export const freshness = (mine: string, latest: string, myProtocol?: number, latestProtocol?: number): Freshness => {
-  if (myProtocol !== undefined && latestProtocol !== undefined && myProtocol !== latestProtocol) return myProtocol < latestProtocol ? "outdated" : "ahead";
-  const c = cmpVersion(mine, latest);
-  return c < 0 ? "outdated" : c > 0 ? "ahead" : "current";
-};
+export const PROTOCOL_FIRST_VERSION: Record<number, string> = { 8: "0.3.3", 9: "0.3.8", 10: "0.3.11", 11: "0.3.12", 12: "0.3.13", 13: "0.3.15", 14: "0.3.17", 15: "0.3.18", 16: "0.3.21", 17: "0.3.22", 18: "0.3.23", 19: "0.3.24", 20: "0.3.25", 21: "0.3.26", 22: "0.3.28", 23: "0.4.2", 24: "0.4.4", 25: "0.4.5", 26: "0.4.6", 27: "0.4.9", 28: "0.4.10", 29: "0.4.13", 30: "0.4.16", 31: "0.4.17", 32: "0.4.23", 33: "0.4.24", 34: "0.4.26", 35: "0.4.29", 36: "0.4.30", 37: "0.4.32", 38: "0.4.33", 39: "0.4.34", 40: "0.4.35", 41: "0.4.36", 42: "0.4.37", 43: "0.4.40", 44: "0.4.41", 45: "0.4.43", 46: "0.4.53", 47: "0.4.54", 48: "0.4.58", 49: "0.4.61", 50: "0.4.64", 51: "0.4.65", 52: "0.5.0", 53: "0.5.1", 54: "0.5.4", 55: "0.5.6", 56: "0.5.7", 57: "0.5.15" };
 
 /** Can a peer speaking `peer` talk to us (we need `min` or newer)? A missing/legacy value means protocol 1. */
 export const protocolOk = (peer: number | undefined, min: number) => (peer ?? 1) >= min;

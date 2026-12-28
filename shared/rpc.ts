@@ -865,6 +865,12 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "desktop.stop": return typeof p.session === "string" && validDesktopSession(p.session) ? { session: p.session } : null;
     case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) && (p.inbox === undefined || isInboxRecordShape(p.inbox)) && (p.pqRoot === undefined || isPqRootShape(p.pqRoot))
       ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}), ...(p.inbox ? { inbox: p.inbox } : {}), ...(p.pqRoot ? { pqRoot: p.pqRoot } : {}) } : null;
+    case "account.record": { // the credentials a browser has, by the start of their signature; and some this device asked for
+      const add = p.add;
+      if (!Array.isArray(p.have) || p.have.length > 600 || !p.have.every((x) => typeof x === "string" && /^[0-9a-f]{24}p?$/.test(x)) || !Number.isSafeInteger(p.seq) || Number(p.seq) < 0
+        || (add !== undefined && (!Array.isArray(add) || add.length > 50 || !add.every(isAccountCred)))) return null;
+      return { have: p.have, seq: p.seq, ...(add ? { add } : {}) };
+    }
     case "account.revoke": return isRevocations(p.revoked) ? { revoked: p.revoked } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;
     case "rtc.open": { // the tab's direct channel (shared/rtcrpc.ts); only ever accepted inside an authenticated E2E session

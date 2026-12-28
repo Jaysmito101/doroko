@@ -2,9 +2,8 @@ import { randomBytes } from "node:crypto";
 import { browserApprovalText, verifySig } from "../shared/account.ts";
 import { isInboxPublic, type InboxPublic } from "../shared/sealbox.ts";
 import { isPqPublic } from "../shared/pqsig.ts";
-import type { Session } from "./auth.ts";
+import { rootOf, type Session } from "./auth.ts";
 import { sawActivity } from "./usage.ts";
-import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { hit } from "./ratelimit.ts";
 
@@ -59,8 +58,8 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
     const r = mine(b?.id);
     if (!r || r.answer) return err(404, "that request is gone");
     if (typeof b?.sealed !== "string" || b.sealed.length > 96_000 || !/^s1\.[A-Za-z0-9+/]+={0,2}$/.test(b.sealed)) return err(400, "invalid answer");
-    const key = db.query<{ root_pk: string }, [string]>("SELECT root_pk FROM account_keys WHERE user_id = ?").get(s.userId);
-    if (!key || typeof b.sig !== "string" || !verifySig(key.root_pk, browserApprovalText(r.id, b.sealed), b.sig)) {
+    const root = rootOf(s.userId);
+    if (!root || typeof b.sig !== "string" || !verifySig(root, browserApprovalText(r.id, b.sealed), b.sig)) {
       return err(403, "approval requires the account key");
     }
     r.answer = b.sealed;

@@ -78,7 +78,7 @@ export function createEncryptedDashboardClient(base: string, signer: BrowserSign
         const { nonce } = JSON.parse(String(message.data));
         const { root, pk } = signer;
         void signer.sign(socketText(base, nonce, root, pk, kx.offer)).then(sig =>
-          ws.send(JSON.stringify({ t: "e2e_open", ...kx.offer, root, pk, sig })));
+          ws.send(JSON.stringify({ t: "e2e_open", ...kx.offer, root, pk, sig, ...(signer.cred ? { cred: signer.cred } : {}), ...(signer.revoked ? { revoked: signer.revoked } : {}) })));
         return;
       }
       const event = parseDashEvent(String(message.data));

@@ -224,7 +224,7 @@ function connect() {
         pendingKx = initiateKeyExchange();
         const offer = pendingKx.offer;
         const sig = await signer.sign(socketText(location.origin, nonce, root, pk, offer));
-        if (sock === s && s.readyState === 1) s.send(JSON.stringify({ t: "e2e_open", ...offer, root, pk, sig }));
+        if (sock === s && s.readyState === 1) s.send(JSON.stringify({ t: "e2e_open", ...offer, root, pk, sig, cred: signer.cred, ...(signer.revoked ? { revoked: signer.revoked } : {}) }));
       })().catch(() => s.close(1008, "handshake failed"));
       return;
     }

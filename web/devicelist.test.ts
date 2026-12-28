@@ -1,24 +1,27 @@
 import { expect, test } from "bun:test";
-import { differs, mergeDevices, type Told } from "./devicelist.ts";
+import { differs, mergeDevices, type Here, type Listed, type Told } from "./devicelist.ts";
 
+const pk = (c: string) => c.repeat(64);
 const told: Told[] = [
-  { id: "a", own: "PC", alias: "Desk", group: "Home", favorite: false, os: "win32", arch: "x64", version: "2.0.0", protocol: 9, seen: 500, online: true },
-  { id: "b", own: "server", favorite: true, os: "linux", arch: "x64", version: "1.0.0", protocol: 8, seen: 400, online: false },
+  { id: "a", pk: pk("a"), own: "PC", alias: "Desk", group: "Home", favorite: false, os: "win32", arch: "x64", version: "2.0.0", protocol: 9, seen: 500, online: true },
+  { id: "b", pk: pk("b"), own: "server", favorite: true, os: "linux", arch: "x64", version: "1.0.0", protocol: 8, seen: 400, online: false },
 ];
-test("names, groups and last seen come from the devices; a connected device's version from the server, which heard it first", () => {
-  const got = mergeDevices([{ id: "a", name: "PC", online: true, version: "2.0.1", last_seen: 0 }, { id: "b", name: "renamed", online: false, version: "0.9.0", last_seen: 0 }, { id: "new", name: "new", online: false, last_seen: 3 }], told, true, 1000);
+const here = (...devices: Listed[]): Here => ({ latest: "2.0.0", protocol: 9, devices });
+const account = (removed: string[] = [], ...devices: { id: string; name: string; pk: string }[]) => ({ devices, removed });
+test("names, groups and last seen come from the devices; a connected device's version from itself, by way of the server", () => {
+  const got = mergeDevices(here({ id: "a", pk: pk("a"), name: "PC", online: true, version: "2.0.1", protocol: 9 }, { id: "new", pk: pk("e"), name: "new", online: true }), told, account(), 1000);
   expect(got.map((d) => d.id)).toEqual(["b", "a", "new"]); // the favorite first
-  expect(got[1]).toMatchObject({ name: "Desk", own: "PC", alias: "Desk", group: "Home", version: "2.0.1", last_seen: 1000, shared: true });
-  expect(got[0]).toMatchObject({ name: "renamed", version: "1.0.0", last_seen: 400 });
-  expect(got[2]).toEqual({ id: "new", name: "new", online: false, last_seen: 3 }); // not authorized yet: only the server knows it
+  expect(got[1]).toMatchObject({ name: "Desk", own: "PC", alias: "Desk", group: "Home", version: "2.0.1", os: "win32", online: true, last_seen: 1000, shared: true, freshness: "ahead" });
+  expect(got[0]).toMatchObject({ name: "server", online: false, version: "1.0.0", last_seen: 400, freshness: "outdated", protocolAhead: false });
+  expect(got[2]!.shared).toBeUndefined(); // not authorized yet: only the server knows it
 });
-test("a device the server removed is not listed; without the server, one this browser never saw is", () => {
-  expect(mergeDevices([], told, true)).toEqual([]);
-  expect(mergeDevices([{ id: "a", name: "PC", online: false, version: "1.9.0" }], told, false, 1000)).toMatchObject([{ id: "b", online: false }, { id: "a", version: "2.0.0" }]);
-});
-test("a name that was taken away again is gone", () => {
-  const [d] = mergeDevices([{ id: "b", name: "Attic", own: "renamed", alias: "Attic", group: "Old", online: false }], [told[1]!], false);
-  expect(d).toMatchObject({ name: "renamed" }); expect(d!.alias).toBeUndefined(); expect(d!.group).toBeUndefined();
+test("a device only this browser's record knows is listed, one that was removed or left is not", () => {
+  const c = { id: "c", name: "nas", pk: pk("c") };
+  expect(mergeDevices(here(), told, account([], c)).map((d) => d.id)).toEqual(["b", "a", "c"]);
+  expect(mergeDevices(here({ id: "a", pk: pk("a"), name: "PC", online: true }), told, account([pk("a")], c)).map((d) => d.id)).toEqual(["b", "c"]);
+  expect(mergeDevices(here(), [{ id: "c", pk: pk("c"), own: "nas", favorite: false, gone: "sig" }], account([], c))).toEqual([]);
+  // added again with a new key: what is known of the old one does not hide it
+  expect(mergeDevices(here(), [{ id: "c", pk: pk("c"), own: "nas", favorite: false, gone: "sig" }], account([pk("c")], { ...c, pk: pk("d") }))).toMatchObject([{ id: "c", pk: pk("d") }]);
 });
 test("a later beat alone is no reason to load a list again", () => {
   expect(differs(told, told.map((t) => ({ ...t, seen: 900, online: false })))).toBe(false);

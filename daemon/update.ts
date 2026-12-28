@@ -8,12 +8,14 @@ import { builtLibc, platformKey } from "../shared/platform.ts";
 import { releaseHash } from "../shared/updateapproval.ts";
 import type { ActivityEvent } from "../shared/activity.ts";
 import { note } from "./activity.ts";
-import { NOT_AUTHORIZED, pinned, requireUpdateApproval } from "./account.ts";
+import { NOT_AUTHORIZED, requireUpdateApproval, state as accountState } from "./account.ts";
 import type { Config } from "./config.ts";
 import { downloadTo } from "./download.ts";
+import { loadIdentity } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
+import { updateRequest } from "./serverauth.ts";
 import { bootExePath, installedExe, isDev, isInstalledBinary, restartProcess } from "./service.ts";
 import { patchStatus } from "./status.ts";
 import { sendNotice } from "./uplink.ts";
@@ -150,10 +152,9 @@ export function assertSafeExecution(logger?: Logger): void {
 
 export async function fetchRelease(cfg: Config): Promise<Release> {
   const r = await fetch(`${cfg.server}/api/device/release`, {
-    headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}`, "x-doroko-protocol": String(PROTOCOL_VERSION) },
+    headers: { "x-doroko-protocol": String(PROTOCOL_VERSION) },
     redirect: "error", signal: AbortSignal.timeout(15_000),
   });
-  if (r.status === 401) throw new Error("the server does not recognise this device");
   if (!r.ok) {
     let reason = "";
     try { const errBody = (await r.json()) as { error?: unknown }; if (typeof errBody?.error === "string") reason = errBody.error; } catch {}
@@ -202,17 +203,18 @@ export function authorizeRelease(release: Release, by: UpdateAuthority) {
 /** Keep the request alive only while this command is waiting. The daemon may be stopped or refused by the server. */
 export async function requestCliApproval(cfg: Config, chk: UpdateCheck & { release: Release }, log: (msg: string) => void): Promise<UpdateAuthority> {
   if (isDev || !isInstalledBinary()) throw new Error("only the installed copy of doroko can update itself");
-  if (!pinned()) throw new Error(NOT_AUTHORIZED);
+  const account = accountState();
+  if (!account) throw new Error(NOT_AUTHORIZED);
   const verified = verifyReleaseManifest(chk.release);
   if (!chk.platform || !verified.platforms[chk.platform]) throw new Error(`the server has no build for ${platform()}/${arch()}`);
   const cliRequest = crypto.randomUUID();
-  const body = JSON.stringify({ cliRequest, release: releaseHash(chk.release.signed!) });
+  const release = releaseHash(chk.release.signed!), identity = loadIdentity(configDir());
   const until = Date.now() + 10 * 60_000;
   let announced = false;
   while (Date.now() < until) {
     const res = await fetch(`${cfg.server}/api/device/update-request`, {
-      method: "POST", body, redirect: "error", signal: AbortSignal.timeout(15_000),
-      headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}`, "content-type": "application/json" },
+      method: "POST", body: JSON.stringify(await updateRequest(cfg, identity, account.cred, cliRequest, release)), redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { "content-type": "application/json" },
     });
     const data = await res.json().catch(() => null) as { error?: string; pending?: boolean; approval?: unknown } | null;
     if (!res.ok) throw new Error(data?.error || `could not request update approval (HTTP ${res.status})`);
