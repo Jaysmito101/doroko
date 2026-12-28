@@ -412,7 +412,7 @@ const presenceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const presenceRetry = new WeakMap<{ until: number }, number>();
 /** How agents take turns: messages this close together are read as one; the next agent reads once the one before it is done, or has been at it this long.
  * There is no limit on how long they talk: they end it themselves, or the person stops them. */
-const PACE = { after: 1100, space: 20_000 };
+const PACE = { after: 350, space: 20_000 };
 const mainOf = (t: Thread) => t.desk?.persona ?? HOST;
 const exchangeMessage = (turn: Turn) => !turn.imported && !turn.presence && !turn.update && !turn.read && turn.state === "done" &&
   (!!turn.message || !turn.quiet && turn.via !== "compact" && (persons(turn) || !!textOf(turn)));
@@ -422,6 +422,19 @@ const presenceMessage = (t: Thread) => aired(t).filter(exchangeMessage).reduce<T
 const fromPerson = (turn: Turn) => !!turn.message || persons(turn);
 /** Whose reply it is, also when it holds the person's words that it answers. */
 const writer = (t: Thread, turn: Turn) => turn.message ? undefined : (turn.guest || turn.via === "persona" ? turn.persona?.id : undefined) ?? mainOf(t);
+const replyRechecks = new WeakMap<Thread, Map<string, Set<Turn>>>();
+export const unreadBeforeReply = (t: Thread, id: string) => replyRechecks.get(t)?.get(id);
+export const replyContext = (t: Thread) => new Set(aired(t).filter(exchangeMessage));
+export const RECHECK_REPLY = "[Your previous draft was held because this thread moved on. Read the new messages together before deciding what to say. Use any work already done, avoid repeating it, and share what still belongs in this thread.]\n\n";
+export function holdStaleReply(t: Thread, id: string, seen: Set<Turn>): boolean {
+  const unread = new Set(aired(t).filter((x) => exchangeMessage(x) && writer(t, x) !== id && !seen.has(x)));
+  if (!unread.size) return false;
+  const byAgent = replyRechecks.get(t) ?? new Map<string, Set<Turn>>();
+  byAgent.set(id, unread);
+  replyRechecks.set(t, byAgent);
+  return true;
+}
+export function checkedReplyContext(t: Thread, id: string) { replyRechecks.get(t)?.delete(id); }
 const attendanceRef = (t: Thread, id: string) => id === HOST ? hostRef(t) : personas.get(id);
 const guestHere = (t: Thread, id: string) => id === mainOf(t) || !!t.attendance?.[id] && personas.enabled() && !closed(t) && readsIn(t, id);
 const workingHere = (t: Thread, id: string) => id === HOST ? !!chat.sessionRunning(t) : running.get(id)?.job.thread === t.id ||
@@ -563,7 +576,10 @@ function readUpTo(t: Thread, id: string): number {
   return own?.startedAt ?? (asked ? asked.startedAt - 1 : 0);
 }
 /** What others said here since then, oldest first. */
-const saidAfter = (t: Thread, id: string, after: number) => aired(t).filter((x) => exchangeMessage(x) && writer(t, x) !== id && when(x) > after).sort((a, b) => when(a) - when(b));
+const saidAfter = (t: Thread, id: string, after: number) => {
+  const recheck = unreadBeforeReply(t, id);
+  return aired(t).filter((x) => exchangeMessage(x) && writer(t, x) !== id && (when(x) > after || recheck?.has(x))).sort((a, b) => when(a) - when(b));
+};
 export function seatRead(t: Thread, id: string) {
   const seat = t.attendance?.[id], last = presenceMessage(t);
   if (!seat || !last) return;
@@ -591,7 +607,7 @@ export function readingNote(t: Thread, me: Pick<Persona, "id" | "name">, fresh: 
     : to.includes(me.id) ? "The person's last message is for you" + (to.length > 1 ? `, and for ${to.filter((id) => id !== me.id).map((id) => nameIn(t, id)).join(" and ")}: do your part.` : ".")
     : to.length ? `The person's last message is for ${to.map((id) => nameIn(t, id)).join(" and ")}, not for you. Leave it to them, unless something important would be missed.`
     : page ? "The person's last message is for you: this is your own page with them." : "The person's last message names nobody. If it continues an exchange with one of you, it is for that one.";
-  return `[${page ? "New messages on your own page" : `New messages in the chat ${JSON.stringify(one(safeText(t.title)))} (${t.id}), which you take part in`}. You read them here, in your own session, and remember them.
+  return (unreadBeforeReply(t, me.id) ? RECHECK_REPLY : "") + `[${page ? "New messages on your own page" : `New messages in the chat ${JSON.stringify(one(safeText(t.title)))} (${t.id}), which you take part in`}. Read the new messages as one exchange before deciding whether to speak.
 You are ${name}. Lines marked "You (${name})" are your own earlier words; every other name is somebody else.${here.length ? ` Also here: ${here.join(", ")}.` : ""}${busy.length ? ` Answering or working right now: ${[...new Set(busy)].join(", ")}.` : ""}
 ${whom}
 Decide like a colleague in the room:
@@ -686,10 +702,11 @@ function finishParticipation(t: Thread, turn: Turn) {
 }
 
 /** What was said while it works. That counts as read, so it is not called for it again. */
-function conversationUpdates(t: Thread, persona: string, after: number) {
+function conversationUpdates(t: Thread, persona: string, after: number, seen?: Set<Turn>) {
   if (!guestHere(t, persona)) return { after, text: "" };
-  const unread = aired(t).filter((x) => x.state === "done" && !x.presence && writer(t, x) !== persona && when(x) > after);
+  const unread = aired(t).filter((x) => exchangeMessage(x) && writer(t, x) !== persona && (seen ? !seen.has(x) : when(x) > after)).sort((a, b) => when(a) - when(b));
   const given: Turn[] = [], text = safeText(saidTo(t, persona, unread, 5000, given)), p = personas.get(persona);
+  if (text) for (const x of given) seen?.add(x);
   if (p) chat.received(t, refOf(p), given);
   if (unread.length) { seatRead(t, persona); chat.kit.saveSoon(t); }
   return { after: Math.max(after, ...unread.map(when)), text };
@@ -845,7 +862,8 @@ function briefing(d: DeskThread, job: DeskJob, place: DeskPlace | undefined, t: 
   if (t?.desk && job.from) return `[A private message from ${t.title}, another of the person's agents. Your answer goes to it alone; the person can read both on your pages. Be brief.]\n\n`;
   if (!place) return ""; // deskReminder identifies the DM or chat on every turn.
   const since = resumed ? d.desk.heard[place.thread] ?? 0 : 0;
-  const news = t ? aired(t).filter((x) => x.id !== job.turn && x.state !== "running" && x.endedAt > since && !(since && x.persona?.id === d.desk.persona && x.via !== "persona")) : [];
+  const recheck = t && job.participation ? unreadBeforeReply(t, d.desk.persona) : undefined;
+  const news = t ? aired(t).filter((x) => x.id !== job.turn && x.state !== "running" && (when(x) > since || recheck?.has(x)) && !(since && x.persona?.id === d.desk.persona && x.via !== "persona")) : [];
   const heard = job.remote ? job.remote.heard : (since || t?.desk ? "" : t?.summary ? `Summary of the beginning:\n${t.summary}\n\n` : "") + (t ? saidTo(t, d.desk.persona, since ? news : news.filter((x) => t.desk || t.turnList.indexOf(x) >= (t.compactedAt ?? 0)), undefined, used) : "");
   return `[Thread ${place.thread}${heard ? ` · ${since ? "New messages" : "History"}:\n\n${heard}\n\n` : ""}]\n\n`
     + (t && since ? reactions(d, t.turnList.filter((x) => x.id !== job.turn && !news.includes(x)), since) : "")
@@ -860,7 +878,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
   if (!own) { d.turnList.push(turn); d.turns = d.turnList.length; }
   delete turn.held; // (its start stays when it was asked for: conversations are shown in that order)
   if (place) { if (!job.participation && !job.invite) place.turn.blocks = turn.blocks; delete place.turn.held; }
-  const room = job.participation && !job.remote ? target ?? d : undefined; let answers: Turn | undefined; // the conversation it reads, and the message it answers
+  const room = job.participation && !job.remote ? target ?? d : undefined; let answers: Turn | undefined, seen: Set<Turn> | undefined;
   const mine: Turn[] = [turn], above: Turn[] = [], there: Turn[] = place ? [place.turn] : []; let hasRead = false; // what it gets to read, on its own page and in the chat
   const r: Running = { job, turn, ...(place ? { place } : {}), stopped: false, errands: job.errands ?? 0, done, bump: () => {
     if (room && p) headsUp(room, turn, refOf(p), turn.blocks);
@@ -897,6 +915,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     if (room) { // worked out now, not when it was called: more may have been said while it waited
       const fresh = saidAfter(room, persona, job.after ?? 0), asked = fresh.filter(fromPerson); answers = fresh.at(-1) ?? presenceMessage(room);
       job.prompt = readingNote(room, p, fresh); job.said = aired(room).findLast(fromPerson)?.prompt ?? "";
+      if (job.participation === "work") seen = replyContext(room);
       job.images = asked.flatMap((x) => x.attachments.filter((f) => !f.file).map((f) => f.id)); job.files = asked.flatMap((x) => x.attachments.filter((f) => f.file).map((f) => f.id)); job.mentions = [...new Set(asked.flatMap((x) => x.mentions ?? []))];
       if (room === d) {
         const last = aired(d).findLast((x) => x !== turn && x.state === "done" && !x.update && !x.guest && !x.message && x.via !== "persona");
@@ -912,7 +931,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const location = where && { title: where.title, workspace: where.wsName, device: where.device ?? hostname() };
     const reminder = deskReminder(p.name, hostname(), location, hands, job.from === "Scheduled task" ? "a task the person scheduled" : job.from ? `${one(safeText(job.from), 60)}, another agent` : job.participation ? "new messages in a conversation you take part in" : job.prompt ? "the person" : "a mention of your name in the chat");
     br = bridge.open({ logger, mode: "chat", ws: target?.ws ?? DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, hooks: {
-      mind: mindHooks(logger, d, r, { hands, place: target?.desk ? undefined : target, where }),
+      mind: mindHooks(logger, d, r, { hands, place: target?.desk ? undefined : target, where }, seen),
       team: teamHere(logger, d, r, target, !hints && !job.invite && job.kind !== "compact" && job.participation !== "room"),
       ...(job.remote ? { elsewhere: true as const } : {}),
       ...(job.kind === "compact" ? {} : {
@@ -1004,6 +1023,13 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
       if (final?.k === "text" && /^\s*DM:/i.test(final.text)) { turn.privateReply = true; final.text = final.text.replace(/^\s*DM:\s*/i, ""); }
     }
     turn.state = state; turn.endedAt = Date.now(); d.running = false; running.delete(persona); delete d.desk.active;
+    if (room && seen && state === "done") {
+      checkedReplyContext(room, persona);
+      if (holdStaleReply(room, persona, seen) && !turn.privateReply) {
+        turn.blocks = turn.blocks.filter((b) => b.k !== "text");
+        turn.quiet = true;
+      }
+    }
     if (job.participation && state === "done" && !turn.privateReply) {
       if (room) keptQuiet(room, turn, { id: persona, name: d.title }, answers);
       else if (!finalWords(turn.blocks) || /\(no reply\)\W*$/i.test(finalWords(turn.blocks))) { turn.blocks = turn.blocks.filter((b) => b.k !== "text"); turn.quiet = true; }
@@ -1142,7 +1168,7 @@ function roomHooks(logger: Logger, d: DeskThread, r: Running): MindHooks["room"]
   };
 }
 type Hands = { hands: boolean; place?: Thread; where?: DeskPlace };
-function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands): MindHooks {
+function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: Set<Turn>): MindHooks {
   const owner = `desk:${d.id}`, name = d.title;
   /** A planned task that plans another one could go on forever: that is what "every" is for. */
   const mayPlan = () => { if (!o.hands) throw new ApiError(409, "not for this message: just answer it"); if (r.job.from === "Scheduled task" || r.job.prompt.startsWith("[Scheduled task")) throw new ApiError(409, "this is a planned task itself: do it now. A repeating one is made with every"); };
@@ -1168,7 +1194,7 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands): MindHoo
     if (r.job.participation !== "work") return waitForHelper(sec);
     const result = await waitForHelper(Math.min(sec ?? 15, 15));
     const t = threads.get(r.job.thread), remote = r.job.remote?.place;
-    const updates = t ? conversationUpdates(t, d.desk.persona, readUntil) : remote?.device ?
+    const updates = t ? conversationUpdates(t, d.desk.persona, readUntil, seen) : remote?.device ?
       await askPeer<{ after: number; text: string }>(await openChannel(remote.device), { op: "desk", q: "updates", persona: d.desk.persona, thread: remote.thread, job: r.job.id, after: readUntil }).catch(() => undefined) : undefined;
     if (!updates?.text) return result;
     r.heard = readUntil = updates.after;
@@ -1748,7 +1774,7 @@ const ready = (d: DeskThread, now: number) => !running.has(d.desk.persona) && !d
 
 // ---------------- chats on another device ----------------
 /** This device asked an agent that lives on another one: it follows the reply, and runs the helpers it wants here, where the chat is. */
-type RemoteCall = { thread: string; turn: string; stopped: boolean; persona: string; dev: string; job: string };
+type RemoteCall = { thread: string; turn: string; stopped: boolean; persona: string; dev: string; job: string; seen?: Set<Turn> };
 const remoteCalls = new Set<RemoteCall>();
 async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: Call) {
   const dev = p.home!.name, me: RemoteCall = { thread: t.id, turn: turn.id, stopped: false, persona: p.id, dev, job: "" }, pages = pagesFrom((id) => t.turnList.some((x) => x !== turn && x.blocks.some((b) => (b.k === "widget" || b.k === "ask") && b.id === id))), told = new Set<string>(); remoteCalls.add(me);
@@ -1759,9 +1785,11 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
     if (t.mentor) { const v = await mentorSays(t, p.name, c.said); hints = v.say !== "allow"; if (v.say === "no") { turn.blocks.push({ k: "notice", level: "info", title: "Mentor: not yet", body: v.why }); state = "done"; return; } }
     const given: Turn[] = [turn], open = aired(t).filter((x) => x !== turn && x.state !== "running" && (t.desk || t.turnList.indexOf(x) >= (t.compactedAt ?? 0))); let hasRead = false;
     const fresh = c.participation ? saidAfter(t, p.id, c.after ?? 0) : [], lastRead = c.participation ? open.findLastIndex((x) => x.reads?.some((y) => y.id === p.id)) : -1; // its session there has the rest
-    if (c.participation) { answers = fresh.at(-1) ?? presenceMessage(t); c = { ...c, prompt: readingNote(t, p, fresh) }; }
+    if (c.participation) { answers = fresh.at(-1) ?? presenceMessage(t); c = { ...c, prompt: readingNote(t, p, fresh) }; me.seen = replyContext(t); }
     seatRead(t, p.id);
-    const secret = !!t.desk && !!c.from, heard = secret ? "" : ((lastRead < 0 && (c.participation || c.invite) ? openedFrom(t) : "") + (lastRead < 0 && t.summary && !t.desk ? `Summary of the beginning:\n${t.summary.slice(0, 6000)}\n\n` : "") + saidTo(t, p.id, open.slice(Math.max(0, lastRead - 1)), 14_000, given)).slice(-20_000);
+    const firstFresh = fresh.length ? open.findIndex((x) => fresh.includes(x)) : -1;
+    const from = Math.max(0, Math.min(lastRead - 1, firstFresh < 0 ? open.length : firstFresh));
+    const secret = !!t.desk && !!c.from, heard = secret ? "" : ((lastRead < 0 && (c.participation || c.invite) ? openedFrom(t) : "") + (lastRead < 0 && t.summary && !t.desk ? `Summary of the beginning:\n${t.summary.slice(0, 6000)}\n\n` : "") + saidTo(t, p.id, open.slice(from), 14_000, given)).slice(-20_000);
     const op = { op: "desk", q: "call", persona: p.id, ...(c.from ? { delegated: true } : {}), ...(c.participation ? { participation: true } : {}), prompt: ((c.from && !c.delivery && c.prompt ? askedBy(c.from) : "") + (c.prompt ?? "")).slice(0, LIMITS.prompt), said: c.said.slice(0, LIMITS.prompt), heard, title: one(secret ? `Private message from ${t.title}` : t.desk ? `Direct messages with ${t.title}` : t.title), thread: t.id, wsName: one(t.desk ? "private" : wsName(t.ws)), ...(hints ? { hints: true } : {}), team: secret || c.participation ? "" : c.invite ? inviteNote(t, one(c.from ?? "Another agent", 60)) : company(t, p.id, c.next, c.left ?? ROUND - 1).slice(0, 6000) } as PeerOp;
     const mates = team(logger, t, () => turn.id, { persona: p.id, name: p.name, left: c.participation || (c.left ?? ROUND - 1) > 0 ? 0 : -1, stopped: () => me.stopped }, 5000), did = new Set<string>();
     const reports = new Map<string, { id: string; state: string; report: string }>();
@@ -1790,9 +1818,14 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
       // what came from there is shown here, never trusted: only plain kinds, and helpers only as the ones started below
       const blocks = g.blocks.flatMap((b): Block[] => b.k === "helper" ? [mine.get(b.id) ?? b] : b.k === "widget" || b.k === "progress" || b.k === "ask" ? pages.block(b) : ["text", "tool", "error", "notice"].includes(b.k) ? [b] : []);
       blocks.push(...files);
-      if (c.participation) headsUp(t, turn, refOf(p), blocks);
+      let stale = false;
+      if (me.seen && g.state === "done" && !me.stopped) {
+        checkedReplyContext(t, p.id);
+        stale = holdStaleReply(t, p.id, me.seen);
+      }
+      if (c.participation && !stale) headsUp(t, turn, refOf(p), blocks);
       if (c.invite) invited = blocks;
-      turn.blocks = c.invite ? [] : c.participation ? publicWork(blocks, g.state === "done" && !me.stopped, g.privateReply) : blocks;
+      turn.blocks = c.invite ? [] : c.participation ? publicWork(blocks, g.state === "done" && !me.stopped && !stale, g.privateReply) : blocks;
       touchTurn(t, turn);
       for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting" && !told.has(b.id)) { told.add(b.id); sendNotice(askNotice(t.ws, t.id, b)); } else if (b.k === "ask" && b.state !== "waiting" && told.has(b.id)) settled();
       if (g.want && c.invite) tell(g.want.id, "error", "not now: only say whether you join");
@@ -1852,7 +1885,7 @@ export function serve(logger: Logger, device: string, op: DeskOp): unknown {
     const t = threads.get(op.thread);
     const call = [...remoteCalls].find((x) => x.thread === op.thread && x.persona === op.persona && x.job === op.job && x.dev.toLowerCase() === device.toLowerCase() && !x.stopped);
     if (!call || !t || !guestHere(t, op.persona)) throw new ApiError(403, "this agent is no longer following the conversation");
-    return conversationUpdates(t, op.persona, op.after);
+    return conversationUpdates(t, op.persona, op.after, call.seen);
   }
   if (op.q === "look") {
     const d = deskOf(op.persona);
@@ -1897,7 +1930,7 @@ export function serve(logger: Logger, device: string, op: DeskOp): unknown {
 const ended = new Map<string, Turn>();
 
 hooks.desks = { call, talk, nextIn, callNamed, stopIn, stopTurn, compact, stop, deskOf, reachable, closed, teamOf: team, lurk, readingIn, forget, widgetAway, answerAway,
-  joinConversation, bringGuests, leaveConversation, presenceOf, checkConversation };
+  joinConversation, bringGuests, leaveConversation, presenceOf, checkConversation, unreadBeforeReply, replyContext, checkedReplyContext, holdStaleReply, RECHECK_REPLY };
 function growAfterWork(logger: Logger, d: DeskThread, note: string) {
   if (!personas.view().settings.grow) return;
   d.personaGrown = (d.personaGrown ?? 0) + 1;

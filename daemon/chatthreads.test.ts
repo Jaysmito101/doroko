@@ -611,6 +611,18 @@ test("an agent reads in its own session: its lines are its own, it knows whom a 
     expect(guestNote).toContain('Use the "DM:" prefix only if');
     expect(desks.readingNote({ ...t, desk: { persona: ben.id } }, ben, [ask])).toContain("Your reply is posted on your own DM page.");
 
+    const seen = desks.replyContext(t);
+    const followUp = person("One more detail"), correction = says(ann, "A correction"), ownUpdate = says(ben, "I am checking");
+    const sibling = { ...t, turnList: [correction] };
+    t.turnList.push(followUp, correction, ownUpdate);
+    expect(desks.holdStaleReply(t, ben.id, seen)).toBe(true);
+    expect([...desks.unreadBeforeReply(t, ben.id)!]).toEqual([followUp, correction]);
+    expect(desks.unreadBeforeReply(sibling, ben.id)).toBeUndefined();
+    expect(desks.readingNote(t, ben, [followUp, correction])).toStartWith(desks.RECHECK_REPLY);
+    desks.checkedReplyContext(t, ben.id);
+    expect(desks.holdStaleReply(t, ben.id, desks.replyContext(t))).toBe(false);
+    t.turnList.splice(-3);
+
     const nod = says(ann, "👍"); expect(desks.keptQuiet(t, nod, ann, hey)).toBe(true); expect([nod.quiet, nod.blocks, hey.reacts[0].id]).toEqual([true, [], ann.id]);
     const heart = says(ann, "❤️"); desks.keptQuiet(t, heart, ann, ask); expect(ask.reacts[0]).toMatchObject({ id: ann.id, on: "ask" });
     const silent = says(ann, "(no reply)"); expect(desks.keptQuiet(t, silent, ann, hey)).toBe(true);
