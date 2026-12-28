@@ -190,9 +190,8 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
     const user = !unprompted(turn) && <UserMessage turn={turn} at={at} onEdit={edit ? (t) => fn.current.onEdit?.(t) : undefined} />;
     return <div class={"turn" + (inDesk && source ? " desk-from-chat" : "")}>
       {context}
-      {scheduled ? <div class="desk-task"><Icon name="calendar" size={16} /><div><b>Scheduled task</b><p>{task}</p></div></div> :
-        inDesk && source && user && turn.state !== "running" ? <details class="desk-prompt"><summary>Original message</summary>{user}</details> : user}
-      <AssistantMessage turn={turn} at={at} latest={latest} compactWork={inDesk} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
+      {!scheduled && (inDesk && source && user && turn.state !== "running" ? <details class="desk-prompt"><summary>Original message</summary>{user}</details> : user)}
+      <AssistantMessage turn={turn} at={at} latest={latest} compactWork={inDesk} scheduledTask={scheduled ? task : undefined} onRetry={canRetry && !unprompted(turn) ? () => fn.current.onRetry(turn) : undefined}
         threads={threads} onThread={onThread ? (open) => fn.current.onThread?.(turn, open) : undefined}
         onSendBack={onSendBack ? (direct) => fn.current.onSendBack?.(turn, direct) : undefined} />
     </div>;

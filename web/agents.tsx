@@ -157,20 +157,24 @@ export function DeskChat({ desk, p, onChange, sourceLink }: { desk: DeskOn; p: P
 // ---------------- in a conversation ----------------
 /** On an agent's own page: which chat a reply went to. */
 export function DeskContext({ dev, turn, source }: { dev: string; turn: Turn; source?: string }) {
+  const [notes, setNotes] = useState(false);
   const p = turn.place;
   if (!p) return null;
   const to = source ?? (p.ws === DESK_WS && !p.device ? href([], { dm: p.thread }) : placeHref(dev, p));
   const title = p.title || "Conversation", k = turn.kept, date = new Date(turn.startedAt);
+  const location = [p.wsName, p.device].filter(Boolean).join(" · ");
   return <div class="desk-context">
     <div class="desk-source">
       <Icon name={turn.read ? "eye" : "message"} size={14} />
       <span class="desk-source-label">{turn.read ? "Read in" : turn.via === "persona" ? "From" : "Reply in"}</span>
-      {to ? <a href={to} class="desk-source-link truncate" title={title}>{title}<Icon name="external" size={12} /></a> : <span class="truncate" title={title}>{title}</span>}
+      {to ? <a href={to} class="desk-source-link truncate" title={location ? `${title} · ${location}` : title}>{title}</a> : <span class="truncate" title={title}>{title}</span>}
       {turn.read && <time dateTime={date.toISOString()} title={date.toLocaleString()}>{date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>}
+      {k && Object.keys(k).length > 0 && <button type="button" class="desk-meta-toggle" aria-expanded={notes} onClick={() => setNotes(!notes)}>
+        <Icon name={notes ? "chevron-down" : "chevron-right"} size={12} /> Notes
+      </button>}
     </div>
-    {(p.wsName || p.device) && <div class="desk-source-meta faint truncate">{[p.wsName, p.device].filter(Boolean).join(" · ")}</div>}
-    {k && Object.keys(k).length > 0 && <details>
-      <summary>Reading notes</summary>
+    {notes && k && <>
+      {location && <div class="faint">{location}</div>}
       <ul class="kept">
         {(k.mark || k.note) && <li>{k.mark && MARKS[k.mark]} {k.note || (k.mark === "agree" ? "Agreed" : k.mark === "warn" ? "Saw a risk" : "Keeps an eye on it")}</li>}
         {k.thought && <li>{k.thought}</li>}
@@ -179,7 +183,7 @@ export function DeskContext({ dev, turn, source }: { dev: string; turn: Turn; so
         {k.back && <li><b>Looks again</b> in {k.back.days} {k.back.days === 1 ? "day" : "days"}: {k.back.what}</li>}
         {k.moved && <li class="faint">Then went to read something else</li>}
       </ul>
-    </details>}
+    </>}
   </div>;
 }
 export type HelperBlock = Extract<Block, { k: "helper" }>;

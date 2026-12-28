@@ -226,7 +226,7 @@ function HelperCard({ b, at }: { b: HelperBlock; at: Place }) {
     {open && <div class="helper-body"><p class="small">{b.task}</p>{turn ? <Reply turn={turn} at={{ ...at, threadId: b.thread, who: undefined }} latest={false} /> : <p class="faint small">{b.thread ? "Loading its steps…" : "Its steps are on the device the chat is on."}</p>}</div>}
   </div>;
 }
-type ReplyProps = { turn: Turn; at: Place; latest: boolean; compactWork?: boolean; onRetry?: () => void;
+type ReplyProps = { turn: Turn; at: Place; latest: boolean; compactWork?: boolean; scheduledTask?: string; onRetry?: () => void;
   threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void };
 export function AssistantMessage(p: ReplyProps) {
   const { turn, threads, onThread } = p;
@@ -237,8 +237,9 @@ export function AssistantMessage(p: ReplyProps) {
   if (turn.via !== "call") return left ? <>{left}<Reply {...p} /></> : <Reply {...p} />;
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }
-function Reply({ turn, at, latest, compactWork, onRetry, threads, onThread, onSendBack }: ReplyProps) {
+function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads, onThread, onSendBack }: ReplyProps) {
   const running = turn.state === "running" && !turn.held;
+  const [showTask, setShowTask] = useState(false);
   const watched = useRef(running), [profile, setProfile] = useState(false), asker = turn.via === "agent" && turn.by !== "Scheduled task" ? turn.by : undefined, askedBy = useAgent(at.devId, asker);
   if (running) watched.current = true;
   const [picked, setPicked] = useState<boolean | null>(null);
@@ -276,7 +277,12 @@ function Reply({ turn, at, latest, compactWork, onRetry, threads, onThread, onSe
   const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? turn.startedAt : turn.endedAt, speaker: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"msg reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
-      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" ? "out of the blue" : asker && <To dev={at.devId} name={asker} p={askedBy} />} time={turn.state === "running" ? 0 : ended} />}
+      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" ? "out of the blue" : asker && <To dev={at.devId} name={asker} p={askedBy} />} time={turn.state === "running" ? 0 : ended}>
+        {scheduledTask !== undefined && <button type="button" class="desk-meta-toggle desk-scheduled" aria-expanded={showTask} onClick={() => setShowTask(!showTask)}>
+          <Icon name="calendar" size={12} /> Scheduled
+        </button>}
+      </Head>}
+      {showTask && scheduledTask && <p class="desk-task-detail">{scheduledTask}</p>}
       {profile && speaker?.persona && createPortal(<ProfileOf who={speaker.persona} onClose={() => setProfile(false)} />, document.body)}
       {turn.state === "running" && turn.held && <div class="agent-wait" role="status"><i aria-hidden="true" /><span>{turn.held}</span>{stopIt("x", "Never mind: take it out of the queue")}</div>}
       <PlanCard turn={turn} running={running} />

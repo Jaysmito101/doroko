@@ -72,26 +72,25 @@ button.seen-by { min-width: 0; min-height: 28px; padding: 2px 0; border: 0; back
   .dm-agent-link span { display: none; }
 }
 .desk-chat { --chat-w: calc(760px + var(--sp-3) * 2); }
-.desk-chat .turn.desk-reading { padding-block: 4px; }
+.desk-chat .turn.desk-reading { padding-block: 2px; }
 .desk-chat .desk-from-chat { gap: var(--sp-2); }
-.desk-context, .desk-task { padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); }
-.desk-source { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--text-2); font-size: var(--fs-sm); }
+.desk-context, .desk-prompt { min-width: 0; font-size: var(--fs-xs); }
+.desk-source { display: flex; align-items: center; gap: 6px; min-height: 27px; color: var(--text-3); }
 .desk-source > svg, .desk-source-label, .desk-source time { flex: none; }
-.desk-source > svg { color: var(--text-3); }
-.desk-source time { margin-left: auto; color: var(--text-3); font-size: var(--fs-xs); }
-.desk-source-link { color: var(--accent); text-underline-offset: 3px; }
-.desk-source-link svg { margin-left: 5px; vertical-align: -1px; }
-.desk-source-meta, .desk-context > details { margin-left: 21px; font-size: var(--fs-xs); }
-.desk-context > details > summary, .desk-prompt > summary { width: fit-content; padding-block: 4px; color: var(--text-2); cursor: pointer; }
-.desk-context > details > summary:hover, .desk-prompt > summary:hover { color: var(--text); }
-.desk-context .kept { margin: 2px 0 4px; padding-left: 0; overflow-wrap: anywhere; }
-.desk-prompt { padding-inline: 10px; font-size: var(--fs-xs); }
+.desk-source time { margin-left: 2px; }
+.desk-source-link { color: var(--text-2); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.desk-source-link:hover { color: var(--accent); }
+.desk-meta-toggle { display: inline-flex; flex: none; align-items: center; gap: 3px; min-height: 26px; padding: 0 4px; border: 0; border-radius: var(--r-2); background: none; color: var(--text-2); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.desk-meta-toggle:hover, .desk-meta-toggle[aria-expanded="true"] { background: var(--surface-2); color: var(--text); }
+.desk-prompt > summary { width: fit-content; padding-block: 4px; color: var(--text-2); cursor: pointer; }
+.desk-prompt > summary:hover { color: var(--text); }
+.desk-context > .faint, .desk-context .kept { margin-left: 20px; padding-left: 0; overflow-wrap: anywhere; }
 .desk-prompt[open] > .msg { margin: 6px 0 4px; font-size: var(--fs-sm); }
-.desk-task { display: flex; align-items: flex-start; gap: 8px; background: var(--accent-soft); }
-.desk-task > svg { flex: none; margin-top: 2px; color: var(--accent); }
-.desk-task > div { min-width: 0; }
-.desk-task b { font-size: var(--fs-xs); color: var(--text-2); }
-.desk-task p { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+.desk-scheduled { padding-inline: 6px; background: var(--surface-2); }
+.desk-task-detail { margin: 2px 0; padding-left: 9px; border-left: 2px solid var(--border-strong); color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); }
+@media (min-width: 900px) {
+  .desk-context, .desk-prompt { padding-left: 32px; }
+}
 .agent-wait { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; font-size: var(--fs-sm); color: var(--text-3); } .agent-wait i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--them, var(--text-3)); animation: agent-wait 1.6s ease-in-out infinite; }
 @keyframes agent-wait { 50% { opacity: .25; } } @media (prefers-reduced-motion: reduce) { .agent-wait i { animation: none; } }
 .agent-stop { width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 50%; color: var(--text-3); } .agent-stop:hover { background: var(--surface-3); color: var(--text); }
