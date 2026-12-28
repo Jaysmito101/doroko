@@ -242,7 +242,8 @@ export type BranchOf = { parent: string; turn: string; n: number; title: string;
 export type BranchView = { /** When its own last message was, and those of the threads below it. */ at?: number; below?: { id: string; at: number }[]; id: string; turn: string; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved };
 export type QueuedView = { id: string; prompt: string; /** Pictures and files. */ images: number; at: number };
 /** A message waiting for the running reply to finish (kept with the conversation on the device). */
-export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer" } & RoundArgs;
+export type QueuedMessage = { id: string; prompt: string; images?: string[]; files?: string[]; mentions?: string[]; model?: string; effort?: string; at: number; via?: "agent" | "event" | "answer";
+  participate?: true; tag?: string[]; only?: boolean } & RoundArgs;
 /** Who answers a message in a conversation several personalities take part in. A seat is a personality's id, or "" for the conversation's own agent. */
 export type RoundArgs = { seat?: string; /** Who answers after this one, in order. */ next?: string[]; /** How many more replies this message may lead to. */ left?: number };
 /** The last one an agent answered (or is answering): messages only for tagged personalities do not count. */

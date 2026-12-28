@@ -306,7 +306,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
       {!running && (text || onRetry || usage || onThread) && <div class={"msg-tools reply-actions" + (latest ? " keep" : "")}>
         {at.who && text && <ReactButton dev={at.devId} thread={at.threadId} turn={turn} />}
         {text && <CopyButton text={text} label="Copy reply" />}
-        {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Reply in a side thread (its own context; this conversation only gets a link)" onClick={() => onThread()} />}
+        {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Open a side thread" onClick={() => onThread()} />}
         {onSendBack && text && <Menu icon="arrow-left" label="Send this reply back to where the thread was opened" title="Send back to where it was opened" items={[
           { icon: "send", label: "Send now", hint: "queued if it is busy", onClick: () => onSendBack(true) },
           { icon: "pencil", label: "Edit in its message box first", onClick: () => onSendBack(false) },
