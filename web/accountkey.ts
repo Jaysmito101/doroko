@@ -1,16 +1,18 @@
-import { identityText, creationText } from "../shared/identity.ts";
+import { identityText } from "../shared/identity.ts";
 import { accountCode, browserApprovalText, clientProofText, clientSdpText, credPqText, credId, credText, credValid, deviceSaysText, inboxText, inboxValid, isAccountCred, pqRootText, pqRootValid, revocationsText, revocationsValid, verifySig, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { isPqPublic, isPqSeed, newPqSeed, pqSigner, verifyPq, type PqSigner } from "../shared/pqsig.ts";
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
 import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
 import type { PqOffer } from "../shared/pqc.ts";
+import { forgetText, handoverId, isWrapped, newerRecovery, openHandover, parseRecoveryFile, recoveryFile, recoveryText, recoveryValid, type Handover, type RecoveryCopy, type Wrapped } from "../shared/recovery.ts";
 
 /**
  * This browser's side of the account key (shared/account.ts).
  *
  *   - Keys are WebCrypto Ed25519 keys stored in IndexedDB as non-extractable CryptoKeys: script on this page can use them, nothing can
  *     read them out. The account root is here only in browsers the owner trusted (by creating the key, or with the recovery code).
- *   - The recovery code never leaves this browser: it decrypts the copy of the root the server keeps, which the server cannot read.
+ *   - The recovery code never leaves this browser: it decrypts the account's recovery copy (shared/recovery.ts), which this browser and
+ *     every device keep. Without a trusted browser it comes from a device (`doroko account recover`) or a file the owner saved.
  *   - Which browsers and devices belong to the account is kept in browsers and on the devices, never by the server.
  *   - Every device session carries a proof: this browser's credential and its signature over that session's own key offer.
  *   - A device must present a credential under the account's root, or the session is refused (unless the owner is authorizing it).
@@ -25,13 +27,15 @@ type Stored = { id: "me"; client?: CryptoKey; clientPk?: string; cred?: AccountC
     /** Devices authorized before the account had that root (id -> Ed25519 key), which only the browser that turned it on may still upgrade. */
     pending?: Record<string, string> } };
 type PqSeeds = { client: string; root?: string };
-type Wrapped = { salt: string; iv: string; ct: string };
-export type InboxBundle = { record: InboxRecord; wrapped: Wrapped };
-export type PqBundle = { record: PqRoot; wrapped: Wrapped };
-export type ServerKey = { pq?: PqBundle | null; rootPk: string | null; wrapped: { salt: string; iv: string; ct: string } | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null };
+/** `wrapped` is missing where only the public half is known. */
+export type InboxBundle = { record: InboxRecord; wrapped?: Wrapped };
+export type PqBundle = { record: PqRoot; wrapped?: Wrapped };
+/** The account as this browser knows it. `wrapped` and what is in `pq` and `inbox` come from the recovery copy; `onServer`: a server from before 0.5.16 still has one too. */
+export type ServerKey = { pq?: PqBundle | null; rootPk: string | null; wrapped: Wrapped | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null; copy?: RecoveryCopy | null; onServer?: boolean };
 
 import type { SignedRelease } from "../shared/release.ts";
 import { saveTurnCopy, turnCopy } from "./turncopy.ts";
+import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { releaseHash, updateApprovalText, type UpdateApproval } from "../shared/updateapproval.ts";
 
 const DB = "doroko-account", STORE = "keys";
@@ -152,7 +156,7 @@ export const onAccountChange = (f: () => void) => { share = f; };
 let server: { at: number; v: ServerKey } | undefined;
 /**
  * The account as this browser knows it. Who belongs to it (credentials) and who no longer does (revocations) is kept here and on the
- * devices, which `syncAccount` compares; the server only has the recovery copy, and remembers the revocations while it runs.
+ * devices, which `syncAccount` compares, and so is the recovery copy. The server only remembers, while it runs, what it was shown.
  */
 export async function serverKey(fresh = false): Promise<ServerKey> {
   if (!fresh && server && Date.now() - server.at < 60_000) return server.v;
@@ -160,25 +164,32 @@ export async function serverKey(fresh = false): Promise<ServerKey> {
   try { r = await api!("/api/account/key" + ((await savedRecord())?.moved ? "" : "?old=1")); }
   catch (e) {
     // The server is away: what this browser knows will do for opening the app and proving itself to devices (they check it themselves).
-    // Reading the recovery copy asks for a fresh one, and waits for the server.
     const known = !fresh && (e as Error)?.name === "ServerAway" ? server?.v ?? await savedRecord() : undefined;
     if (!known) throw e;
-    server = { at: Date.now() - 45_000, v: known };
-    return known;
+    server = { at: Date.now() - 45_000, v: view(known) };
+    return server.v;
   }
   if (!r.ok) throw new Error((r.data as any)?.error ?? "could not load the account key");
   const { old, browsers, ...got } = r.data;
-  const kept = await learn({ ...got, creds: [...(old?.creds ?? []), ...(Array.isArray(browsers) ? browsers.slice(0, 50) : [])] }, old ? old.removed.length ? "later" : "now" : undefined);
-  const v = { ...got, creds: kept.creds, revoked: kept.revoked };
+  const kept = await learn({ ...got, onServer: !!got.wrapped, creds: [...(old?.creds ?? []), ...(Array.isArray(browsers) ? browsers.slice(0, 50) : [])] }, old ? old.removed.length ? "later" : "now" : undefined);
+  const v = view(kept, got);
   server = { at: Date.now(), v };
+  if (!kept.copy && got.wrapped) await adopt(v).catch(() => {}); // what an older server kept: signed, it can move to the devices
+  const pq = (await me()).pq?.root;
+  if (!got.pq && pq && pq.acct === got.rootPk) void api!("/api/account/key/pq", "POST", { record: pq }).catch(() => {}); // it started anew
   if (old?.removed.length) void retire(old.removed).catch(() => {}); // removed on a server from before 0.5.15, which kept no signed list of that
   if (kept.revoked && kept.revoked.seq > (got.revoked?.seq ?? 0)) void api!("/api/account/key/revocations", "POST", { revoked: kept.revoked }).catch(() => {});
-  return v;
+  return server?.v ?? v;
 }
 /** `moved`: what a server from before 0.5.15 stored about browsers and devices is in here. */
 type AccountRecord = ServerKey & { moved?: boolean };
-/** The account's public record, kept in this browser without the parts only the recovery code opens. */
-const without = <T extends { wrapped: Wrapped }>(b: T | null | undefined) => b ? { ...b, wrapped: { salt: "", iv: "", ct: "" } } : b;
+/** Only the signed copy is kept with the parts the recovery code opens; `got`: what an older server has of them. */
+const without = <T extends { wrapped?: Wrapped }>(b: T | null | undefined) => { if (!b) return b; const { wrapped: _, ...rest } = b; return rest; };
+function view(r: AccountRecord, got?: Partial<ServerKey>): ServerKey {
+  const { copy } = r;
+  return { rootPk: r.rootPk, creds: r.creds, revoked: r.revoked, copy: copy ?? null, wrapped: copy?.wrapped ?? got?.wrapped ?? null,
+    inbox: copy?.inbox ?? got?.inbox ?? r.inbox ?? null, pq: copy?.pq ?? got?.pq ?? r.pq ?? null, onServer: !!r.onServer };
+}
 /** Of two lists of removed keys: the later one, unless it lacks some of the other (then `both` has to be signed again). */
 export function laterRevocations(a: Revocations | null | undefined, b: Revocations | null | undefined): { list: Revocations | null; both?: string[] } {
   if (!a || !b) return { list: a ?? b ?? null };
@@ -192,7 +203,8 @@ export function laterRevocations(a: Revocations | null | undefined, b: Revocatio
 async function learn(k: Pick<ServerKey, "rootPk" | "creds" | "revoked"> & Partial<ServerKey>, moved?: "now" | "later"): Promise<AccountRecord> {
   const s = await me(), had = await savedRecord(), rootPk = k.rootPk;
   const mine = s.cred?.acct === rootPk ? s.cred : undefined;
-  const pqRoot = rootPk ? pqRootFor(s, { pq: k.pq ?? had?.pq }, rootPk) : null;
+  const pqRoot = rootPk ? pqRootFor(s, { pq: k.pq ?? k.copy?.pq ?? had?.pq }, rootPk) : null;
+  const brought = rootPk && recoveryValid(k.copy, rootPk, pqRoot) ? k.copy : undefined;
   const known = new Set(had?.rootPk === rootPk ? had?.creds.map(credId) : []);
   const fresh = rootPk ? [...(mine ? [mine] : []), ...k.creds].filter((x) => isAccountCred(x) && !known.has(credId(x)) && credValid(x, rootPk, x.kind, null, null)) : [];
   // one signed before the account's post-quantum root still names a device that has to be upgraded; whoever uses it insists on both signatures
@@ -207,16 +219,83 @@ async function learn(k: Pick<ServerKey, "rootPk" | "creds" | "revoked"> & Partia
         const was = q.result?.v?.rootPk === rootPk ? complete(q.result.v) : undefined, later = laterRevocations(was?.revoked, revoked), by = new Map<string, AccountCred>();
         both = later.both;
         for (const x of [...(was?.creds ?? []), ...fresh]) { const o = by.get(x.pk); if (!later.list?.revoked.includes(x.pk) && (!o || x.iat > o.iat)) by.set(x.pk, x); }
-        v = { rootPk, wrapped: null, pq: without(k.pq ?? was?.pq), inbox: without(k.inbox ?? was?.inbox), creds: [...by.values()].sort((a, b) => a.iat - b.iat).slice(-500), revoked: later.list, ...(moved === "now" || was?.moved ? { moved: true } : {}) };
+        // one from before the account's post-quantum root would not bring that back
+        const copy = newerRecovery(was?.copy && (!pqRoot || was.copy.pq?.record.pk === pqRoot) ? was.copy : undefined, brought);
+        v = { rootPk, wrapped: null, ...(copy ? { copy } : {}), pq: without(k.pq ?? copy?.pq ?? was?.pq), inbox: without(copy?.inbox ?? k.inbox ?? was?.inbox), creds: [...by.values()].sort((a, b) => a.iat - b.iat).slice(-500), revoked: later.list, onServer: k.onServer ?? was?.onServer ?? false, ...(moved === "now" || was?.moved ? { moved: true } : {}) };
         st.put({ id: "server", v });
       };
       t.oncomplete = () => res(v); t.onerror = t.onabort = () => rej(t.error ?? new Error("this browser's storage is unavailable"));
     });
-    if (server && server.v.rootPk === rootPk) server = { at: server.at, v: { ...server.v, creds: out.creds, revoked: out.revoked } };
+    if (server && server.v.rootPk === rootPk) server = { at: server.at, v: view(out, server.v) };
     if (both) void mend(both).catch(() => {});
     return out;
   } finally { db.close(); }
 }
+/** The recovery copy, signed by the account's root: later than the one it replaces, whatever this browser's clock says. */
+async function signCopy(root: Root, parts: Pick<RecoveryCopy, "wrapped" | "inbox" | "pq">, after = 0): Promise<RecoveryCopy> {
+  const body = { v: 1 as const, acct: root.pk, iat: Math.max(Date.now(), after + 1), ...parts }, { sig, pq } = await rootSign(root, recoveryText(body));
+  return { ...body, sig, ...(pq ? { pqsig: pq } : {}) };
+}
+const full = <T extends { wrapped?: Wrapped }>(b: T | null | undefined) => b && isWrapped(b.wrapped, 8192) ? b as T & { wrapped: Wrapped } : undefined;
+/** What a server from before 0.5.16 stored becomes a copy like any other, in a browser that holds the account key. */
+let adopting = false;
+async function adopt(k: ServerKey) {
+  const s = await me();
+  if (adopting || !s.root || !k.rootPk || s.rootPk !== k.rootPk || !isWrapped(k.wrapped)) return;
+  adopting = true;
+  try {
+    const pqRoot = pqRootFor(s, k, k.rootPk), seed = pqRoot ? (await loadSeeds(s))?.root : undefined;
+    if (pqRoot && !seed) return;
+    const pq = full(k.pq), inbox = full(k.inbox);
+    const copy = await signCopy({ key: s.root, pk: k.rootPk, ...(seed ? { pq: pqSigner(seed) } : {}) }, { wrapped: k.wrapped, ...(inbox ? { inbox } : {}), ...(pq ? { pq } : {}) });
+    if (!recoveryValid(copy, k.rootPk, pqRoot)) return;
+    await learn({ rootPk: k.rootPk, creds: [], revoked: null, copy });
+    share();
+  } finally { adopting = false; }
+}
+
+/** Where the recovery copy is besides this browser: devices that said they have it, and whether it was saved as a file. */
+const COPIES = "@copies";
+type Copies = { iat: number; in: string[]; file?: boolean };
+let noting: Promise<unknown> = Promise.resolve();
+function noteCopy(iat: number, change: { dev: string; has: boolean } | { file: true }) {
+  const next = noting.then(async () => {
+    const had = (await readCachedSchedule<Copies>(COPIES))?.value, was: Copies = had?.iat === iat ? had : { iat, in: [] };
+    await writeCachedSchedule(COPIES, "file" in change ? { ...was, file: true } : { ...was, in: [...was.in.filter((d) => d !== change.dev), ...(change.has ? [change.dev] : [])] });
+  });
+  noting = next.catch(() => {});
+  return next;
+}
+export type RecoveryState = { /** This browser has it. */ here: boolean; devices: string[]; file: boolean; onServer: boolean };
+export async function recoveryState(): Promise<RecoveryState> {
+  const k = server?.v ?? await savedRecord().catch(() => undefined), copy = k?.copy, at = copy ? (await readCachedSchedule<Copies>(COPIES).catch(() => null))?.value : undefined;
+  const now = at?.iat === copy?.iat ? at : undefined;
+  return { here: !!copy, devices: now?.in ?? [], file: !!now?.file, onServer: !!k?.onServer };
+}
+/** The copy as a file for the owner to keep: encrypted, and of no use without the recovery code. */
+export async function takeRecoveryFile(): Promise<{ name: string; text: string }> {
+  const copy = (await serverKey()).copy;
+  if (!copy) throw new Error("This browser has no recovery copy yet. Open Doroko while one of your devices is online.");
+  await noteCopy(copy.iat, { file: true });
+  return { name: `doroko-recovery-${copy.acct.slice(0, 6)}.json`, text: recoveryFile(copy) };
+}
+/**
+ * Delete what an older server still has of this account. It cannot be undone, so the recovery code first shows that the copy kept
+ * elsewhere opens, and a device has to have it.
+ */
+export async function forgetServerCopy(code: string): Promise<void> {
+  const { root, rootPk, k } = await rootHere(), codeBytes = bytesFromCode(code);
+  try {
+    if (!k.copy || !(await recoveryState()).devices.length) throw new Error("None of your devices has the recovery copy yet. Open Doroko while one of them is online, then try again.");
+    const own = view({ rootPk, creds: [], revoked: null, wrapped: null, copy: k.copy });
+    await openRoot(own, codeBytes);
+    if (own.pq) await openPqSeed(own, rootPk, root.pq?.pk ?? null, codeBytes);
+  } finally { codeBytes.fill(0); }
+  const r = await api!("/api/account/key/forget", "POST", { sig: await sign(root.key, forgetText(location.origin, rootPk)) });
+  if (!r.ok) throw new Error((r.data as any)?.error ?? "The server did not delete it.");
+  server = undefined;
+}
+
 /** An app from before 0.5.15 kept this without the credentials. */
 const complete = (v: AccountRecord): AccountRecord => ({ ...v, creds: Array.isArray(v.creds) ? v.creds : [], revoked: v.revoked ?? null });
 async function savedRecord(): Promise<AccountRecord | undefined> {
@@ -264,10 +343,14 @@ export async function syncAccount(dev: string): Promise<boolean> {
   const k = await serverKey();
   if (!k.rootPk || !(await me()).cred) return false;
   const seq = k.revoked?.seq ?? 0, was = new Set(k.creds.map(credId));
-  const r = await rpc!<{ creds: AccountCred[]; want: string[]; seq: number; revoked?: Revocations }>(dev, "account.record", { have: [...was], seq });
-  const now = await learn({ rootPk: k.rootPk, creds: Array.isArray(r.creds) ? r.creds.slice(0, 600) : [], revoked: r.revoked ?? null });
+  const r = await rpc!<{ creds: AccountCred[]; want: string[]; seq: number; revoked?: Revocations; copyAt: number; copy?: RecoveryCopy }>(dev, "account.record", { have: [...was], seq, copyAt: k.copy?.iat ?? 0 });
+  const now = await learn({ rootPk: k.rootPk, creds: Array.isArray(r.creds) ? r.creds.slice(0, 600) : [], revoked: r.revoked ?? null, copy: r.copy });
+  if (now.copy) {
+    const there = now.copy.iat > r.copyAt ? await rpc!<{ copyAt: number }>(dev, "account.record", { have: [...was], seq: Number.MAX_SAFE_INTEGER, copyAt: now.copy.iat, copy: now.copy }) : r;
+    await noteCopy(now.copy.iat, { dev, has: there.copyAt === now.copy.iat }).catch(() => {});
+  }
   const give = now.creds.filter((x) => r.want.includes(credId(x)) && was.has(credId(x)));
-  for (let i = 0; i < give.length; i += 8) await rpc!(dev, "account.record", { have: [...was], seq: Number.MAX_SAFE_INTEGER, add: give.slice(i, i + 8) });
+  for (let i = 0; i < give.length; i += 8) await rpc!(dev, "account.record", { have: [...was], seq: Number.MAX_SAFE_INTEGER, copyAt: Number.MAX_SAFE_INTEGER, add: give.slice(i, i + 8) });
   if (now.revoked && now.revoked.seq > r.seq) await rpc!(dev, "account.revoke", { revoked: now.revoked });
   return now.creds.some((x) => !was.has(credId(x))) || (now.revoked?.seq ?? 0) !== seq;
 }
@@ -288,7 +371,7 @@ export async function localState(): Promise<LocalState> {
 /** Create the account key. Returns the recovery code: shown once, never stored or sent anywhere. */
 // ---------- the inbox key: notices are sealed to it on the devices (daemon/uplink.ts) ----------
 /** A new inbox key for the account: its public half signed by the root, its secret encrypted with the recovery code (for other browsers). */
-async function newInbox(root: Root, codeBytes: Uint8Array<ArrayBuffer>): Promise<{ bundle: InboxBundle; secret: InboxSecret; pub: InboxPublic }> {
+async function newInbox(root: Root, codeBytes: Uint8Array<ArrayBuffer>): Promise<{ bundle: Required<InboxBundle>; secret: InboxSecret; pub: InboxPublic }> {
   const k = generateInboxKey(), rootPk = root.pk;
   const body = { v: 1 as const, acct: rootPk, pub: k.pub };
   const record: InboxRecord = { ...body, ...await rootSign(root, inboxText(body)) };
@@ -296,7 +379,7 @@ async function newInbox(root: Root, codeBytes: Uint8Array<ArrayBuffer>): Promise
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(`inbox:${rootPk}`) }, await wrapKeyFor(codeBytes, salt), enc.encode(JSON.stringify(k.secret))));
   return { bundle: { record, wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) } }, secret: k.secret, pub: k.pub };
 }
-async function unwrapInbox(b: InboxBundle, rootPk: string, codeBytes: Uint8Array<ArrayBuffer>): Promise<InboxSecret> {
+async function unwrapInbox(b: Required<InboxBundle>, rootPk: string, codeBytes: Uint8Array<ArrayBuffer>): Promise<InboxSecret> {
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(b.wrapped.iv), additionalData: enc.encode(`inbox:${rootPk}`) }, await wrapKeyFor(codeBytes, unb64(b.wrapped.salt)), unb64(b.wrapped.ct));
   return JSON.parse(new TextDecoder().decode(pt)) as InboxSecret;
 }
@@ -343,7 +426,7 @@ async function wrapPqSeed(seed: string, rootPk: string, codeBytes: Uint8Array<Ar
 /** A new post-quantum root for the account: independent of the Ed25519 one (nothing about it can be worked out from that key), which introduces it. */
 async function newPqRoot(key: CryptoKey, rootPk: string, codeBytes: Uint8Array<ArrayBuffer>) {
   const seed = newPqSeed(), signer = pqSigner(seed), body = { v: 1 as const, acct: rootPk, pk: signer.pk };
-  const bundle: PqBundle = { record: { ...body, sig: await sign(key, pqRootText(body)) }, wrapped: await wrapPqSeed(seed, rootPk, codeBytes) };
+  const bundle: Required<PqBundle> = { record: { ...body, sig: await sign(key, pqRootText(body)) }, wrapped: await wrapPqSeed(seed, rootPk, codeBytes) };
   return { seed, bundle, root: { key, pk: rootPk, pq: signer } satisfies Root };
 }
 
@@ -357,18 +440,12 @@ export async function savedIdentity() {
   return (await me()).cred?.acct;
 }
 
-async function authenticate(client: CryptoKey, cred: AccountCred, setup?: {
-  root: CryptoKey; locator: string; wrapped: Wrapped; inbox: InboxBundle; pq: PqBundle;
-}) {
+/** `created`: the account is new (for the owner's own usage figures, if the server keeps any). */
+async function authenticate(client: CryptoKey, cred: AccountCred, created = false) {
   const { nonce } = await identity<{ nonce: string }>("challenge");
   const rootPk = cred.acct;
   const sig = await sign(client, identityText(location.origin, nonce, rootPk, cred.pk));
-  let create;
-  if (setup) {
-    const { root, ...data } = setup;
-    create = { ...data, signature: await sign(root, creationText(location.origin, nonce, data.locator, data.wrapped, data.inbox)) };
-  }
-  await identity("finish", { nonce, rootPk, cred, sig, create });
+  await identity("finish", { nonce, rootPk, cred, sig, ...(created ? { create: true } : {}) });
   server = undefined;
 }
 
@@ -391,8 +468,7 @@ export async function prepareIdentity(label: string) {
   const inbox = await newInbox(pq.root, codeBytes);
   const client = await newKey(false), seeds: PqSeeds = { client: newPqSeed(), root: pq.seed };
   const cred = await signCred(pq.root, { kind: "client", pk: client.pk, label, iat: Date.now() }, pqSigner(seeds.client).pk);
-  const setup = { root, locator: await locatorFor(codeBytes),
-    wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) }, inbox: inbox.bundle, pq: pq.bundle };
+  const setup = { root, copy: await signCopy(pq.root, { wrapped: { salt: b64(salt), iv: b64(iv), ct: b64(ct) }, inbox: inbox.bundle, pq: pq.bundle }) };
   const code = codeFromBytes(codeBytes);
   codeBytes.fill(0);
   return { client, cred, setup, code, inbox, seeds };
@@ -400,47 +476,71 @@ export async function prepareIdentity(label: string) {
 
 export async function createAccountKey() {
   const { client, cred, setup, code, inbox, seeds } = await prepareIdentity(browserLabel());
-  const pq = { root: setup.pq.record, ...await protectSeeds(seeds) };
+  const pq = { root: setup.copy.pq!.record, ...await protectSeeds(seeds) };
   const protectedInbox = await protectInbox(inbox.secret, inbox.pub);
-  await authenticate(client.priv, cred, setup);
+  await authenticate(client.priv, cred, true);
   try {
     await store({ id: "me", root: setup.root, rootPk: cred.acct, client: client.priv, clientPk: client.pk, cred, pq, ...protectedInbox });
-    return { code, saved: true };
+    await learn({ rootPk: cred.acct, creds: [cred], revoked: null, copy: setup.copy });
+    return { code, saved: true, copy: setup.copy };
   } catch {
-    return { code, saved: false };
+    return { code, saved: false, copy: setup.copy };
   }
 }
 
+/** Where a browser without the recovery copy gets it: the code `doroko account recover` printed on a device, or the text of a recovery file. */
+export type RecoverySource = { device: string } | { file: string };
+/** What a device handed over, which works once: kept until this page closes, for when the recovery code was mistyped. */
+let handed: { id: string; h: Handover } | undefined;
+async function fetched(from: RecoverySource): Promise<Handover> {
+  if ("file" in from) return { copy: parseRecoveryFile(from.file) };
+  const id = await handoverId(from.device);
+  if (handed?.id !== id) handed = { id, h: await openHandover(from.device, (await identity<{ sealed: string }>("handover", { id })).sealed) };
+  return handed.h;
+}
+/** Without a source and signed out: only a server from before 0.5.16 may have the copy, under the recovery code's hash. */
+async function legacyRecovery(codeBytes: Uint8Array<ArrayBuffer>): Promise<ServerKey> {
+  const r = await api!<ServerKey & { error?: string }>("/api/identity/recover", "POST", { locator: await locatorFor(codeBytes) });
+  if (r.status === 404) throw new Error("Your devices keep the recovery copy, not this server. Get it from one of them, or from your recovery file.");
+  if (!r.ok) throw new Error(r.data?.error ?? "Could not ask the server.");
+  return { ...r.data, creds: [] };
+}
 /** Trust this browser with the recovery code: it decrypts the root here, keeps it (non-extractable) and signs this browser's credential. */
-export async function trustWithRecoveryCode(code: string, signedOut = false): Promise<void> {
-  const k = !signedOut ? await serverKey(true) :
-    await identity<ServerKey>("recover", { locator: await locatorFor(bytesFromCode(code)) });
-  if (!k.rootPk || !k.wrapped) throw new Error("This account has no account key yet.");
-  const codeBytes = bytesFromCode(code);
+export async function trustWithRecoveryCode(code: string, signedOut = false, from?: RecoverySource): Promise<void> {
+  const codeBytes = bytesFromCode(code), h = from && await fetched(from);
+  const known = signedOut ? undefined : await serverKey(true);
+  if (h && known && h.copy.acct !== known.rootPk) throw new Error("That is the recovery copy of another account.");
+  const k: ServerKey = h ? view({ rootPk: h.copy.acct, wrapped: null, creds: [], revoked: laterRevocations(h.revoked, known?.revoked).list, copy: h.copy }) : known ?? await legacyRecovery(codeBytes);
+  if (!k.rootPk) throw new Error("This account has no account key yet.");
   const rootPk = k.rootPk;
   let root: Root, pqSeed: string | undefined;
   try {
     const key = await openRoot(k, codeBytes);
-    if (k.pq || (await me()).pq?.root.acct === rootPk) {
-      pqSeed = await openPqSeed(k, rootPk, pqRootFor(await me(), k, rootPk), codeBytes);
+    if (k.pq || known?.pq || (await me()).pq?.root.acct === rootPk) {
+      pqSeed = await openPqSeed(k, rootPk, pqRootFor(await me(), known?.pq ? known : k, rootPk), codeBytes);
       root = { key, pk: rootPk, pq: pqSigner(pqSeed) };
     } else root = { key, pk: rootPk };
   } catch (e) { codeBytes.fill(0); throw e; }
   await trustHere(root, k.pq && pqSeed ? { record: k.pq.record, seed: pqSeed } : undefined, k.revoked, signedOut);
-  const pqRoot = root.pq?.pk ?? null;
+  handed = undefined;
+  if (h?.ice) await saveTurnCopy(h.ice).catch(() => {}); // so it can reach a device that needs a relay
+  if (k.copy) await learn({ rootPk, creds: [], revoked: k.revoked, copy: k.copy });
+  else await adopt(k);
+  const pqRoot = root.pq?.pk ?? null, inboxed = full(k.inbox);
   try { // the inbox key: this browser can read notices too (an account made before inbox keys gets one now)
-    if (k.inbox && inboxValid(k.inbox.record, rootPk, pqRoot)) await keepInbox(await unwrapInbox(k.inbox, rootPk, codeBytes), k.inbox.record.pub);
-    else if (!k.inbox && !signedOut) {
-      const inbox = await newInbox(root, codeBytes);
-      const r = await api!("/api/account/key/inbox", "POST", { inbox: inbox.bundle });
-      if (r.ok) await keepInbox(inbox.secret, inbox.pub);
+    if (inboxed && inboxValid(inboxed.record, rootPk, pqRoot)) await keepInbox(await unwrapInbox(inboxed, rootPk, codeBytes), inboxed.record.pub);
+    else if (!k.inbox && k.wrapped) {
+      const inbox = await newInbox(root, codeBytes), pq = full(k.pq);
+      await learn({ rootPk, creds: [], revoked: null, copy: await signCopy(root, { wrapped: k.wrapped, inbox: inbox.bundle, ...(pq ? { pq } : {}) }, (await savedRecord())?.copy?.iat) });
+      await keepInbox(inbox.secret, inbox.pub);
+      share();
     }
   } finally { codeBytes.fill(0); server = undefined; }
 }
 
 /** The account's Ed25519 root, decrypted with the recovery code and kept non-extractable. */
 async function openRoot(k: ServerKey, codeBytes: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  if (!k.rootPk || !k.wrapped) throw new Error("This account has no account key yet.");
+  if (!k.rootPk || !k.wrapped) throw new Error("This browser has no recovery copy yet. Open Doroko while one of your devices is online, or get the copy from a device or your recovery file.");
   let pkcs8: Uint8Array<ArrayBuffer>;
   try {
     pkcs8 = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(k.wrapped.iv), additionalData: enc.encode(k.rootPk) }, await wrapKeyFor(codeBytes, unb64(k.wrapped.salt)), unb64(k.wrapped.ct)));
@@ -453,7 +553,8 @@ async function openRoot(k: ServerKey, codeBytes: Uint8Array<ArrayBuffer>): Promi
 }
 /** The post-quantum root's seed, the same way. It must be the seed of the root this account is known to have. */
 async function openPqSeed(k: ServerKey, rootPk: string, expected: PqRootKey, codeBytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  if (!k.pq || !expected || k.pq.record.pk !== expected || !pqRootValid(k.pq.record, rootPk)) throw new Error("The account's post-quantum key is missing or not signed by the account key; nothing was changed.");
+  if (expected && k.wrapped && !k.pq?.wrapped) throw new Error("That recovery copy is from before post-quantum signatures were turned on, so it cannot bring this account back. Get a newer one from a device: doroko account recover.");
+  if (!k.pq?.wrapped || !expected || k.pq.record.pk !== expected || !pqRootValid(k.pq.record, rootPk)) throw new Error("The account's post-quantum key is missing or not signed by the account key; nothing was changed.");
   let seed: string;
   try {
     const { salt, iv, ct } = k.pq.wrapped;
@@ -503,9 +604,14 @@ export async function enablePostQuantum(code: string): Promise<void> {
     const pending = Object.fromEntries(k.creds.filter((c) => !gone.has(c.pk) && credValid(c, rootPk, "device", k.revoked, null)).map((c) => [c.dev!, c.pk]));
     // Kept here before the server switches over: the other way round, a failed save would leave no browser able to upgrade the devices.
     await store({ ...before, root: key, rootPk, cred, pq: { root: bundle.record, ...await protectSeeds(seeds), pending } });
-    const r = await api!("/api/account/key/pq", "POST", { pq: bundle, cred, inbox, revoked });
+    const inboxed = full(k.inbox);
+    const copy = await signCopy(root, { wrapped: k.wrapped!, pq: bundle, ...(inbox && inboxed ? { inbox: { record: inbox, wrapped: inboxed.wrapped } } : {}) }, k.copy?.iat);
+    const r = await api!("/api/account/key/pq", "POST", { record: bundle.record });
     if (!r.ok) { await store(before); throw new Error((r.data as any)?.error ?? "Could not turn on post-quantum signatures."); }
-    await learn({ rootPk, creds: [cred], revoked: revoked ?? null, pq: bundle, ...(inbox && k.inbox ? { inbox: { ...k.inbox, record: inbox } } : {}) });
+    await learn({ rootPk, creds: [cred], revoked: revoked ?? null, copy });
+    if (revoked) void api!("/api/account/key/revocations", "POST", { revoked }).catch(() => {});
+    server = undefined;
+    share(); // the devices that are online take the new copy: an older one does not bring the post-quantum key back
   } finally { codeBytes.fill(0); server = undefined; }
 }
 
@@ -722,7 +828,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         }
         if (!st.data.answer) continue;
         const v = JSON.parse(await openSealed(box.pub, box.secret, st.data.answer)) as {
-          id?: string; cred?: unknown; revoked?: Revocations; pqRoot?: unknown; ice?: unknown; inbox?: { secret: InboxSecret; record: InboxRecord };
+          id?: string; cred?: unknown; revoked?: Revocations; pqRoot?: unknown; ice?: unknown; copy?: RecoveryCopy; inbox?: { secret: InboxSecret; record: InboxRecord };
         };
         const fresh = invitedRoot ? null : await serverKey(true);
         // the post-quantum root the approving browser holds, which must be the one this browser already knows of
@@ -734,7 +840,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         let inbox = {};
         if (v.inbox) {
           const { record, secret } = v.inbox;
-          if (!inboxValid(record, rootPk, pqRoot) || (fresh && fresh.inbox?.record.sig !== record.sig)) throw new Error("The approval contains an invalid inbox key.");
+          if (!inboxValid(record, rootPk, pqRoot) || (fresh?.inbox && fresh.inbox.record.sig !== record.sig)) throw new Error("The approval contains an invalid inbox key.");
           // Check that the transferred secret opens messages for the signed public key before saving it.
           const probe = "doroko-browser-inbox-check";
           if (await openSealed(record.pub, secret, await seal(record.pub, probe)) !== probe) throw new Error("The inbox key could not be verified.");
@@ -749,7 +855,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
         if (s.root && s.rootPk === rootPk && !pqRecord) await store({ ...s, client: client.priv, clientPk: client.pk, cred: v.cred, ...inbox });
         else await store({ id: "me", client: client.priv, clientPk: client.pk, cred: v.cred, ...pq, ...inbox });
         server = undefined;
-        await learn({ rootPk, creds: [v.cred], revoked: v.revoked ?? null });
+        await learn({ rootPk, creds: [v.cred], revoked: v.revoked ?? null, copy: v.copy });
         await saveTurnCopy(v.ice); // so it can reach a device that needs a relay
         return;
       }
@@ -797,8 +903,8 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
   }
   signal.throwIfAborted();
   const cred = await signCred(root, { kind: "client", pk: req.pk, label: req.label.replace(/[\x00-\x1f\x7f|]/g, " ").slice(0, 64), iat: Date.now() }, req.pqpk);
-  const removed = k.revoked && JSON.stringify(k.revoked).length < 24_000 ? { revoked: k.revoked } : {}; // a longer one it hears from the devices
-  const sealed = await seal(req.box, JSON.stringify({ id: req.id, ...removed, cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined, ice: (await turnCopy()).ice }));
+  const removed = k.revoked && JSON.stringify(k.revoked).length < 8_000 ? { revoked: k.revoked } : {}; // a longer one it hears from the devices
+  const sealed = await seal(req.box, JSON.stringify({ id: req.id, ...removed, ...(k.copy ? { copy: k.copy } : {}), cred, inbox, pqRoot: root.pq ? s.pq?.root : undefined, ice: (await turnCopy()).ice }));
   const sig = await sign(root.key, browserApprovalText(req.id, sealed));
   signal.throwIfAborted();
   const r = await api!("/api/account/pair/answer", "POST", { id: req.id, sealed, sig });

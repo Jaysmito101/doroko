@@ -35,7 +35,6 @@ git("add", "-A"); git("commit", "-qm", "init");
 process.env.DOROKO_DATA = data; process.env.DOROKO_PORT = String(PORT); process.env.DOROKO_PUBLIC_URL = B;
 process.env.DOROKO_REDEEM_LIMIT = "60"; // this script enrolls well over the default 10 devices per 15 minutes from one address
 process.env.DOROKO_TASK = "DorokoE2eNoSuchTask"; // every daemon and CLI started below inherits this: none may ever query, stop or delete the real scheduled task
-const { db } = await import("../server/db.ts");
 
 // The server serves daemon builds from DOROKO_DIST. Build a throwaway dist holding the CURRENT daemon for this platform
 // (and an "old" 0.0.1 build to update from), so the self-update path is tested with real compiled binaries.
@@ -813,7 +812,7 @@ try {
   // Logs stay on the device. Neither dashboard API exposes the old server storage.
   ok((await call(`/api/devices/${devId}/logs`)).status >= 400, "server log reads disabled");
   ok((await call(`/api/devices/${devId}/logs`, "DELETE", {})).status >= 400, "server log clearing disabled");
-  ok(!db.query("SELECT 1 FROM sqlite_master WHERE name IN ('device_logs', 'calendar_events')").get(), "the server has no place for device logs or tasks");
+  ok(!existsSync(join(process.env.DOROKO_DATA!, "doroko-keys.db")), "the server has no database: no place for accounts, device logs or tasks");
   ok((await call("/api/github/connections")).status >= 400, "server GitHub integration disabled");
 
   // ---- the full git suite, against real git: conflicting merge, resolution, abort, amend, undo, revert, cherry-pick, stash, tags ----
@@ -1060,7 +1059,7 @@ try {
   for (const [what, value] of secrets) ok(value.length > 8 && !serverLog.includes(value), `the server log never contains ${what}`);
 
   // ---- the server keeps no record of what an account does; each device keeps its own ----
-  ok((await call("/api/account/audit")).status === 404 && !(db.query("SELECT name FROM sqlite_master WHERE name IN ('audit','shares','account_turn')").all() as any[]).length, "the server has no activity log, shared links or TURN settings");
+  ok((await call("/api/account/audit")).status === 404, "the server has no activity log, shared links or TURN settings");
   const act = await call("/api/ice");
   ok(act.status === 404, "and hands out no TURN credentials");
 

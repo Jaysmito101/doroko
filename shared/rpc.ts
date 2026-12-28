@@ -2,6 +2,7 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
+import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
@@ -868,8 +869,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "account.record": { // the credentials a browser has, by the start of their signature; and some this device asked for
       const add = p.add;
       if (!Array.isArray(p.have) || p.have.length > 600 || !p.have.every((x) => typeof x === "string" && /^[0-9a-f]{24}p?$/.test(x)) || !Number.isSafeInteger(p.seq) || Number(p.seq) < 0
-        || (add !== undefined && (!Array.isArray(add) || add.length > 50 || !add.every(isAccountCred)))) return null;
-      return { have: p.have, seq: p.seq, ...(add ? { add } : {}) };
+        || (add !== undefined && (!Array.isArray(add) || add.length > 50 || !add.every(isAccountCred)))
+        || !Number.isSafeInteger(p.copyAt) || Number(p.copyAt) < 0 || (p.copy !== undefined && !isRecoveryCopy(p.copy))) return null;
+      return { have: p.have, seq: p.seq, copyAt: p.copyAt, ...(p.copy ? { copy: p.copy } : {}), ...(add ? { add } : {}) }; // `copyAt`: when its recovery copy was made, 0 for none
     }
     case "account.revoke": return isRevocations(p.revoked) ? { revoked: p.revoked } : null;
     case "e2e.rpc": return isPqEnvelope(p, 128 * 1024) ? { sid: p.sid, seq: p.seq, iv: p.iv, ct: p.ct } : null;

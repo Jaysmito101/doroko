@@ -7,6 +7,7 @@ import { fingerprint } from "../shared/fingerprint.ts";
 import type { PqOffer } from "../shared/pqc.ts";
 import type { SignedRelease } from "../shared/release.ts";
 import { approvalProblem } from "../shared/updateapproval.ts";
+import type { RecoveryCopy } from "../shared/recovery.ts";
 import * as activity from "./activity.ts";
 import { loadConfig } from "./config.ts";
 import { configDir } from "./paths.ts";
@@ -196,15 +197,17 @@ function remember(cred: AccountCred) {
 }
 /**
  * What a browser and this device each know of the account: credentials (by the start of their signature) and the list of removed keys.
- * `want`: those the browser has and this device does not.
+ * `want`: those the browser has and this device does not. `copyAt`: when the recovery copy each has was made; the newer one goes over.
  */
-export function record(p: { have: string[]; seq: number; add?: AccountCred[] }) {
+export function record(p: { have: string[]; seq: number; copyAt: number; copy?: RecoveryCopy; add?: AccountCred[] }) {
   const s = state();
   if (!s) throw new Error(NOT_AUTHORIZED);
   const r = replica();
   if (p.add?.length) r.addCreds(p.add);
-  const { members, browsers = [] } = r.snapshot(), all = [...members, ...browsers], here = new Set(all.map(credId)), there = new Set(p.have);
-  return { creds: all.filter((c) => !there.has(credId(c))), want: p.have.filter((id) => !here.has(id)), seq: s.revoked?.seq ?? 0, ...(s.revoked && s.revoked.seq >= p.seq ? { revoked: s.revoked } : {}) };
+  if (p.copy) r.addRecovery(p.copy);
+  const { members, browsers = [], recovery } = r.snapshot(), all = [...members, ...browsers], here = new Set(all.map(credId)), there = new Set(p.have);
+  return { creds: all.filter((c) => !there.has(credId(c))), want: p.have.filter((id) => !here.has(id)), seq: s.revoked?.seq ?? 0, ...(s.revoked && s.revoked.seq >= p.seq ? { revoked: s.revoked } : {}),
+    copyAt: recovery?.iat ?? 0, ...(recovery && recovery.iat > p.copyAt ? { copy: recovery } : {}) };
 }
 /** Gate for the desktop, whose session starts from a WebRTC offer. */
 export function requireClientSdp(proof: unknown, scope: string, sdp: string) {

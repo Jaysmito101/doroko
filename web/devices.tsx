@@ -1,3 +1,4 @@
+import { lastCopyWarning } from "./recoveryui.tsx";
 import { LocalBadge } from "./local.tsx";
 import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
@@ -404,7 +405,7 @@ export function DevicePage({ id }: { id: string }) {
   const uninstallDevice = async () => {
     if (!dev.data) return;
     if (!dev.data.online) { toast("The device is offline, so it cannot be uninstalled remotely. Use Remove from account, or run `doroko uninstall` on it.", true); return; }
-    if (!confirm(`Uninstall Doroko from "${dev.data.name}"? This stops the daemon and removes it, its settings and its logs from that machine, and removes the device from the dashboard. Your repos are not touched.`)) return;
+    if (!confirm(`Uninstall Doroko from "${dev.data.name}"? This stops the daemon and removes it, its settings and its logs from that machine, and removes the device from the dashboard. Your repos are not touched.${await lastCopyWarning(id)}`)) return;
     const { hasRoot } = await localState();
     try { await rpc(id, "daemon.uninstall"); } catch (e) { toast((e as Error).message, true); return; }
     // it tells the others itself; its key is taken out of the account here, or by the next browser that holds the account key
@@ -422,7 +423,7 @@ export function DevicePage({ id }: { id: string }) {
     if (!dev.data) return;
     if (dev.data.member !== false && !(await localState()).hasRoot) { toast("Removing a device takes the account key. Do it in the browser that holds it, or enter your recovery code in Account first.", true); return; }
     const note = dev.data.online ? "It is disconnected now." : "It is offline and finds out when it next connects.";
-    if (!confirm(`Remove "${dev.data.name}" from your account? Your browsers and other devices stop accepting it for good. ${note} The software stays on the machine until you run \`doroko uninstall\` there. To use it again, add it like a new device.`)) return;
+    if (!confirm(`Remove "${dev.data.name}" from your account? Your browsers and other devices stop accepting it for good. ${note} The software stays on the machine until you run \`doroko uninstall\` there. To use it again, add it like a new device.${await lastCopyWarning(id)}`)) return;
     try { await takeOut(); } catch (e) { toast((e as Error).message, true); return; }
     toast("Device removed");
     go(["devices"]);

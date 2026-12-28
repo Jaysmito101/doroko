@@ -1,8 +1,10 @@
 import { useEffect, useState } from "preact/hooks";
-import { createAccountKey, requestApproval, resumeIdentity, savedIdentity, trustWithRecoveryCode } from "./accountkey.ts";
+import { createAccountKey, requestApproval, resumeIdentity, savedIdentity, trustWithRecoveryCode, type RecoverySource } from "./accountkey.ts";
+import { recoveryFile, type RecoveryCopy } from "../shared/recovery.ts";
 import { Logo } from "./icons.tsx";
 import { PairScanner } from "./pairqr.tsx";
 import { validPairRoot } from "./pairlink.ts";
+import { RecoveryFrom, download, fromReady, lastCopyWarning } from "./recoveryui.tsx";
 import { Button, Card, Field } from "./ui.tsx";
 
 export function Login({ onCreated }: { onCreated: (code: string) => Promise<void> }) {
@@ -10,7 +12,8 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [backup, setBackup] = useState("");
+  const [backup, setBackup] = useState<{ code: string; copy: RecoveryCopy }>();
+  const [from, setFrom] = useState<RecoverySource>();
   const [recover, setRecover] = useState(location.hash === "#recover");
   const [code, setCode] = useState("");
   const [pending, setPending] = useState<{ code: string; controller: AbortController }>();
@@ -23,7 +26,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
     location.reload();
   };
   const run = async (action: () => Promise<void>, replace = false) => {
-    if (replace && saved && !confirm("Replace the identity saved here? Make sure you have its recovery code.")) return;
+    if (replace && saved && !confirm("Replace the identity saved here? Make sure you can get back into it: with its recovery code and one of its devices or its recovery file, or from another trusted browser." + await lastCopyWarning())) return;
     setBusy(true);
     setError("");
     try { await action(); }
@@ -45,10 +48,10 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
     if (result.saved) {
       setSaved(await savedIdentity());
       try { await onCreated(result.code); return; }
-      catch { setError("Could not open the dashboard. Save your recovery code and reload."); }
+      catch { setError("Could not open the dashboard. Save your recovery code and file, then reload."); }
     }
-    setBackup(result.code);
-    if (!result.saved) setError("This browser could not save your key. Save the code now and restore it in a browser with storage enabled.");
+    setBackup({ code: result.code, copy: result.copy });
+    if (!result.saved) setError("This browser could not save your key. Save the code and the file now, and restore it in a browser with storage enabled.");
   };
   useEffect(() => {
     let active = true;
@@ -66,11 +69,12 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
     <div class="login-brand"><Logo size={44} /><h1>Doroko</h1></div>
     <Card class="login-card"><div class="stack">
       {backup ? <>
-        <strong>Save your recovery code</strong>
-        <p>This code restores full access. Store it somewhere safe before continuing.</p>
-        <div class="mono recovery-code">{backup}</div>
-        <Button onClick={() => void navigator.clipboard.writeText(backup).catch(() => setError("Select and copy the code manually."))}>Copy code</Button>
-        <Button primary onClick={enter}>I saved it</Button>
+        <strong>Save your recovery code and file</strong>
+        <p>Together they restore full access. Keep them safe, and apart from each other.</p>
+        <div class="mono recovery-code">{backup.code}</div>
+        <Button onClick={() => download(`doroko-recovery-${backup.copy.acct.slice(0, 6)}.json`, recoveryFile(backup.copy))}>Save recovery file</Button>
+        <Button onClick={() => void navigator.clipboard.writeText(backup.code).catch(() => setError("Select and copy the code manually."))}>Copy code</Button>
+        <Button primary onClick={enter}>I saved both</Button>
       </> : pending ? <>
         <p>On the owner browser, open <b>Account → Account key → Review request</b> and enter this code.</p>
         <div class="mono recovery-code">{pending.code}</div>
@@ -80,9 +84,11 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
         <Button primary disabled={busy} onClick={() => void run(join, true)}>Pair this browser</Button>
         <a href="/">Cancel</a>
       </> : recover ? <>
-        <Field label="Recovery code" id="code"><input id="code" autocomplete="off" value={code} onInput={e => setCode(e.currentTarget.value)} /></Field>
-        <Button primary disabled={busy} onClick={() => void run(async () => { await trustWithRecoveryCode(code, true); enter(); }, true)}>Restore identity</Button>
-        <Button disabled={busy} onClick={() => setRecover(false)}>Back</Button>
+        <p class="small faint">Your devices keep an encrypted copy of your account. Your recovery code opens it, in this browser only.</p>
+        <RecoveryFrom onChange={setFrom} />
+        <Field label="Recovery code" id="code"><input id="code" class="mono" autocomplete="off" spellcheck={false} placeholder="8 groups of 4" value={code} onInput={e => setCode(e.currentTarget.value)} /></Field>
+        <Button primary disabled={busy || !code.trim() || !fromReady(from)} onClick={() => void run(async () => { await trustWithRecoveryCode(code, true, from); enter(); }, true)}>Restore identity</Button>
+        <Button disabled={busy} onClick={() => { setRecover(false); setFrom(undefined); setError(""); }}>Back</Button>
       </> : <>
         {saved && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}
         <Button primary={!saved} disabled={busy} onClick={() => void run(create, true)}>Create new account</Button>

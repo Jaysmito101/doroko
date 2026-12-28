@@ -16,8 +16,10 @@ import { forgetLegacyDevice, legacyDevice } from "./legacy.ts";
 import { handleRelayChoice, relayOn } from "./relaychoice.ts";
 import { handlePair } from "./pair.ts";
 import { handleAccountKey } from "./accountkey.ts";
+import { isOffer, offer } from "./recovery.ts";
+import { MAX_SEALED, recoverPurpose } from "../shared/recovery.ts";
 import { slog } from "./slog.ts";
-import { accountOf, admitBrowser, authenticateRequest, authorized, isRevoked, newChallenge, noteRevocations, pqRootOf, revocationsOf, rootOf, takeChallenge, whenRevoked, type Session } from "./auth.ts";
+import { admitBrowser, authenticateRequest, authorized, isRevoked, newChallenge, notePqRoot, noteRevocations, pqRootOf, revocationsOf, rootOf, takeChallenge, whenRevoked, whoIsHere, type Session } from "./auth.ts";
 import { parseDeviceProof, socketText, updatePurpose } from "../shared/identity.ts";
 import { verifySig } from "../shared/account.ts";
 import { broadcastOnline, closeDash, connectedBrowsers, openDash, revalidate, sendDash, type DashData, browserWires, timeWire, wireAnswered, type Wire } from "./live.ts";
@@ -94,6 +96,7 @@ const conns = new Map<string, ServerWebSocket<DeviceData>>();
 const at = (owner: string, dev: string) => `${owner}/${dev}`;
 const keyOf = (k: Known) => at(k.owner, k.id);
 const connected = (owner: string) => [...conns.values()].filter((c) => c.data.known?.owner === owner);
+whoIsHere((owner) => connectedBrowsers(owner, "").length > 0 || [...conns.values()].some((c) => c.data.known?.owner === owner));
 const startedAt = Date.now();
 /** Sealed channels this server carries for accounts that asked it to, when WebRTC cannot connect two ends: passed on, never read. */
 const relay = makeRelay({
@@ -182,7 +185,7 @@ function dashboardApiAllowed(path: string, method: string): boolean {
   if (/^\/api\/devices\/[A-Za-z0-9_-]{1,64}\/update$/.test(pathname)) return method === "POST";
   if (pathname === "/api/account") return method === "GET";
   if (pathname === "/api/account/key") return method === "GET";
-  if (["/api/account/key/revocations", "/api/account/key/inbox", "/api/account/key/pq"].includes(pathname)) return method === "POST";
+  if (["/api/account/key/revocations", "/api/account/key/pq", "/api/account/key/forget"].includes(pathname)) return method === "POST";
   if (pathname === "/api/usage") return method === "GET" || method === "POST";
   if (pathname === "/api/account/relay") return method === "GET" || method === "POST";
   if (pathname === "/api/account/pair/requests") return method === "GET";
@@ -269,9 +272,9 @@ if (hashes.size > 0 && existsSync(sigFile)) {
 /** Why `a` does not approve the release served now for this device, or null. The device decides for itself; this only drops what it would refuse. */
 function approvalRefusal(device: string, a: unknown, cliRequest?: string): string | null {
   if (!signedRelease) return "this server has no signed release to install";
-  const [owner, dev] = device.split("/") as [string, string], root = rootOf(owner), account = root ? accountOf(root) : null;
-  if (!root || !account) return "unknown device";
-  return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: root, revoked: revocationsOf(root), pqRoot: pqRootOf(account.pq) });
+  const [owner, dev] = device.split("/") as [string, string], root = rootOf(owner);
+  if (!root) return "unknown device";
+  return approvalProblem(a, { dev, cliRequest, signed: signedRelease, acct: root, revoked: revocationsOf(root), pqRoot: pqRootOf(root) });
 }
 // A waiting CLI polls every three seconds. Expire abandoned requests and keep their approvals
 // separate from the others so a reconnecting daemon never races the CLI to install.
@@ -405,6 +408,16 @@ async function handleApi(c: Ctx): Promise<Response> {
     return json({ pending: true });
   }
 
+  // `doroko account recover`: the device leaves the account's recovery copy for a new browser, sealed with a code this server never sees.
+  if (path === "/api/device/recovery" && method === "POST") {
+    if (!peek(`devauth:${ip}`, 20, 15 * 60_000) || !hit(`recovery:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts; try again later");
+    const b = await readJson(req, MAX_SEALED + 64 * 1024), proof = parseDeviceProof(b?.device);
+    if (!proof || !isOffer(b.id, b.sealed)) return err(400, "invalid request");
+    const known = takeChallenge(b.nonce) ? proveDevice(proof, recoverPurpose(b.id, b.sealed), b.nonce, url.host) : "unknown";
+    if (typeof known === "string" || !known.member) { hit(`devauth:${ip}`, 20, 15 * 60_000); return err(401, known === "removed" ? "this device was removed from its account" : "unauthorized"); }
+    return offer(keyOf(known), b.id, b.sealed) ? json({ ok: true }) : err(503, "too many recoveries are under way; try again shortly");
+  }
+
   // A daemon from before 0.5.15 removing itself (`doroko uninstall`), with its own secret. Later ones tell the owner's other devices.
   if (path === "/api/device/self-remove" && method === "POST") {
     if (!hit(`selfrm:${ip}`, 20, 15 * 60_000)) return err(429, "too many attempts");
@@ -521,7 +534,7 @@ initDeviceRequests({
 const server = Bun.serve<WsData>({
   hostname: config.host,
   port: config.port,
-  maxRequestBodySize: 64 * 1024, // a new identity carries post-quantum keys and signatures
+  maxRequestBodySize: MAX_SEALED + 64 * 1024, // a recovery copy on its way to a new browser; everything else is held to less (readJson)
   async fetch(req, srv) {
     try {
       const url = new URL(req.url);
@@ -552,7 +565,7 @@ const server = Bun.serve<WsData>({
 
       if (path.startsWith("/api/")) {
         // Browser-originated state changes must come from our own origin.
-        if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && path !== "/api/device/update-request" && req.headers.get("origin") !== config.origin)
+        if (req.method !== "GET" && path !== "/api/enroll/redeem" && path !== "/api/device/self-remove" && path !== "/api/device/update-request" && path !== "/api/device/recovery" && req.headers.get("origin") !== config.origin)
           return err(403, "bad origin");
         const res = await handleApi(c);
         if ((res.status === 429 || res.status === 403 || res.status >= 500 || res.status === 401) )
@@ -733,7 +746,7 @@ const server = Bun.serve<WsData>({
         const old = ws.data.legacy;
         // with a secret but no credential: from before 0.5.15 and never authorized, so no more than a guest
         let who = m.auth ? proveDevice(m.auth, "connect", ws.data.nonce, ws.data.host) : old ? { ...old, idpk: m.idpk ?? old.idpk, member: m.protocol < SIGNED_DEVICES } : "unknown" as const;
-        if (typeof who !== "string" && who.member && m.auth && m.revoked) noteRevocations(who.root, m.revoked); // this server only knows what they tell it
+        if (typeof who !== "string" && who.member && m.auth) { if (m.pqRoot) notePqRoot(who.root, m.pqRoot); if (m.revoked) noteRevocations(who.root, m.revoked); } // this server only knows what they tell it
         if (typeof who !== "string" && who.idpk && isRevoked(who.root, who.idpk)) who = "removed";
         if (who === "removed") { slog("device_removed_refused", { ip: ws.data.ip }); return ws.close(4001, "revoked"); }
         if (who === "unknown") { hit(`devauth:${ws.data.ip}`, 20, 15 * 60_000); slog("ws_auth_failed", { ip: ws.data.ip }); return ws.close(4003, "unknown device"); }

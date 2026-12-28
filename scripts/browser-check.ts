@@ -37,7 +37,7 @@ const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Do
   : process.platform === "darwin" ? join(home, "Library", "Application Support", "Doroko") : join(home, ".config", "doroko");
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ browser: { enabled: true } }));
-const { signer, signedFetch, code: recoveryCode } = await testIdentity(B);
+const { signer, signedFetch, code: recoveryCode, deviceCode } = await testIdentity(B);
 const en = await (await signedFetch(B + "/api/enroll", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
 procs.push(Bun.spawn([process.execPath, "daemon/main.ts", "run"], { cwd: root, env: dEnv as any, stdout: "ignore", stderr: "inherit" }));
@@ -78,6 +78,7 @@ try {
   ok(await until(`document.body.innerText.includes('Use recovery code')`), "the dashboard identity page loads");
   await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Use recovery code').click()`);
   await until(`!!document.querySelector('#code')`);
+  await ev(`(() => { const i = document.querySelector('#device-code'); i.value = ${JSON.stringify(await deviceCode())}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await ev(`(() => { const i = document.querySelector('#code'); i.value = ${JSON.stringify(recoveryCode)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Restore identity').click()`);
   ok(await until(`!!document.querySelector('.nav')`), "recovery works");

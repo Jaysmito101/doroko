@@ -1,7 +1,7 @@
 import { initiateKeyExchange } from "../shared/pqc.ts";
 import { socketText } from "../shared/identity.ts";
 import { testIdentity } from "./test-identity.ts";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launch } from "../daemon/browsercdp.ts";
@@ -94,12 +94,22 @@ try {
   await owner.click("Create new account");
   await owner.wait("!!document.querySelector('.recovery-code')");
   const code = await owner.evaluate("document.querySelector('.recovery-code').textContent");
+  await owner.evaluate("URL.createObjectURL = (b) => { window.saved = b; return 'data:,x' }");
+  await owner.click("Save recovery file");
+  await owner.wait("!!window.saved");
+  const file = await owner.evaluate("window.saved.text()");
   await owner.click("Dismiss");
   const ready = "!!document.querySelector('.nav')";
   await owner.wait(ready);
   console.log("PASS create");
   const restored = await open("#recover");
   await restored.input("#code", code);
+  await restored.click("Restore identity");
+  await restored.wait("document.querySelector('[role=alert]')?.textContent.includes('Your devices keep')");
+  await restored.click("From a file");
+  await restored.wait("!!document.querySelector('#recovery-file')");
+  await restored.evaluate("(()=>{const i=document.querySelector('#recovery-file'),d=new DataTransfer();d.items.add(new File([" + JSON.stringify(file) + "],'r.json'));i.files=d.files;i.dispatchEvent(new Event('change',{bubbles:true}))})()");
+  await Bun.sleep(300);
   await restored.click("Restore identity");
   await restored.wait(ready);
   console.log("PASS recover");
@@ -176,6 +186,8 @@ try {
   await restored.wait("document.body.innerText.includes('Create new account')");
   if (await restored.evaluate("document.body.innerText.includes('Continue on this browser')")) throw new Error("Credential retained");
   console.log("PASS logout clears local keys");
+  if (existsSync(join(tmp, "doroko-keys.db"))) throw new Error("The server made a database");
+  console.log("PASS the server stored nothing");
 } finally {
   browser?.stop();
   server.kill();

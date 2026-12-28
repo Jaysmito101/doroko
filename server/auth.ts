@@ -1,14 +1,14 @@
-import { credValid, isAccountCred, revocationsValid, verifySig, type AccountCred, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { credValid, isAccountCred, pqRootValid, revocationsValid, verifySig, type AccountCred, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { requestText } from "../shared/identity.ts";
 import { config } from "./config.ts";
-import { token } from "./crypto.ts";
-import { db } from "./db.ts";
-import { legacyBrowser, legacyRevocations } from "./legacy.ts";
+import { sha256, token } from "./crypto.ts";
+import { legacyBrowser, legacyKey, legacyRevocations, legacyRoot } from "./legacy.ts";
 
 /**
- * Who belongs to an account. Browsers and devices bring the credential their account's root signed and prove they hold its key; this server
- * looks nothing up. It only remembers, while it runs, the newest list of removed keys that any of them brought along: after a restart that
- * list is unknown until the first of them connects. Devices keep the list themselves and refuse a removed browser whatever this server says.
+ * Who belongs to an account. An account is a root key: its id here is that key's hash, and nothing about it is stored. Browsers and devices
+ * bring the credential their root signed and prove they hold its key. While it runs this server remembers what they brought along: the
+ * newest list of removed keys, and the account's post-quantum root. After a restart those are unknown until the first of them connects.
+ * Devices keep the list themselves and refuse a removed browser whatever this server says.
  */
 export type Session = { userId: string; principalId: string };
 const challenges = new Map<string, number>();
@@ -28,16 +28,53 @@ export function takeChallenge(nonce: unknown, now = Date.now()): boolean {
   return !!expiry && expiry > now;
 }
 
-type Account = { user_id: string; root_pk: string; pq: string | null };
-export const accountOf = (root: string) => db.query<Account, [string]>("SELECT user_id, root_pk, pq FROM account_keys WHERE root_pk = ?").get(root);
-export const rootOf = (userId: string) => db.query<{ root_pk: string }, [string]>("SELECT root_pk FROM account_keys WHERE user_id = ?").get(userId)?.root_pk ?? null;
-export const pqRootOf = (stored: string | null | undefined): PqRootKey => stored ? (JSON.parse(stored) as { record: PqRoot }).record.pk : null;
+export const userIdOf = (root: string) => sha256(root);
+/** Accounts something signed by their root was shown of, the latest last. */
+const met = new Map<string, { root: string; pq?: PqRoot }>();
+const MAX_ACCOUNTS = 50_000;
+export function meet(root: string): string {
+  const id = userIdOf(root), was = met.get(id);
+  met.delete(id); met.set(id, was ?? { root });
+  if (met.size > MAX_ACCOUNTS) for (const old of met.keys()) if (old !== id && !inUse(old)) { met.delete(old); break; }
+  return id;
+}
+export const rootOf = (userId: string) => met.get(userId)?.root ?? legacyRoot(userId);
+/** Whether anyone of an account is connected (server/index.ts): what is remembered of the others makes room first. */
+let inUse: (userId: string) => boolean = () => false;
+export const whoIsHere = (f: (userId: string) => boolean) => { inUse = f; };
+
+/** The account's post-quantum root, once one of its browsers or devices told. The first one stays while the server runs. */
+export function pqRootRecord(root: string): PqRoot | null {
+  const known = met.get(userIdOf(root))?.pq, old = known ? null : legacyKey(userIdOf(root))?.pq?.record;
+  return known ?? (pqRootValid(old, root) ? old : null);
+}
+export const pqRootOf = (root: string): PqRootKey => pqRootRecord(root)?.pk ?? null;
+/** Returns whether this is the account's post-quantum root now. */
+export function notePqRoot(root: string, r: unknown): boolean {
+  if (!pqRootValid(r, root)) return false;
+  const known = pqRootRecord(root);
+  if (!known) met.get(meet(root))!.pq = { v: 1, acct: root, pk: r.pk, sig: r.sig };
+  return !known || known.pk === r.pk;
+}
 
 // ---------------- the newest list of removed keys, per account ----------------
-const lists = new Map<string, Revocations | null>();
+const lists = new Map<string, Revocations>();
+let listed = 0; // keys on all of them
+const MAX_LISTED = 500_000;
+function keepList(root: string, r: Revocations) {
+  listed += r.revoked.length + 1 - (lists.has(root) ? lists.get(root)!.revoked.length + 1 : 0);
+  lists.delete(root); lists.set(root, r);
+  if (listed > MAX_LISTED) for (const [old, l] of lists) {
+    if (old === root || inUse(userIdOf(old))) continue;
+    lists.delete(old); listed -= l.revoked.length + 1;
+    if (listed <= MAX_LISTED) break;
+  }
+}
 export function revocationsOf(root: string): Revocations | null {
-  let r = lists.get(root);
-  if (r === undefined) { r = legacyRevocations(root); if (r) lists.set(root, r); }
+  const known = lists.get(root);
+  if (known) return known;
+  const r = legacyRevocations(root);
+  if (r) keepList(root, r);
   return r;
 }
 const onRevoked = new Set<(root: string) => void>();
@@ -45,10 +82,10 @@ const onRevoked = new Set<(root: string) => void>();
 export const whenRevoked = (f: (root: string) => void) => { onRevoked.add(f); };
 /** A list someone of the account brought along. Taken when its root signed it, it is newer, and it takes nothing back. */
 export function noteRevocations(root: string, r: unknown): boolean {
-  const account = accountOf(root), known = revocationsOf(root);
-  if (!account || !revocationsValid(r, root, pqRootOf(account.pq))) return false;
+  if (!revocationsValid(r, root, pqRootOf(root))) return false;
+  const known = revocationsOf(root);
   if (known && (r.seq <= known.seq || known.revoked.some((pk) => !r.revoked.includes(pk)))) return false;
-  lists.set(root, { v: 1, acct: root, seq: r.seq, revoked: r.revoked, sig: r.sig, ...(r.pq ? { pq: r.pq } : {}) });
+  keepList(root, { v: 1, acct: root, seq: r.seq, revoked: r.revoked, sig: r.sig, ...(r.pq ? { pq: r.pq } : {}) });
   for (const f of onRevoked) f(root);
   return true;
 }
@@ -63,24 +100,22 @@ const MAX_SHOWN = 2000;
 export const recentBrowsers = (root: string) => [...shown.values()].filter((c) => c.acct === root && !isRevoked(root, c.pk)).slice(-50);
 /** A browser's credential, checked. That it holds the key too is for the caller to check. */
 export function admitBrowser(root: string, cred: unknown): Session | null {
-  const account = accountOf(root);
   // Signing in checks Ed25519 only: it reaches this mailbox, not the devices. A browser from before the account's post-quantum root must still
   // get in to ask for its new credential; browsers and devices insist on both signatures themselves.
-  if (!account || !isAccountCred(cred) || !credValid(cred, root, "client", revocationsOf(root), null)) return null;
+  if (!isAccountCred(cred) || !credValid(cred, root, "client", revocationsOf(root), null)) return null;
   browsers.delete(cred.pk); browsers.set(cred.pk, { root, label: cred.label });
   if (browsers.size > MAX_BROWSERS) browsers.delete(browsers.keys().next().value!);
   shown.delete(cred.pk); shown.set(cred.pk, { v: 1, acct: root, kind: "client", pk: cred.pk, label: cred.label, iat: cred.iat, sig: cred.sig, ...(cred.pq ? { pq: { pk: cred.pq.pk, sig: cred.pq.sig } } : {}) });
   if (shown.size > MAX_SHOWN) shown.delete(shown.keys().next().value!);
-  return { userId: account.user_id, principalId: cred.pk };
+  return { userId: meet(root), principalId: cred.pk };
 }
 export const browserLabel = (pk: string) => browsers.get(pk)?.label ?? "";
 
 /** A browser this server has seen the credential of, that was not removed since. */
 export function authorized(root: string, pk: string): Session | null {
-  const account = accountOf(root);
-  if (!account || isRevoked(root, pk)) return null;
-  if (browsers.get(pk)?.root === root) return { userId: account.user_id, principalId: pk };
-  const before = legacyBrowser(account.user_id, pk); // a tab from before 0.5.15 does not bring its credential along
+  if (isRevoked(root, pk)) return null;
+  if (browsers.get(pk)?.root === root) return { userId: meet(root), principalId: pk };
+  const before = legacyBrowser(userIdOf(root), pk); // a tab from before 0.5.15 does not bring its credential along
   return before ? admitBrowser(root, before) : null;
 }
 

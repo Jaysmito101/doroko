@@ -1,3 +1,4 @@
+import { SaveRecoveryFile, lastCopyWarning } from "./recoveryui.tsx";
 import { clearIdentity } from "./accountkey.ts";
 import { clearChatCache } from "./chats-cache.ts";
 import { forgetApprovals } from "./approvals.ts";
@@ -210,7 +211,7 @@ function App() {
     <button onClick={() => location.reload()}>Retry</button></main>;
   if (!ready) return null;
   const out = async () => {
-    if (!confirm("Forget this browser’s keys? You’ll need your recovery code or another owner browser to sign in again.")) return;
+    if (!confirm("Forget this browser’s keys? To sign in again you need another trusted browser, or your recovery code with one of your devices or your recovery file." + await lastCopyWarning())) return;
     await Promise.race([disablePush(), new Promise((r) => setTimeout(r, 4000))]); // while this browser may still tell your devices
     await clearIdentity();
     closeAllChannels();
@@ -223,9 +224,10 @@ function App() {
   return user ? <KeyGate onLogout={out}>
     <Shell user={user} onLogout={out} />
     {backup && <aside class="toasts"><div class="toast" style={{ pointerEvents: "auto", maxWidth: "min(440px, 100%)" }}>
-      <details style={{ minWidth: 0 }}><summary>Save recovery code</summary>
-        <p>Keep this private. It grants full access and disappears on reload.</p>
+      <details style={{ minWidth: 0 }}><summary>Save recovery code and file</summary>
+        <p>The code disappears on reload. To get back in you need it and a copy of your account: from one of your devices, or from the file. Keep the two apart.</p>
         <div class="mono recovery-code" style={{ color: "var(--text)" }}>{backup}</div>
+        <SaveRecoveryFile />
       </details>
       <button onClick={() => setBackup("")}>Dismiss</button>
     </div></aside>}

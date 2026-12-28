@@ -6,6 +6,8 @@ export const ACTIVITY = {
   session_opened: ["Remote session opened", ""],
   access_revoked: ["Browsers or devices signed out", "warn"],
   account_pq_enabled: ["Post-quantum account key added", ""],
+  recovery_started: ["Account recovery started here", "warn"],
+  recovery_saved: ["Recovery file saved", ""],
   device_connected: ["Device connected", ""],
   device_refused: ["Device refused", "warn"],
   device_key_changed: ["Device key changed", "warn"],

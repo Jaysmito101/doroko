@@ -51,7 +51,7 @@ const polDir = process.platform === "win32" ? join(home, "AppData", "Local", "Do
 mkdirSync(polDir, { recursive: true });
 writeFileSync(join(polDir, "policy.json"), JSON.stringify({ agents: { enabled: true } }));
 
-const { signer, signedFetch, code: recoveryCode, proof, pinDevice } = await testIdentity(B);
+const { signer, signedFetch, code: recoveryCode, deviceCode, proof, pinDevice } = await testIdentity(B);
 const en = await (await signedFetch(B + "/api/enroll", { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify({ platform: "linux" }) })).json();
 Bun.spawnSync([process.execPath, "daemon/main.ts", "enroll", "--server", B], { cwd: root, env: { ...dEnv, DOROKO_TOKEN: /'([^']+)'/.exec(en.command)![1]! } as any });
 const cred = await pinDevice(polDir);
@@ -78,6 +78,7 @@ async function open(w: number, h: number, mobile: boolean, scheme: "dark" | "lig
   page.on("pageerror", (e: Error) => results.push("FAIL pageerror " + e.message));
   await page.goto(B, { waitUntil: "networkidle0" });
   await clickText(page, /Use recovery code/);
+  await page.type("#device-code", await deviceCode());
   await page.type("#code", recoveryCode);
   await clickText(page, /Restore identity/);
   await page.waitForSelector(".nav");

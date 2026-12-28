@@ -7,7 +7,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { clientProofText, credText, type AccountCred } from "../shared/account.ts";
 import { createEncryptedDashboardClient } from "./dashboard-client.ts";
 import { loadIdentity } from "../daemon/identity.ts";
-import { creationText, identityText, signedRequest } from "../shared/identity.ts";
+import { identityText, signedRequest } from "../shared/identity.ts";
 import { packBuild } from "../server/builds.ts";
 import { platformKey } from "../shared/platform.ts";
 import { signManifest, type SignedRelease } from "../shared/release.ts";
@@ -47,13 +47,20 @@ const sign = async (key: CryptoKey, text: string) => Buffer.from(await crypto.su
 
 async function startServer(name: string, port: number, extra: Record<string, string>) {
   const B = `http://localhost:${port}`;
+  if (name === "d1") { // it was upgraded from before 0.5.15, and still has what that version stored
+    mkdirSync(join(tmp, name), { recursive: true });
+    const old = new Database(join(tmp, name, "doroko-keys.db"), { create: true });
+    old.run("CREATE TABLE account_keys (user_id TEXT PRIMARY KEY NOT NULL, root_pk TEXT NOT NULL UNIQUE, wrapped TEXT NOT NULL, revoked TEXT, created_at INTEGER NOT NULL)");
+    old.run("CREATE TABLE devices (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, os TEXT NOT NULL, arch TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', protocol INTEGER NOT NULL DEFAULT 1, idpk TEXT NOT NULL DEFAULT '', secret_hash TEXT NOT NULL)");
+    old.close();
+  }
   procs.push(Bun.spawn([process.execPath, "server/index.ts"], { cwd: root, stdout: "ignore", stderr: "inherit", env: { ...process.env, DOROKO_DATA: join(tmp, name), DOROKO_PORT: String(port), DOROKO_PUBLIC_URL: B,
     DOROKO_DIST: dist, DOROKO_RELEASE_PUBKEYS: keys, DOROKO_RELEASE_PRIVATE_KEY: "", DOROKO_ALLOW_UNSIGNED_DAEMONS: "1", ...extra } }));
   await until(async () => { try { return (await fetch(B + "/")).status; } catch { return 0; } }, 15_000);
-  const { client, cred, setup } = await prepareIdentity("check"), { root: rootKey, locator, wrapped, inbox } = setup;
+  const { client, cred, setup } = await prepareIdentity("check"), { root: rootKey } = setup;
   const post = (a: string, body: unknown) => fetch(`${B}/api/identity/${a}`, { method: "POST", headers: { origin: B, "content-type": "application/json" }, body: JSON.stringify(body) });
   const { nonce } = await (await post("challenge", {})).json() as { nonce: string };
-  const r = await post("finish", { rootPk: cred.acct, nonce, cred, sig: await sign(client.priv, identityText(B, nonce, cred.acct, cred.pk)), create: { locator, wrapped, inbox, signature: await sign(rootKey, creationText(B, nonce, locator, wrapped, inbox)) } });
+  const r = await post("finish", { rootPk: cred.acct, nonce, cred, sig: await sign(client.priv, identityText(B, nonce, cred.acct, cred.pk)), create: true });
   if (!r.ok) throw new Error(await r.text());
   const signer = { root: cred.acct, pk: cred.pk, cred, sign: (t: string) => sign(client.priv, t) };
   const call = async (path: string, method = "GET", body?: unknown) => { const x = await fetch(await signedRequest(new Request(B + path, { method, headers: { origin: B, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }), signer)); return { status: x.status, data: await x.json().catch(() => ({})) as any }; };
@@ -100,8 +107,7 @@ try {
     // the same device as a server from before 0.5.15 knew it, by a secret
     const secret = "s".repeat(43), old = new Database(join(tmp, "d1", "doroko-keys.db"));
     old.run("PRAGMA busy_timeout = 3000");
-    old.run("CREATE TABLE devices (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, os TEXT NOT NULL, arch TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', protocol INTEGER NOT NULL DEFAULT 1, idpk TEXT NOT NULL DEFAULT '', secret_hash TEXT NOT NULL)");
-    old.query("INSERT INTO devices SELECT ?, user_id, 'check', 'linux', 'x64', '0.0.1', 1, '', ? FROM account_keys").run(id, new Bun.CryptoHasher("sha256").update(secret).digest("hex"));
+    old.query("INSERT INTO devices VALUES (?, ?, 'check', 'linux', 'x64', '0.0.1', 1, '', ?)").run(id, new Bun.CryptoHasher("sha256").update(strict.signer.root).digest("hex"), new Bun.CryptoHasher("sha256").update(secret).digest("hex"));
     old.close();
     const legacy = () => fetch(strict.B + "/api/device/release", { headers: { authorization: `Bearer ${id}.${secret}` } });
     ok((await legacy()).status === 403, "older clients cannot fetch an unapproved update through their legacy release lookup");

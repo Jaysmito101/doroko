@@ -11,6 +11,7 @@ import * as account from "./account.ts";
 import { enrollPurpose } from "../shared/identity.ts";
 import { machineHash } from "./hwid.ts";
 import { challenge, deviceProof } from "./serverauth.ts";
+import { hasCopy, recoverToBrowser, recoverToFile } from "./recover.ts";
 import * as peerruntime from "./peerruntime.ts";
 import { sweepLeftovers } from "./browsercdp.ts";
 import { dropIdentity, fingerprint, loadIdentity } from "./identity.ts";
@@ -134,7 +135,7 @@ function run() {
       if (!nonce || sock.readyState !== 1) return;
       const s = account.state(), identity = peerruntime.identity();
       const auth = s || !cfg.secret ? { auth: deviceProof(cfg, "connect", nonce, identity, s?.cred) } : {};
-      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: identity.publicHex, ...auth, ...(s?.revoked ? { revoked: s.revoked } : {}), ...getDaemonReleaseProof() }));
+      sock.send(JSON.stringify({ t: "hello", version: VERSION, protocol: PROTOCOL_VERSION, hostname: hostname().slice(0, 128), os: platform(), arch: arch(), idpk: identity.publicHex, ...auth, ...(s?.revoked ? { revoked: s.revoked } : {}), ...(s?.pqRoot ? { pqRoot: s.pqRoot } : {}), ...getDaemonReleaseProof() }));
     };
     uplink.onHello(hello);
     let errMsg = "";
@@ -440,6 +441,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko mesh favorite <id> on|off  share a favorite across devices
   doroko account            which account key this device belongs to (compare its fingerprint with Account in the dashboard)
   doroko account trust <code>  trust the account key shown in the dashboard, then enter the printed pairing code there
+  doroko account recover    get your account back in a new browser, with a one-time code from here and your recovery code there
+  doroko account recover --file [path]  save the encrypted recovery copy as a file instead
   doroko account reset      forget it (to move this device to another account); only possible here, on the device
   doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
@@ -523,6 +526,12 @@ async function main() {
         console.log(`Account key ${t.fingerprint}\nEnter this pairing code in the dashboard:\n\n     ${t.pairing}\n`);
         return;
       }
+      if (rest[0] === "recover") {
+        if (rest[1] === "--file") console.log(`Saved ${recoverToFile(rest.slice(2).join(" ") || undefined)}\nIt is encrypted: it brings your account back together with your recovery code. Keep the two apart.`);
+        else if (rest[1]) throw new Error("usage: doroko account recover [--file [path]]   (your recovery code is typed in the browser, never here)");
+        else await recoverToBrowser((x) => console.log(x));
+        return;
+      }
       const s = account.status();
       if (!s.acct && "expect" in s && s.expect) {
         console.log(`Waiting for account key ${fingerprint(s.expect)}.\nEnter this pairing code in the dashboard: ${account.issuePairCode(s.expect)}`);
@@ -532,7 +541,8 @@ async function main() {
         ? `This device belongs to the account key:
   ${s.fingerprint}
 Post-quantum signatures: ${"pq" in s && s.pq ? "on" : "off (turn them on in the dashboard: Account → Account key)"}
-In the dashboard, Account shows your account key's fingerprint: the two must match. Only browsers trusted for it can reach this device.`
+In the dashboard, Account shows your account key's fingerprint: the two must match. Only browsers trusted for it can reach this device.
+Recovery copy: ${hasCopy() ? "kept here. Lost all your browsers? Run: doroko account recover" : "not here yet; this device gets it when a trusted browser connects"}`
         : "This device has no account key yet: any signed-in dashboard of its owner can reach it. Set one up in the dashboard (Account → Account key), then authorize this device.");
       return;
     }

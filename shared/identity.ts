@@ -1,8 +1,6 @@
 import { isAccountCred, type AccountCred, type Revocations } from "./account.ts";
 export const identityText = (origin: string, nonce: string, root: string, pk: string) =>
   JSON.stringify(["doroko-session-v1", origin, nonce, root, pk]);
-export const creationText = (origin: string, nonce: string, locator: string, wrapped: unknown, inbox: unknown) =>
-  JSON.stringify(["doroko-create-v1", origin, nonce, locator, wrapped, inbox, null]);
 
 /** `cred` and `revoked`: what the server goes by, and what it cannot know after a restart. */
 export type BrowserSigner = { cred?: AccountCred; revoked?: Revocations; root: string; pk: string; sign: (text: string) => Promise<string> };

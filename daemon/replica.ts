@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import * as Y from "yjs";
 import { isRule, parsePush, parseQuiet, type AlertRule, type AlertSettings, type PushTarget } from "../shared/alerts.ts";
 import { credValid, isAccountCred, revocationsValid, type AccountCred, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
+import { cleanRecovery, newerRecovery, recoveryValid, type RecoveryCopy } from "../shared/recovery.ts";
 import { MAX_RELAYS, parseRelay, parseRelayChoice, type RelayChoice, type TurnRelay } from "../shared/turn.ts";
 
 type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot };
@@ -14,7 +15,9 @@ type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?
 type Note = { id: number; s?: string; r?: 1; x?: 1 };
 type Snapshot = { members: AccountCred[]; update: string; notices?: Note[]; seen?: Seen;
   /** The browsers trusted for the account, as far as any device met them; and whether the Doroko server may carry traffic (the latest choice counts). */
-  browsers?: AccountCred[]; relay?: RelayChoice };
+  browsers?: AccountCred[]; relay?: RelayChoice;
+  /** The account's recovery copy, which only the recovery code opens: every device keeps the newest. */
+  recovery?: RecoveryCopy };
 const BROWSERS = 100;
 /** Signatures that checked out before: every read goes over all of them, and a post-quantum one takes milliseconds. */
 const checkedCreds = new Set<string>();
@@ -26,6 +29,14 @@ function signedBy(c: AccountCred, acct: string, kind: "device" | "client", pqRoo
   if (checkedCreds.size >= 2000) checkedCreds.clear();
   checkedCreds.add(k);
   return true;
+}
+function goodRecovery(v: unknown, acct: string, pqRoot: PqRootKey): RecoveryCopy | undefined {
+  if (!v) return;
+  const text = JSON.stringify(v), k = text.length < 100_000 ? digest(JSON.stringify(["recovery", acct, pqRoot, text])) : "";
+  if (!k || (!checkedCreds.has(k) && !recoveryValid(v, acct, pqRoot))) return;
+  if (checkedCreds.size >= 2000) checkedCreds.clear();
+  checkedCreds.add(k);
+  return cleanRecovery(v as RecoveryCopy);
 }
 const laterChoice = (a: RelayChoice | undefined, b: unknown, now = Date.now()): RelayChoice | undefined => { const c = parseRelayChoice(b); return c && c.at < now + 5 * 60_000 && c.at > (a?.at ?? 0) ? c : a; };
 /** Up to when the person has read each conversation, on whichever browser; `since`: when they began to keep track. Merged by the latest (`since`: the earliest). */
@@ -77,13 +88,13 @@ function relayOf(v: unknown): TurnRelay | null {
   try { return parseRelay(JSON.parse(v)); } catch { return null; }
 }
 
-export type Summary = { vector: string; members: string; history: string; /** The browsers and the relay choice. */ people?: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
+export type Summary = { vector: string; members: string; history: string; /** The browsers, the relay choice and the recovery copy. */ people?: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 export function summarize(s: Snapshot): Summary {
   return {
     vector: Buffer.from(Y.encodeStateVectorFromUpdate(Buffer.from(s.update, "base64"))).toString("base64"),
     members: digest(JSON.stringify(s.members.map(c => c.sig + (c.pq?.pk ?? "")))),
-    people: digest(JSON.stringify([(s.browsers ?? []).map(c => c.sig + (c.pq?.pk ?? "")), s.relay ?? null])),
+    people: digest(JSON.stringify([(s.browsers ?? []).map(c => c.sig + (c.pq?.pk ?? "")), s.relay ?? null, s.recovery?.sig ?? null])),
     // State vectors alone cannot detect deletions.
     history: digest(s.update),
     notices: digest(JSON.stringify([(s.notices ?? []).map(n => [n.id, n.r ?? 0, n.x ?? 0]), s.seen?.since ?? 0, Object.entries(s.seen?.at ?? {})])),
@@ -97,7 +108,7 @@ export function difference(s: Snapshot, local: Summary, remote?: Summary) {
   return {
     members: remote.members === local.members ? [] : s.members,
     update: Buffer.from(Y.diffUpdate(Buffer.from(s.update, "base64"), Buffer.from(remote.vector, "base64"))).toString("base64"),
-    ...(remote.people === local.people ? {} : { browsers: s.browsers ?? [], ...(s.relay ? { relay: s.relay } : {}) }),
+    ...(remote.people === local.people ? {} : { browsers: s.browsers ?? [], ...(s.relay ? { relay: s.relay } : {}), ...(s.recovery ? { recovery: s.recovery } : {}) }),
     ...(remote.notices === local.notices ? {} : { notices: (s.notices ?? []).map(({ s: text, ...n }) => text && !remote.have?.includes(n.id) ? { ...n, s: text } : n), ...(s.seen ? { seen: s.seen } : {}) }),
   };
 }
@@ -144,7 +155,7 @@ export class Replica {
         const doc = new Y.Doc();
         const prefs = doc.getMap<string>("preferences");
         const devices = new Map<string, AccountCred>(), clients = new Map<string, AccountCred>(), pqRoot = a.pqRoot?.pk ?? null, lists: Note[][] = [], seens: (Seen | undefined)[] = [read];
-        let relay: RelayChoice | undefined;
+        let relay: RelayChoice | undefined, recovery: RecoveryCopy | undefined;
         for (const source of [saved, incoming]) {
           if (!source) continue;
           const { members: devs = [], browsers = [], update } = source;
@@ -158,6 +169,7 @@ export class Replica {
           }
           if (update !== undefined) Y.applyUpdate(doc, Buffer.from(update, "base64"));
           relay = laterChoice(relay, source.relay);
+          recovery = newerRecovery(recovery, goodRecovery(source.recovery, a.acct, pqRoot));
           lists.push(source.notices ?? []); seens.push(source.seen);
         }
         if (Y.getState(doc.store, this.author.id) !== this.author.clock) this.author = { id: new Y.Doc().clientID, clock: 0 };
@@ -182,7 +194,7 @@ export class Replica {
         const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64");
         if (update.length > MAX_HISTORY) throw new Error("Preference history too large");
         const browsers = [...clients.values()].sort((x, y) => y.iat - x.iat || x.pk.localeCompare(y.pk)).slice(0, BROWSERS);
-        const snapshot: Snapshot = { members, update, notices, seen: mergeSeen(seens), browsers, ...(relay ? { relay } : {}) };
+        const snapshot: Snapshot = { members, update, notices, seen: mergeSeen(seens), browsers, ...(relay ? { relay } : {}), ...(recovery ? { recovery } : {}) };
         const data = JSON.stringify(snapshot);
         if (row?.data !== data) db.query("INSERT OR REPLACE INTO replicas VALUES (?,?)").run(a.acct, data);
         db.exec("COMMIT");
@@ -206,6 +218,8 @@ export class Replica {
   }
   /** Credentials a browser knows of. */
   addCreds(creds: AccountCred[]) { this.transaction({ members: creds.filter(c => c.kind === "device"), browsers: creds.filter(c => c.kind === "client") }); }
+  /** A recovery copy a browser brought. */
+  addRecovery(recovery: RecoveryCopy) { this.transaction({ recovery }); }
   /** Whether the Doroko server may carry traffic, after `said`: a choice heard from the server, which has it from one of the browsers. */
   serverRelay(said?: unknown): RelayChoice | undefined {
     const now = this.snapshot().relay, next = laterChoice(now, said);

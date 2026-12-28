@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { credText, revocationsText, type Revocations } from "../shared/account.ts";
+import { recoveryText } from "../shared/recovery.ts";
 import { Replica, summarize, difference } from "./replica.ts";
 
 test("notifications do not fill the store, and cleared ones stay cleared", () => {
@@ -171,5 +172,27 @@ test("devices share which browsers belong to the account, and the latest choice 
 
     a.addCreds([cred("c", 3, "c")]); a.addCreds([cred("d", 9, "c")]); // the same device added again, with a new key
     expect(a.settings([]).map((d) => [d.id, d.pk[0]])).toEqual([["a", "a"], ["c", "d"], ["b", "b"]].filter(([id]) => a.settings([]).some((x) => x.id === id)).sort());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("every device keeps the newest recovery copy its account signed", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mesh-"));
+  try {
+    const sk = ed25519.utils.randomSecretKey(), acct = Buffer.from(ed25519.getPublicKey(sk)).toString("hex"), sign = (t: string, by = sk) => Buffer.from(ed25519.sign(new TextEncoder().encode(t), by)).toString("hex");
+    const open = (dev: string) => {
+      const body = { v: 1, acct, kind: "device", pk: dev.repeat(64), dev, label: dev, iat: 1 } as const, cred = { ...body, sig: sign(credText(body)) };
+      return new Replica(join(dir, dev), () => ({ acct, cred }), () => {});
+    };
+    const make = (iat: number, by = sk) => { const b = { v: 1 as const, acct, iat, wrapped: { salt: "c2FsdA==", iv: "aXZpdml2aXZpdml2", ct: "cm9vdA==" } }; return { ...b, sig: sign(recoveryText(b), by) }; };
+    const a = open("a"), b = open("b"), first = make(10), second = make(20);
+    a.addRecovery(first); b.merge(a.snapshot());
+    expect(b.snapshot().recovery).toEqual(first);
+    b.addRecovery(second); b.addRecovery(first); b.addRecovery(make(30, ed25519.utils.randomSecretKey())); b.addRecovery({ ...second, iat: 40 });
+    expect(b.snapshot().recovery).toEqual(second);
+    const delta = difference(b.snapshot(), summarize(b.snapshot()), summarize(a.snapshot()))!;
+    expect(delta.recovery).toEqual(second);
+    a.merge(delta); b.merge(a.snapshot());
+    expect(a.snapshot().recovery).toEqual(second);
+    expect(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

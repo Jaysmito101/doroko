@@ -131,7 +131,7 @@ export DOROKO_TRUST_PROXY=1              # only if the proxy is the only way in
 
 For a safer setup, [sign builds on another machine](SECURITY.md) so the key never sits on the server.
 
-**3. Create your account.** Choose **Create new account** and save the recovery code somewhere safe.
+**3. Create your account.** Choose **Create new account** and save the recovery code somewhere safe. Your devices keep the encrypted copy it opens; until you have two, save the recovery file as well.
 
 > Anyone who can reach the server can create their own separate account. Limit network access if you want it to yourself.
 
@@ -150,7 +150,7 @@ doroko agents on
 | `DOROKO_PUBLIC_URL` | `http://localhost:8787` | The address you open. Must be `https://` unless it's localhost |
 | `DOROKO_PORT` | `8787` | Port to listen on |
 | `DOROKO_HOST` | `127.0.0.1` | Address to listen on. Keep it local and put the proxy in front |
-| `DOROKO_DATA` | `./data` | Database and server secret. Back this up |
+| `DOROKO_DATA` | `./data` | Where the server keeps its release counter and packed downloads. Accounts are not stored here; a database from before 0.5.16 is read until its accounts have moved |
 | `DOROKO_TRUST_PROXY` | off | Set to `1` to read visitor addresses from your proxy |
 
 The [reference](docs/reference.md#run) lists the rest.

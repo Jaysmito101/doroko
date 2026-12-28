@@ -31,7 +31,7 @@ export const json = (data: unknown, status = 200, extra: Record<string, string> 
   respond(JSON.stringify(data), status, { "Content-Type": "application/json", "Cache-Control": "no-store", ...extra });
 export const err = (status: number, msg: string, extra: Record<string, unknown> = {}) =>
   respond(JSON.stringify({ error: msg, ...extra }), status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-export async function readJson(req: Request): Promise<any | null> {
-  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
-  try { return await req.json(); } catch { return null; }
+export async function readJson(req: Request, max = 64 * 1024): Promise<any | null> {
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/json") || Number(req.headers.get("content-length") ?? 0) > max) return null;
+  try { const body = await req.arrayBuffer(); return body.byteLength > max ? null : JSON.parse(new TextDecoder().decode(body)); } catch { return null; }
 }

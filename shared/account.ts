@@ -8,7 +8,7 @@ import { isPqPublic, isPqSignature, verifyPq } from "./pqsig.ts";
  * Account keys: what makes "only my own browsers can reach my own devices" a property of the cryptography, not of the server's database.
  *
  *   root        one Ed25519 key per account. Its private half lives only in browsers the owner trusted (non-extractable) and, for recovery,
- *               encrypted with a recovery code the server never sees. The server stores only the public half.
+ *               encrypted with a recovery code, on the owner's browsers and devices (shared/recovery.ts). The server stores none of it.
  *   credential  the root's signature over another key: a browser installation's key ("client") or a device's identity key ("device").
  *   revocations the root's signed, numbered list of credential keys that no longer count.
  *

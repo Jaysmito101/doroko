@@ -3,7 +3,7 @@ import { parseNotice, type DeviceNotice, type InboxItem } from "./bridge.ts";
 import { isPqAnswer, isPqEnvelope, isPqOffer, type PqAnswer, type PqEnvelope, type PqOffer } from "./pqc.ts";
 import { parseRelay, type RelayIn, type RelayOut } from "./relay.ts";
 import { isDeviceAuth, type DeviceAuth } from "./dashauth.ts";
-import { isAccountCred, isClientProof, isRevocations, type AccountCred, type ClientProof, type Revocations } from "./account.ts";
+import { isAccountCred, isClientProof, isPqRootShape, isRevocations, type AccountCred, type ClientProof, type PqRoot, type Revocations } from "./account.ts";
 import { parseDeviceProof, type DeviceProof } from "./identity.ts";
 import { validateSignedReleaseShape, type SignedRelease } from "./release.ts";
 import { cleanApproval, isUpdateApproval, type UpdateApproval } from "./updateapproval.ts";
@@ -27,6 +27,8 @@ export type DeviceHello = {
   auth?: DeviceProof;
   /** The account's list of removed keys as this device has it: the server keeps none of its own. */
   revoked?: Revocations;
+  /** The account's post-quantum root, which the server does not store either. */
+  pqRoot?: PqRoot;
 };
 export type DeviceBeat = { t: "beat" };
 export const MAX_LOG_MSG = 500;
@@ -200,6 +202,7 @@ export function parseDeviceMsg(raw: unknown): DeviceMsg | null {
       ...(idpk ? { idpk } : {}),
       ...(auth ? { auth } : {}),
       ...(isRevocations(m.revoked) ? { revoked: m.revoked } : {}),
+      ...(isPqRootShape(m.pqRoot) ? { pqRoot: m.pqRoot } : {}),
     };
   }
   return null;

@@ -30,7 +30,7 @@ const startServer = async () => {
 };
 let server = await startServer(), viewer: Awaited<ReturnType<typeof launch>> | undefined;
 try {
-  const { signedFetch, code, pinDevice, login } = await testIdentity(B);
+  const { signedFetch, code, deviceCode, pinDevice, login } = await testIdentity(B);
   const ids: Record<string, string> = {};
   for (const name of ["alpha", "bravo"]) {
     const home = join(tmp, name);
@@ -73,6 +73,7 @@ try {
   await until(says("Use recovery code"));
   await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Use recovery code').click()`);
   await until(`!!document.querySelector('#code')`);
+  await ev(`(() => { const i = document.querySelector('#device-code'); i.value = ${JSON.stringify(await deviceCode())}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await ev(`(() => { const i = document.querySelector('#code'); i.value = ${JSON.stringify(code)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Restore identity').click()`);
   ok(await until(`!!document.querySelector('.nav')`), "this browser signs in", await text());

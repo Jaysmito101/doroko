@@ -1,21 +1,16 @@
 import { credValid, verifySig } from "../shared/account.ts";
-import { creationText, identityText } from "../shared/identity.ts";
-import { admitBrowser, newChallenge, revocationsOf, takeChallenge } from "./auth.ts";
-import { isInbox, isPq, isWrapped } from "./accountkey.ts";
+import { identityText } from "../shared/identity.ts";
+import { admitBrowser, newChallenge, pqRootRecord, revocationsOf, takeChallenge, userIdOf } from "./auth.ts";
+import { legacyByLocator } from "./legacy.ts";
+import { take } from "./recovery.ts";
 import { sawActivity } from "./usage.ts";
 import { config } from "./config.ts";
 import { sha256 } from "./crypto.ts";
-import { db } from "./db.ts";
 import { err, json, readJson } from "./http.ts";
 import { handlePair } from "./pair.ts";
 import { hit } from "./ratelimit.ts";
 
-db.run("CREATE UNIQUE INDEX IF NOT EXISTS identity_locator ON account_keys(locator)");
-
-
 const hex = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
-type Key = { user_id: string; root_pk: string; wrapped: string; inbox: string | null; pq: string | null };
-const byRoot = (root: string) => db.query<Key, [string]>("SELECT * FROM account_keys WHERE root_pk=?").get(root);
 
 export async function identity(req: Request, path: string, ip: string) {
   if (req.method !== "POST") return err(405, "POST required");
@@ -25,19 +20,21 @@ export async function identity(req: Request, path: string, ip: string) {
   if (["request", "status", "proof", "cancel"].includes(action)) {
     if (!hex(b.rootPk) || !hex(b.secret)) return err(400, "Invalid pairing request");
     if (!hit("pair-ip:" + ip, 180, 60_000)) return err(429, "Too many requests");
-    const key = byRoot(b.rootPk);
-    if (!key) return err(404, "Unknown identity");
     // Requester capability only. Approval routes always require an authenticated browser.
-    return await handlePair(req, { userId: key.user_id, principalId: sha256(b.secret) },
+    return await handlePair(req, { userId: userIdOf(b.rootPk), principalId: sha256(b.secret) },
       "/api/account/pair/" + action, ip, b) ?? err(404, "Unknown request");
   }
   const limit = action === "challenge" ? hit("challenge:" + ip, 80, 10_000) : hit("identity:" + ip, 90, 60_000);
   if (!limit) return err(429, "Too many attempts");
   if (action === "recover") {
     if (!hex(b.locator)) return err(400, "Invalid locator");
-    const key = db.query<Key, [string]>("SELECT * FROM account_keys WHERE locator=?").get(b.locator);
-    if (!key) return err(404, "Check your recovery code.");
-    return json({ rootPk: key.root_pk, wrapped: JSON.parse(key.wrapped), inbox: JSON.parse(key.inbox ?? "null"), revoked: revocationsOf(key.root_pk), pq: JSON.parse(key.pq ?? "null") });
+    const key = legacyByLocator(b.locator); // only what a server from before 0.5.16 stored
+    if (key && !key.pq) { const record = pqRootRecord(key.rootPk); if (record) key.pq = { record }; } // turned on since: that copy does not bring it back
+    return key ? json({ ...key, revoked: revocationsOf(key.rootPk) }) : err(404, "This server has no copy of your account.");
+  }
+  if (action === "handover") { // what one of the owner's devices left for this browser
+    const sealed = take(b.id);
+    return sealed ? json({ sealed }) : err(404, "Nothing is waiting under that code. It works once and for ten minutes: run doroko account recover on the device again.");
   }
   const now = Date.now();
   if (action === "challenge") {
@@ -45,29 +42,17 @@ export async function identity(req: Request, path: string, ip: string) {
     return nonce ? json({ nonce }) : err(429, "Try again shortly");
   }
   if (action !== "finish") return err(404, "Unknown request");
-  const { nonce, rootPk, cred, sig, create } = b;
+  const { nonce, rootPk, cred, sig } = b;
   if (!takeChallenge(nonce, now) || !hex(rootPk)) return err(403, "Expired challenge");
-  let key = byRoot(rootPk);
   if (typeof sig !== "string" || !credValid(cred, rootPk, "client", revocationsOf(rootPk), null) || !verifySig(cred.pk, identityText(config.origin, nonce, rootPk, cred.pk), sig))
     return err(403, "Browser credential invalid or revoked");
-  if (create) {
-    const { locator, wrapped, inbox, pq, signature } = create;
-    if (!hit("create:" + ip, 10, 900_000)) return err(429, "Too many new identities");
-    if (key || !hex(locator) || !isWrapped(wrapped) || (pq !== undefined && !isPq(pq, rootPk)) || !isInbox(inbox, rootPk, pq?.record.pk ?? null) ||
-        typeof signature !== "string" || !verifySig(rootPk, creationText(config.origin, nonce, locator, wrapped, inbox), signature))
-      return err(403, "Invalid identity creation");
-    // Hash the canonical lowercase hex public key. A conflict never signs into another root.
-    const inserted = db.query(`INSERT INTO account_keys(user_id,root_pk,wrapped,inbox,locator,created_at,pq)
-      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-      .run(sha256(rootPk), rootPk, JSON.stringify(wrapped), JSON.stringify(inbox), locator, now, pq ? JSON.stringify(pq) : null);
-    if (!inserted.changes) return err(409, "Identity already exists");
-    key = byRoot(rootPk);
-  }
-  if (!key) return err(403, "Unknown identity");
+  // A page from before 0.5.16 expects this server to keep the recovery copy: an account made that way could not be recovered.
+  if (b.create !== undefined && b.create !== true) return err(409, "Doroko was updated. Reload this page, then create the account.");
+  if (b.create && !hit("create:" + ip, 10, 900_000)) return err(429, "Too many new identities");
   const session = admitBrowser(rootPk, cred);
   if (!session) return err(403, "Browser credential invalid or revoked");
   const uid = session.userId;
-  if (create) sawActivity(uid, "account_key_created", ip);
+  if (b.create) sawActivity(uid, "account_key_created", ip);
   sawActivity(uid, "login", ip);
   return json({ ok: true });
 }

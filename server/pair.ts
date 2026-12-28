@@ -17,7 +17,7 @@ import { hit } from "./ratelimit.ts";
  */
 type Req = { id: string; userId: string; session: string; pk: string; pqpk: string; box: InboxPublic; label: string; at: number; challenge?: string; proof?: string; answer?: string };
 const reqs = new Map<string, Req>();
-const TTL_MS = 10 * 60_000;
+const TTL_MS = 10 * 60_000, MAX_WAITING = 5000;
 const prune = () => { const now = Date.now(); for (const [k, r] of reqs) if (now - r.at > TTL_MS) reqs.delete(k); };
 
 export async function handlePair(req: Request, s: Session, path: string, ip = "", body?: Record<string, unknown>): Promise<Response | null> {
@@ -26,11 +26,12 @@ export async function handlePair(req: Request, s: Session, path: string, ip = ""
   if (path === "/api/account/pair/requests" && req.method === "GET") // for trusted browsers: what waits for approval
     return json([...reqs.values()].filter((r) => r.userId === s.userId && !r.answer).map(({ id, pk, pqpk, box, label, at }) => ({ id, pk, pqpk, box, label, at })));
   if (req.method !== "POST") return null;
-  const b = body ?? await readJson(req);
+  const b = body ?? await readJson(req, path === "/api/account/pair/answer" ? 100_000 : undefined); // the recovery copy goes along
   if (path === "/api/account/pair/request") {
     if (!hit(`pair:${s.userId}`, 10, 15 * 60_000)) return err(429, "too many requests; try again later");
     if (typeof b?.pk !== "string" || !/^[0-9a-f]{64}$/.test(b.pk) || !isPqPublic(b?.pqpk) || !isInboxPublic(b?.box) || typeof b?.label !== "string" || b.label.length > 64 || /[\x00-\x1f\x7f|]/.test(b.label)) return err(400, "invalid request");
     if ([...reqs.values()].filter((r) => r.userId === s.userId).length >= 3) return err(409, "too many browsers waiting; finish or cancel one first");
+    if (reqs.size >= MAX_WAITING) return err(503, "too many browsers are being added right now; try again shortly");
     const r: Req = { id: randomBytes(16).toString("hex"), userId: s.userId, session: s.principalId, pk: b.pk, pqpk: b.pqpk, box: { mlkem: b.box.mlkem, x25519: b.box.x25519 }, label: b.label, at: Date.now() };
     reqs.set(r.id, r);
     return json({ id: r.id });
