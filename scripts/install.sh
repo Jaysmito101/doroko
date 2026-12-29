@@ -10,6 +10,7 @@ RELAYS='{{RELAYS}}'
 HASHES='{{HASHES}}'
 PUBKEYS='{{PUBKEYS}}'
 KEY_FINGERPRINT='{{RELEASE_FINGERPRINT}}'
+cd "$HOME" 2>/dev/null || cd /   # started in a folder this user cannot read (/root, after su), the program would see none of its environment
 TOKEN="${DOROKO_TOKEN:-}"; unset DOROKO_TOKEN
 ACCOUNT="${DOROKO_ACCOUNT:-}"; unset DOROKO_ACCOUNT
 ALLOW_UNSIGNED="${DOROKO_ALLOW_UNSIGNED_INSTALL:-0}"
