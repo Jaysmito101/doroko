@@ -93,7 +93,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
         <Button disabled={busy} onClick={() => { setRecover(false); setFrom(undefined); setError(""); }}>Back</Button>
       </> : <>
         {saved && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}
-        <Button primary={!saved} disabled={busy} onClick={() => void run(create, true)}>Create new account</Button>
+        <Button primary={!saved} disabled={busy} onClick={() => { happened("account.click"); void run(create, true); }}>{STATIC ? "Create new account (local)" : "Create new account"}</Button>
         {!STATIC && <Button disabled={busy} onClick={() => { setError(""); setScanning(true); }}>Scan QR code</Button>}
         <Button disabled={busy} onClick={() => setRecover(true)}>Use recovery code</Button>
         {STATIC ? <p class="small faint">This version has no server. Your account lives in this browser and on your devices, which it finds through public relays.</p> : <p class="small faint">To pair, scan the QR code or open the pairing link from your owner browser’s Account page.</p>}

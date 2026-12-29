@@ -54,7 +54,7 @@ async function tell(to: NonNullable<typeof UMAMI>, events: Used[]) {
 
 /** The static version only: the first page was opened, or something happened that a server would have seen itself. */
 export const sawWelcome = () => { if (UMAMI) add({ page: "/welcome" }); };
-export const happened = (did: "account.create" | "account.recover" | "device.command" | "device.add" | "welcome.try" | "welcome.open" | "welcome.source") => { if (UMAMI) add({ did }); };
+export const happened = (did: "account.click" | "account.create" | "account.recover" | "device.command" | "device.add" | "welcome.try" | "welcome.open" | "welcome.source") => { if (UMAMI) add({ did }); };
 export function sawPage(route: Route) {
   const page = pageOf(route.parts, route.q);
   if (page === last) return;

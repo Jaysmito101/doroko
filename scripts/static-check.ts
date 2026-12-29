@@ -144,7 +144,7 @@ async function site() {
   await p.ev("document.querySelector('.land-top .btn').click()");
   ok(await p.has("Create new account") && !(await p.text()).includes("Scan QR code"), "the page opens from its folder and offers an account", await p.text());
   await p.shot("static-login");
-  await p.press("Create new account"); await p.until("!!document.querySelector('.recovery-code')");
+  await p.press("Create new account (local)"); await p.until("!!document.querySelector('.recovery-code')");
   const code = await p.ev("document.querySelector('.recovery-code')?.textContent") as string;
   ok(/^([A-Z0-9]{4}-?){8}$/.test(code.replace(/\s/g, "")), "it gives a recovery code", await p.text());
   await p.press("Dismiss").catch(() => p.press("I saved both"));
@@ -154,7 +154,7 @@ async function site() {
 
   // ---------- devices ----------
   const names = () => counted.map((c) => c.payload.name ?? c.payload.title);
-  ok(await wait(() => ["First page", "Open Doroko clicked", "Account created", "Devices"].every((n) => names().includes(n)), 10_000), "its use is counted in the Umami it was built with", names());
+  ok(await wait(() => ["First page", "Open Doroko clicked", "Create account clicked", "Account created", "Devices"].every((n) => names().includes(n)), 10_000), "its use is counted in the Umami it was built with", names());
   const alpha = box("alpha"), bravo = box("bravo");
   const a = await add(p, "alpha", alpha);
   ok(!config(alpha).server && config(alpha).app?.replace(/\/$/, "") === HOME.replace(/\/$/, ""), "it has no server, and knows where its app is", config(alpha));
@@ -237,7 +237,7 @@ async function site() {
 /** One device is removed while another is off and a browser is closed. Neither a server nor the local network helps them. */
 async function removedMeanwhile() {
   const p = await tab(HOME + "#login");
-  await p.press("Create new account"); await p.until("!!document.querySelector('.recovery-code')");
+  await p.press("Create new account (local)"); await p.until("!!document.querySelector('.recovery-code')");
   const code = await p.ev("document.querySelector('.recovery-code').textContent") as string;
   await p.press("Dismiss").catch(() => p.press("I saved both"));
   const hotel = box("hotel"), sierra = box("sierra"), xray = box("xray"), h = await add(p, "hotel", hotel), s = await add(p, "sierra", sierra), x = await add(p, "xray", xray);

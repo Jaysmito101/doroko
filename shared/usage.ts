@@ -57,7 +57,7 @@ export const FEATURES: Record<string, string> = {
   "turn.set": "TURN relays changed", "meet.set": "Finding devices changed", "daemon.update": "Device update started",
   "schedule.save": "Calendar entry saved", "workspace.notes.save": "Note saved",
   // said by the static version only: elsewhere the server sees these itself, or nobody is signed in yet
-  "account.create": "Account created", "account.recover": "Account recovered", "device.command": "Install command copied", "device.add": "Device added",
+  "account.click": "Create account clicked", "account.create": "Account created", "account.recover": "Account recovered", "device.command": "Install command copied", "device.add": "Device added",
   "welcome.try": "Sample tried", "welcome.open": "Open Doroko clicked", "welcome.source": "Source code clicked",
 };
 export const USAGE_AGENTS = ["claude-code", "codex", "opencode", "antigravity"];

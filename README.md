@@ -6,7 +6,12 @@
   <p><a href="https://doroko.jaysmito.dev"><b>Open Doroko</b></a> · <a href="docs/demo.mp4"><b>Watch the demo</b></a> · <a href="#how-it-works">How it works</a> · <a href="#without-a-server">Without a server</a> · <a href="#set-up-your-own-server">Your own server</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
 </div>
 
-![One chat in light and dark: a coding agent fixed a bug, two agents reviewed it, and a side thread is open next to it](docs/images/chat.webp)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/chat-light.webp">
+    <img src="docs/images/chat-dark.webp" alt="One chat: you ask Sherlock to test the new checkout, Sherlock calls in Moss, and Claude Code finishes the fix">
+  </picture>
+</p>
 
 Your agents run on your own machines, in your own repos. Doroko lets you start them, answer them and review their work from wherever you are.
 
@@ -97,7 +102,7 @@ Your code and chats stay on the device they belong to, so that device must be on
 
 **[doroko.jaysmito.dev](https://doroko.jaysmito.dev)** is the hosted static version: the same dashboard as plain files, with no Doroko server behind it.
 
-1. **Create your account:** choose **Create new account**, then save the recovery code and the recovery file.
+1. **Create your account:** choose **Create new account (local)**, then save the recovery code and the recovery file.
 2. **Add a machine:** choose **Add device**, run the command it shows on that machine, and enter the code it prints in the browser.
 3. **Allow agents there:** run `doroko agents on` on that machine.
 
