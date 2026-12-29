@@ -368,7 +368,7 @@ export const media: Capability = {
       path: "/send",
       summary: "Send an existing document, image or video file from inside the workspace directly to Doroko chat.",
       input: [
-        { name: "path", type: "string", required: true, max: 500, desc: "Workspace-relative path to a png, jpg, gif, webp, mp4, webm, md, txt, pdf, or docx file." },
+        { name: "path", type: "string", required: true, max: 500, desc: "Workspace-relative path to a png, jpg, gif, webp, mp4, webm, pdf or docx, or any text or code file (md is shown formatted)." },
         { name: "caption", type: "string", max: CAPTION_MAX, desc: "Optional caption shown under the media in Doroko chat." },
       ],
       answer: `{"ok": true, "sentToChat": true, "mediaId", "kind", "mime", "size"}`,

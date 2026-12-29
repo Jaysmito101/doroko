@@ -1044,15 +1044,16 @@ export function uploadedImage(id: string) { return uploadPath(id); }
 const documentType = ["application/octet-stream", "document"] as const;
 const mediaKind = (mime: string) => mime === documentType[0] ? "document" : mime.startsWith("video/") ? "video" : "image";
 function documentFormat(buf: Buffer, name: string) {
-  if (/\.(md|txt)$/i.test(name) && !buf.includes(0) && isUtf8(buf)) return documentType;
   if (/\.pdf$/i.test(name) && buf.subarray(0, 5).toString() === "%PDF-") return documentType;
   if (/\.docx$/i.test(name) && buf.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4])) && buf.includes("word/document.xml")) return documentType;
+  // any text, code too; a name that promises something else has to be that
+  if (!/\.(png|jpe?g|gif|webp|bmp|avif|ico|mp4|m4v|mov|webm|mkv|avi|mp3|wav|ogg|pdf|docx?|xlsx?|pptx?|zip|gz|tgz|7z|rar|exe|dll|so|wasm)$/i.test(name) && name && !buf.includes(0) && isUtf8(buf)) return documentType;
 }
 
 export function saveMedia(buf: Buffer, name: string, caption?: string): { id: string; kind: "image" | "video" | "document"; name: string; mime: string; size: number; ext: string; caption?: string } {
   if (!buf.length || buf.length > MAX_IMAGE_TOTAL) throw new Error("media file is empty or exceeds 24 MiB");
   const hit = documentFormat(buf, name) ?? MEDIA_MAGIC.find(([, , ok]) => ok(buf));
-  if (!hit) throw new Error("unsupported media format (expected png, jpg, gif, webp, mp4, webm, md, txt, pdf or docx)");
+  if (!hit) throw new Error("unsupported media format (expected png, jpg, gif, webp, mp4, webm, pdf, docx, or a text or code file)");
   const [mime, ext] = hit;
   const kind = mediaKind(mime);
   const id = randomBytes(8).toString("hex");

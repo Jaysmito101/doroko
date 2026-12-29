@@ -1,7 +1,7 @@
 import { rpc } from "./api.ts";
 
 export type RawImage = { path?: string; mime: string; size: number; tooLarge: boolean; data: string };
-export type ChatMedia = { kind: "image" | "video" | "document"; mime: string; size: number; tooLarge: boolean; url: string; revoke: () => void };
+export type ChatMedia = { kind: "image" | "video" | "document"; mime: string; size: number; tooLarge: boolean; url: string; /** A document's own bytes, to read it here. */ bytes?: Uint8Array; revoke: () => void };
 
 const PIECES_MAX = 12; // 12 pieces of about 2 MB: a safety stop, the device also refuses files over 24 MB
 
@@ -53,5 +53,5 @@ export async function loadChatMedia(devId: string, id: string): Promise<ChatMedi
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const url = URL.createObjectURL(new Blob([bytes], { type: res.mime }));
-  return { kind: res.kind, mime: res.mime, size: res.size, tooLarge: false, url, revoke: () => URL.revokeObjectURL(url) };
+  return { kind: res.kind, mime: res.mime, size: res.size, tooLarge: false, url, ...(res.kind === "document" ? { bytes } : {}), revoke: () => URL.revokeObjectURL(url) };
 }

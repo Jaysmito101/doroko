@@ -551,6 +551,13 @@ describe("media capability and MCP image output", () => {
     writeFileSync(join(proj, "review.md"), "# Findings");
     expect((await call("/media/send", { body: { path: "review.md" } })).status).toBe(200);
     expect(ev.media.at(-1)).toMatchObject({ kind: "document", name: "review.md", mime: "application/octet-stream" });
+    for (const [name, body] of [["session.ts", "export const a = 1;\n"], ["build.log", "ok\n"], ["Dockerfile", "FROM scratch\n"]] as const) { // any text can be read in the chat
+      writeFileSync(join(proj, name), body);
+      expect((await call("/media/send", { body: { path: name } })).status).toBe(200);
+      expect(ev.media.at(-1)).toMatchObject({ kind: "document", name, mime: "application/octet-stream" });
+    }
+    writeFileSync(join(proj, "data.bin"), Buffer.from([1, 0, 2]));
+    expect((await call("/media/send", { body: { path: "data.bin" } })).status).toBe(400);
     writeFileSync(join(proj, "fake.pdf"), "not a pdf");
     expect((await call("/media/send", { body: { path: "fake.pdf" } })).status).toBe(400);
     // Magic bytes mismatch fails cleanly

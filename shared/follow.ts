@@ -39,12 +39,14 @@ const SHORT = 300;
 /** Whether a running reply may still come to nothing, or to a reaction only: it did nothing yet and wrote little. */
 export const undecided = (blocks: Turn["blocks"]): boolean => blocks.every((b) => b.k === "text") && bare(blocks.map((b) => b.k === "text" ? b.text : "").join("")).length < SHORT;
 const bare = (s: string) => s.replace(/\uFE0F/g, "").trim();
+/** The wish to stay silent with nothing around it, however it is wrapped: some leave out the brackets. */
+const SILENT = /^\W*no reply(?: (?:is )?(?:needed|necessary|required))?\W*$/i;
 /** A finished reply that is only a reaction, or a wish to stay silent, becomes just that. `silent`: whether it may be the second. `to`: the reply it answers, when that is no message of the person's. */
 export function quiet(turn: Turn, by: { id: string; name: string }, silent = true, to?: Turn): boolean {
   if (turn.state !== "done") return false;
   const said = bare(turn.blocks.map((b) => b.k === "text" ? b.text : "").join("")), mark = EMOTES.find((m) => bare(REACTIONS[m]) === said);
   if (mark && !turn.prompt && !to) return false;
-  if (!mark && !(silent && (/^\(no reply\)\.?$/i.test(said) || said.length < SHORT && /\(no reply\)\W*$/i.test(said)))) return false; // (some say first that they will say nothing)
+  if (!mark && !(silent && (SILENT.test(said) || said.length < SHORT && /\(no reply\)\W*$/i.test(said)))) return false; // (some say first that they will say nothing)
   turn.blocks = turn.blocks.filter((b) => b.k !== "text"); turn.quiet = true;
   if (mark) (to ?? turn).reacts = reacted((to ?? turn).reacts, { ...by, mark, at: Date.now(), ...(!to || to.message ? { on: "ask" as const } : {}) });
   return true;

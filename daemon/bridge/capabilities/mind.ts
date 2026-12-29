@@ -38,7 +38,7 @@ const room: Capability = {
   rules: ["The person can see, edit and delete everything in your home.", "For a file from a workspace, have your helper create or locate it and call media.send on its workspace path: it then appears on your reply."], related: ["helper"], example: { action: "room.show", input: { path: "charts/builds.png" } },
   actions: [
     { name: "keep", method: "POST", path: "/keep", summary: "Save a file or picture the person attached to this message.", input: [file, { name: "attachment", type: "string", max: 200, desc: "Its name, when there are several." }, { name: "about", type: "string", max: 120, desc: "One line on what it is for, for README.md." }], run: (s, i) => { spend(s, "room", 60, "files kept"); return tried(() => mind(s).room.keep(i.attachment, i.path, i.about)); } },
-    { name: "show", method: "POST", path: "/show", summary: "Put a picture, video or document (md, txt, pdf, docx) from your home on your reply.", input: [file, { name: "caption", type: "string", max: 200, desc: "One line under it." }], run: (s, i) => { spend(s, "roomShow", 6, "files shown"); return tried(() => mind(s).room.show(i.path, i.caption)); } },
+    { name: "show", method: "POST", path: "/show", summary: "Put a picture, video or document (md, any text or code, pdf, docx) from your home on your reply.", input: [file, { name: "caption", type: "string", max: 200, desc: "One line under it." }], run: (s, i) => { spend(s, "roomShow", 6, "files shown"); return tried(() => mind(s).room.show(i.path, i.caption)); } },
   ],
 };
 const CHAT_ID = /^[0-9a-f]{16}$/;

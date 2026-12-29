@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { rpc } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, Spinner } from "../ui.tsx";
-import { renderTokens } from "./highlight.tsx";
-import { syntax } from "./syntax.ts";
+import { CodeLines, MAX_LINES } from "./textview.tsx";
 import { type Place, fileHref } from "./message.tsx";
 
-const MAX_LINES = 5000;
 type Read = { binary: boolean; truncated?: boolean; content: string; size: number };
 
 /**
@@ -24,7 +22,6 @@ export function FilePeek({ at, path, line, onClose }: { at: Place; path: string;
   }, [at.devId, at.wsId, path]);
   useEffect(() => { if (r && line) box.current?.querySelector(`[data-n="${line}"]`)?.scrollIntoView({ block: "center" }); }, [r, line]);
   const lines = useMemo(() => r && !r.binary ? r.content.replace(/\n$/, "").split("\n") : [], [r]);
-  const rows = useMemo(() => syntax(lines.slice(0, MAX_LINES).join("\n"), path), [lines, path]);
   return (
     <aside class="peek" aria-label={`File ${path}`}>
       <div class="peek-head">
@@ -37,9 +34,7 @@ export function FilePeek({ at, path, line, onClose }: { at: Place; path: string;
         {err ? <p class="pad small err-text">{err}</p>
           : !r ? <Spinner />
           : r.binary ? <p class="pad small faint">A binary file; open it in the file viewer.</p>
-          : <pre class="peek-code">{rows.map((row, i) => (
-            <div key={i} data-n={i + 1} class={"pk-l" + (line === i + 1 ? " hit" : "")}><span class="pk-n" aria-hidden="true">{i + 1}</span><span>{renderTokens(row)}</span></div>
-          ))}</pre>}
+          : <CodeLines lines={lines} name={path} line={line} />}
         {r && (r.truncated || lines.length > MAX_LINES) && <p class="pad faint xs">Only the start of this file is shown; open it for the rest.</p>}
       </div>
     </aside>

@@ -8,6 +8,7 @@ import { href } from "../router.ts";
 import { Badge } from "../ui.tsx";
 import { LaterNote } from "./askcards.tsx";
 import { Lightbox } from "./image.tsx";
+import { TextSheet, readAs } from "./textview.tsx";
 
 type Ask = Extract<Block, { k: "ask" }>;
 type NoticeB = Extract<Block, { k: "notice" }>;
@@ -141,17 +142,20 @@ export function MediaCard({ b, devId }: { b: MediaB; devId: string }) {
     return () => { alive = false; revoke?.(); };
   }, [devId, b.id]);
 
+  const readable = b.kind === "document" && !!readAs(b.name) && !!media?.bytes;
+  const what = <>
+    <Icon name={b.kind === "document" ? "file" : b.kind} size={14} />
+    <span class="truncate">{b.name}</span>
+    <span class="faint xs">· {fmtSize(b.size)}</span>
+  </>;
   return (
     <figure class="bmedia">
       <div class="bmedia-head">
-        <span class="bmedia-meta truncate">
-          <Icon name={b.kind === "document" ? "file" : b.kind} size={14} />
-          <span class="truncate">{b.name}</span>
-          <span class="faint xs">· {fmtSize(b.size)}</span>
-        </span>
+        {readable ? <button type="button" class="bmedia-meta bmedia-open truncate" title={`Read ${b.name}`} onClick={() => setBig(true)}>{what}</button> : <span class="bmedia-meta truncate">{what}</span>}
+        {readable && <button type="button" class="btn btn-sm bmedia-dl" onClick={() => setBig(true)}>Open</button>}
         {media && !media.tooLarge && media.url && (
           <a class="btn btn-sm bmedia-dl" href={media.url} download={b.name} aria-label={`Download ${b.name}`}>
-            <Icon name="download" size={13} />{b.kind === "document" && " Download"}
+            <Icon name="download" size={13} />{b.kind === "document" && !readable && " Download"}
           </a>
         )}
       </div>
@@ -173,6 +177,7 @@ export function MediaCard({ b, devId }: { b: MediaB; devId: string }) {
           {big && <Lightbox src={media.url} alt={b.caption || b.name} onClose={() => setBig(false)} />}
         </div>
       )}
+      {readable && big && <TextSheet name={b.name} text={new TextDecoder().decode(media!.bytes)} url={media!.url} onClose={() => setBig(false)} />}
       {b.caption && <figcaption class="bmedia-cap">{b.caption}</figcaption>}
     </figure>
   );

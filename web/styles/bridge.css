@@ -37,6 +37,9 @@
 .bmedia-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .bmedia-meta { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-xs); font-weight: 550; color: var(--text-2); }
 .bmedia-meta svg { flex: none; color: var(--accent); }
+.bmedia-open { flex: 1; padding: 4px 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer; } .bmedia-open:hover { color: var(--accent); }
+.textview { display: flex; flex-direction: column; gap: 12px; min-width: 0; } .textview-bar { display: flex; align-items: center; gap: 8px; } .textview-bar .grow { flex: 1; }
+.textview-code { min-width: 0; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-2); }
 .bmedia-dl { flex: none; min-height: 26px; padding: 0 7px; }
 .bmedia-body { display: flex; justify-content: flex-start; min-width: 0; }
 .bmedia-imgbtn { display: block; padding: 0; border: 1px solid var(--border); border-radius: var(--r-2); overflow: hidden; background: repeating-conic-gradient(var(--surface-2) 0 25%, var(--surface) 0 50%) 0 0 / 14px 14px; cursor: zoom-in; max-width: 100%; }

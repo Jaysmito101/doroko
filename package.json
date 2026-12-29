@@ -1,7 +1,7 @@
 {
   "name": "doroko",
   "private": true,
-  "version": "0.5.25",
+  "version": "0.5.26",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -44,6 +44,7 @@
     "codemirror": "^6.0.2",
     "d3": "7.9.0",
     "d3-force": "3.0.0",
+    "driver.js": "1.14.0",
     "preact": "^11.2.0",
     "screenshot-desktop": "^1.15.8",
     "werift": "^0.28.0",
