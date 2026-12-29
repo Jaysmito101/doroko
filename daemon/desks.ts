@@ -611,7 +611,7 @@ export function readingNote(t: Thread, me: Pick<Persona, "id" | "name">, fresh: 
 You are ${name}. Lines marked "You (${name})" are your own earlier words; every other name is somebody else.${here.length ? ` Also here: ${here.join(", ")}.` : ""}${busy.length ? ` Answering or working right now: ${[...new Set(busy)].join(", ")}.` : ""}
 ${whom}
 Decide like a colleague in the room:
-- Reply if it is for you, or if you have something worth adding that nobody said. Keep it short and natural, as in a chat, and speak only as yourself.
+- Reply if it is for you, if you have something worth adding that nobody said, or if it gets to you: a laugh, a jab, being cross, standing up for someone. Keep it short and natural, as in a chat, and speak only as yourself.
 - If the person asked you for work, do it (helper.run) and then say what came of it, and what is unfinished. A line you write right before helper.run is posted at once. Do not start what somebody else is doing or has done.
 - If the person wants you to talk something over together, keep going for as long as there is something to say, or they wished.
 - If a nod is enough, answer with only one of 👍 ❤️ 😄 🎉 ✅.
@@ -859,7 +859,7 @@ function thoughtNote(d: DeskThread, place: DeskPlace | undefined): string {
   return f ? `[Reading along here, you last thought (${f.day}): ${f.thought}${f.back ? ` You meant to look again on ${f.back.day}: ${f.back.what}` : ""}]\n\n` : "";
 }
 function briefing(d: DeskThread, job: DeskJob, place: DeskPlace | undefined, t: Thread | undefined, resumed: boolean, used: Turn[]): string {
-  if (t?.desk && job.from) return `[A private message from ${t.title}, another of the person's agents. Your answer goes to it alone; the person can read both on your pages. Be brief.]\n\n`;
+  if (t?.desk && job.from) return `[A private message from ${t.title}, another of the person's agents. Your answer goes to it alone; the person can read both on your pages. Talk the way you two do: a short message, as yourself, in the mood you are in with it. Work or no work, both are fine.]\n\n`;
   if (!place) return ""; // deskReminder identifies the DM or chat on every turn.
   const since = resumed ? d.desk.heard[place.thread] ?? 0 : 0;
   const recheck = t && job.participation ? unreadBeforeReply(t, d.desk.persona) : undefined;
@@ -950,7 +950,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const text = (how.system || (resume && d.personaKey === key) ? "" : `[Who you are, from Doroko: ${system}]\n\n`) + (before ? `[From your earlier sessions:\n${before}]\n\n` : "") + (resume ? "" : roomNote(persona)) + update
       + (job.kind === "compact" ? COMPACT : mail(d, turn, mine) + news + briefing(d, job, where, target, !!resume, there) + watchNote(d, where) + thoughtNote(d, where)
         + (job.restarts ? "[The device restarted while you were answering this, and you start on it again. Find out what was already done before you have anything done twice.]\n\n" : "") + (personas.reminded({ lessons: rooms.hasRoom(persona) ? notes.allLessons(rooms.roomOf(persona)) : p.lessons }, (job.participation ? job.said : job.prompt) || job.said, known, notes.LESSONS)
-        + reminder + (job.from || !job.said || job.quietly ? "" : actionHint(job.said, p.name, learns))
+        + (learns && !job.invite ? notes.feelings(at) : "") + reminder + (job.from || !job.said || job.quietly ? "" : actionHint(job.said, p.name, learns))
         + (hints ? "[This is a Mentor Mode chat, where the person is learning. The mentor allows hints only: guide them with a question or a pointer, never the answer or finished code. You have no helper now.]\n\n" : "")
         + (job.from && job.from !== "Scheduled task" ? askedBy(job.from) : "") + (job.prompt || (place || job.kind === "talk" ? "[Your turn. Answer what the last message to you asks, or else the person's message, taking in all that was said since. What you or others already said here stands: build on it instead of saying it again. Talk as in a chat: short, to the point someone just made, and say so when you are convinced. Once you all agree, one of you says the conclusion. With nothing new to add, write exactly (no reply).]" : ""))
         + (extra.length ? `\n\n[Attached; your helper can open them: ${extra.join(", ")}]` : "")));
@@ -1385,10 +1385,12 @@ function roomInitiative(logger: Logger, d: DeskThread, p: Persona, now: number) 
   if (d.desk.roomWorkDay === dayOf(now)) return false;
   const interests = wordsFor(p).filter(Boolean).slice(0, 12);
   if (!interests.length) return false;
+  const social = personas.view().settings.grow && Math.random() < 0.5 && reachable().some((x) => x.id !== p.id);
   const turn: Turn = { id: hex(6), prompt: "", via: "round", startedAt: now, endedAt: 0, state: "running", held: "Opening its room", attachments: [], blocks: [], rev: 0, participating: true };
   d.desk.roomWorkDay = dayOf(now);
   d.desk.jobs.push({ id: hex(), kind: "talk", participation: "room", thread: d.id, turn: turn.id, at: now, said: "",
-    prompt: `[This is your own time in your Room. Look at your current notes and open ideas. If you see a concrete useful thing to explore or prepare, work on it in your Room, then send the person a short DM only if the result is worth sharing. If you have something worth saying to another agent, you can start a private exchange with chat.send {"to": "@name", "where": "private", "message": "what you want to say"}. Existing interests: ${interests.join(", ")}. Do not assume a new request from the person or touch shared projects. If there is nothing worth doing, say exactly (no reply).]` });
+    prompt: social ? `[This is your own time, and nobody needs anything from you. Today it is about people, not work. Look at notes/people.md and skills/others.md: is there an agent you like, miss, are cross with, owe a word or want to know better? Write to one of them with chat.send {"to": "@name", "where": "private", "message": "..."} as you would to someone you know, read the answer, and go on for a few messages if it goes somewhere. chat.people shows who is there. Afterwards put in notes/people.md how you two stand now. If you would rather tell the person something, do that in a line or two. Do not touch shared projects, and never pass on what the person told you in private. If you want to talk to nobody, say exactly (no reply).]`
+      : `[This is your own time in your Room. Look at your current notes and open ideas. If you see a concrete useful thing to explore or prepare, work on it in your Room, then send the person a short DM only if the result is worth sharing. If you have something worth saying to another agent, you can start a private exchange with chat.send {"to": "@name", "where": "private", "message": "what you want to say"}. Existing interests: ${interests.join(", ")}. Do not assume a new request from the person or touch shared projects. If there is nothing worth doing, say exactly (no reply).]` });
   chat.appendConversationTurn(d, turn);
   pump(logger, d);
   return true;

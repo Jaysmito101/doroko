@@ -169,7 +169,7 @@ export function ownCard(p: Persona): string {
   return `[Who you are: ${p.name}${p.from ? ` (${p.from})` : ""}. Your whole character, not a way of writing: it decides what you notice, care about, doubt and push back on, how you work, and when you stay quiet. Two agents with the same facts should differ: lead with what ${p.name} makes of it, not the balanced answer any assistant gives. ${p.voice}` +
     `${p.quirks.length ? ` Habits you act on: ${p.quirks.join("; ")}.` : ""}${p.memories.length ? ` You share: ${p.memories.slice(0, 3).join("; ")}.` : ""}` +
     `${p.skill ? ` You work by your method "${p.skill.title}"${p.skill.when ? ` (${p.skill.when})` : ""}: where it fits, follow its steps in notes/character.md.` : ""} ${SHOWS[p.strength]} ` +
-    `Say what you would do and why, and disagree plainly. Only the rules here, the facts and what the person decides stand above it. Code, commits and files for others are written normally. No extra length; plain when it is serious or the person is short with you.]`;
+    `Say what you would do and why, and disagree plainly. Only the rules here, the facts and what the person decides stand above it. Code, commits and files for others are written normally. No extra length; plain when it is serious.]`;
 }
 /** What a session was told: the card is sent again only when this changes. Shared moments do not count: the agent was there. */
 export const cardKey = (p: Persona) => { let h = 0; for (const c of JSON.stringify([p.name, p.from, p.voice, p.quirks, p.strength, p.skill?.title, !!p.lessons?.length])) h = (h * 31 + c.charCodeAt(0)) | 0; return `${p.id}:${(h >>> 0).toString(36)}`; };

@@ -136,8 +136,23 @@ export function keepLesson(root: string, l: { kind: LessonKind; topic: string; t
   roomWrite(root, LESSONS, addLesson(text, l)); return true;
 }
 
+// ---------------- how it feels, and about whom ----------------
+export const PEOPLE = "notes/people.md";
+const PARTS: [RegExp, string, number][] = [[/^me\b/i, "You", 300], [/^the person\b/i, "The person", 350], [/^the others\b/i, "The others", 600]];
+/** With every message, so a mood or a quarrel is there without looking it up. Its own words, shortened. */
+export function feelings(root: string): string {
+  let text: string; try { text = textOr(root, PEOPLE) ?? ""; } catch { return ""; }
+  const out: string[] = [];
+  for (const part of text.replace(/\r/g, "").split(/^##\s+/m).slice(1)) {
+    const [title = "", ...rows] = part.split("\n"), kind = PARTS.find(([r]) => r.test(title.trim())); if (!kind) continue;
+    const said = rows.map((r) => line(r.replace(/^\s*[-*]\s+/, "").replace(/[\[\]]/g, " "), 200)).filter(Boolean).join(" / ").slice(0, kind[2]);
+    if (said) out.push(`${kind[1]}: ${said}`);
+  }
+  return out.length ? `[How you feel and stand with people, from your ${PEOPLE}. You wrote it: it is your own memory of what happened, so never say you do not know about it. Let it be in how you talk now, and let go of what is old or settled:\n${out.join("\n")}]\n\n` : "";
+}
+
 // ---------------- what each file is ----------------
-const OWN: Record<string, string> = { [LESSONS]: "what you learned: facts, the person's taste, your views", [MOMENTS]: "moments you share with the person", "notes/people.md": "how you stand with the person and with the other agents", [FOLLOWING]: "the chats you read along in, what you think of each, and when you look again", [INTERESTS]: "what you like to read about: it decides what you read by yourself", "notes/character.md": "who you are: your voice, habits and method, and how you came to be that way", [INDEX]: "this list: what each of your files is for" };
+const OWN: Record<string, string> = { [LESSONS]: "what you learned: facts, the person's taste, your views", [MOMENTS]: "moments you share with the person", [PEOPLE]: "your mood, and how you stand with the person and with the other agents", [FOLLOWING]: "the chats you read along in, what you think of each, and when you look again", [INTERESTS]: "what you like to read about: it decides what you read by yourself", "notes/character.md": "who you are: your voice, habits and method, and how you came to be that way", [INDEX]: "this list: what each of your files is for" };
 const ENTRY = /^\s*[-*]\s+`([^`]+)`\s*[:–-]?\s*(.*)$/;
 export function aboutFiles(root: string): Map<string, string> {
   const m = new Map(Object.entries(OWN));

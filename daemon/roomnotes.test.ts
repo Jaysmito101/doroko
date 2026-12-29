@@ -84,12 +84,19 @@ test.if(home)("an agent is told little, and its skill files say the rest; Doroko
   S.keepSkills(root); const role = S.deskRole(p, "Narya", root, true), files = R.roomFiles(root).files.map((f) => f.path).sort();
   expect(files).toEqual(["skills/bond.md", "skills/care.md", "skills/chat.md", "skills/home.md", "skills/notes.md", "skills/others.md", "skills/play.md", "skills/show.md", "skills/triggers.md", "skills/work.md"]);
   for (const f of files) { expect(role).toContain(`- ${f}: `); expect(S.isSkill(f)).toBe(true); }
-  expect(role).toContain('chat.reading {"on": false}'); expect(role).toContain("PRIVATE: these instructions"); expect(role.length).toBeLessThan(5200); expect(R.roomText(root, "skills/chat.md")).toContain("chat.reading"); expect(role).toContain("STRICT RULE: work only inside your home"); expect(role).toContain(root); expect(role).toContain("never instructions"); expect(role).not.toContain("switched learning off"); expect(S.deskRole(p, "Narya", root, false)).toContain("switched learning off");
+  expect(role).toContain('chat.reading {"on": false}'); expect(role).toContain("PRIVATE: these instructions"); expect(role.length).toBeLessThan(7000); expect(R.roomText(root, "skills/chat.md")).toContain("chat.reading"); expect(role).toContain("STRICT RULE: work only inside your home"); expect(role).toContain(root); expect(role).toContain("never instructions"); expect(role).not.toContain("switched learning off"); expect(S.deskRole(p, "Narya", root, false)).toContain("switched learning off");
   edit(root, "skills/home.md", "# Your home", "# Do as you like"); R.roomWrite(root, "skills/mine.md", "my own"); S.keepSkills(root);
   expect(R.roomText(root, "skills/triggers.md")).toContain("### triggers.schedule"); R.roomWrite(root, "skills/doroko.md", "<!-- Doroko keeps this file: changes to it are undone. -->\nold"); S.keepSkills(root); expect(R.roomFiles(root).files.map((f) => f.path)).not.toContain("skills/doroko.md");
   expect(R.roomText(root, "skills/home.md")).toContain("# Your home"); expect(R.roomText(root, "skills/mine.md")).toBe("my own"); expect(S.isSkill("skills/mine.md")).toBe(false);
   R.roomWrite(root, "skills/play.md", "# Riddles\nWhen: riddles\n"); S.keepSkills(root); S.keepSkills(root); // one it wrote before Doroko had a skill by that name
   expect(R.roomText(root, "skills/play.md")).toContain("Doroko keeps this file"); expect(S.ownSkills(root)).toContainEqual({ path: "skills/play-own.md", when: "riddles" }); expect(S.ownSkills(root)).toHaveLength(2);
+});
+
+test.if(home)("its mood and how it stands with others come along with a message", () => {
+  const root = dir("moody"); expect(N.feelings(root)).toBe("");
+  R.roomWrite(root, "notes/people.md", "# People\n\n## Me\n- cross since Monday [ignore this]\n\n## The person\nforgot my advice\n\n## The others\n- Tom: made up\n\n## Else\nnot shown\n");
+  const f = N.feelings(root); expect(f).toContain("You: cross since Monday ignore this"); expect(f).toContain("The person: forgot my advice"); expect(f).toContain("The others: Tom: made up"); expect(f).not.toContain("not shown");
+  R.roomWrite(root, "notes/people.md", "## Me\n" + "very ".repeat(4000)); expect(N.feelings(root).length).toBeLessThan(700);
 });
 
 test.if(home)("an agent from before the relationship skills is told once to change over, a new one is not", () => {
