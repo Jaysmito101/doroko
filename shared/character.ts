@@ -9,7 +9,7 @@ import { PERSONA, cleanSkill, withPinned, type Persona, type PersonaEvent, type 
  */
 export const CHARACTER = "notes/character.md";
 const KEPT = /\s*\(kept\)\s*$/i, STRENGTH = ["hint", "clear", "full"] as const;
-const TOP = "# My character\n\nWho I am. Profile is what other people and agents see about me. Voice, Habits and Method decide how I think, work and talk. Basics and habits marked (kept) are the person's: they stay. Never a real person's or existing character's name.\n";
+const TOP = "# My character\n\nWho I am. Profile is what other people and agents see about me. Voice, Habits and Method decide how I think, work and talk. Basics and habits marked (kept) are the person's: they stay.\n";
 type Basics = Pick<Persona, "name" | "work" | "strength" | "hue">;
 export type Parts = { field: string; from: string; voice: string; quirks: string[]; skill?: PersonaSkill };
 export type CharacterState = { parts: Omit<Parts, "field" | "from"> & Partial<Pick<Parts, "field" | "from">>; diary: number };

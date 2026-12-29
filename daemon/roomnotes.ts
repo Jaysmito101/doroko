@@ -137,7 +137,7 @@ export function keepLesson(root: string, l: { kind: LessonKind; topic: string; t
 }
 
 // ---------------- what each file is ----------------
-const OWN: Record<string, string> = { [LESSONS]: "what you learned: facts, the person's taste, your views", [MOMENTS]: "moments you share with the person", [FOLLOWING]: "the chats you read along in, what you think of each, and when you look again", [INTERESTS]: "what you like to read about: it decides what you read by yourself", "notes/character.md": "who you are: your voice, habits and method, and how you came to be that way", [INDEX]: "this list: what each of your files is for" };
+const OWN: Record<string, string> = { [LESSONS]: "what you learned: facts, the person's taste, your views", [MOMENTS]: "moments you share with the person", "notes/people.md": "how you stand with the person and with the other agents", [FOLLOWING]: "the chats you read along in, what you think of each, and when you look again", [INTERESTS]: "what you like to read about: it decides what you read by yourself", "notes/character.md": "who you are: your voice, habits and method, and how you came to be that way", [INDEX]: "this list: what each of your files is for" };
 const ENTRY = /^\s*[-*]\s+`([^`]+)`\s*[:–-]?\s*(.*)$/;
 export function aboutFiles(root: string): Map<string, string> {
   const m = new Map(Object.entries(OWN));

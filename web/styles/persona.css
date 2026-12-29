@@ -5,7 +5,11 @@
 .persona-ask > span { margin-right: 4px; }
 .persona-bar { display: grid; gap: 10px; } .persona-bar-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .persona-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; }
-.persona-new { display: flex; justify-content: flex-end; margin: 10px 0; }
+.persona-new { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 10px 0; }
+button.persona-card { font: inherit; text-align: left; cursor: pointer; }
+.market-find { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 180px); gap: 8px; }
+.market-hello { margin: 0; padding: 8px 12px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
+.market-list { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 3px; }
 .persona-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 8px; margin-top: 10px; }
 .persona-card { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); color: inherit; text-decoration: none; }
 .persona-card:hover { border-color: var(--border-strong); } .persona-card.rested { opacity: .65; }
