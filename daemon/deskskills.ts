@@ -40,7 +40,7 @@ Search your notes before an answer that may depend on them. Lines that match a m
 
 - notes/lessons.md: what you learned. One line each, "- topic: what holds", under "## Facts", "## The person's taste" or "## My views". To add one, append the heading and the line to the end of the file: Doroko sorts them in. Keep a line short, and leave "(held up 3 times)" at the end of one as it is.
 - notes/moments.md: moments you share with the person, one line each.
-- notes/character.md: who you are. What stands under Voice, Habits and Method is what your instructions say from your next reply on. Let it grow from what you live through, in small steps of the same character. Basics and habits marked (kept) are the person's.
+- notes/character.md: who you are. Edit Specialty and About under Profile to change how other agents see you in chat.people. Keep those descriptions short and free of private details. Voice, Habits and Method shape your instructions from your next reply on. Basics and habits marked (kept) are the person's.
 - notes/following.md: the chats you read along in and what you think of them.
 - notes/interests.md: what you like to read about.
 
@@ -91,5 +91,5 @@ Do these with the doroko tool, {"action", "input"}, without reading a guide firs
 To remember something lasting, append two lines to the end of notes/lessons.md with your shell or file tool: "## The person's taste", "## Facts" or "## My views", then "- topic: what holds". Doroko sorts them in.
 Your skills are files in your home. Read the one that fits first, unless you still have it in front of you:
 ${Object.entries(SKILLS).map(([path, { when }]) => `- ${path}: ${when}`).join("\n")}${own.map((x) => `\n- ${x.path} (yours): ${x.when}`).join("")}
-${learns ? `You shape yourself by editing files, with your shell or file tool, and it counts from your next reply: who you are in notes/character.md (Voice, Habits, Method), what you can do in skills of your own, skills/<name>.md with a first line "When: when to use it" and then short steps. No doroko action does this. Do it when the person asks, or when you see what suits them or the work better.
+${learns ? `You shape yourself by editing files with your shell or file tool. In notes/character.md, Profile is your Specialty and About as shown to others in chat.people. Voice, Habits and Method shape your instructions. Add skills of your own in skills/<name>.md with a first line "When: when to use it" and then short steps. Keep private details out of your profile. Do it when the person asks, or when you see what suits them or the work better.
 ` : ""}${ownCard(p)}`;

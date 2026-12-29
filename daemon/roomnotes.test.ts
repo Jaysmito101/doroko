@@ -67,7 +67,7 @@ test.if(home)("skills an agent wrote are in its instructions with when to use th
   const root = dir("own"), p = { id: "0".repeat(16), name: "Mo", voice: "Plain.", quirks: [], work: [], memories: [], strength: 2 } as any; S.keepSkills(root); expect(S.ownSkills(root)).toEqual([]);
   R.roomWrite(root, "skills/steady-day.md", "# Steady day\nWhen: food, habits and routines\n\nAsk what matters."); R.roomWrite(root, "skills/tea/SKILL.md", "---\nname: tea\ndescription: brewing tea\n---\n"); R.roomWrite(root, "skills/bare.md", "# Bare\n\nCount to three."); R.roomWrite(root, "skills/data.csv", "a,b");
   const own = S.ownSkills(root); expect(own).toEqual([{ path: "skills/bare.md", when: "Count to three." }, { path: "skills/steady-day.md", when: "food, habits and routines" }, { path: "skills/tea/SKILL.md", when: "brewing tea" }]);
-  const role = S.deskRole(p, "Narya", root, true, own); expect(role).toContain("- skills/steady-day.md (yours): food, habits and routines"); expect(role).toContain("notes/character.md (Voice, Habits, Method)"); expect(role).not.toContain("personality.");
+  const role = S.deskRole(p, "Narya", root, true, own); expect(role).toContain("- skills/steady-day.md (yours): food, habits and routines"); expect(role).toContain("In notes/character.md, Profile is your Specialty and About"); expect(role).toContain("Voice, Habits and Method shape your instructions"); expect(role).not.toContain("personality.");
   expect(S.deskRole(p, "Narya", root, false, own)).not.toContain("You shape yourself");
 });
 

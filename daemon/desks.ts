@@ -93,7 +93,7 @@ export function syncOwnNotes(logger: Logger, persona: string) {
   try {
     const v = notes.syncNotes(rooms.roomOf(persona), p, () => hex(3)); if (v) personas.learned(persona, v);
     const who = syncCharacter(rooms.roomOf(persona), personas.get(persona)!, personas.view().settings.grow);
-    if (who) personas.change(persona, "learned", `Changed its ${Object.keys(who).map((k) => ({ voice: "voice", quirks: "habits", skill: "method" })[k]).join(" and ")} itself`, () => who);
+    if (who) personas.change(persona, "learned", `Changed its ${Object.keys(who).map((k) => ({ field: "specialty", from: "description", voice: "voice", quirks: "habits", skill: "method" })[k]).join(" and ")} itself`, () => who);
   }
   catch (e) { logger.warn(`the notes of agent ${persona} could not be read: ${(e as Error).message}`); } // its profile still has them
 }
