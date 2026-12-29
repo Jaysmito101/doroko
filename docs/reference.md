@@ -319,7 +319,7 @@ Only one agent activity can run on a device at a time. Chat and continuous devel
 - **Images out:** every agent is told to show an image with `![caption](doroko-image:path/in/the/workspace)`; the dashboard fetches that file through the
   existing image preview (policy checked, image types only) and shows it inline. Web images in a reply are never fetched.
 - **Files in:** paste, drop or attach any number of images and other files (up to 200 MB each). A file is saved in a private folder in the device's temporary
-  directory, the agent is told where, and it is removed after a week or with the conversation. Files do not travel with a handover to another device.
+  directory, the agent is told where, and it is removed after a week or with the conversation. Attached documents do not travel with a handover to another device.
 - **Images in:** images are shrunk in the browser (Antigravity gets them as files), sent to the device in small pieces,
   and checked there as real png/jpeg/gif/webp by their bytes. An image that is uploaded but never sent is removed from the device after an hour.
 - **Tagging files:** type `@` to complete file names from the workspace. A tagged file must be readable under the usual rules, so a secret file such as `.env`
@@ -438,8 +438,16 @@ while agent sessions are off or the device is read-only.
 
 **Hand over** (in a conversation) moves it to another agent, workspace or device. The agent is stopped, the history goes to the target through your browser's encrypted channels to both devices and becomes a
 conversation there, and the new agent is told to read the full transcript (a 0600 file in the daemon's config folder) before it continues with your
-instructions. Planned tasks for that conversation follow it. The old one stays, read-only, with a link to the new one, or is deleted if you ask. Files are not
-copied (push them first when changing device), attached images are copied where possible, and tool output is shortened. Both devices must be online.
+instructions. Planned tasks for that conversation follow it. The old one stays, read-only, with a link to the new one, or is deleted if you ask. Attached
+images are copied where possible, and tool output is shortened. Both devices must be online.
+
+When both workspaces are copies of the same git repository (the same remote, or commits in common), the working files can come along; Doroko finds the
+copy on the other device by itself. You choose how: a **patch** goes from device to device through your browser's encrypted channels, and everything
+arrives as uncommitted changes; a **temporary branch** (`doroko/handover-…`) is pushed to a remote both have, fetched, and deleted, so commits stay
+commits, but whoever can read that repository can see it meanwhile and it may start CI. Either way the files land on the same branch, uncommitted.
+Changes the target had of its own go into a git stash first, overlapping edits become conflicts to resolve, and if something fails the target is put
+back as it was. Secret files (`.env`, keys), ignored files and submodules never move, and nothing is applied while an agent works in that workspace.
+Code: `daemon/carry.ts`, `web/calendar/carry.ts`.
 
 Finished jobs are kept on the device for 7 days. Code: `daemon/schedule.ts`, `shared/calendar.ts` and `web/calendar/`.
 

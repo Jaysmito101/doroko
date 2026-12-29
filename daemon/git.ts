@@ -330,7 +330,7 @@ function safeRemoteUrl(raw: string) {
   }
 }
 
-function safeRemoteError(error: unknown) {
+export function safeRemoteError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return message
     .replace(/(?:https?|ssh|git):\/\/[^\s'"<>]+/gi, "[remote URL]")
@@ -391,7 +391,7 @@ function submoduleStatusMap(output: string) {
   return out;
 }
 
-function remoteHost(raw: string) {
+export function remoteHost(raw: string) {
   try {
     const url = new URL(raw);
     if (!/^(https:|http:|ssh:|git:)$/.test(url.protocol) || !url.hostname) return "Non-network host";

@@ -19,6 +19,7 @@ import { getAgentModels } from "./agentmodels.ts";
 import * as fsx from "./fs.ts";
 import * as search from "./search.ts";
 import { forgetFileList } from "./filelist.ts";
+import * as carry from "./carry.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
 import { native, probe } from "./native.ts";
@@ -66,7 +67,7 @@ const CHANGES_THINGS = new Set([
   "local.action", "ws.add", "ws.remove", "ws.clone", "git.stage", "git.unstage", "git.discard", "git.commit", "git.checkout", "git.branch.create",
   "git.branch.delete", "git.merge", "git.stash", "git.fetch", "git.pull", "git.push", "git.remote.add", "git.remote.set-url", "git.remote.remove",
   "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove", "agent.run", "chat.send", "persona.settings", "persona.put", "persona.delete", "chat.agentReads", "chat.react", "desk.start", "desk.end", "desk.set", "desk.stop", "desk.compact", "desk.restart", "desk.drop", "desk.cancel", "desk.cancelPlan", "desk.room.put", "desk.room.delete", "desk.room.leave", "chat.agentsOut", "chat.stopTurn", "persona.vote", "persona.scout", "persona.develop", "chat.mentor", "chat.mentorProfile", "chat.autoContinue", "chat.queue.send", "chat.queue.edit", "chat.undo", "chat.branch", "schedule.save", "schedule.delete", "schedule.job", "schedule.enqueue", "chat.compact", "chat.upload", "chat.file", "daemon.uninstall",
-  "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve",
+  "git.undo", "git.revert", "git.cherrypick", "git.op.abort", "git.op.continue", "git.tag.create", "git.tag.delete", "git.resolve", "git.carry.push", "git.carry.drop", "git.carry.apply",
   "continuous.start", "continuous.upload", "continuous.pause", "continuous.resume", "continuous.stop", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "continuous.patch.edit", "continuous.approve", "continuous.publish", "continuous.reject", "continuous.delete", "continuous.proposal.delete", "workspace.notes.save", "workspace.notes.delete", "workspace.worktree.delete", "workspace.git.maintain",
   "tools.save", "tools.delete", "tools.run", "chat.widget", "chat.secret", "chat.checkpoint.restore", "chat.import.chunk", "chat.import", "chat.native.import", "chat.handedover",
   "fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
@@ -74,8 +75,8 @@ const CHANGES_THINGS = new Set([
 /** Direct workspace file edits/creations/deletions require `doroko files write on` (and readOnly off). */
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
-const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["daemon.updateRequest", "chat.lists", "persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "meet.get", "meet.set", "activity.list", "chat.seen", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "account.record", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const NETWORK = new Set(["git.carry.push", "git.carry.drop", "git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
+const READONLY = new Set(["git.carry.look", "git.carry.find", "daemon.updateRequest", "chat.lists", "persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "meet.get", "meet.set", "activity.list", "chat.seen", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "account.record", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
 const PRIVATE_CONTENT = new Set(["alerts.set", "turn.set", "meet.set", "desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
@@ -283,6 +284,15 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "git.tag.delete": return ops.tagDelete(root(), p.name as string);
     case "git.conflicts": return ops.conflicts(root(), p.path as string);
     case "git.resolve": return ops.resolve(root(), p.path as string, p as any);
+    case "git.carry.look": return carry.look(ws.get(p.ws as string), p.commits ? p as { branch: string; commits: string[] } : undefined);
+    case "git.carry.find": return carry.find(p as { keys: string[]; commit?: string });
+    case "git.carry.pack": return carry.pack(root(), p.base as string);
+    case "git.carry.push": return carry.push(root(), p.remote as string);
+    case "git.carry.drop": return carry.drop(root(), p.temp as string);
+    case "git.carry.apply": {
+      const { upload, ...rest } = p as { upload?: string } & Record<string, unknown>;
+      return carry.apply(ws.get(p.ws as string), (upload ? { ...rest, patch: carry.unpack(chat.takeUpload(upload)) } : rest) as unknown as carry.Incoming);
+    }
     case "git.grep": return git.grep(root(), p.q as string);
     case "git.stage": return git.stage(root(), p.paths as string[]);
     case "git.unstage": return git.unstage(root(), p.paths as string[]);

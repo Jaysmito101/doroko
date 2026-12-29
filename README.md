@@ -69,7 +69,7 @@ Review, stage, commit, branch, merge and push, next to the chat that made the ch
 | | |
 |---|---|
 | **Chat** | Queue messages or redirect an agent mid-reply, attach images and files, and tag several agents and let them talk it through |
-| **Handover** | Move a conversation to another agent, workspace or device, with its history |
+| **Handover** | Move a conversation to another agent, workspace or device, with its history and, for the same git repository, its uncommitted work |
 | **Files** | Browse and search code, preview images and Markdown, and see what changed |
 | **Git** | History, branches, tags, stashes, remotes, submodules, pull requests and a conflict resolver |
 | **Remote access** | Shell and browser, plus screen sharing (off by default) with mouse and keyboard control on Windows |

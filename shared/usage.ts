@@ -51,7 +51,7 @@ export const FEATURES: Record<string, string> = {
   "continuous.publish": "Proposal published", "continuous.reject": "Proposal rejected", "continuous.rework": "Proposal sent back",
   "git.commit": "Git commit", "git.push": "Git push", "git.pull": "Git pull", "git.merge": "Git merge", "git.checkout": "Git checkout",
   "git.fetch": "Git fetch", "git.branch.create": "Git branch created", "git.tag.create": "Git tag created", "git.revert": "Git revert", "git.cherrypick": "Git cherry-pick",
-  "git.discard": "Git changes discarded", "git.resolve": "Git conflict resolved",
+  "git.carry.apply": "Files handed over", "git.discard": "Git changes discarded", "git.resolve": "Git conflict resolved",
   "fs.write": "File saved", "fs.delete": "File deleted", "fs.rename": "File renamed", "fs.mkdir": "Folder created",
   "ws.add": "Workspace added", "ws.clone": "Repository cloned", "ws.remove": "Workspace removed", "tools.run": "Tool run", "tools.save": "Tool saved",
   "turn.set": "TURN relays changed", "meet.set": "Finding devices changed", "daemon.update": "Device update started",

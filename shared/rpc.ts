@@ -2,6 +2,7 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
+import { CARRY, CARRY_BRANCH, OID } from "./carry.ts";
 import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
@@ -80,7 +81,7 @@ export const SPEED_MAX_BYTES = 8 * 1024 * 1024;
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "net.speed": 90_000,
-  "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
+  "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.carry.look": 60_000, "git.carry.find": 60_000, "git.carry.pack": 180_000, "git.carry.push": 240_000, "git.carry.drop": 70_000, "git.carry.apply": 300_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
   "git.commit": 60_000, "agents.usage": 90_000, "agents.detect": 30_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
@@ -287,6 +288,28 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.mode !== undefined) return p.mode === "ours" || p.mode === "theirs" ? { ws: w, path, mode: p.mode } : null; // whole file from one side
       if (!Array.isArray(p.choices) || p.choices.length < 1 || p.choices.length > 500 || !p.choices.every((c) => c === "ours" || c === "theirs" || c === "both")) return null;
       return { ws: w, path, choices: p.choices }; // block by block: the caller only ever picks sides, never supplies content
+    }
+    case "git.carry.look": { // the files of a handover (shared/carry.ts)
+      const w = ws(), branch = p.branch === undefined || p.branch === "" ? "" : refName(p.branch);
+      if (!w || branch === null) return null;
+      if (p.commits === undefined) return { ws: w };
+      return Array.isArray(p.commits) && p.commits.length <= CARRY.commits && p.commits.every((c) => typeof c === "string" && OID.test(c)) ? { ws: w, branch, commits: p.commits } : null;
+    }
+    case "git.carry.find": {
+      if (!Array.isArray(p.keys) || p.keys.length > 20 || !p.keys.every((k) => typeof k === "string" && /^[0-9a-f]{32}$/.test(k))) return null;
+      if (p.commit !== undefined && (typeof p.commit !== "string" || !OID.test(p.commit))) return null;
+      return { keys: p.keys, ...(p.commit ? { commit: p.commit } : {}) };
+    }
+    case "git.carry.pack": { const w = ws(); return w && typeof p.base === "string" && OID.test(p.base) ? { ws: w, base: p.base } : null; }
+    case "git.carry.push": { const w = ws(), remote = refName(p.remote); return w && remote ? { ws: w, remote } : null; }
+    case "git.carry.drop": { const w = ws(); return w && typeof p.temp === "string" && CARRY_BRANCH.test(p.temp) ? { ws: w, temp: p.temp } : null; }
+    case "git.carry.apply": {
+      const w = ws(), branch = p.branch === undefined || p.branch === "" ? "" : refName(p.branch);
+      if (!w || branch === null || typeof p.from !== "string" || !p.from.trim() || p.from.length > 64 || CTRL.test(p.from)) return null;
+      const into = { ws: w, from: p.from, ...(branch ? { branch } : {}) };
+      if (p.upload !== undefined) return typeof p.upload === "string" && HEX16.test(p.upload) && typeof p.base === "string" && OID.test(p.base) ? { ...into, upload: p.upload, base: p.base } : null;
+      const remote = refName(p.remote);
+      return remote && typeof p.temp === "string" && CARRY_BRANCH.test(p.temp) && typeof p.commit === "string" && OID.test(p.commit) ? { ...into, remote, temp: p.temp, commit: p.commit } : null;
     }
     case "git.log": {
       const w = ws(); const limit = int(p.limit, 1, 100, 30); const skip = int(p.skip, 0, 100000, 0);

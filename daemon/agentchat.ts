@@ -1947,6 +1947,15 @@ export function importChunk(id: string, seq: number, total: number, data: string
   return { received: p.parts.size, total: p.total };
 }
 
+/** What was uploaded in pieces under this id, whole again (base64), once. */
+export function takeUpload(id: string): string {
+  const p = imports.get(id);
+  if (!p || p.parts.size < p.total) throw new Error("what was sent has not fully arrived");
+  imports.delete(id);
+  let b64 = ""; for (let i = 0; i < p.total; i++) b64 += p.parts.get(i)!;
+  return b64;
+}
+
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 /** Rebuild a turn from untrusted JSON: only known fields, bounded, never "running". */
@@ -1982,10 +1991,7 @@ function cleanTurn(x: any): Turn | null {
 export function importThread(logger: Logger, a: { ws: string; upload: string; agent: string; model?: string; effort?: string; from: { agent: string; device: string; workspace: string; title: string; fork?: true } }): ThreadSummary {
   load();
   ws.get(a.ws); // the workspace must exist here (and pass the policy)
-  const p = imports.get(a.upload);
-  if (!p || p.parts.size < p.total) throw new Error("the conversation's history has not fully arrived");
-  imports.delete(a.upload);
-  let b64 = ""; for (let i = 0; i < p.total; i++) b64 += p.parts.get(i)!;
+  const b64 = takeUpload(a.upload);
   let bundle: any;
   try { bundle = JSON.parse(Buffer.from(b64, "base64").toString("utf8")); } catch { throw new Error("the conversation's history is unreadable"); }
   if (!bundle || bundle.v !== 1 || !Array.isArray(bundle.turns)) throw new Error("the conversation's history is unreadable");

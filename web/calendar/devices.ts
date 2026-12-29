@@ -1,3 +1,5 @@
+import type { CarryHow, CarryResult } from "../../shared/carry.ts";
+import { carriedText, carry, uploadPieces } from "./carry.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { CalEvent, Job, Target } from "../../shared/calendar.ts";
 import { CAL_LIMITS } from "../../shared/calendar.ts";
@@ -81,7 +83,6 @@ export const jobAction = (j: Job, action: "cancel" | "retry" | "top") => rpc<Job
 // ---------------- handing a conversation over (or forking it), device to device ----------------
 const HANDOVER_PROMPT = "You have taken over this conversation. Review where the previous agent left off, say in a few lines what state the work is in, then continue it.";
 const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity CLI" };
-const hex16 = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, "0")).join("");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -89,8 +90,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * device to the other over the tab's encrypted channels to each, so the server never sees it. Then the source is marked (or removed), the
  * tasks planned for it move along, and the new agent gets a briefing in its queue. A fork copies and leaves the source alone.
  */
-export async function handover(h: { from: { dev: string; thread: string; device: string }; to: { dev: string; device: string; ws: string; agent: string; model?: string; effort?: string };
-  note: string; removeSource: boolean; fork: boolean }): Promise<{ thread: string; sourceMarked: boolean }> {
+export async function handover(h: { from: { dev: string; ws: string; thread: string; device: string }; to: { dev: string; device: string; ws: string; agent: string; model?: string; effort?: string };
+  note: string; removeSource: boolean; fork: boolean; /** How the files of the workspace come along. */ files?: CarryHow }): Promise<{ thread: string; sourceMarked: boolean; files?: CarryResult & { left?: string } }> {
   const { from, to } = h;
   if (!h.fork) { // stop it where it is, and wait for the reply to end
     await rpc(from.dev, "chat.stop", { thread: from.thread });
@@ -102,23 +103,24 @@ export async function handover(h: { from: { dev: string; thread: string; device:
       await sleep(500);
     }
   }
+  // The files first: when they cannot move, nothing has.
+  const files = h.files && h.files !== "none" ? await carry(from, to, h.files) : undefined, told = files ? carriedText(files, from) : "";
+  const brief = (text: string) => told ? `${text.slice(0, CAL_LIMITS.prompt - told.length - 2)}\n\n${told}` : text;
   const exp = await rpc<{ title: string; agent: string; workspace: string; turns: number; bundle: string; images?: string[] }>(from.dev, "chat.export", { thread: from.thread, ...(h.fork ? { fork: true } : {}) });
   // Pasted images go device to device through this tab, under the same ids, before the history that refers to them. Best effort: one that
   // cannot be copied is left behind (the target keeps only images it really has).
   if (to.dev !== from.dev) for (const id of exp.images ?? []) {
     try { const im = await rpc<{ data: string }>(from.dev, "chat.image", { id }); await uploadImageData(to.dev, im.data, id); } catch { /* left behind */ }
   }
-  const upload = hex16(), total = Math.max(1, Math.ceil(exp.bundle.length / CAL_LIMITS.chunk));
-  if (total > 100) throw new Error("the conversation is too large to hand over");
-  for (let seq = 0; seq < total; seq++) await rpc(to.dev, "chat.import.chunk", { upload, seq, total, data: exp.bundle.slice(seq * CAL_LIMITS.chunk, (seq + 1) * CAL_LIMITS.chunk) });
+  const upload = await uploadPieces(to.dev, exp.bundle, "the conversation is too large to hand over");
   const imp = await rpc<{ id: string; title: string }>(to.dev, "chat.import", {
     ws: to.ws, upload, agent: to.agent, ...(to.model ? { model: to.model } : {}), ...(to.effort ? { effort: to.effort } : {}),
     from: { agent: (AGENT_LABEL[exp.agent] ?? exp.agent).slice(0, 40), device: from.device.slice(0, 64), workspace: String(exp.workspace).slice(0, 128), title: String(exp.title).slice(0, 80), ...(h.fork ? { fork: true } : {}) },
   });
   const target = { ws: to.ws, agent: to.agent, ...(to.model ? { model: to.model } : {}), ...(to.effort ? { effort: to.effort } : {}), thread: imp.id };
   if (h.fork) {
-    if (h.note) await rpc(to.dev, "schedule.enqueue", { kind: "handover", title: `Fork: ${imp.title}`.slice(0, 120), prompt: h.note, target, priority: 10 });
-    return { thread: imp.id, sourceMarked: true };
+    if (h.note) await rpc(to.dev, "schedule.enqueue", { kind: "handover", title: `Fork: ${imp.title}`.slice(0, 120), prompt: brief(h.note), target, priority: 10 });
+    return { thread: imp.id, sourceMarked: true, ...(files ? { files } : {}) };
   }
   let sourceMarked = true;
   try { await rpc(from.dev, "chat.handedover", { thread: from.thread, to: { dev: to.dev, device: to.device, ws: to.ws, thread: imp.id, agent: to.agent }, remove: h.removeSource }); }
@@ -131,6 +133,6 @@ export async function handover(h: { from: { dev: string; thread: string; device:
       await rpc(from.dev, "schedule.delete", { id: e.id });
     }
   } catch { /* the conversation moved; its tasks can be moved by hand */ }
-  await rpc(to.dev, "schedule.enqueue", { kind: "handover", title: `Handover: ${imp.title}`.slice(0, 120), prompt: h.note || HANDOVER_PROMPT, target, priority: 10 });
-  return { thread: imp.id, sourceMarked };
+  await rpc(to.dev, "schedule.enqueue", { kind: "handover", title: `Handover: ${imp.title}`.slice(0, 120), prompt: brief(h.note || HANDOVER_PROMPT), target, priority: 10 });
+  return { thread: imp.id, sourceMarked, ...(files ? { files } : {}) };
 }

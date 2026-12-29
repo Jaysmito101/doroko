@@ -20,14 +20,14 @@ export async function ensureRepo(root: string) {
 }
 
 /** The working tree now, as a tree id. Secret files (.env, keys) are left out: they are never copied into git objects. */
-export async function treeNow(root: string): Promise<string> {
+export async function treeNow(root: string, o: { /** Git settings for reading the files. */ conf?: string[]; /** Pathspecs of what to leave out instead of the usual ones. */ leaveOut?: string[] } = {}): Promise<string> {
   await ensureRepo(root);
   const dir = mkdtempSync(join(tmpdir(), "doroko-tree-"));
   const index = join(dir, "index");
   try {
     const head = (await runGit(root, ["rev-parse", "--verify", "-q", "HEAD^{tree}"], { allowFail: true })).trim();
     if (OID.test(head)) await runGit(root, ["read-tree", head], { indexFile: index, timeout: SLOW });
-    await runGit(root, ["add", "-A", "--", ".", ...DIFF_EXCLUDES], { indexFile: index, timeout: SLOW });
+    await runGit(root, [...o.conf ?? [], "add", "-A", "--", ".", ...o.leaveOut ?? DIFF_EXCLUDES], { indexFile: index, timeout: SLOW });
     const tree = (await runGit(root, ["write-tree"], { indexFile: index, timeout: SLOW })).trim();
     if (!OID.test(tree)) throw new Error("could not record the workspace");
     return tree;
