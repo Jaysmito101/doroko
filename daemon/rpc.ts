@@ -41,6 +41,7 @@ import * as rtcrpc from "./rtcrpc.ts";
 import * as account from "./account.ts";
 import * as activity from "./activity.ts";
 import { BROWSER_TTL_S, turnServers, turnViews } from "./turn.ts";
+import { checkCloudflare } from "./cloudflareturn.ts";
 import type { TurnRelay, TurnSettings } from "../shared/turn.ts";
 import * as meeting from "./meeting.ts";
 import { relayName, type MeetMode, type MeetSettings, type MeetView } from "../shared/meet.ts";
@@ -216,9 +217,10 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       return view;
     }
     case "turn.get": case "turn.set": {
+      if (p.add && (p.add as TurnRelay).kind === "cloudflare") await checkCloudflare(p.add as TurnRelay); // a mistyped key says so now, not when a connection fails
       const relays = peerruntime.replica().turn(m === "turn.get" ? undefined : p as { add: TurnRelay } | { remove: string });
       if (m === "turn.set") activity.note(p.add ? "turn_added" : "turn_removed", p.add ? (p.add as TurnRelay).urls[0] : "");
-      return { relays: turnViews(relays), ice: turnServers(relays, BROWSER_TTL_S) } satisfies TurnSettings; // a shared secret stays on the devices
+      return { relays: turnViews(relays), ice: await turnServers(relays, BROWSER_TTL_S) } satisfies TurnSettings; // a shared secret or API token stays on the devices
     }
     case "meet.get": return meeting.view();
     case "meet.set": {

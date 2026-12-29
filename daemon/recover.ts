@@ -60,7 +60,7 @@ export async function recoverToBrowser(log: (s: string) => void, relays = false,
     } });
   }
   try {
-    const { sealed } = await sealHandover(code, { ...what, ice: turnServers(replica().turn(), BROWSER_TTL_S) });
+    const { sealed } = await sealHandover(code, { ...what, ice: await turnServers(replica().turn(), BROWSER_TTL_S) });
     const refused = !cfg.server ? NO_SERVER : await leaveAtServer(id, sealed).then(() => "", (e: Error) => e.message);
     if (refused && !meeting) throw new Error(`${refused}\nIf this device cannot reach the server, public relays can pass it on instead: doroko account recover --relays`);
     activity.note("recovery_started");

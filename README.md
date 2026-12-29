@@ -88,7 +88,7 @@ flowchart LR
 ```
 
 - **The daemon** is a small background program on each machine. It runs the agent CLIs you already use, with their own sign-ins.
-- **Your browser** then connects straight to each device. If a network blocks that, you can add your own TURN relay under **Account → Relay**. It can't read what passes through.
+- **Your browser** then connects straight to each device. If a network blocks that, you can add your own TURN relay, or Cloudflare's, under **Account → Relay**. It can't read what passes through.
 - **Something has to introduce them first.** That is public relays, your own Doroko server, or both. With a server, relays are off until you turn them on under **Account → Finding devices**.
 
 Your code and chats stay on the device they belong to, so that device must be online to use them. Agents still send what they read to their own AI provider, as they do in a terminal.

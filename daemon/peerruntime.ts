@@ -182,7 +182,7 @@ const link: PeerLink = {
 };
 
 /** The owner's own relays, for when the two devices cannot reach each other directly. */
-const ice = async (): Promise<RtcIceServer[]> => { try { return turnServers(replica().turn(), DEVICE_TTL_S); } catch { return []; } };
+const ice = async (): Promise<RtcIceServer[]> => { try { return await turnServers(replica().turn(), DEVICE_TTL_S); } catch { return []; } };
 
 /** Whether the owner lets the server carry a channel that cannot be made any other way (Account → Relay). */
 let relayOn: { at: number; on: boolean } | undefined;
