@@ -3,6 +3,7 @@ import { PUBLIC_RELAYS } from "../shared/meet.ts";
 import { validSetupCode } from "../shared/setup.ts";
 import { localState, myAccountCode } from "./accountkey.ts";
 import { toast } from "./api.ts";
+import { happened } from "./usage.ts";
 import { appAddress, BASE, FIRST_RELAYS, RELEASES, STATIC } from "./build.ts";
 import { setupDevice } from "./setupdevice.ts";
 import { Button, Field, Notice, Segmented, Sheet, Spinner } from "./ui.tsx";
@@ -28,7 +29,7 @@ export function SetupDevice({ onClose, onServer }: { onClose: () => void; onServ
   const copy = () => void navigator.clipboard.writeText(command).then(() => toast("Copied"), () => toast("Select and copy it", true));
   const add = async () => {
     setBusy(true); setError("");
-    try { const d = await setupDevice(code); toast(`${d.name} is added`); onClose(); }
+    try { const d = await setupDevice(code); happened("device.add"); toast(`${d.name} is added`); onClose(); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };

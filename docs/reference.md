@@ -78,6 +78,10 @@ outside code runs in the page that holds an account's keys.
   name a browser can report, and the server refuses anything else.
 - People see on their Account page that the server keeps these statistics and where.
 
+**The static version** has no server, so the page tells Umami itself, still without its script: only that one address is added to what the page may
+reach. It sends the page or feature name, screen size and language, and Umami sees the IP address and browser. No account ID, device or cookie is
+sent, and nothing at all when the browser has Do Not Track or Global Privacy Control on. Set the two variables for the build.
+
 ## The device daemon and the `doroko` command
 
 The install command shows each step as it runs, installs a single `doroko` binary, puts it on your PATH, registers a
@@ -248,16 +252,26 @@ site too. Your account is then only in your browsers and on your devices. It dif
 | Another browser | QR code, link or recovery | `doroko account recover --relays` on a device, and your recovery code |
 | When no direct path exists | Doroko server's relay or your TURN relay | Your TURN relay |
 | Installing and updating devices | From the server | From your GitHub Releases |
-| Usage statistics | Optional | None |
+| Usage statistics | Optional, per account | Optional, anonymous |
 
 The recovery file alone brings back the account there, but not where the devices are, so use a device when one still runs.
 
-**On GitHub Pages:** `.github/workflows/pages.yml` builds and publishes it on every push to `main` and after every release.
+**On GitHub Pages:** `.github/workflows/release.yml` does it all on every push to `main`: it tests, then builds, signs and publishes the daemon if the
+version in `package.json` has no release yet, then builds the site with links to that release and publishes it. Set up once on GitHub:
 
-1. Push the repository to GitHub, and choose *Settings → Pages → Source → GitHub Actions*.
-2. For installing and updating devices, publish a signed release: set up the signing key as for `release.yml`, then push a `v*` tag. A signed release is good
-   for 90 days, so publish a new one before that. Without one the site works, but has no installer.
-3. Optionally set the repository variable `DOROKO_PUBLIC_RELAYS` to relays of your own, with spaces between.
+1. A **public** repository: devices download their builds from its releases without signing in.
+2. *Settings → Pages → Source → GitHub Actions*, and a custom domain (see below).
+3. *Settings → Environments → New environment*, named `release`: add yourself under *Required reviewers*, limit it to the `main` branch, and add the secret
+   `DOROKO_RELEASE_PRIVATE_KEY` (from `bun scripts/release.ts keygen`). Use your server's key if devices are to move between the two.
+4. *Settings → Secrets and variables → Actions → Variables*:
+
+| Variable | |
+|---|---|
+| `DOROKO_RELEASE_PUBKEYS` | What `keygen` printed under that name, such as `[{"id":"doroko-prod-1","pubHex":"…"}]`. Without it nothing is released, and the site has no installer |
+| `DOROKO_UMAMI_URL`, `DOROKO_UMAMI_WEBSITE` | Optional: count the site's use in your Umami (its `https://` address without `/script.js`, and the website ID) |
+| `DOROKO_PUBLIC_RELAYS` | Optional: relays of your own, with spaces between |
+
+A signed release is good for 90 days: publish a new version before that, or the site leaves out its installer at its next build.
 
 Elsewhere, set `DOROKO_SITE`, `DOROKO_RELEASES` and `DOROKO_RELEASE_FILE` for the build (see `scripts/build-web.ts`).
 
@@ -474,7 +488,7 @@ gets. **Clear** (trash icon) deletes the log on the device, everything or only e
 
 ## Dev
 
-`bun run dev` (build web + watch server), `bun run typecheck`, `bun scripts/e2e.ts` (hermetic end-to-end test: real server + daemon + throwaway repo).
+`bun run dev` (build web + watch server), `bun run typecheck`, `bun scripts/test.ts` (unit tests, each file on its own), `bun scripts/e2e.ts` (hermetic end-to-end test: real server + daemon + throwaway repo).
 `bun scripts/make-icons.ts` regenerates the PNG app icons (`web/icon-*.png`, `apple-touch-icon.png`) from `web/icon.svg`; it needs the same optional `puppeteer-core` and a Chrome/Edge. The icons are committed, so you only run it if you change the SVG.
 `bun run ui-check` drives the dashboard in a real browser at phone and desktop sizes (chat, git buttons, code viewer, keyboard, accessibility) against a throwaway server, device and fake agent. It is optional: it needs `bun add -d puppeteer-core` and Chrome, Edge or Chromium (or `CHROME_PATH`), and otherwise prints that it was skipped.
 `bun scripts/visual-check.ts` uses `puppeteer-core` and `CHROME_PATH` to exercise the visual player and all four code guides at phone and desktop widths. Set `SHOTS` to an existing folder to save screenshots.

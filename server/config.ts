@@ -1,3 +1,4 @@
+import { umamiAt } from "../shared/usage.ts";
 import { mkdirSync, chmodSync } from "node:fs";
 import { resolve } from "node:path";
 import { MIN_PEER_PROTOCOL } from "../shared/version.ts";
@@ -14,14 +15,9 @@ if (publicUrl.protocol !== "https:" && !isLocal) {
 function umami(): { url: string; website: string; waitMs?: number } | null {
   const at = process.env.DOROKO_UMAMI_URL?.trim(), website = process.env.DOROKO_UMAMI_WEBSITE?.trim();
   if (!at && !website) return null;
-  let url: URL | null = null;
-  try { url = new URL(at ?? ""); } catch { /* said below */ }
-  const local = !!url && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (!url || (url.protocol !== "https:" && !(local && url.protocol === "http:")) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(website ?? "")) {
-    console.error("Usage statistics are off: DOROKO_UMAMI_URL must be an https:// address and DOROKO_UMAMI_WEBSITE the website ID.");
-    return null;
-  }
-  return { url: url.origin + url.pathname.replace(/\/$/, ""), website: website! };
+  const u = umamiAt(at, website);
+  if (!u) console.error("Usage statistics are off: DOROKO_UMAMI_URL must be an https:// address and DOROKO_UMAMI_WEBSITE the website ID.");
+  return u ?? null;
 }
 
 export const config = {

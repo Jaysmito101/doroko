@@ -6,10 +6,12 @@
 //   DOROKO_RELEASES       the project's releases page ("https://github.com/owner/repo/releases"): where installs and updates get their builds
 //   DOROKO_RELEASE_FILE   that release's manifest.sig.json: with it, the site can install Doroko and offer updates
 //   DOROKO_SITE           the address the site will have, for the installers
+//   DOROKO_UMAMI_URL, DOROKO_UMAMI_WEBSITE   count its use in that Umami (web/usage.ts)
 import { copyFileSync, existsSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { relayList } from "../shared/meet.ts";
 import { siteUrl } from "../shared/setup.ts";
+import { umamiAt } from "../shared/usage.ts";
 
 const alone = process.argv.includes("--static");
 const outDir = join(resolve(process.env.DOROKO_DIST ?? "./dist"), alone ? "static" : "web");
@@ -18,6 +20,8 @@ const env = (name: string) => process.env[name]?.trim() || undefined;
 const releases = alone && env("DOROKO_RELEASES") ? siteUrl(env("DOROKO_RELEASES")) : undefined, relays = env("DOROKO_PUBLIC_RELAYS") ? relayList(env("DOROKO_PUBLIC_RELAYS")!.split(/[\s,]+/)) : undefined;
 if (alone && env("DOROKO_RELEASES") && !releases) { console.error("DOROKO_RELEASES is not an https:// address"); process.exit(1); }
 if (relays === null || relays?.length === 0) { console.error("DOROKO_PUBLIC_RELAYS: at most six addresses like wss://relay.example.com"); process.exit(1); }
+const counted = alone && (env("DOROKO_UMAMI_URL") || env("DOROKO_UMAMI_WEBSITE")), umami = counted ? umamiAt(env("DOROKO_UMAMI_URL"), env("DOROKO_UMAMI_WEBSITE")) : undefined;
+if (counted && !umami) { console.error("DOROKO_UMAMI_URL must be an https:// address (without /script.js) and DOROKO_UMAMI_WEBSITE the website ID"); process.exit(1); }
 
 // The direct channels' worker (web/rtcworker.ts) is its own bundle: the HTML build does not follow `new Worker(...)`. Its hashed name is
 // passed to the dashboard as DOROKO_RTC_WORKER.
@@ -25,7 +29,8 @@ const w = Bun.spawnSync([process.execPath, "build", "web/rtcworker.ts", "--outdi
 const workerFile = w.exitCode === 0 ? readdirSync(outDir).find(f => /^rtc-worker-[a-z0-9]+\.js$/.test(f)) : undefined;
 if (!workerFile) { console.error("could not build the connection worker"); process.exit(1); }
 const define = { DOROKO_RTC_WORKER: (alone ? "./" : "/") + workerFile, ...(alone ? { DOROKO_STATIC: true, DOROKO_RELEASES: releases ?? "" } : {}), ...(relays ? { DOROKO_PUBLIC_RELAYS: relays } : {}) };
-const p = Bun.spawnSync([process.execPath, "build", "web/index.html", "--outdir", outDir, "--minify", "--splitting", ...Object.entries(define).flatMap(([k, v]) => ["--define", `${k}=${JSON.stringify(v)}`])], { stdout: "inherit", stderr: "inherit" });
+const p = Bun.spawnSync([process.execPath, "build", "web/index.html", "--outdir", outDir, "--minify", "--splitting", ...Object.entries({ ...define, ...(umami ? { DOROKO_UMAMI: umami } : {}) }) // not in the sample, which reaches nothing
+  .flatMap(([k, v]) => ["--define", `${k}=${JSON.stringify(v)}`])], { stdout: "inherit", stderr: "inherit" });
 if (p.exitCode !== 0) process.exit(p.exitCode ?? 1);
 await sample();
 // stable paths for the files manifest.webmanifest points at (the bundler does not rewrite addresses inside a manifest)
@@ -62,7 +67,9 @@ async function staticSite() {
   const { APP_CSP } = await import("../server/csp.ts"), { FRAME_FILES } = await import("../server/widgetframe.ts");
   const index = join(outDir, "index.html"), html = readFileSync(index, "utf8"), charset = /<meta charset="?utf-8"?\s*\/?>/i;
   if (!charset.test(html) || /(?:src|href)="\//.test(html)) { console.error("index.html is not what this build expects"); process.exit(1); }
-  writeFileSync(index, html.replace(charset, (m) => `${m}<meta http-equiv="Content-Security-Policy" content="${APP_CSP}"><meta name="referrer" content="no-referrer">`));
+  const rules = umami ? APP_CSP.replace("connect-src 'self'", `connect-src 'self' ${umami.url}/api/send`) : APP_CSP;
+  if (umami && rules === APP_CSP) { console.error("server/csp.ts is not what this build expects"); process.exit(1); }
+  writeFileSync(index, html.replace(charset, (m) => `${m}<meta http-equiv="Content-Security-Policy" content="${rules}"><meta name="referrer" content="no-referrer">`));
   for (const [name, text] of Object.entries(FRAME_FILES)) writeFileSync(join(outDir, name), text);
   writeFileSync(join(outDir, ".nojekyll"), "");
 

@@ -37,6 +37,7 @@ import type { SignedRelease } from "../shared/release.ts";
 import { nostrBoard } from "../shared/board.ts";
 import { firstWay, type MeetSettings } from "../shared/meet.ts";
 import { FIRST_RELAYS, STATIC } from "./build.ts";
+import { happened } from "./usage.ts";
 import { meetSettings, saveMeet } from "./meetcopy.ts";
 import { Meeting } from "../shared/meeting.ts";
 import { streamCodec } from "./codec.ts";
@@ -492,6 +493,7 @@ export async function createAccountKey() {
   const pq = { root: setup.copy.pq!.record, ...await protectSeeds(seeds) };
   const protectedInbox = await protectInbox(inbox.secret, inbox.pub);
   await authenticate(client.priv, cred, true);
+  happened("account.create");
   try {
     await store({ id: "me", root: setup.root, rootPk: cred.acct, client: client.priv, clientPk: client.pk, cred, pq, ...protectedInbox });
     await learn({ rootPk: cred.acct, creds: [cred], revoked: null, copy: setup.copy });

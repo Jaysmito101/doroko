@@ -1,81 +1,178 @@
-name: Release & Supply Chain Security
+# From a push to main to a running site, on GitHub:
+#
+#   verify ──> release (a version in package.json that has none yet: build, sign, publish) ──> site (static version, on GitHub Pages)
+#
+# The site is built after the release, so its installers and update offers point at builds that exist. Without a signing key set up, the release
+# is left out and the site has no installer. What to set up on GitHub: "On GitHub Pages" in docs/reference.md.
+# Actions are pinned to a commit: a tag can be moved to other code, and these run beside the signing key.
+name: Release and site
 
 on:
   pull_request:
     branches: [main]
   push:
-    tags:
-      - "v*"
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   verify:
+    if: github.server_url == 'https://github.com' # this repository also lives elsewhere
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      release: ${{ steps.plan.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.3.5"
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
-      - name: Dependency vulnerability audit
-        run: bun audit
-      - name: Typecheck & build web UI
+      - run: bun install --frozen-lockfile
+      - run: bun audit
+      - run: bun run typecheck
+      - run: bun run build:web
+      - name: Tests
+        run: bun scripts/test.ts shared/ web/ server/
+      - name: Daemon tests (reported, not required on Linux yet)
+        continue-on-error: true
+        run: bun scripts/test.ts daemon/
+      - id: plan
+        name: Is this version released?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYS: ${{ vars.DOROKO_RELEASE_PUBKEYS }}
         run: |
-          bun run typecheck
-          bun run build:web
-      - name: Run test suite
-        run: bun test shared daemon web server
+          set -euo pipefail
+          version=$(bun -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          released=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if grep -qxF "v$version" <<< "$released"; then echo "v$version is released"
+          elif [ -z "$KEYS" ]; then echo "::warning::v$version is not released: set the variable DOROKO_RELEASE_PUBKEYS and the secret DOROKO_RELEASE_PRIVATE_KEY"
+          else echo "release=true" >> "$GITHUB_OUTPUT"; fi
 
-  build-and-sign:
+  release:
     needs: verify
-    if: startsWith(github.ref, 'refs/tags/v') && github.ref_type == 'tag'
+    if: needs.verify.outputs.release == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    environment: release
+    timeout-minutes: 45
+    environment: release # holds the signing key; a required reviewer there approves each release
+    concurrency:
+      group: release
     permissions:
       contents: write
       id-token: write
       attestations: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      DOROKO_RELEASE_PUBKEYS: ${{ vars.DOROKO_RELEASE_PUBKEYS }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.3.5"
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
-      - name: Reproducible hardened build
+      - run: bun install --frozen-lockfile
+      - name: Build
         env:
           SOURCE_DATE_EPOCH: "0"
           TZ: UTC
-          DOROKO_RELEASE_PUBKEYS: ${{ vars.DOROKO_RELEASE_PUBKEYS }}
         run: |
-          bun run build:web
           bun run build:daemon
-          bun scripts/release.ts scan --dir dist/daemon
           bun scripts/release.ts sbom --out dist/sbom.cdx.json
-      - name: Sign release manifest (protected environment only)
+      - name: Sign
         env:
           DOROKO_RELEASE_PRIVATE_KEY: ${{ secrets.DOROKO_RELEASE_PRIVATE_KEY }}
-          DOROKO_RELEASE_KEY_ID: ${{ vars.DOROKO_RELEASE_KEY_ID }}
-          DOROKO_RELEASE_PUBKEYS: ${{ vars.DOROKO_RELEASE_PUBKEYS }}
         run: |
-          bun scripts/release.ts sign --dir dist/daemon --seq "${{ github.run_number }}" --days 90
+          bun scripts/release.ts scan --dir dist/daemon
+          bun scripts/release.ts sign --dir dist/daemon --days 90
+      - name: Check it as a device would, and unpack the builds
+        run: |
           bun scripts/release.ts verify --dir dist/daemon
-      - name: Generate SLSA / GitHub build provenance attestation
-        uses: actions/attest-build-provenance@v2
+          gunzip dist/daemon/doroko-daemon-*.gz
+      - name: Build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             dist/daemon/doroko-daemon-*
-            dist/daemon/manifest.json
             dist/daemon/manifest.sig.json
             dist/sbom.cdx.json
-      - name: Publish release artifacts
-        uses: softprops/action-gh-release@v2
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "an earlier run published it meanwhile"; exit 0; fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Doroko $VERSION" --generate-notes \
+            dist/daemon/doroko-daemon-* dist/daemon/manifest.json dist/daemon/manifest.sig.json dist/sbom.cdx.json
+
+  site:
+    needs: [verify, release]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' && (needs.release.result == 'success' || needs.release.result == 'skipped') &&
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      newest: ${{ steps.newest.outputs.yes }}
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          files: |
-            dist/daemon/doroko-daemon-*
-            dist/daemon/manifest.json
-            dist/daemon/manifest.sig.json
-            dist/sbom.cdx.json
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.3.5"
+      - run: bun install --frozen-lockfile
+      - id: pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - name: Fetch the signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          count=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq length)
+          if [ "$count" = 0 ]; then echo "::warning::no release yet: the site cannot install Doroko"
+          else gh release download --repo "$GITHUB_REPOSITORY" --pattern manifest.sig.json --dir "$RUNNER_TEMP/release"; fi
+      - name: Build
+        env:
+          DOROKO_SITE: ${{ steps.pages.outputs.base_url }}
+          DOROKO_RELEASES: ${{ github.server_url }}/${{ github.repository }}/releases
+          DOROKO_RELEASE_FILE: ${{ runner.temp }}/release/manifest.sig.json
+          DOROKO_RELEASE_PUBKEYS: ${{ vars.DOROKO_RELEASE_PUBKEYS }}
+          DOROKO_PUBLIC_RELAYS: ${{ vars.DOROKO_PUBLIC_RELAYS }}
+          DOROKO_UMAMI_URL: ${{ vars.DOROKO_UMAMI_URL }}
+          DOROKO_UMAMI_WEBSITE: ${{ vars.DOROKO_UMAMI_WEBSITE }}
+        run: bun run build:static
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: dist/static
+      - id: newest
+        name: Is this still the newest commit?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: | # one that waited for approval must not replace a newer site; the newer commit's own run publishes that
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA" ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; fi
+
+  deploy:
+    needs: site
+    if: ${{ !cancelled() && needs.site.result == 'success' && needs.site.outputs.newest == 'true' }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: pages
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

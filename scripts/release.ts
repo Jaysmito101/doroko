@@ -242,7 +242,8 @@ function cmdSign(args: string[]) {
 function cmdVerify(args: string[]) {
   const dir = argAfter(args, "--dir") ?? defaultDaemonDir();
   const cfg = resolveBuildSigningConfig();
-  const { manifest, keyId } = verifyDaemonDir(dir, cfg?.pubKeys);
+  // the keys the builds were given, when they are known: the manifest's own word proves nothing
+  const { manifest, keyId } = verifyDaemonDir(dir, cfg?.pubKeys ?? (process.env.DOROKO_RELEASE_PUBKEYS ? trustedReleaseKeys() : undefined));
   console.log(`Verified signed release v${manifest.version} (seq ${manifest.releaseSeq}, key ${keyId}, ${Object.keys(manifest.platforms).length} binaries)`);
 }
 

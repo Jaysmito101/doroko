@@ -1,8 +1,19 @@
+/** Where usage statistics go: an Umami (https://umami.is) and the website's ID there. Undefined when the two are not usable. */
+export type Umami = { url: string; website: string };
+export function umamiAt(at?: string, website?: string): Umami | undefined {
+  let url: URL;
+  try { url = new URL(at?.trim() ?? ""); } catch { return undefined; }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname), base = url.origin + url.pathname.replace(/\/$/, "");
+  if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || !/^[\w.:/[\]-]+$/.test(base) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(website?.trim() ?? "")) return undefined;
+  return { url: base, website: website!.trim() };
+}
+
 /**
- * What a dashboard may report when its server keeps usage statistics (server/usage.ts). Only names from these lists ever leave a browser:
+ * What a dashboard may report when its server keeps usage statistics (server/usage.ts), or the static version its host's (web/usage.ts). Only names from these lists ever leave a browser:
  * never an address with ids in it, a name, a message, a path or any other text. The server checks them against the same lists.
  */
 export const PAGES = {
+  "/welcome": "First page",
   "/chats": "Chats", "/chats/conversation": "Conversation", "/chats/new": "New chat", "/chats/agent": "Agent messages", "/notifications": "Notifications",
   "/devices": "Devices", "/device": "Device", "/device/tools": "Tools", "/device/logs": "Logs",
   "/workspace/files": "Files", "/workspace/git": "Git", "/workspace/agent": "Workspace agent",
@@ -32,6 +43,7 @@ export const FEATURES: Record<string, string> = {
   "desk.start": "Agent session started", "persona.scout": "Agent created with help", "continuous.start": "Continuous task started", "continuous.approve": "Continuous task approved",
   "git.commit": "Git commit", "git.push": "Git push", "git.pull": "Git pull", "git.merge": "Git merge", "git.checkout": "Git checkout",
   "fs.write": "File saved", "ws.add": "Workspace added", "ws.clone": "Repository cloned", "tools.run": "Tool run",
+  "account.create": "Account created", "device.add": "Device added", // said by the static version only: elsewhere the server sees these itself
   "schedule.save": "Calendar entry saved", "workspace.notes.save": "Note saved",
 };
 export const USAGE_AGENTS = ["claude-code", "codex", "opencode", "antigravity"];

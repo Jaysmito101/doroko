@@ -1,4 +1,5 @@
-import { STATIC } from "./build.ts";
+import { STATIC, UMAMI } from "./build.ts";
+import { COUNTED } from "./usage.ts";
 import { restoreAccount } from "./api.ts";
 import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
 import { AlertSettingsForm } from "./inbox.tsx";
@@ -117,6 +118,16 @@ function EncryptedDashboard() {
   );
 }
 
+/** The static version counts by itself (web/usage.ts). */
+const VisitStatistics = () => (
+  <Section title="Usage statistics">
+    <Card>
+      <div class="faint small">{COUNTED ? <>Whoever runs this site counts which pages and features are used, together with the browser, screen size, language and an approximate location. They are kept at <b>{new URL(UMAMI!.url).host}</b>, which sees your IP address. Your account and devices, names, messages, files and code are never part of it. To opt out, turn on <b>Do Not Track</b> or <b>Global Privacy Control</b> in your browser.</>
+        : "Whoever runs this site counts how it is used. Your browser asks not to be tracked, so nothing is counted here."}</div>
+    </Card>
+  </Section>
+);
+
 /** Shown only where the server keeps statistics: what it counts about this account, said plainly. */
 function UsageStatistics() {
   const { data } = useLoad(async () => (await api<{ on: boolean; host?: string; as?: string }>("/api/usage")).data, []);
@@ -158,6 +169,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <DeviceKeys />
           <Notifications />
           {!STATIC && <UsageStatistics />}
+          {UMAMI && <VisitStatistics />}
           <Section title="Security">
             <Disclosure icon="shield" title="Security activity" meta={<span class="small">kept by each device</span>}><Activity /></Disclosure>
           </Section>

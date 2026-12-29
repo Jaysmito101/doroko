@@ -27,6 +27,13 @@ let passed = 0, failed = 0;
 const ok = (c: unknown, name: string, detail: unknown = "") => { if (c) { passed++; console.log("PASS", at(), name); } else { failed++; console.log("FAIL", at(), name, typeof detail === "string" ? detail.replace(/\s+/g, " ").slice(0, 900) : detail); } return !!c; };
 for (const k of ["DOROKO_BRIDGE_URL", "DOROKO_BRIDGE_TOKEN", "DOROKO_ACCOUNT", "DOROKO_RELEASES", "DOROKO_RELEASE_FILE", "DOROKO_SITE"]) delete process.env[k];
 process.env.DOROKO_TASK = "DorokoStaticNoSuchTask"; process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS = "1";
+/** Stands in for an Umami on another address, to see what the static version tells it. */
+const counted: { payload: Record<string, unknown>; cookie: string | null }[] = [], WEBSITE = "00000000-0000-4000-8000-000000000000";
+const umami = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+  const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
+  if (r.method === "POST") counted.push({ payload: ((await r.json()) as any).payload, cookie: r.headers.get("cookie") });
+  return Response.json({ cache: "x" }, { headers });
+} });
 const one = testRelay(), two = testRelay(), procs: Bun.Subprocess[] = [], relays = [one.url, two.url];
 
 const PORT = 11000 + Math.floor(Math.random() * 800) + (withServer ? 1000 : away ? 2000 : 0), HOME = `http://localhost:${PORT}/${withServer ? "" : "doroko/"}`, plat = platformKey(process.platform, process.arch)!;
@@ -35,12 +42,12 @@ const relSk = ed25519.utils.randomSecretKey(), keys = JSON.stringify([{ id: "che
 const newExe = join(tmp, buildName(plat)), oldExe = join(tmp, "old-" + buildName(plat));
 if (!withServer && !away) {
   const compile = (out: string, version?: string) => Bun.spawn([process.execPath, "build", "daemon/main.ts", "--compile", "--minify", "--outfile", out, "--define", `process.env.DOROKO_RELEASE_PUBKEYS=${JSON.stringify(keys)}`, ...(version ? ["--define", `process.env.DOROKO_BUILD_VERSION=${JSON.stringify(version)}`] : [])], { cwd: root, stdout: "ignore", stderr: "inherit" }).exited;
-  if ((await Promise.all([compile(newExe), compile(oldExe, "0.5.1")])).some(Boolean)) throw new Error("could not build the daemons");
+  if (await compile(newExe) || await compile(oldExe, "0.5.1")) throw new Error("could not build the daemons");
   const buf = readFileSync(newExe), sha256 = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
   writeFileSync(join(tmp, "manifest.sig.json"), JSON.stringify(signManifest({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: PROTOCOL_VERSION, releaseSeq: 2, issuedAt: Date.now(), expiresAt: Date.now() + 3600_000, platforms: { [plat]: { sha256, size: buf.length } } }, "check-key", Buffer.from(relSk).toString("hex"))));
 }
 const built = Bun.spawnSync([process.execPath, "scripts/build-web.ts", ...(withServer ? [] : ["--static"])], { cwd: root, env: { ...process.env, DOROKO_DIST: tmp, DOROKO_PUBLIC_RELAYS: relays.join(" "),
-  ...(withServer ? {} : { DOROKO_SITE: HOME, ...(away ? {} : { DOROKO_RELEASE_PUBKEYS: keys, DOROKO_RELEASES: `http://127.0.0.1:${PORT}/releases`, DOROKO_RELEASE_FILE: join(tmp, "manifest.sig.json") }) }) }, stdout: "pipe", stderr: "inherit" });
+  ...(withServer ? {} : { DOROKO_SITE: HOME, DOROKO_UMAMI_URL: `http://127.0.0.1:${umami.port}`, DOROKO_UMAMI_WEBSITE: WEBSITE, ...(away ? {} : { DOROKO_RELEASE_PUBKEYS: keys, DOROKO_RELEASES: `http://127.0.0.1:${PORT}/releases`, DOROKO_RELEASE_FILE: join(tmp, "manifest.sig.json") }) }) }, stdout: "pipe", stderr: "inherit" });
 if (built.exitCode) { console.log(built.stdout.toString()); process.exit(1); }
 /** A host like GitHub Pages: files, no headers of ours, nothing outside the folder. Releases are elsewhere, and pointed on from there. */
 const asked: string[] = [];
@@ -146,9 +153,12 @@ async function site() {
   await p.go("#/devices"); await Bun.sleep(500); await p.shot("static-empty");
 
   // ---------- devices ----------
+  const names = () => counted.map((c) => c.payload.name ?? c.payload.title);
+  ok(await wait(() => ["First page", "Account created", "Devices"].every((n) => names().includes(n)), 10_000), "its use is counted in the Umami it was built with", names());
   const alpha = box("alpha"), bravo = box("bravo");
   const a = await add(p, "alpha", alpha);
   ok(!config(alpha).server && config(alpha).app?.replace(/\/$/, "") === HOME.replace(/\/$/, ""), "it has no server, and knows where its app is", config(alpha));
+  ok(await wait(() => names().includes("Device added"), 8_000) && counted.every((c) => !c.cookie && c.payload.website === WEBSITE && Object.keys(c.payload).every((k) => ["website", "hostname", "screen", "language", "url", "title", "name", "data"].includes(k))) && !JSON.stringify(counted).includes(a), "and that says no account, device or name", [names(), counted.at(-1)]);
   await p.go(`#/d/${a}`);
   ok(await p.has("proj-alpha", 40_000), "its page shows its workspaces", await p.text() + alpha.log().slice(-800));
   ok(await p.has("Met through 127.0.0.1", 15_000), "met through a relay", await p.text());
@@ -308,7 +318,7 @@ try {
   if (withServer) await server(); else if (away) await removedMeanwhile(); else await site();
 } catch (e) { failed++; console.log("CRASH", at(), e); }
 finally {
-  one.stop(); two.stop(); host?.kill();
+  one.stop(); two.stop(); umami.stop(true); host?.kill();
   viewer?.stop?.();
   for (const b of boxes) try { process.kill(JSON.parse(readFileSync(join(b.dir, "status.json"), "utf8")).pid); } catch { /* not running */ }
   for (const x of procs) x.kill();

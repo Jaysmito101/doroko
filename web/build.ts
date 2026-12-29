@@ -1,13 +1,16 @@
 import { PUBLIC_RELAYS } from "../shared/meet.ts";
+import type { Umami } from "../shared/usage.ts";
 
 /**
  * How this copy of the web app was built (scripts/build-web.ts). The usual one is served by a Doroko server. The static one is only files, on
  * any web host such as GitHub Pages: it has no server to sign in to, finds devices through relays alone, and keeps everything in this browser.
  */
-declare const DOROKO_STATIC: boolean | undefined, DOROKO_RELEASES: string | undefined, DOROKO_PUBLIC_RELAYS: string[] | undefined;
+declare const DOROKO_STATIC: boolean | undefined, DOROKO_RELEASES: string | undefined, DOROKO_PUBLIC_RELAYS: string[] | undefined, DOROKO_UMAMI: Umami | undefined;
 export const STATIC = typeof DOROKO_STATIC === "boolean" && DOROKO_STATIC;
 /** The releases page devices without a server update from ("https://github.com/owner/repo/releases"), or "". */
 export const RELEASES = typeof DOROKO_RELEASES === "string" ? DOROKO_RELEASES : "";
+/** Where the static version counts its use, if whoever built it wants that. With a server, the server does (server/usage.ts). */
+export const UMAMI = STATIC && typeof DOROKO_UMAMI === "object" ? DOROKO_UMAMI : undefined;
 /** The relays a browser starts with, before it has heard its owner's own list. */
 export const FIRST_RELAYS: string[] = typeof DOROKO_PUBLIC_RELAYS === "object" ? DOROKO_PUBLIC_RELAYS : PUBLIC_RELAYS;
 

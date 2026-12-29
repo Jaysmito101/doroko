@@ -40,7 +40,10 @@ The platform installers leave enrolled devices' binaries in place, including whe
 
 ## Branch Protection & Build Rules
 
-Configure GitHub repository rulesets on `main` and `v*` tags:
+A push to `main` with a new version is released, once a reviewer of the `release` environment approves it. The same repository also publishes the static
+site, so whoever controls it could change both the builds and the page that approves them: protect the account with a passkey.
+
+Configure GitHub repository rulesets on `main` and `v*` tags (the workflow creates those tags):
 - Require pull requests + code-owner review before merging.
 - Require signed commits and signed tags.
 - Disable force-pushes and tag deletions.
