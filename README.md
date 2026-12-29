@@ -2,8 +2,8 @@
   <img src="web/icon.svg" width="72" alt="">
   <h1>Doroko</h1>
   <p><b>All your machines and coding agents, in one place, from any browser.</b></p>
-  <p>Self-hosted. Works with Claude Code, Codex, opencode and Antigravity CLI.</p>
-  <p><a href="docs/demo.mp4"><b>Watch the demo</b></a> · <a href="#how-it-works">How it works</a> · <a href="#set-it-up">Set it up</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
+  <p>No server or sign-up needed, or host your own. Works with Claude Code, Codex, opencode and Antigravity CLI.</p>
+  <p><a href="https://doroko.jaysmito.dev"><b>Open Doroko</b></a> · <a href="docs/demo.mp4"><b>Watch the demo</b></a> · <a href="#how-it-works">How it works</a> · <a href="#without-a-server">Without a server</a> · <a href="#set-up-your-own-server">Your own server</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
 </div>
 
 ![One chat in light and dark: a coding agent fixed a bug, two agents reviewed it, and a side thread is open next to it](docs/images/chat.webp)
@@ -16,6 +16,7 @@ Your agents run on your own machines, in your own repos. Doroko lets you start t
 - **Made for your phone.** Approve a plan, answer a question, read a diff or commit, without opening a laptop.
 - **Agents that work like colleagues.** Give them a name and a lasting memory. They answer when tagged, read along, react and talk to each other.
 - **Private by design.** Your browser talks to your devices directly, with post-quantum end-to-end encryption. There are no passwords to leak.
+- **No server needed.** Open [doroko.jaysmito.dev](https://doroko.jaysmito.dev) and add your machines, or run a server of your own.
 
 <p align="center">
   <img src="docs/images/phone-chats.webp" width="31%" alt="Chats from three devices in one list on a phone">
@@ -76,25 +77,49 @@ Review, stage, commit, branch, merge and push, next to the chat that made the ch
 ```mermaid
 flowchart LR
   B["Your browser<br>phone or desktop"]
-  S["Your Doroko server"]
+  S["Your Doroko server<br>or public relays"]
   D1["Desktop<br>daemon + agents"]
   D2["Laptop<br>daemon + agents"]
-  B -. "sign-in and connection setup" .-> S
+  B -. "introductions only" .-> S
   S -.-> D1
   S -.-> D2
   B == "chats, code, shell (encrypted)" ==> D1
   B == "chats, code, shell (encrypted)" ==> D2
 ```
 
-- **The server** hosts the dashboard, keeps your list of devices and introduces your browser to them.
 - **The daemon** is a small background program on each machine. It runs the agent CLIs you already use, with their own sign-ins.
 - **Your browser** then connects straight to each device. If a network blocks that, you can add your own TURN relay under **Account → Relay**. It can't read what passes through.
-- **Public relays** can introduce your browser and devices to each other instead of the server, so you still reach them while it is down. They are off until you turn them on under **Account → Finding devices**.
-- **The server is optional.** A static version of the dashboard runs from any web host, such as GitHub Pages, and finds your devices through public relays alone. It does less: see [Without a server](docs/reference.md#without-a-server).
+- **Something has to introduce them first.** That is public relays, your own Doroko server, or both. With a server, relays are off until you turn them on under **Account → Finding devices**.
 
 Your code and chats stay on the device they belong to, so that device must be online to use them. Agents still send what they read to their own AI provider, as they do in a terminal.
 
-## Set it up
+## Without a server
+
+**[doroko.jaysmito.dev](https://doroko.jaysmito.dev)** is the hosted static version: the same dashboard as plain files, with no Doroko server behind it.
+
+1. **Create your account:** choose **Create new account**, then save the recovery code and the recovery file.
+2. **Add a machine:** choose **Add device**, run the command it shows on that machine, and enter the code it prints in the browser.
+3. **Allow agents there:** run `doroko agents on` on that machine.
+
+**It is private.** There is no sign-up. Your account key stays in your browsers, and your devices keep an encrypted recovery copy. Chats, code and files go between your browser and your devices, end-to-end encrypted, and are never stored on the site.
+
+What others can still see:
+
+- **Public relays** see IP addresses and when you connect, but can't read what they pass on.
+- **The site** counts visits anonymously, without cookies or your account ID. Do Not Track or Global Privacy Control turns that off.
+- **You trust whoever runs the site**, because its code handles your key. To rely only on yourself, host your own copy.
+
+| | Without a server | With your own server |
+|---|---|---|
+| Chats, files, Git, shell, agents, calendar | Yes | Yes |
+| Finding your devices | Public relays | Your server, relays or both |
+| Adding another browser | `doroko account recover --relays` on a device, plus your recovery code | QR code, link or recovery code |
+| If a network blocks direct connections | Your own TURN relay | The server's relay or your own |
+| Device installs and updates | Signed GitHub releases | Your server, signed by you |
+
+**Host your own copy:** `bun run build:static` puts the site in `dist/static`, for any web host. The included GitHub workflow can publish it to GitHub Pages: see [the reference](docs/reference.md#without-a-server).
+
+## Set up your own server
 
 **You need**
 
@@ -159,12 +184,12 @@ The [reference](docs/reference.md#run) lists the rest.
 
 ### Updating
 
-Get the new code, then build and restart the server with the same signing key. Each device shows **Update available**, and installs it only after you approve it in a trusted browser. Downloads are compressed to about a third of their size.
+Without a server, new versions come from the GitHub releases. With your own, get the new code, then build and restart it with the same signing key. Each device shows **Update available**, and installs it only after you approve it in a trusted browser. Downloads are compressed to about a third of their size.
 
 ### If something doesn't work
 
 - **A device won't connect:** run `doroko doctor` on it, then `doroko logs -f`.
-- **Add device fails:** check the server's output for a warning about `manifest.sig.json`. It means the build wasn't signed.
+- **Add device fails with your own server:** check its output for a warning about `manifest.sig.json`. It means the build wasn't signed.
 - **Agents won't start:** run `doroko agents on` on that device, and check that the agent CLI works in a normal terminal there.
 - **The device is online but the page can't reach it:** a network is probably blocking direct connections. Add a relay.
 
@@ -194,7 +219,7 @@ On each machine, the `doroko` command keeps you in control:
 ## Security in short
 
 - Your account is a cryptographic key, and each browser and device needs its own approval.
-- The server helps your browser and devices find each other. Your chats, files and shell go directly between them, or through a relay you chose that can't read them.
+- Your server or public relays help your browser and devices find each other. Your chats, files and shell go directly between them, or through a relay you chose that can't read them.
 - Each machine decides locally what the dashboard may browse or change. Credential folders and files that look like secrets stay hidden in its file browser.
 - Updates need both your release signature and your approval.
 
