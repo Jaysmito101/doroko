@@ -66,19 +66,23 @@ export function parseRecoveryFile(text: string): RecoveryCopy {
 /**
  * The device seals the copy with a one-time code it prints and leaves it on the server for a few minutes, under a name made from that code.
  * The server learns neither: the code is 60 random bits, stretched, and what it would open is still encrypted with the recovery code.
+ * When the two may also meet through public relays (shared/meeting.ts), where anyone could keep what passes, the code is 100 bits.
  */
 export type Handover = { copy: RecoveryCopy; revoked?: Revocations; ice?: RtcIceServer[] };
+/** What the browser asks for over the relays: it goes to no device by name. */
+export const RECOVERY_LABEL = "recovery", RECOVERY_METHOD = "recovery.take";
 export const RECOVERY_MINUTES = 10, MAX_SEALED = 192 * 1024;
 export const recoverPurpose = (id: string, sealed: string) => `recover:${id}:${bytesToHex(sha256(utf8ToBytes(sealed)))}`;
 const ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-export const newDeviceCode = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) => ALPHA[x & 31]).join("").match(/.{4}/g)!.join("-");
-export const validDeviceCode = (code: string) => { const c = normalizePairCode(code); return c.length === 12 && [...c].every((x) => ALPHA.includes(x)); };
+export const newDeviceCode = (relays = false) => Array.from(crypto.getRandomValues(new Uint8Array(relays ? 20 : 12)), (x) => ALPHA[x & 31]).join("").match(/.{4}/g)!.join("-");
+export const validDeviceCode = (code: string) => { const c = normalizePairCode(code); return (c.length === 12 || c.length === 20) && [...c].every((x) => ALPHA.includes(x)); };
 async function keysOf(code: string) {
-  if (!validDeviceCode(code)) throw new Error("Enter the code the device printed: 3 groups of 4 letters and digits.");
-  const bits = await pbkdf2Async(sha256, utf8ToBytes(normalizePairCode(code)), utf8ToBytes("doroko-recover-v1"), { c: 100_000, dkLen: 64 });
-  return { id: bytesToHex(bits.subarray(0, 32)), key: await crypto.subtle.importKey("raw", new Uint8Array(bits.subarray(32)), "AES-GCM", false, ["encrypt", "decrypt"]) };
+  if (!validDeviceCode(code)) throw new Error("Enter the code the device printed: 3 or 5 groups of 4 letters and digits.");
+  const bits = await pbkdf2Async(sha256, utf8ToBytes(normalizePairCode(code)), utf8ToBytes("doroko-recover-v1"), { c: 100_000, dkLen: 96 });
+  return { id: bytesToHex(bits.subarray(0, 32)), key: await crypto.subtle.importKey("raw", new Uint8Array(bits.subarray(32, 64)), "AES-GCM", false, ["encrypt", "decrypt"]),
+    /** For meeting through relays; none for a short code. */ meet: normalizePairCode(code).length === 20 ? bytesToHex(bits.subarray(64)) : undefined };
 }
-export const handoverId = async (code: string) => (await keysOf(code)).id;
+export const handoverKeys = async (code: string) => { const { id, meet } = await keysOf(code); return { id, meet }; };
 export async function sealHandover(code: string, h: Handover) {
   const { id, key } = await keysOf(code), iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(id) }, key, new TextEncoder().encode(JSON.stringify(h))));

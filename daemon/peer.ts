@@ -81,6 +81,8 @@ export type PeerLink = {
   lookup(who: { name?: string; id?: string }): Promise<PeerInfo>;
   open(to: string, body: { offer: PqOffer; sig: string; pq?: string; cred?: AccountCred }): Promise<{ answer: PqAnswer; sig: string; pq?: unknown; cred?: unknown }>;
   rpc(to: string, env: PqEnvelope): Promise<PqEnvelope>;
+  /** What carried the last setup to that device, when that was not the server. */
+  through?(to: string): string;
   /** One sealed frame of a stream, to another device (fire and forget: the stream's own flow control copes with a slow or missing peer). */
   frame(to: string, env: PqEnvelope): void;
 };
@@ -441,6 +443,7 @@ export class PeerNode {
         ch = await this.handshake(who, link);
         ch.signaling = signaling;
         await finish(ch);
+        if (signaling === "Server") ch.signaling = link.through?.(ch.contact.id) ?? signaling;
         return ch;
       } catch (e) {
         ch?.wire?.close();

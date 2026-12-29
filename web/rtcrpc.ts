@@ -1,3 +1,4 @@
+import type { Via, Way as MeetWay } from "../shared/meet.ts";
 import { isPqAnswer, type PqAnswer, type PqOffer } from "../shared/pqc.ts";
 import { validDataChannelSdp } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
@@ -394,11 +395,11 @@ export const openDevices = () => [...links].filter(([, l]) => l.ch?.open).sort((
 export const relayedDevices = () => [...links].flatMap(([id, l]) => l.ch?.open && (l.ch.route === "relay" || l.ch.route === "server") ? [{ id, via: l.ch.route }] : []);
 export const anyOpen = () => [...links.values()].some((l) => l.ch?.open);
 /** Ways to pass a sealed setup request to a device through another one that this tab already reaches (daemon/rpc.ts, `mesh.signal`). */
-export const introductions = <T>(to: string, method: string, params: unknown) => introducers(to).map((ch) => async () => {
+export const introductions = <T>(to: string, method: string, params: unknown) => introducers(to).map((ch): MeetWay<T> => async () => {
   const id = rid();
   try {
     const r = await within(ch.request(id, "mesh.signal", { to, method, params }), 15_000, "the introduction by another device");
-    if (r.ok) return r.result as T;
+    if (r.ok) return { value: r.result as T, via: { by: "device", id: ch.deviceId } };
     if (tooOld(new Error(r.error))) ch.noIntro = true;
     throw new Error(r.error ?? "device error");
   } finally { ch.forget(id); }
@@ -545,11 +546,14 @@ export async function rtcSpeedTest(deviceId: string): Promise<Speed> {
 }
 
 /** How this tab reaches a device right now, for status displays: open (with its path and round trip), opening, failing (and why), or not tried yet. */
-export type RtcInfo = { state: "open" | "connecting" | "failing" | "idle"; route?: "direct" | "relay" | "server"; rtt?: number; error?: string };
+export type RtcInfo = { state: "open" | "connecting" | "failing" | "idle"; route?: "direct" | "relay" | "server"; rtt?: number; error?: string; /** What introduced the two. */ met?: Via };
+/** What carried the setup of the channel to this device. */
+const met = new Map<string, Via>();
+export const noteMet = (deviceId: string, via: Via) => { met.set(deviceId, via); };
 export function rtcInfo(deviceId: string): RtcInfo {
   const l = links.get(deviceId);
   if (!l) return { state: "idle" };
-  if (l.ch?.open) return { state: "open", ...(l.ch.route ? { route: l.ch.route } : {}), ...(l.ch.rtt !== undefined ? { rtt: l.ch.rtt } : {}) };
+  if (l.ch?.open) return { state: "open", ...(l.ch.route ? { route: l.ch.route } : {}), ...(l.ch.rtt !== undefined ? { rtt: l.ch.rtt } : {}), ...(met.has(deviceId) ? { met: met.get(deviceId)! } : {}) };
   if (l.unsupported) return { state: "failing", error: "its daemon is too old for direct connections" };
   if (l.connecting) return { state: "connecting", ...(l.lastError ? { error: l.lastError } : {}) };
   return l.lastError ? { state: "failing", error: l.lastError } : { state: "idle" };

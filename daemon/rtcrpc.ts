@@ -1,13 +1,13 @@
+import { codec } from "./codec.ts";
 import { RTCPeerConnection, type RTCDataChannel } from "werift";
 import { randomBytes } from "node:crypto";
-import { deflateRaw, inflateRaw } from "node:zlib";
 import { acceptKeyExchange, isPqEnvelope, type PqAnswer, type PqOffer, type PqSession } from "../shared/pqc.ts";
 import * as terminal from "./terminal.ts";
 import { parseServerMsg, validDataChannelSdp } from "../shared/protocol.ts";
 import type { RpcResponse } from "../shared/rpc.ts";
 import {
   BinReassembler, PING, PONG, RPC_CHANNEL, RTC_ID, RTC_LIMITS, RTC_REPLAY_WIDE, RTC_WIRE, Reassembler, SEND_HIGH, SEND_LOW, SendQueue,
-  mayCompress, maxLagFor, packPlain, toBinFrames, toFrames, unpackPlain, type Codec, type RtcIceServer, type RtcReply,
+  mayCompress, maxLagFor, packPlain, toBinFrames, toFrames, unpackPlain, type RtcIceServer, type RtcReply,
 } from "../shared/rtcrpc.ts";
 import type { Logger } from "./log.ts";
 import { iceServers, setLocalAndGather } from "./shellrtc.ts";
@@ -102,11 +102,6 @@ function sweep() {
   }
   if (!conns.size && sweeper) { clearInterval(sweeper); sweeper = undefined; }
 }
-
-const codec: Codec = {
-  deflate: (b) => new Promise((res, rej) => deflateRaw(b, { level: b.length > 1 << 20 ? 1 : 6 }, (e, out) => e ? rej(e) : res(new Uint8Array(out.buffer, out.byteOffset, out.byteLength) as Uint8Array<ArrayBuffer>))),
-  inflate: (b, max) => new Promise((res, rej) => inflateRaw(b, { maxOutputLength: max }, (e, out) => e ? rej(e) : res(new Uint8Array(out.buffer, out.byteOffset, out.byteLength) as Uint8Array<ArrayBuffer>))),
-};
 
 /**
  * Queue one reply (or push) for the tab. Its sequence number is taken now, so messages keep their order within a lane; sealing

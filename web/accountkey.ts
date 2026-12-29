@@ -4,7 +4,7 @@ import { isPqPublic, isPqSeed, newPqSeed, pqSigner, verifyPq, type PqSigner } fr
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
 import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
 import type { PqOffer } from "../shared/pqc.ts";
-import { forgetText, handoverId, isWrapped, newerRecovery, openHandover, parseRecoveryFile, recoveryFile, recoveryText, recoveryValid, type Handover, type RecoveryCopy, type Wrapped } from "../shared/recovery.ts";
+import { forgetText, handoverKeys, RECOVERY_LABEL, RECOVERY_METHOD, isWrapped, newerRecovery, openHandover, parseRecoveryFile, recoveryFile, recoveryText, recoveryValid, type Handover, type RecoveryCopy, type Wrapped } from "../shared/recovery.ts";
 
 /**
  * This browser's side of the account key (shared/account.ts).
@@ -34,6 +34,10 @@ export type PqBundle = { record: PqRoot; wrapped?: Wrapped };
 export type ServerKey = { pq?: PqBundle | null; rootPk: string | null; wrapped: Wrapped | null; creds: AccountCred[]; revoked: Revocations | null; inbox?: InboxBundle | null; copy?: RecoveryCopy | null; onServer?: boolean };
 
 import type { SignedRelease } from "../shared/release.ts";
+import { nostrBoard } from "../shared/board.ts";
+import { firstWay, PUBLIC_RELAYS } from "../shared/meet.ts";
+import { Meeting } from "../shared/meeting.ts";
+import { streamCodec } from "./codec.ts";
 import { saveTurnCopy, turnCopy } from "./turncopy.ts";
 import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { releaseHash, updateApprovalText, type UpdateApproval } from "../shared/updateapproval.ts";
@@ -494,8 +498,17 @@ export type RecoverySource = { device: string } | { file: string };
 let handed: { id: string; h: Handover } | undefined;
 async function fetched(from: RecoverySource): Promise<Handover> {
   if ("file" in from) return { copy: parseRecoveryFile(from.file) };
-  const id = await handoverId(from.device);
-  if (handed?.id !== id) handed = { id, h: await openHandover(from.device, (await identity<{ sealed: string }>("handover", { id })).sealed) };
+  const { id, meet } = await handoverKeys(from.device);
+  if (handed?.id === id) return handed.h;
+  // A long code means the device waits on the public relays too. Only there does this browser, which knows of no others, look for it.
+  const relays = meet ? new Meeting({ secret: meet, boards: PUBLIC_RELAYS.map((url) => nostrBoard(url)), codec: streamCodec }) : undefined, by = hex(crypto.getRandomValues(new Uint8Array(16)));
+  try {
+    const { value } = await firstWay<{ sealed: string }>([
+      ...(relays ? [() => relays.ask<{ sealed: string }>(RECOVERY_LABEL, RECOVERY_METHOD, { by }, 15_000)] : []),
+      async () => ({ value: await identity<{ sealed: string }>("handover", { id }), via: { by: "server" } }),
+    ]);
+    handed = { id, h: await openHandover(from.device, value.sealed) };
+  } finally { relays?.close(); }
   return handed.h;
 }
 /** Without a source and signed out: only a server from before 0.5.16 may have the copy, under the recovery code's hash. */

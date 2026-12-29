@@ -27,6 +27,8 @@ The server has no copy of your account. Every device and trusted browser keeps a
 1. On any of your devices, run `doroko account recover`. It prints a code that works once, for ten minutes.
 2. In the new browser, open `/#recover` and enter that code, then your recovery code. Type the recovery code only there, never on a device.
 
+With public relays on (see *Finding devices*), the code is longer (5 groups of 4) and the device also hands the copy over through them, so keep the command running until it says a browser took it. `doroko account recover --relays` does that with relays off, for a device that cannot reach the server. The new browser still signs in at the server.
+
 `doroko account recover --file [path]` saves the copy as a file instead, and so does **Account → Account key → Save recovery file**. Choose **From a file** in the new browser to use it. Keep the file and the recovery code apart. Without a trusted browser, a device or a file, the account is gone, so save the file while fewer than two devices have the copy.
 
 A server upgraded from before 0.5.16 may still have its old copy, which opens with the recovery code alone. Once your devices have the copy, delete the server's under **Account → Account key**.
@@ -156,6 +158,7 @@ in a trusted browser could sign an approval: keep the release signing key off th
 - **Nothing is public.** Doroko makes no public links and exports never link into the dashboard: images go into an exported report themselves. Pull request descriptions leave them out, because GitHub does not show embedded images.
 - **Security activity:** each device keeps its own record (`activity.jsonl`, at most 1000 entries): browsers and devices that connected or were refused, remote sessions, revocations, changed keys, updates and TURN changes. The server keeps none. *Account → Security activity* reads it from the devices that are online, over their encrypted channels, and it cannot be cleared from the dashboard. What happens before a device is reached (a sign-in to the server, an install command) is not in it; the server's own log for its operator has addresses and device IDs of connections.
 - **TURN relays** (*Account → Relay*) are settings the devices share with each other; the server never gets them. A browser is never sent a shared secret: a device makes it a credential that lasts 7 days, renewed when it connects. Each browser keeps its working credentials encrypted, because it needs them before it reaches a device, and a newly approved browser gets them from the one that approved it. Removing a browser does not cancel a credential it already has; change the relay's password or secret for that.
+- **Public relays** (*Account → Finding devices*) are off until turned on. They are Nostr relays run by others, and only carry the setup of a connection. Your devices share a random 256-bit secret with your trusted browsers. The label a device listens under is an HMAC of it that changes every hour, each message is sealed with AES-256-GCM and padded, and carries a throwaway signature that Doroko never relies on. A relay sees the IP addresses that connect to it, when, and roughly how much. It can drop messages, so all the listed ones are used at once. The usual handshake inside, with ML-KEM-768 and your account's signatures, decides who gets in, so a leaked secret does not open a device. Removing a browser or device makes a new secret. Because you choose the relays, the dashboard's content security policy lets it open any `wss:` address.
 
 Not yet done: operating-system code signing of daemon binaries, per-device capability scoping, a service (boot-time) install on Windows.
 
@@ -182,11 +185,24 @@ Keyboard: `/` jumps to the search box and `Escape` closes the open file, diff or
 
 ### Without the server
 
-Devices of an account keep one channel to each other, found over the local network, through devices already connected, and only then through the server.
+Devices of an account keep one channel to each other, found over the local network, through devices already connected, and only then through the server (or public relays, if turned on).
 Settings, agents, notifications and each device's (sealed) list of chats go over those channels the moment they change. So does the list of
 devices itself: the name, group and favorite you give one, and its system, version and when it was last up, which each device signs and
 repeats every few minutes. The server only keeps what it needs to let a device in and update it: its enrolment name, key, system and version.
 A name you gave a device works in commands too, unless another device already goes by it.
+
+#### Finding devices
+
+A browser and a device, or two devices, have to be introduced before they can connect. Under *Account → Finding devices* you choose who does that,
+for all your devices at once:
+
+- **Server only** (the default): the Doroko server. No relay is ever contacted.
+- **Relays first**: the listed public relays. The server is asked as well when none of them brings an answer within 2.5 seconds.
+- **Server first**: the other way round.
+
+A device that is already connected always comes before both. The list starts with four public Nostr relays and holds up to six; you can add your own.
+**Test** sends a message from this browser and back. The device page says what introduced the two, such as *Met through nos.lol*. Adding devices and
+browsers, and signing in, still need the server. A relay that was down is tried again after at most about 6 minutes.
 
 Traffic is peer to peer whenever there is a path. A relay (your TURN server, or the Doroko server if you turned it on) is used only while there is
 none; the top bar then says *Via server relay* or *Via TURN relay*, as do the device page and the network map. Doroko keeps looking for a direct
@@ -194,8 +210,8 @@ path (after 20 seconds, then less often, at least every 5 minutes) and moves ove
 device. With both relays on, the one that answers faster is used. When the server cannot be reached:
 
 - an open dashboard keeps working with every device it is connected to, and reaches others through them;
-- a dashboard opened again starts from this browser's own copy: the app, the device list, chats and calendars it has seen. It can connect to devices
-  again when the server is back, because a fresh page has no other way to find them;
+- a dashboard opened again starts from this browser's own copy: the app, the device list, chats and calendars it has seen. With public relays on
+  it finds your devices through them. Without, it can connect to them again when the server is back;
 - anything that belongs to the server waits: adding devices, account changes.
 
 ### Live updates

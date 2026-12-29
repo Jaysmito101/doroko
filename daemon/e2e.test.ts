@@ -67,7 +67,10 @@ describe("daemon post-quantum E2E RPC", () => {
     await setLocalAndGather(pc, await pc.createOffer(), false);
     const rkx = initiateKeyExchange();
     const openEnv = await sess.encrypt("c", { method: "rtc.open", params: { sdp: pc.localDescription!.sdp, offer: rkx.offer, client: "test-client-1", ice: [] } });
-    const opened = await sess.decrypt<any>("s", ((await handleRpc(log, "e2e.rpc", openEnv)) as any).result);
+    // it may arrive twice (by a relay and by the server): acted on once, and both get the one answer
+    const [first, second] = await Promise.all([handleRpc(log, "e2e.rpc", openEnv), handleRpc(log, "e2e.rpc", Object.fromEntries(Object.entries(openEnv).reverse()))]) as any[];
+    expect(second).toEqual(first);
+    const opened = await sess.decrypt<any>("s", first.result);
     expect(opened.ok).toBe(true);
     expect(JSON.stringify(opened.result)).not.toContain("top secret");
     const rs = await rkx.finish(opened.result.answer);

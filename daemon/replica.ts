@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { isRule, parsePush, parseQuiet, type AlertRule, type AlertSettings, type PushTarget } from "../shared/alerts.ts";
 import { credValid, isAccountCred, revocationsValid, type AccountCred, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { cleanRecovery, newerRecovery, recoveryValid, type RecoveryCopy } from "../shared/recovery.ts";
+import { parseMeet, PUBLIC_RELAYS, type MeetMode, type MeetSettings } from "../shared/meet.ts";
 import { MAX_RELAYS, parseRelay, parseRelayChoice, type RelayChoice, type TurnRelay } from "../shared/turn.ts";
 
 type Account = { acct: string; cred: AccountCred; revoked?: Revocations; pqRoot?: PqRoot };
@@ -86,6 +87,11 @@ const TURN_KEY = /^turn:[0-9a-f]{16}$/;
 function relayOf(v: unknown): TurnRelay | null {
   if (typeof v !== "string" || v.length > 3000) return null;
   try { return parseRelay(JSON.parse(v)); } catch { return null; }
+}
+/** How the owner's devices and browsers find each other (shared/meet.ts): one setting, so its secret always goes with its list of relays. */
+function meetOf(v: unknown): MeetSettings | null {
+  if (typeof v !== "string" || v.length > 3000) return null;
+  try { return parseMeet(JSON.parse(v)); } catch { return null; }
 }
 
 export type Summary = { vector: string; members: string; history: string; /** The browsers, the relay choice and the recovery copy. */ people?: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
@@ -187,7 +193,7 @@ export class Replica {
         const notices = mergeNotes([edits]);
         if (doc.share.size !== 1 || doc.store.pendingStructs || doc.store.pendingDs || members.length > 400) throw new Error("Invalid replica state");
         for (const [k,v] of prefs) {
-          if (isAlert(k, v) || (TURN_KEY.test(k) && relayOf(v))) continue;
+          if (isAlert(k, v) || (TURN_KEY.test(k) && relayOf(v)) || (k === "meet" && meetOf(v))) continue;
           if (/^github:[a-f0-9]{64}$/.test(k) && typeof v === "string" && /^[A-Za-z0-9+/=]{40,65536}$/.test(v)) continue;
           if (!key.test(k) || (k.startsWith("favorite:") ? v !== "yes" : !label(v))) throw new Error("Invalid preference");
         }
@@ -273,6 +279,19 @@ export class Replica {
       map.set("turn:" + randomBytes(8).toString("hex"), JSON.stringify(change.add));
     });
     return new Map([...prefs].filter(([k]) => TURN_KEY.test(k)).map(([k, v]) => [k.slice(5), relayOf(v)!]));
+  }
+
+  /** How devices find each other, after `change`. The secret is made when it is first set, and again (`renew`) once a key was removed since. */
+  meet(change?: { mode?: MeetMode; relays?: string[] } | "renew"): MeetSettings | null {
+    const seq = this.current().revoked?.seq ?? -1, secret = () => randomBytes(32).toString("hex");
+    const { prefs } = this.transaction(undefined, map => {
+      if (!change) return;
+      const had = meetOf(map.get("meet"));
+      if (change === "renew") { if (had && had.seq < seq) map.set("meet", JSON.stringify({ ...had, secret: secret(), seq })); return; }
+      const next = { mode: change.mode ?? had?.mode ?? "off", relays: change.relays ?? had?.relays ?? PUBLIC_RELAYS, secret: had?.secret ?? secret(), seq: had?.seq ?? seq };
+      if (JSON.stringify(next) !== JSON.stringify(had)) map.set("meet", JSON.stringify(next));
+    });
+    return meetOf(prefs.get("meet"));
   }
 
   vault(slot?: string, value?: string) {

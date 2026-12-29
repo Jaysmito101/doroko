@@ -17,7 +17,7 @@ export function RecoveryFrom({ onChange }: { onChange: (from: RecoverySource | u
       ? <Field label="Code from your device" id="device-code">
           <input id="device-code" class="mono" autocomplete="off" spellcheck={false} value={code} placeholder="XXXX-XXXX-XXXX"
             onInput={(e) => { const v = e.currentTarget.value; setCode(v); onChange(v.trim() ? { device: v } : undefined); }} />
-          <div class="hint">On any of your devices, run <code>doroko account recover</code>. It prints a code that works once.</div>
+          <div class="hint">On any of your devices, run <code>doroko account recover</code>. It prints a code that works once: 3 or 5 groups of 4.</div>
         </Field>
       : <Field label="Recovery file" id="recovery-file"><input id="recovery-file" type="file" accept=".json,application/json" onChange={(e) => void pick(e.currentTarget)} /></Field>}
   </>;

@@ -77,7 +77,7 @@ test("an open channel says which devices it leads to, and introduces the tab to 
   expect(web.reachable("dev-c")).toBe(false);
   const ways = web.introductions<any>("dev-b", "e2e.open", { offer: 1 });
   expect(ways.length).toBe(1);
-  expect(await ways[0]!()).toEqual({ sealed: "answer" });
+  expect(await ways[0]!()).toEqual({ value: { sealed: "answer" }, via: { by: "device", id: "dev-a" } });
   expect(asked).toEqual([{ to: "dev-b", method: "e2e.open", params: { offer: 1 } }]);
 });
 

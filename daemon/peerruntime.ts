@@ -8,6 +8,7 @@ import { PeerError, PeerNode, PinStore, type PeerInfo, type PeerLink } from "./p
 import * as deviceinfo from "./deviceinfo.ts";
 import { makeHandlers } from "./peerhandlers.ts";
 import { linked, request } from "./uplink.ts";
+import * as meeting from "./meeting.ts";
 import * as relay from "./relay.ts";
 import * as personas from "./persona.ts";
 import { makeShelf } from "./shelf.ts";
@@ -35,15 +36,17 @@ export function init(logger: Logger) {
   log = logger;
   if (timer) return;
   refreshMesh();
+  followMeeting();
   let last = Date.now(), nets = addresses(), ticks = 0;
   timer = setInterval(() => {
     const now = Date.now(), slept = now - last > TICK_MS * 4, here = addresses(), moved = here !== nets;
     last = now; nets = here;
     if (slept || moved) { // channels may be dead without anything saying so: find out now, and connect again right away
       logger.info(slept ? "this device was asleep: checking its connections" : "the network changed: checking connections");
-      n?.wake(); mesh?.reset(); refreshMesh();
+      n?.wake(); meeting.nudge(); mesh?.reset(); refreshMesh();
     } else if (++ticks % 4 === 0) refreshMesh();
-    if (ticks % 12 === 1) { publishInfo(); void publishChats(); if (linked()) void serverRelay.on(true); }
+    if (ticks % 12 === 1) { followMeeting(); publishInfo(); void publishChats(); if (linked()) void serverRelay.on(true); }
+    renewMeeting();
     if (existsSync(leavingFile())) void leave().finally(() => rmSync(leavingFile(), { force: true }));
   }, TICK_MS);
   timer.unref?.();
@@ -85,13 +88,31 @@ async function publishChats() {
   } catch { /* tried again in a minute */ }
 }
 
+/** The relays this device can be found through, as the shared settings say now. */
+export function followMeeting() {
+  const s = accountState(), mine = s && !s.revoked?.revoked.includes(s.cred.pk); // one that was removed has nothing to do there any more
+  try { if (log && timer) meeting.follow(mine ? replica().meet() : null, node().opts.id, log); } catch { /* the settings are busy: tried again at the next change, or in a minute */ }
+}
+function renewMeeting() {
+  try {
+    const seq = accountState()?.revoked?.seq ?? -1, ids = newest(members()).map((c) => c.dev!).sort();
+    if (meeting.due(seq, Math.max(0, ids.indexOf(node().opts.id)))) { replica().meet("renew"); log?.info("a browser or device was removed: made a new secret for finding each other through relays"); }
+  } catch { /* not authorized (any more), or busy: tried again in a moment */ }
+}
+/** Whom to stay connected to while the server is away: the owner's devices that were up lately, looked for through the relays. */
+const AWAY_MS = 3 * 86400_000;
+function lately(): Roster {
+  const seen = deviceinfo.list(members()), now = Date.now();
+  return newest(members()).filter((c) => { const s = seen.get(c.dev!); return s && !s.gone && now - s.seen < AWAY_MS; }).map((c) => ({ id: c.dev!, idpk: c.pk, name: c.label }));
+}
+
 /** The server is back: channels that failed without it are worth trying at once. */
 export function serverBack() { relayOn = undefined; void serverRelay.on(true); mesh?.reset(); refreshMesh(); }
 export function refreshMesh() {
   const state = accountState();
   n?.checkAuthorization();
   if (!state || state.revoked?.revoked.includes(state.cred.pk)) { n?.overlay.close(); mesh = undefined; return; }
-  mesh ??= new Mesh(node().opts.id, () => node().overlay.roster(() => request<Roster>("peer.roster", {}, 10_000)), node(), (m) => log?.warn(m));
+  mesh ??= new Mesh(node().opts.id, () => node().overlay.roster(() => request<Roster>("peer.roster", {}, 10_000).catch((e) => { if (meeting.usable()) return lately(); throw e; })), node(), (m) => log?.warn(m));
   void mesh.refresh(state.revoked?.revoked ?? []);
 }
 export const identity = () => (id ??= loadIdentity(configDir()));
@@ -104,11 +125,12 @@ const link: PeerLink = {
     if (found.length > 1) throw new PeerError(`more than one device is named "${(who.name ?? "").slice(0, 60)}"`);
     return found[0] ?? request<PeerInfo>("peer.key", who);
   },
-  open: (to, body) => request<Awaited<ReturnType<PeerLink["open"]>>>("peer.open", { to, ...body }, 30_000).catch((e) => {
+  open: (to, body) => meeting.toDevice(to, "peer.open", { from: node().opts.id, ...body }, () => request<Awaited<ReturnType<PeerLink["open"]>>>("peer.open", { to, ...body }, 30_000), 10_000).catch((e) => {
     if (e instanceof Error && e.message === "that device is offline") throw new Error(`${devicesOf(members()).find((d) => d.id === to)?.name ?? "that device"} is offline`);
     throw e;
   }),
-  rpc: (to, env) => request("peer.rpc", { to, env }, 170_000),
+  rpc: (to, env) => meeting.toDevice(to, "peer.rpc", { from: node().opts.id, env }, () => request<Awaited<ReturnType<PeerLink["rpc"]>>>("peer.rpc", { to, env }, 170_000), 25_000),
+  through: meeting.through,
   frame: () => { throw new PeerError("the channel closed"); }, // streams travel on the channel itself, never through the server
 };
 
@@ -147,6 +169,7 @@ export function replica() {
   shared.onChange = () => {
     known = undefined;
     n?.overlay.spread();
+    followMeeting();
     void import("./rtcrpc.ts").then((r) => r.inboxChanged()); // another device's notice, or what was read there: the open tabs hear of it now
   };
   return shared;
@@ -172,6 +195,7 @@ export function closeAll() {
   clearInterval(timer);
   timer = undefined;
   mesh = undefined;
+  meeting.stop();
   n?.closeAll();
 }
 /** For tests: stand in for the node. */

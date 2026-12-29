@@ -2,7 +2,8 @@ import { githubApi } from "./githubvault.ts";
 import { configureUsage, didOnDevice } from "./usage.ts";
 import { noteDeviceNames } from "./devicekeys.ts";
 import { ServerAway, dashboardApi, dashboardRpc, deviceOnline, devicePairRpc, devicesChanged, noteDevices, type LiveEvent, liveActive, useLiveEvents } from "./live.ts";
-import { openDevices } from "./rtcrpc.ts";
+import { onRtcChange, openDevices } from "./rtcrpc.ts";
+import { renewMeet } from "./meet.ts";
 import { renewTurn } from "./turn.ts";
 import { sendApprovals } from "./approvals.ts";
 import { differs, mergeDevices, type Here, type Listed, type Told } from "./devicelist.ts";
@@ -75,9 +76,16 @@ let told: Told[] | undefined, askedAt = 0;
 async function askDevices() {
   askedAt = Date.now();
   for (const dev of openDevices()) {
-    try { heard(await rpc<Told[]>(dev, "mesh.list")); void renewTurn(dev); compare(dev); return; } catch { /* the next one may answer */ }
+    try { heard(await rpc<Told[]>(dev, "mesh.list")); void renewTurn(dev); void renewMeet(dev); compare(dev); return; } catch { /* the next one may answer */ }
   }
 }
+/** As soon as the first device is connected: from then on this browser can start without the server. */
+let heardHere = false, hearing = false;
+onRtcChange(() => {
+  if (heardHere || hearing || !openDevices().length) return;
+  hearing = true;
+  void askDevices().finally(() => { hearing = false; });
+});
 /** Who belongs to the account, compared with a device once a minute, or when this browser learned something (web/accountkey.ts). */
 let comparedAt = 0;
 function compare(dev: string, now = false) {
@@ -89,7 +97,7 @@ onAccountChange(() => { const dev = openDevices()[0]; if (dev) compare(dev, true
 function heard(list: Told[]) {
   if (!Array.isArray(list)) return;
   const was = told ?? [];
-  told = list; askedAt = Date.now();
+  told = list; heardHere = true; askedAt = Date.now();
   void writeCachedSchedule(TOLD, list);
   void retireGone(list).catch(() => {});
   if (differs(was, list)) devicesChanged();

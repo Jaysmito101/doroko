@@ -8,6 +8,7 @@ import { getEffects, setEffects, getTheme, setTheme, type Theme } from "./theme.
 import { Badge, Button, Card, Disclosure, ErrorBox, Header, Section, Segmented, Spinner } from "./ui.tsx";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
+import { FindDevices } from "./meetui.tsx";
 import { TurnRelays } from "./turnui.tsx";
 import { MentorSettings } from "./chat/mentor.tsx";
 
@@ -147,6 +148,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <Appearance />
           <MentorSettings />
           <EncryptedDashboard />
+          <FindDevices />
           <TurnRelays />
           <DeviceKeys />
           <Notifications />

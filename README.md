@@ -89,6 +89,7 @@ flowchart LR
 - **The server** hosts the dashboard, keeps your list of devices and introduces your browser to them.
 - **The daemon** is a small background program on each machine. It runs the agent CLIs you already use, with their own sign-ins.
 - **Your browser** then connects straight to each device. If a network blocks that, you can add your own TURN relay under **Account → Relay**. It can't read what passes through.
+- **Public relays** can introduce your browser and devices to each other instead of the server, so you still reach them while it is down. They are off until you turn them on under **Account → Finding devices**.
 
 Your code and chats stay on the device they belong to, so that device must be online to use them. Agents still send what they read to their own AI provider, as they do in a terminal.
 

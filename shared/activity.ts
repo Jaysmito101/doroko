@@ -17,6 +17,7 @@ export const ACTIVITY = {
   release_key_changed: ["Release keys updated", "warn"],
   turn_added: ["TURN relay added", ""],
   turn_removed: ["TURN relay removed", ""],
+  meet_changed: ["How devices are found changed", ""],
 } as const satisfies Record<string, readonly [string, "" | "warn"]>;
 export type ActivityEvent = keyof typeof ACTIVITY;
 export type ActivityRow = { ts: number; event: ActivityEvent; detail: string };

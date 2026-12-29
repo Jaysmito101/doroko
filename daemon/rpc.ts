@@ -1,5 +1,6 @@
 import { logPage, clearLogFiles } from "./log.ts";
 import { configDir } from "./paths.ts";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as chat from "./agentchat.ts";
@@ -41,6 +42,8 @@ import * as account from "./account.ts";
 import * as activity from "./activity.ts";
 import { BROWSER_TTL_S, turnServers, turnViews } from "./turn.ts";
 import type { TurnRelay, TurnSettings } from "../shared/turn.ts";
+import * as meeting from "./meeting.ts";
+import { relayName, type MeetMode } from "../shared/meet.ts";
 import * as p2p from "./p2p.ts";
 import { open as openRelay } from "./relay.ts";
 import { others as listsOfOthers } from "./chatlists.ts";
@@ -71,8 +74,8 @@ const CHANGES_THINGS = new Set([
 const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rename", "fs.delete"]);
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
-const READONLY = new Set(["daemon.updateRequest", "chat.lists", "persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "activity.list", "chat.seen", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "account.record", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["alerts.set", "turn.set", "desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const READONLY = new Set(["daemon.updateRequest", "chat.lists", "persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "meet.get", "meet.set", "activity.list", "chat.seen", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "account.record", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
+const PRIVATE_CONTENT = new Set(["alerts.set", "turn.set", "meet.set", "desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -82,7 +85,7 @@ export type Via = "server" | "e2e" | "rtc";
 /** Methods only a direct dashboard channel may call through another transport than itself. */
 const E2E_ONLY = new Set(["rtc.open"]);
 /** Only a dashboard's direct channel (an account's trusted browser, once a root is pinned) may change which account owns this device. */
-const RTC_ONLY = new Set(["daemon.updateRequest", "chat.lists", "mesh.signal", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "activity.list", "chat.seen", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.record", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
+const RTC_ONLY = new Set(["daemon.updateRequest", "chat.lists", "mesh.signal", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "meet.get", "meet.set", "activity.list", "chat.seen", "logs.read", "logs.clear", "vault.read", "vault.write", "account.pin", "account.record", "account.revoke", "account.status", "desktop.start", "desktop.stop"]);
 /**
  * What the server may ask on its own: setting up a dashboard's encrypted session, and relaying the encrypted channels between the owner's
  * devices. It starts no updates (an approval comes from a trusted browser itself, daemon/update.ts), runs no agents, reads no files, notes or conversations: everything else needs one of the
@@ -96,8 +99,26 @@ const UNPINNED_RTC = new Set(["account.status", "account.pin"]);
 /** After the account key changes, sessions opened under the old rules end (the browsers that may still connect reconnect at once). */
 export function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.closeAll(); terminal.closeAll(); }, 1500); }
 
+/**
+ * The setup of a channel can arrive more than once: by several relays, by a relay and the server, or sent again because the answer got
+ * lost. It is acted on once, and every copy gets that one answer (sealed for whoever asked, so of no use to anybody else).
+ */
+const answers = new Map<string, { at: number; answer: Promise<RpcResponse> }>();
+const ANSWER_MS = 60_000, MAX_ANSWERS = 200;
+export function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server", pairingOnly = false): Promise<RpcResponse> {
+  if (via !== "server" || !SERVER_ALLOWED.has(method)) return handle(logger, method, raw, via, pairingOnly);
+  const now = Date.now(), key = createHash("sha256").update(JSON.stringify([method, validateRpc(method, raw)])).digest("base64");
+  const had = answers.get(key);
+  if (had && now - had.at < ANSWER_MS) return had.answer;
+  for (const [k, a] of answers) if (now - a.at >= ANSWER_MS || answers.size >= MAX_ANSWERS) answers.delete(k); else break;
+  const answer = handle(logger, method, raw, via, pairingOnly);
+  answers.set(key, { at: now, answer });
+  const forget = () => { if (answers.get(key)?.answer === answer) answers.delete(key); };
+  void answer.then((r) => { if (!r.ok) forget(); }, forget);
+  return answer;
+}
 /** Entry point for every request. Re-validates everything: the server is not trusted. */
-export async function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server", pairingOnly = false): Promise<RpcResponse> {
+async function handle(logger: Logger, method: string, raw: unknown, via: Via, pairingOnly: boolean): Promise<RpcResponse> {
   if (via === "e2e" && !E2E_ONLY.has(method)) return { ok: false, error: "use the direct connection" }; // the server negotiates; it does not carry requests
   if (via !== "e2e" && E2E_ONLY.has(method)) return { ok: false, error: "invalid request" };
   if (via === "rtc" && (method.startsWith("peer.") || method.startsWith("e2e.") || method.startsWith("rtc."))) return { ok: false, error: "not available from the dashboard" };
@@ -195,6 +216,13 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
       const relays = peerruntime.replica().turn(m === "turn.get" ? undefined : p as { add: TurnRelay } | { remove: string });
       if (m === "turn.set") activity.note(p.add ? "turn_added" : "turn_removed", p.add ? (p.add as TurnRelay).urls[0] : "");
       return { relays: turnViews(relays), ice: turnServers(relays, BROWSER_TTL_S) } satisfies TurnSettings; // a shared secret stays on the devices
+    }
+    case "meet.get": return meeting.view();
+    case "meet.set": {
+      const { mode, relays } = peerruntime.replica().meet(p as { mode?: MeetMode; relays?: string[] })!;
+      activity.note("meet_changed", mode === "off" ? "server only" : `${mode} first: ${relays.map(relayName).join(", ")}`);
+      peerruntime.followMeeting(); // before the answer, which says how the relays are doing
+      return meeting.view();
     }
     case "activity.list": return activity.recent(p.limit as number);
     case "vault.read": return peerruntime.replica().vault();

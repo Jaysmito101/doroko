@@ -8,6 +8,7 @@ import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
 import { go, href } from "./router.ts";
+import { metText } from "./meetui.tsx";
 import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
 import { approvalHeld, holdApproval } from "./approvals.ts";
 import { DIRECT_UPDATE_PROTOCOL } from "../shared/compareversion.ts";
@@ -302,6 +303,14 @@ function ConnectionRoute({ id, online }: { id: string; online: boolean }) {
   return <span class="faint">Not open</span>;
 }
 
+/** What introduced this tab and the device: a relay, the server, or another device. */
+function MetLine({ id }: { id: string }) {
+  const [, tick] = useState(0);
+  useEffect(() => onRtcChange(() => tick((n) => n + 1)), []);
+  const i = rtcInfo(id);
+  return i.state === "open" && i.met ? <span class="faint xs">{metText(i.met)}</span> : null;
+}
+
 function TunnelsSection({ id, online }: { id: string; online: boolean }) {
   const t = useLoad<TunnelInfo | null>(() => (online ? rpc<TunnelInfo>(id, "tunnel.status") : Promise.resolve(null)), [id, online], 4000);
   const [busy, setBusy] = useState("");
@@ -473,7 +482,7 @@ export function DevicePage({ id }: { id: string }) {
           <Stat label="Status"><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Stat>
           <Stat label="Workspaces">{d.online ? (wss.data?.length ?? "…") : "–"}</Stat>
           <Stat label="Agents">{d.online ? (agents.data ? `${installed} of ${agents.data.length}` : "…") : "–"}</Stat>
-          <Stat label="Connection"><span class="stack tight"><ConnectionRoute id={id} online={d.online} />{d.online && <SpeedLine id={id} />}</span></Stat>
+          <Stat label="Connection"><span class="stack tight"><ConnectionRoute id={id} online={d.online} />{d.online && <MetLine id={id} />}{d.online && <SpeedLine id={id} />}</span></Stat>
           <Stat label="Daemon">v{d.version || "?"}{cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">Update</Badge>}</Stat>
         </Stats>
 

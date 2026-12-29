@@ -5,7 +5,9 @@ import { initiateKeyExchange, type PqEnvelope, type PqSession } from "../shared/
 import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
-import { anyOpen, browserRoutes, onRtcChange, closeAllChannels, configureRtc, introductions, reachable, rtcPairRequest, rtcRequest, rtcRoute, rtcWake, setWatch } from "./rtcrpc.ts";
+import { firstWay, ordered } from "../shared/meet.ts";
+import { meeting, meetSettings } from "./meetcopy.ts";
+import { anyOpen, browserRoutes, onRtcChange, closeAllChannels, configureRtc, introductions, noteMet, reachable, rtcPairRequest, rtcRequest, rtcRoute, rtcWake, setWatch } from "./rtcrpc.ts";
 import { RelayPipe, type RelayIn } from "../shared/relay.ts";
 import { currentInbox, currentPqRoot, currentRevocations, proofFor } from "./accountkey.ts";
 import { turnCopy } from "./turncopy.ts";
@@ -62,7 +64,14 @@ export const liveActive = (dev?: string) => dev ? !!rtcRoute(dev) : open || anyO
 /** The server cannot be reached right now: what it would have said may be shown from this browser's copy instead. */
 export class ServerAway extends Error { constructor() { super("The Doroko server cannot be reached right now."); this.name = "ServerAway"; } }
 let away = false, awayTimer: ReturnType<typeof setTimeout> | undefined;
-function setAway(v: boolean) { clearTimeout(awayTimer); if (away === v) return; away = v; emitConn(); tellOnline(); }
+function setAway(v: boolean) {
+  clearTimeout(awayTimer);
+  if (away === v) return;
+  away = v; emitConn(); tellOnline();
+  if (!v) return;
+  for (const [id, p] of pendingRequests) if (!p.sent && p.body.t === "api" && p.body.method === "GET") settleRequest(id, (r) => r.reject(new ServerAway())); // there may be a copy here to show
+  knockedAt = 0; void knock();
+}
 
 /**
  * Whether a device can be used now: the server says it is connected, or this tab reaches it without the server. While the server is away
@@ -77,6 +86,7 @@ export function noteDevices(list: { id: string; online: boolean; refused?: boole
   for (const d of list) if (d.online) connectedToServer.add(d.id);
   shownOnline.clear();
   for (const d of list) shownOnline.set(d.id, deviceOnline(d.id));
+  void knock();
 }
 /** Pages load the devices again when one of them came or went, however this tab knows. */
 function tellOnline() {
@@ -359,29 +369,43 @@ function rawDashRpc<T = unknown>(deviceId: string, method: string, params: Recor
 }
 
 /**
- * One sealed setup request to a device. A device this tab is already connected to passes it on when it can; the server is asked when that
- * is slow or fails, and when there is no such device. Either only carries it: the device proves itself, and so does this browser.
+ * One sealed setup request to a device: through one this tab is already connected to, the owner's relays or the server, in the order they
+ * chose (shared/meet.ts). Any of them only carries it: the device proves itself, and so does this browser.
  */
 async function setupRpc<T>(deviceId: string, method: "e2e.open" | "e2e.rpc", params: Record<string, unknown>, timeout: number): Promise<T> {
-  const ways = [...introductions<T>(deviceId, method, params), () => rawDashRpc<T>(deviceId, method, params, timeout)];
-  return new Promise<T>((resolve, reject) => {
-    let next = 0, running = 0, settled = false, hedge: ReturnType<typeof setTimeout> | undefined;
-    const start = () => {
-      clearTimeout(hedge);
-      const way = ways[next++];
-      if (!way || settled) return;
-      running++;
-      if (next < ways.length) hedge = setTimeout(start, 2500);
-      way().then((r) => { settled = true; clearTimeout(hedge); resolve(r); }, (e) => {
-        running--;
-        if (settled) return;
-        // the device itself no longer knows this session: another way there gets the same answer
-        if (/(?:unknown|mismatched) e2e session/i.test(String(e)) || (next >= ways.length && !running)) { settled = true; clearTimeout(hedge); reject(e); }
-        else if (next < ways.length) start();
-      });
-    };
-    start();
-  });
+  const relays = await meeting().catch(() => undefined), mode = (await meetSettings())?.mode ?? "off";
+  const r = await firstWay<T>(ordered<T>(mode, {
+    device: introductions<T>(deviceId, method, params),
+    ...(relays ? { relay: () => relays.ask<T>(deviceId, method, params, Math.min(timeout, 20_000)) } : {}),
+    server: async () => {
+      if (away && relays) throw new ServerAway(); // nothing to wait for: when it is back, everything is tried again
+      return { value: await rawDashRpc<T>(deviceId, method, params, timeout), via: { by: "server" } };
+    },
+  }), { final: (e) => /(?:unknown|mismatched) e2e session/i.test(String(e)) }); // the device's own word: another way there gets the same answer
+  if (method === "e2e.rpc") noteMet(deviceId, r.via);
+  return r.value;
+}
+
+/**
+ * The server is away and nothing is connected: look for the owner's devices through the relays, a few at a time. The first one found
+ * leads to the others.
+ */
+const KNOCK_MS = 60_000;
+let knocking = false, knockedAt = 0;
+async function knock() {
+  if (!away || knocking || anyOpen() || Date.now() - knockedAt < KNOCK_MS / 2 || document.hidden) return;
+  knocking = true;
+  try {
+    if (!await meeting()) return;
+    const devs = [...shownOnline.keys()].filter((d) => !mustUpdate.has(d));
+    if (devs.length) knockedAt = Date.now();
+    for (let i = 0; i < devs.length && away && !anyOpen(); i += 3)
+      await Promise.any(devs.slice(i, i + 3).map((d) => dashboardRpc(d, "mesh.list"))).catch(() => {});
+  } finally { knocking = false; }
+}
+if (typeof document !== "undefined") {
+  setInterval(() => void knock(), KNOCK_MS);
+  document.addEventListener("visibilitychange", () => void knock());
 }
 
 async function ensureDeviceE2e(deviceId: string): Promise<PqSession> {
@@ -457,6 +481,7 @@ configureRtc({
   signal: (deviceId, params) => relayCall(deviceId, "rtc.open", params as unknown as Record<string, unknown>),
   ice: async () => {
     const { ice: servers } = await turnCopy();
+    if (away) return { servers, relay: false, sure: false };
     // No answer in time: the server is away and could carry nothing, but the owner's own relays still work.
     const r = await Promise.race([dashboardApi<{ on?: boolean }>("/api/account/relay", "GET", undefined).catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 5_000))]);
     return { servers, relay: r?.ok === true && r.data?.on === true, sure: r?.ok === true };

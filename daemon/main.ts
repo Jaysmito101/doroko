@@ -443,6 +443,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko account            which account key this device belongs to (compare its fingerprint with Account in the dashboard)
   doroko account trust <code>  trust the account key shown in the dashboard, then enter the printed pairing code there
   doroko account recover    get your account back in a new browser, with a one-time code from here and your recovery code there
+  doroko account recover --relays     the same, also through public relays (when this device cannot reach the server, and relays are not turned on)
   doroko account recover --file [path]  save the encrypted recovery copy as a file instead
   doroko account reset      forget it (to move this device to another account); only possible here, on the device
   doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
@@ -529,8 +530,8 @@ async function main() {
       }
       if (rest[0] === "recover") {
         if (rest[1] === "--file") console.log(`Saved ${recoverToFile(rest.slice(2).join(" ") || undefined)}\nIt is encrypted: it brings your account back together with your recovery code. Keep the two apart.`);
-        else if (rest[1]) throw new Error("usage: doroko account recover [--file [path]]   (your recovery code is typed in the browser, never here)");
-        else await recoverToBrowser((x) => console.log(x));
+        else if (rest[1] && rest[1] !== "--relays") throw new Error("usage: doroko account recover [--relays | --file [path]]   (your recovery code is typed in the browser, never here)");
+        else await recoverToBrowser((x) => console.log(x), rest[1] === "--relays");
         return;
       }
       const s = account.status();

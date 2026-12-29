@@ -1,11 +1,15 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { newDeviceCode, RECOVERY_MINUTES, recoverPurpose, recoveryFile, sealHandover, type RecoveryCopy } from "../shared/recovery.ts";
+import { nostrBoard } from "../shared/board.ts";
+import { meets, PUBLIC_RELAYS, relayName } from "../shared/meet.ts";
+import { Meeting } from "../shared/meeting.ts";
+import { handoverKeys, newDeviceCode, RECOVERY_LABEL, RECOVERY_METHOD, RECOVERY_MINUTES, recoverPurpose, recoveryFile, sealHandover, type RecoveryCopy } from "../shared/recovery.ts";
 import { NOT_AUTHORIZED, state } from "./account.ts";
 import * as activity from "./activity.ts";
 import { loadConfig } from "./config.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import { identity, replica } from "./peerruntime.ts";
+import { codec } from "./codec.ts";
 import { challenge, deviceProof } from "./serverauth.ts";
 import { BROWSER_TTL_S, turnServers } from "./turn.ts";
 
@@ -21,17 +25,50 @@ function copyHere(): RecoveryCopy {
 }
 export const hasCopy = () => { try { return !!copyHere(); } catch { return false; } };
 
-export async function recoverToBrowser(log: (s: string) => void) {
-  const copy = copyHere(), s = state()!, cfg = loadConfig(), code = newDeviceCode();
-  const { id, sealed } = await sealHandover(code, { copy, ...(s.revoked ? { revoked: s.revoked } : {}), ice: turnServers(replica().turn(), BROWSER_TTL_S) });
-  const nonce = await challenge(cfg.server);
+/** The public relays a new browser will look on (it knows no others): those of them the owner uses, or all when they said so (`--relays`). */
+export function recoveryRelays(all: boolean): string[] {
+  const m = replica().meet();
+  return all ? PUBLIC_RELAYS : meets(m) ? PUBLIC_RELAYS.filter((u) => m.relays.includes(u)) : [];
+}
+async function leaveAtServer(id: string, sealed: string) {
+  const cfg = loadConfig(), nonce = await challenge(cfg.server);
   const res = await fetch(`${cfg.server}/api/device/recovery`, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(20_000), headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id, sealed, nonce, device: deviceProof(cfg, recoverPurpose(id, sealed), nonce, identity(), s.cred) }),
+    body: JSON.stringify({ id, sealed, nonce, device: deviceProof(cfg, recoverPurpose(id, sealed), nonce, identity(), state()!.cred) }),
   });
   if (!res.ok) throw new Error((await res.json().catch(() => null) as { error?: string } | null)?.error || `the server refused (HTTP ${res.status})`);
-  activity.note("recovery_started");
-  log(`Open this in the browser that should get your account back:\n\n     ${cfg.server}/#recover\n\nand enter this code there:\n\n     ${code}\n\nIt works once, within ${RECOVERY_MINUTES} minutes. The browser then asks for your recovery code. Never type that one on a device.`);
+}
+const LINGER_MS = 15_000;
+/** Resolves when the browser has it, or the time is up; at once when only the server passes it on. */
+export async function recoverToBrowser(log: (s: string) => void, relays = false, boards = recoveryRelays(relays).map((url) => nostrBoard(url)), lingerMs = LINGER_MS) {
+  const copy = copyHere(), s = state()!, code = newDeviceCode(boards.length > 0), { id, meet } = await handoverKeys(code);
+  const what = { copy, ...(s.revoked ? { revoked: s.revoked } : {}) };
+  let meeting: Meeting | undefined, taken: () => void = () => {};
+  const answered = new Promise<void>((done) => { taken = done; });
+  if (meet && boards.length) {
+    const { sealed } = await sealHandover(code, what); // without the TURN logins: relays are public
+    let given: string | undefined;
+    meeting = new Meeting({ secret: meet, boards, codec, self: RECOVERY_LABEL, answer: async (method, params) => {
+      const by = (params as { by?: unknown } | null)?.by;
+      if (method !== RECOVERY_METHOD || typeof by !== "string" || (given ??= by) !== by) return { ok: false, error: "that code was used already: run doroko account recover again" };
+      taken();
+      return { ok: true, result: { sealed } };
+    } });
+  }
+  try {
+    const { sealed } = await sealHandover(code, { ...what, ice: turnServers(replica().turn(), BROWSER_TTL_S) });
+    const refused = await leaveAtServer(id, sealed).then(() => "", (e: Error) => e.message);
+    if (refused && !meeting) throw new Error(`${refused}\nIf this device cannot reach the server, public relays can pass it on instead: doroko account recover --relays`);
+    activity.note("recovery_started");
+    log(`Open this in the browser that should get your account back:\n\n     ${loadConfig().server}/#recover\n\nand enter this code there:\n\n     ${code}\n\nIt works once, within ${RECOVERY_MINUTES} minutes. The browser then asks for your recovery code. Never type that one on a device.`);
+    if (!meeting) return;
+    log(`${refused ? "The server could not be used" : "The server has it too"}. Keep this running: it hands the copy over through ${boards.map((b) => relayName(b.url)).join(", ")}. Ctrl+C stops that.`);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const got = await Promise.race([answered.then(() => true), new Promise<false>((done) => { timer = setTimeout(() => done(false), RECOVERY_MINUTES * 60_000); })]);
+    clearTimeout(timer);
+    if (got) { log("A browser took it. Finish there."); await new Promise((r) => setTimeout(r, lingerMs)); } // it may ask again, should the answer get lost
+    else log("Nobody took it through the relays in time.");
+  } finally { meeting?.close(); }
 }
 
 export function recoverToFile(path?: string): string {

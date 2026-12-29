@@ -32,7 +32,7 @@ export class Lan {
     try {
       const listener = this.listener = createSocket({ type: "udp4", reuseAddr: true });
       const socket = this.socket = createSocket("udp4");
-      const fail = () => { if (this.socket === socket) this.close(); };
+      const fail = () => { if (this.socket === socket) this.close(); }, later = () => { setTimeout(fail, 0); }; // Bun cannot close a socket inside its own bind callback
       for (const s of [listener, socket]) {
         s.on("error", fail);
         s.on("message", (buf, r) => {
@@ -41,10 +41,10 @@ export class Lan {
         });
       }
       listener.bind(port, () => {
-        try { listener.addMembership(group); listener.unref(); } catch { fail(); }
+        try { listener.addMembership(group); listener.unref(); } catch { later(); }
       });
       socket.bind(0, () => {
-        try { socket.setMulticastTTL(1); socket.unref(); this.announce(); } catch { fail(); }
+        try { socket.setMulticastTTL(1); socket.unref(); this.announce(); } catch { later(); }
       });
     } catch { this.close(); }
   }

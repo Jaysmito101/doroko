@@ -3,6 +3,7 @@ import { REFRESH_EVENT, api, rpc, useLoad } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { type Route, href } from "./router.ts";
 import { TOPBAR_SLOT, setTopbarLabels } from "./ui.tsx";
+import { metText } from "./meetui.tsx";
 import { onRtcChange, relayedDevices, rtcInfo, rtcSpeed, rtcSpeedTest, type RtcInfo } from "./rtcrpc.ts";
 
 // The workspace page reports its branch here, for the breadcrumb.
@@ -125,7 +126,7 @@ function ConnStatus({ state, label, devices }: { state: string; label: string; d
       {open && <div class="conn-pop" role="dialog" aria-label="Connections">
         <div class="conn-row"><span class={`conn-dev ${state === "ok" ? "ok" : state === "off" ? "off" : "warn"}`} /><b>Server</b><span class="conn-what">{state === "ok" ? "live updates on" : state === "off" ? "you are offline" : label === "Reconnecting" ? "reconnecting…" : "unreachable, trying again"}</span></div>
         {rows.map(({ d, info, link }) => (
-          <div class="conn-row" key={d.id} title={info.error ?? ""}>
+          <div class="conn-row" key={d.id} title={info.error ?? metText(info.met)}>
             <span class={`conn-dev ${link[0]}`} /><a href={href(["d", d.id])} class="truncate" onClick={() => setOpen(false)}>{d.name}</a>
             <span class="conn-what">{link[1]}</span>
             {d.online && <SpeedLine id={d.id} />}
