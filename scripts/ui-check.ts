@@ -76,7 +76,7 @@ async function open(w: number, h: number, mobile: boolean, scheme: "dark" | "lig
   await page.setViewport({ width: w, height: h, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile });
   await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: scheme }]);
   page.on("pageerror", (e: Error) => results.push("FAIL pageerror " + e.message));
-  await page.goto(B, { waitUntil: "networkidle0" });
+  await page.goto(B + "/#login", { waitUntil: "networkidle0" });
   await clickText(page, /Use recovery code/);
   await page.type("#device-code", await deviceCode());
   await page.type("#code", recoveryCode);

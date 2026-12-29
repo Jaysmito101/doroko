@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { inboxValid, isInboxRecordShape, isPqRootShape, isRevocations, normalizePairCode, pqRootValid, verifySig, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "./account.ts";
 import { isPqSignature, verifyPq } from "./pqsig.ts";
+import { parseMeet, type MeetSettings } from "./meet.ts";
 import type { RtcIceServer } from "./rtcrpc.ts";
 
 /**
@@ -68,7 +69,10 @@ export function parseRecoveryFile(text: string): RecoveryCopy {
  * The server learns neither: the code is 60 random bits, stretched, and what it would open is still encrypted with the recovery code.
  * When the two may also meet through public relays (shared/meeting.ts), where anyone could keep what passes, the code is 100 bits.
  */
-export type Handover = { copy: RecoveryCopy; revoked?: Revocations; ice?: RtcIceServer[] };
+export type Handover = { copy: RecoveryCopy; revoked?: Revocations; ice?: RtcIceServer[];
+  /** How the owner's devices are found, and which there are: a browser that has no server to ask starts from these (they prove themselves). */
+  meet?: MeetSettings; devices?: { id: string; name: string; pk: string }[] };
+const isKnown = (v: unknown) => { const d = v as { id?: unknown; name?: unknown; pk?: unknown } | null; return !!d && typeof d.id === "string" && /^[\w-]{1,64}$/.test(d.id) && typeof d.name === "string" && d.name.length <= 64 && typeof d.pk === "string" && /^[0-9a-f]{64}$/.test(d.pk); };
 /** What the browser asks for over the relays: it goes to no device by name. */
 export const RECOVERY_LABEL = "recovery", RECOVERY_METHOD = "recovery.take";
 export const RECOVERY_MINUTES = 10, MAX_SEALED = 192 * 1024;
@@ -98,7 +102,8 @@ export async function openHandover(code: string, sealed: string): Promise<Handov
     h = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.subarray(0, 12), additionalData: new TextEncoder().encode(id) }, key, b.subarray(12)))) as Handover;
   } catch { /* said below */ }
   if (!h || !isRecoveryCopy(h.copy) || !recoveryValid(h.copy, h.copy.acct, h.copy.pq?.record.pk ?? null)) throw new Error("What the device sent could not be read. Run doroko account recover again.");
-  return { copy: cleanRecovery(h.copy), ...(isRevocations(h.revoked) ? { revoked: h.revoked } : {}), ...(Array.isArray(h.ice) ? { ice: h.ice } : {}) };
+  return { copy: cleanRecovery(h.copy), ...(isRevocations(h.revoked) ? { revoked: h.revoked } : {}), ...(Array.isArray(h.ice) ? { ice: h.ice } : {}),
+    ...(parseMeet(h.meet) ? { meet: parseMeet(h.meet)! } : {}), ...(Array.isArray(h.devices) ? { devices: h.devices.filter(isKnown).slice(0, 100).map(({ id, name, pk }) => ({ id, name, pk })) } : {}) };
 }
 /** The owner's word that a server from before 0.5.16 may delete what it kept of the account. */
 export const forgetText = (origin: string, acct: string) => `doroko-forget-v1|${origin}|${acct}`;

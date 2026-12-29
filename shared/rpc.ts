@@ -9,7 +9,7 @@ import { DESK, ROOM } from "./desk.ts";
 import { LIMITS } from "./agentchat.ts";
 import { isEmote } from "./follow.ts";
 import { isRule, parsePush, parseQuiet } from "./alerts.ts";
-import { isMeetMode, relayList } from "./meet.ts";
+import { isMeetMode, parseMeet, relayList } from "./meet.ts";
 import { parseRelay } from "./turn.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
@@ -870,8 +870,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return typeof p.session === "string" && validDesktopSession(p.session) && typeof p.monitor === "string" && p.monitor.length > 0 && p.monitor.length <= 128 && validDesktopSdp(p.sdp)
         ? { session: p.session, monitor: p.monitor, sdp: p.sdp } : null;
     case "desktop.stop": return typeof p.session === "string" && validDesktopSession(p.session) ? { session: p.session } : null;
-    case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) && (p.inbox === undefined || isInboxRecordShape(p.inbox)) && (p.pqRoot === undefined || isPqRootShape(p.pqRoot))
-      ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}), ...(p.inbox ? { inbox: p.inbox } : {}), ...(p.pqRoot ? { pqRoot: p.pqRoot } : {}) } : null;
+    case "account.pin": return isAccountCred(p.cred) && (p.revoked === undefined || isRevocations(p.revoked)) && (p.inbox === undefined || isInboxRecordShape(p.inbox)) && (p.pqRoot === undefined || isPqRootShape(p.pqRoot)) && (p.meet === undefined || !!parseMeet(p.meet))
+      ? { cred: p.cred, ...(p.revoked ? { revoked: p.revoked } : {}), ...(p.inbox ? { inbox: p.inbox } : {}), ...(p.pqRoot ? { pqRoot: p.pqRoot } : {}), ...(p.meet ? { meet: parseMeet(p.meet), alone: p.alone === true } : {}) } : null; // `meet`: how the account's devices are found; `alone`: this is the first of them
     case "account.record": { // the credentials a browser has, by the start of their signature; and some this device asked for
       const add = p.add;
       if (!Array.isArray(p.have) || p.have.length > 600 || !p.have.every((x) => typeof x === "string" && /^[0-9a-f]{24}p?$/.test(x)) || !Number.isSafeInteger(p.seq) || Number(p.seq) < 0

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { createAccountKey, requestApproval, resumeIdentity, savedIdentity, trustWithRecoveryCode, type RecoverySource } from "./accountkey.ts";
 import { recoveryFile, type RecoveryCopy } from "../shared/recovery.ts";
+import { BASE, STATIC } from "./build.ts";
 import { Logo } from "./icons.tsx";
 import { PairScanner } from "./pairqr.tsx";
 import { validPairRoot } from "./pairlink.ts";
@@ -19,10 +20,10 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
   const [pending, setPending] = useState<{ code: string; controller: AbortController }>();
   const [scanning, setScanning] = useState(false);
   const [scanned, setScanned] = useState<string>();
-  const pair = scanned ?? new URLSearchParams(location.hash.slice(1)).get("pair");
+  const pair = STATIC ? undefined : scanned ?? new URLSearchParams(location.hash.slice(1)).get("pair");
   useEffect(() => () => pending?.controller.abort(), [pending]);
   const enter = () => {
-    if (pair || recover) history.replaceState(null, "", "/");
+    if (pair || recover) history.replaceState(null, "", BASE);
     location.reload();
   };
   const run = async (action: () => Promise<void>, replace = false) => {
@@ -66,7 +67,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
   }, []);
   if (!checked) return <main class="login"><span role="status">Opening Doroko…</span></main>;
   return <main class="login">
-    <div class="login-brand"><Logo size={44} /><h1>Doroko</h1></div>
+    <a class="login-brand" href="#" title="About Doroko"><Logo size={44} /><h1>Doroko</h1></a>
     <Card class="login-card"><div class="stack">
       {backup ? <>
         <strong>Save your recovery code and file</strong>
@@ -82,7 +83,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
       </> : pair ? <>
         <p>Only pair with a browser you trust.</p>
         <Button primary disabled={busy} onClick={() => void run(join, true)}>Pair this browser</Button>
-        <a href="/">Cancel</a>
+        <a href={BASE}>Cancel</a>
       </> : recover ? <>
         <p class="small faint">Your devices keep an encrypted copy of your account. Your recovery code opens it, in this browser only.</p>
         <RecoveryFrom onChange={setFrom} />
@@ -92,9 +93,9 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
       </> : <>
         {saved && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}
         <Button primary={!saved} disabled={busy} onClick={() => void run(create, true)}>Create new account</Button>
-        <Button disabled={busy} onClick={() => { setError(""); setScanning(true); }}>Scan QR code</Button>
+        {!STATIC && <Button disabled={busy} onClick={() => { setError(""); setScanning(true); }}>Scan QR code</Button>}
         <Button disabled={busy} onClick={() => setRecover(true)}>Use recovery code</Button>
-        <p class="small faint">To pair, scan the QR code or open the pairing link from your owner browser’s Account page.</p>
+        {STATIC ? <p class="small faint">This version has no server. Your account lives in this browser and on your devices, which it finds through public relays.</p> : <p class="small faint">To pair, scan the QR code or open the pairing link from your owner browser’s Account page.</p>}
       </>}
       {error && <p role="alert">{error}</p>}
     </div></Card>

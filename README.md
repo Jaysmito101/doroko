@@ -90,6 +90,7 @@ flowchart LR
 - **The daemon** is a small background program on each machine. It runs the agent CLIs you already use, with their own sign-ins.
 - **Your browser** then connects straight to each device. If a network blocks that, you can add your own TURN relay under **Account → Relay**. It can't read what passes through.
 - **Public relays** can introduce your browser and devices to each other instead of the server, so you still reach them while it is down. They are off until you turn them on under **Account → Finding devices**.
+- **The server is optional.** A static version of the dashboard runs from any web host, such as GitHub Pages, and finds your devices through public relays alone. It does less: see [Without a server](docs/reference.md#without-a-server).
 
 Your code and chats stay on the device they belong to, so that device must be online to use them. Agents still send what they read to their own AI provider, as they do in a terminal.
 
@@ -187,6 +188,7 @@ On each machine, the `doroko` command keeps you in control:
 | `doroko desktop on` | Allow screen sharing (off by default) |
 | `doroko desktop control on` | Also allow mouse and keyboard control (off by default) |
 | `doroko logs -f` | Follow the log |
+| `doroko server <address>` / `off` | Use a Doroko server, or stop using one |
 | `doroko uninstall` | Remove it from this machine |
 
 ## Security in short

@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks";
 import { validDeviceCode } from "../shared/recovery.ts";
+import { STATIC } from "./build.ts";
 import { toast } from "./api.ts";
 import { recoveryState, takeRecoveryFile, type RecoverySource } from "./accountkey.ts";
 import { Button, Field, Segmented } from "./ui.tsx";
@@ -15,11 +16,11 @@ export function RecoveryFrom({ onChange }: { onChange: (from: RecoverySource | u
     <Segmented label="Where your recovery copy is" value={by} options={[["device", "From a device"], ["file", "From a file"]]} onChange={(v) => { setBy(v); setCode(""); onChange(undefined); }} />
     {by === "device"
       ? <Field label="Code from your device" id="device-code">
-          <input id="device-code" class="mono" autocomplete="off" spellcheck={false} value={code} placeholder="XXXX-XXXX-XXXX"
+          <input id="device-code" class="mono" autocomplete="off" spellcheck={false} value={code} placeholder={STATIC ? "XXXX-XXXX-XXXX-XXXX-XXXX" : "XXXX-XXXX-XXXX"}
             onInput={(e) => { const v = e.currentTarget.value; setCode(v); onChange(v.trim() ? { device: v } : undefined); }} />
-          <div class="hint">On any of your devices, run <code>doroko account recover</code>. It prints a code that works once: 3 or 5 groups of 4.</div>
+          <div class="hint">On any of your devices, {STATIC ? <>run <code>doroko account recover --relays</code> and leave it open. It prints a code that works once: 5 groups of 4.</> : <>run <code>doroko account recover</code>. It prints a code that works once: 3 or 5 groups of 4.</>}</div>
         </Field>
-      : <Field label="Recovery file" id="recovery-file"><input id="recovery-file" type="file" accept=".json,application/json" onChange={(e) => void pick(e.currentTarget)} /></Field>}
+      : <Field label="Recovery file" id="recovery-file" {...(STATIC ? { hint: "The file has your account, but not where your devices are. If one of them is still running, get your account from it instead." } : {})}><input id="recovery-file" type="file" accept=".json,application/json" onChange={(e) => void pick(e.currentTarget)} /></Field>}
   </>;
 }
 /** Enough to try: a whole device code, a file, or nothing (a server from before 0.5.16 may still have the copy). */

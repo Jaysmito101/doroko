@@ -22,7 +22,7 @@ import { forgetFileList } from "./filelist.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
 import { native, probe } from "./native.ts";
-import { loadConfig } from "./config.ts";
+import { appUrl, loadConfig } from "./config.ts";
 import { agentPolicy, filesPolicy, ownerPolicy } from "./policy.ts";
 import { uninstall } from "./service.ts";
 import * as updaterequest from "./updaterequest.ts";
@@ -43,7 +43,7 @@ import * as activity from "./activity.ts";
 import { BROWSER_TTL_S, turnServers, turnViews } from "./turn.ts";
 import type { TurnRelay, TurnSettings } from "../shared/turn.ts";
 import * as meeting from "./meeting.ts";
-import { relayName, type MeetMode } from "../shared/meet.ts";
+import { relayName, type MeetMode, type MeetSettings } from "../shared/meet.ts";
 import * as p2p from "./p2p.ts";
 import { open as openRelay } from "./relay.ts";
 import { others as listsOfOthers } from "./chatlists.ts";
@@ -219,6 +219,8 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     }
     case "meet.get": return meeting.view();
     case "meet.set": {
+      if (p.mode === "off" && !loadConfig().server) throw new Error("This device uses no Doroko server, so without relays nothing could find it. On the device, connect it to one first: doroko server https://…");
+      peerruntime.keepMeeting();
       const { mode, relays } = peerruntime.replica().meet(p as { mode?: MeetMode; relays?: string[] })!;
       activity.note("meet_changed", mode === "off" ? "server only" : `${mode} first: ${relays.map(relayName).join(", ")}`);
       peerruntime.followMeeting(); // before the answer, which says how the relays are doing
@@ -242,7 +244,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "peer.rpc": return peerruntime.node().handleRpc(p as any);
     case "desktop.monitors": return desktop.listMonitors();
     case "agent.models": return getAgentModels(p.agent as string);
-    case "local.probe": return probe(loadConfig().server);
+    case "local.probe": return probe(appUrl(loadConfig()));
     case "local.action": return native(root(), String(p.id), String(p.proof), String(p.action), String(p.path), Number(p.line));
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);
@@ -321,7 +323,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "schedule.delete": return (await import("./schedule.ts")).deleteEvent(p.id as string);
     case "schedule.job": return (await import("./schedule.ts")).jobAction(p.id as string, p.action as "cancel" | "retry" | "top");
     case "schedule.enqueue": return (await import("./schedule.ts")).enqueue(p as any);
-    case "account.pin": { const r = account.pin(p.cred, p.revoked, p.inbox, p.pqRoot); logger.info(`account key pinned: ${r.fingerprint}`); endSessionsSoon(); return r; }
+    case "account.pin": { const r = account.pin(p.cred, p.revoked, p.inbox, p.pqRoot); if (p.meet) peerruntime.startMeeting(p.meet as MeetSettings, p.alone === true); logger.info(`account key pinned: ${r.fingerprint}`); endSessionsSoon(); return r; }
     case "account.record": return account.record(p as unknown as Parameters<typeof account.record>[0]);
     case "account.revoke": { const r = account.revoke(p.revoked); endSessionsSoon(); return r; }
     case "agent.list": return agentrun.list();

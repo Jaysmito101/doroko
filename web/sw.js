@@ -1,7 +1,8 @@
 // The build supplies version and assets. Never cache API responses or user content.
+const base = new URL("./", self.location.href).pathname; // the folder the app is in
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(version).then(cache =>
-    cache.addAll(assets.map(path => new Request(path, { cache: "reload", credentials: "omit" }))))
+    cache.addAll(assets.map(path => new Request(base + path, { cache: "reload", credentials: "omit" }))))
     .then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", event => {
@@ -16,12 +17,12 @@ self.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  const path = url.pathname === "/" ? "/index.html" : url.pathname;
-  if (!assets.includes(path)) return;
+  const path = url.pathname === base ? base + "index.html" : url.pathname;
+  if (!assets.includes(path.slice(base.length)) || !path.startsWith(base)) return;
   event.respondWith((async () => {
     // Online navigations must pick up the current build's hashed bundle URLs.
     // Keep the precached HTML paired with its assets for offline startup.
-    if (path === "/index.html" && request.mode === "navigate") {
+    if (path === base + "index.html" && request.mode === "navigate") {
       try {
         const page = await fetch(request, { cache: "no-store", signal: AbortSignal.timeout(3500) });
         if (page.status < 500) return page; // a proxy answering for a server that is down is no page either
@@ -36,7 +37,7 @@ self.addEventListener("fetch", event => {
 
 self.addEventListener("notificationclick", event => {
   event.notification.close();
-  const target = new URL("/", self.location.origin);
+  const target = new URL(base, self.location.origin);
   const hash = event.notification.data?.hash || "";
   target.hash = hash;
   event.waitUntil((async () => {
@@ -64,7 +65,7 @@ self.addEventListener("push", event => {
     if (!safari && m?.tag !== "doroko-test" && tabs.some(client => client.focused)) return;
     const tag = text(m?.tag, 100) || "doroko";
     await self.registration.showNotification(text(m?.title, 150) || "Doroko", {
-      body: text(m?.body, 400), tag, renotify: true, requireInteraction: !!m?.ask, icon: "/icon-192.png", data: { hash },
+      body: text(m?.body, 400), tag, renotify: true, requireInteraction: !!m?.ask, icon: base + "icon-192.png", data: { hash },
     });
   })());
 });

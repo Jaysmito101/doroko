@@ -1,12 +1,13 @@
 import { FEATURES, MAX_USED, USAGE_AGENTS, pageOf, parseUsed, type Page, type Used } from "../shared/usage.ts";
 import type { Route } from "./router.ts";
+import { STATIC } from "./build.ts";
 
 /**
  * Usage statistics, for a server that keeps them (server/usage.ts). They go to Doroko's own server over the dashboard connection, which
  * passes them on: no outside script ever runs in this page, where the account's keys are. Losing some is fine; nothing waits for them.
  */
 type Send = (path: string, method: string, body: unknown) => Promise<{ ok: boolean; data: any }>;
-let send: Send | undefined, off = false, waiting: Used[] = [], timer: ReturnType<typeof setTimeout> | undefined, last: Page | undefined;
+let send: Send | undefined, off = STATIC, waiting: Used[] = [], timer: ReturnType<typeof setTimeout> | undefined, last: Page | undefined;
 const KEPT = "doroko:usage"; // what a reload cut off, for this tab only
 export function configureUsage(s: Send) {
   send = s;

@@ -1,5 +1,7 @@
 import { Mesh, type Roster } from "./mesh.ts";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { parseMeet, type MeetSettings } from "../shared/meet.ts";
+import { writeAtomic } from "./atomicfile.ts";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
 import { loadIdentity, type Identity } from "./identity.ts";
@@ -36,7 +38,6 @@ export function init(logger: Logger) {
   log = logger;
   if (timer) return;
   refreshMesh();
-  followMeeting();
   let last = Date.now(), nets = addresses(), ticks = 0;
   timer = setInterval(() => {
     const now = Date.now(), slept = now - last > TICK_MS * 4, here = addresses(), moved = here !== nets;
@@ -50,6 +51,7 @@ export function init(logger: Logger) {
     if (existsSync(leavingFile())) void leave().finally(() => rmSync(leavingFile(), { force: true }));
   }, TICK_MS);
   timer.unref?.();
+  followMeeting(); // only a running daemon does: it goes by the timer
 }
 const addresses = () => { try { return JSON.stringify(Object.values(networkInterfaces()).flatMap((l) => (l ?? []).filter((a) => !a.internal && !(a.family === "IPv6" && a.address.startsWith("fe80"))).map((a) => a.family === "IPv6" ? a.address.split(":").slice(0, 4).join(":") : a.address)).sort()); } catch { return ""; } };
 
@@ -88,10 +90,29 @@ async function publishChats() {
   } catch { /* tried again in a minute */ }
 }
 
+/**
+ * How to find the owner's other devices is one of the settings those keep, so a new device cannot hear it from them before it found one. The
+ * browser that adds it says so (account.pin); that counts until the shared settings have it, and becomes them on the account's first device.
+ */
+const toldFile = () => join(configDir(), "meet.json");
+function toldMeeting(): MeetSettings | null { try { return parseMeet(JSON.parse(readFileSync(toldFile(), "utf8"))); } catch { return null; } }
+export function startMeeting(m: MeetSettings, alone: boolean) {
+  if (alone) replica().meet({ first: m });
+  if (!replica().meet()) writeAtomic(toldFile(), JSON.stringify(m));
+  followMeeting();
+}
+/** Before the settings are changed here: what this device goes by is what they change. */
+export function keepMeeting() { const m = toldMeeting(); if (m) replica().meet({ first: m }); rmSync(toldFile(), { force: true }); }
+export function meetSettings(): MeetSettings | null {
+  const m = replica().meet();
+  if (!m) return toldMeeting();
+  rmSync(toldFile(), { force: true });
+  return m;
+}
 /** The relays this device can be found through, as the shared settings say now. */
 export function followMeeting() {
   const s = accountState(), mine = s && !s.revoked?.revoked.includes(s.cred.pk); // one that was removed has nothing to do there any more
-  try { if (log && timer) meeting.follow(mine ? replica().meet() : null, node().opts.id, log); } catch { /* the settings are busy: tried again at the next change, or in a minute */ }
+  try { if (log && timer) meeting.follow(mine ? meetSettings() : null, node().opts.id, log); } catch { /* the settings are busy: tried again at the next change, or in a minute */ }
 }
 function renewMeeting() {
   try {
@@ -99,11 +120,11 @@ function renewMeeting() {
     if (meeting.due(seq, Math.max(0, ids.indexOf(node().opts.id)))) { replica().meet("renew"); log?.info("a browser or device was removed: made a new secret for finding each other through relays"); }
   } catch { /* not authorized (any more), or busy: tried again in a moment */ }
 }
-/** Whom to stay connected to while the server is away: the owner's devices that were up lately, looked for through the relays. */
+/** Whom to stay connected to while the server is away: the owner's devices that were up lately, or that this one has heard nothing of yet, looked for through the relays. */
 const AWAY_MS = 3 * 86400_000;
 function lately(): Roster {
   const seen = deviceinfo.list(members()), now = Date.now();
-  return newest(members()).filter((c) => { const s = seen.get(c.dev!); return s && !s.gone && now - s.seen < AWAY_MS; }).map((c) => ({ id: c.dev!, idpk: c.pk, name: c.label }));
+  return newest(members()).filter((c) => { const s = seen.get(c.dev!); return !s || (!s.gone && now - s.seen < AWAY_MS); }).map((c) => ({ id: c.dev!, idpk: c.pk, name: c.label }));
 }
 
 /** The server is back: channels that failed without it are worth trying at once. */

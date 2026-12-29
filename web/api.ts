@@ -6,6 +6,8 @@ import { onRtcChange, openDevices } from "./rtcrpc.ts";
 import { renewMeet } from "./meet.ts";
 import { renewTurn } from "./turn.ts";
 import { sendApprovals } from "./approvals.ts";
+import { validateSignedReleaseShape } from "../shared/release.ts";
+import { BASE, STATIC } from "./build.ts";
 import { differs, mergeDevices, type Here, type Listed, type Told } from "./devicelist.ts";
 import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -28,9 +30,10 @@ export async function restoreAccount(): Promise<string | null> {
 }
 
 export async function api<T = any>(path: string, method = "GET", body?: unknown): Promise<ApiResult<T>> {
+  if (path === "/api/account" && STATIC) return { ok: true, status: 200, data: { accountId: await restoreAccount() } as T };
   if (path.startsWith("/api/github/")) return githubApi(path, method, body, api, rpc) as Promise<ApiResult<T>>;
   if (path === "/api/devices" && method === "GET") return devices() as Promise<ApiResult<any>>;
-  if (!path.startsWith("/api/identity/")) {
+  if (STATIC || !path.startsWith("/api/identity/")) {
     const r = await dashboardApi<T>(path, method, body);
     if (r.status === 401) window.dispatchEvent(new Event("doroko:unauth"));
     return r;
@@ -47,6 +50,13 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
 
 /** The devices (web/devicelist.ts). While the server is away: which of them this tab reaches without it. */
 const HERE = "@here";
+/** Without a server, the release this app was published with says what is newest (scripts/build-web.ts). Looked up again now and then. */
+let published: { at: number; v: Promise<{ latest: string; protocol: number }> } | undefined;
+function publishedRelease() {
+  if (!published || Date.now() - published.at > 30 * 60_000) published = { at: Date.now(), v: fetch(BASE + "release.sig.json", { cache: "no-cache" }).then((r) => r.ok ? r.json() : null).catch(() => null)
+    .then((s: unknown) => validateSignedReleaseShape(s) ? { latest: s.manifest.version, protocol: s.manifest.protocol } : { latest: "", protocol: 0 }) };
+  return published.v;
+}
 type AnyDevice = Listed;
 async function devices(): Promise<ApiResult<AnyDevice[]>> {
   let r: ApiResult<Here>, live = true;
@@ -58,14 +68,15 @@ async function devices(): Promise<ApiResult<AnyDevice[]>> {
     if (!r.ok || !Array.isArray(r.data?.devices)) return { ...r, ok: false, data: r.data as any };
   } catch (e) {
     if (!(e instanceof ServerAway)) throw e;
-    const saved = (await readCachedSchedule<Pick<Here, "latest" | "protocol">>(HERE))?.value;
+    const saved = STATIC ? await publishedRelease() : (await readCachedSchedule<Pick<Here, "latest" | "protocol">>(HERE))?.value;
     r = { ok: true, status: 200, data: { latest: saved?.latest ?? "", protocol: saved?.protocol ?? 0, devices: [] } }; live = false;
   }
   const now = Date.now(), account = await accountDevices(), all = mergeDevices(r.data, told, account, now);
-  if (!live && !all.length) throw new ServerAway();
+  if (!live && !all.length && !STATIC) throw new ServerAway();
   noteDevices(all);
   const list = all.map((d) => { const online = deviceOnline(d.id); return { ...d, online, ...(online ? { last_seen: now } : {}) }; });
-  if (live) { void writeCachedSchedule(HERE, { latest: r.data.latest, protocol: r.data.protocol }); sendApprovals(list); }
+  if (live) void writeCachedSchedule(HERE, { latest: r.data.latest, protocol: r.data.protocol });
+  if (live || STATIC) sendApprovals(list);
   noteDeviceNames(list); // so a first-contact question can name the device
   return { ok: true, status: 200, data: list };
 }
@@ -76,8 +87,17 @@ let told: Told[] | undefined, askedAt = 0;
 async function askDevices() {
   askedAt = Date.now();
   for (const dev of openDevices()) {
-    try { heard(await rpc<Told[]>(dev, "mesh.list")); void renewTurn(dev); void renewMeet(dev); compare(dev); return; } catch { /* the next one may answer */ }
+    try { heard(await withNew(await rpc<Told[]>(dev, "mesh.list"))); void renewTurn(dev); void renewMeet(dev); compare(dev); return; } catch { /* the next one may answer */ }
   }
+}
+/** After one was added: hear about it now. */
+export const askNow = () => askDevices().then(devicesChanged);
+/** One that was just added is news to the others for up to a minute: what this tab is connected to can speak for itself. */
+async function withNew(list: Told[]): Promise<Told[]> {
+  if (!Array.isArray(list)) return list;
+  const open = openDevices().filter((dev) => !list.find((t) => t.id === dev)?.version).slice(0, 4);
+  const own = await Promise.all(open.map((dev) => rpc<Told[]>(dev, "mesh.list").then((l) => l.find((t) => t.id === dev), () => undefined)));
+  return own.reduce((all, t) => t ? [...all.filter((x) => x.id !== t.id), t] : all, list);
 }
 /** As soon as the first device is connected: from then on this browser can start without the server. */
 let heardHere = false, hearing = false;

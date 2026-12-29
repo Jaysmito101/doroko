@@ -5,8 +5,10 @@ import { resolveIn, ownerPolicy, terminalPolicy } from "./policy.ts";
 
 const tickets = new Map<string, { proof: string; expires: number }>();
 let listener: ReturnType<typeof Bun.serve> | undefined;
-export function probe(server: string) {
-  const origin = new URL(server).origin;
+/** `app`: where the owner opens Doroko (daemon/config.ts, appUrl). */
+export function probe(app: string) {
+  if (!app) throw new Error("this device does not know where you open Doroko");
+  const origin = new URL(app).origin;
   listener ??= Bun.serve({
     hostname: "127.0.0.1", port: 0, development: false,
     fetch(req, host) {
@@ -24,7 +26,7 @@ export function probe(server: string) {
             h.get("sec-fetch-user") !== "?1" || h.get("referer") !== origin + "/" ||
             (h.has("origin") && h.get("origin") !== origin)) return denied();
         return new Response(null, { status: 303, headers: {
-          Location: origin + "/#local-check=" + id + "." + ticket.proof,
+          Location: app + "#local-check=" + id + "." + ticket.proof,
           "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
         } });
       }

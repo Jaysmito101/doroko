@@ -16,6 +16,7 @@ export type DaemonStatus = {
   nextRetryAt: number;    // 0 when not waiting to retry
   serverVersion: string;  // what the server reported on connect ("" = unknown / older server)
   serverProtocol: number; // 0 = not connected yet
+  relays?: string;        // on a device without a server: how the relays it is found through are doing
   latest: string;         // newest daemon version the server offers ("" = unknown)
 };
 

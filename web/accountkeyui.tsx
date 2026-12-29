@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { AccountCred } from "../shared/account.ts";
 import { api, toast } from "./api.ts";
+import { STATIC } from "./build.ts";
 import { enablePostQuantum, forgetHere, forgetServerCopy, localState, pushRevocations, recoveryState, revoke, serverKey, syncAccount, trustWithRecoveryCode, upgradeDevice, type ApprovalRequest, type LocalState, type RecoverySource, type RecoveryState, type ServerKey } from "./accountkey.ts";
 import { ApproveBrowserSheet, RequestBrowserSheet } from "./browserpairui.tsx";
 import { fingerprintOf } from "./devicekeys.ts";
@@ -84,7 +85,8 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
               {req.label} is requesting access.
             </Notice>
           ))}
-          {local.hasRoot && <BrowserInvite root={key.rootPk} />}
+          {local.hasRoot && !STATIC && <BrowserInvite root={key.rootPk} />}
+          {STATIC && local.trusted && <div class="faint small">To use another browser too, open this page there and choose <b>Use recovery code</b>.</div>}
           <div class="faint small">Fingerprint <span class="mono">{fp}</span>. On a device, <code>doroko account</code> shows the key it belongs to: the two must match.</div>
           {local.trusted && !local.pq && <Notice tone="accent" action={<Button sm onClick={() => setSheet("pq")}>Turn on</Button>}>Post-quantum signatures are off for this account.</Notice>}
           {local.trusted && local.pqPending.length > 0 && <Notice tone="warn" action={<Button sm disabled={!!busy} onClick={() => void run("pq", upgradeAll)}>Finish</Button>}>
@@ -93,7 +95,7 @@ export function AccountKeySection({ onReady, requests = [] }: { onReady?: () => 
           {local.trusted && local.pq && !local.pqPending.length && <div class="faint small">Post-quantum signatures are on (ML-DSA-65 beside Ed25519).</div>}
           {local.trusted && copies && <RecoveryCopyInfo copies={copies} devices={devices.filter((d) => authorized.has(d.id))} canDelete={local.hasRoot} onSaved={() => void recoveryState().then(setCopies)} onDelete={() => setSheet("forget")} />}
           {!local.trusted && <div class="stack">
-            <Button primary block onClick={() => setSheet("link")}>Approve from another browser</Button>
+            {!STATIC && <Button primary block onClick={() => setSheet("link")}>Approve from another browser</Button>}
             <Button block onClick={() => setSheet("trust")}>Use recovery code</Button>
           </div>}
           {local.trusted && <><div class="card-title">Devices</div>

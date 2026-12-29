@@ -2,13 +2,13 @@ import { chmodSync, copyFileSync, existsSync, readdirSync, readFileSync, renameS
 import { basename, dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { arch, platform } from "node:os";
-import { verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
+import { validateSignedReleaseShape, verifySignedRelease, trustedReleaseKeys, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion, freshness, type Freshness } from "../shared/version.ts";
-import { builtLibc, platformKey } from "../shared/platform.ts";
+import { buildName, builtLibc, platformKey } from "../shared/platform.ts";
 import type { ActivityEvent } from "../shared/activity.ts";
 import { note } from "./activity.ts";
 import { NOT_AUTHORIZED, requireUpdateApproval, state as accountState } from "./account.ts";
-import type { Config } from "./config.ts";
+import { appUrl, NO_SERVER, type Config } from "./config.ts";
 import { downloadTo } from "./download.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
@@ -148,7 +148,27 @@ export function assertSafeExecution(logger?: Logger): void {
   }
 }
 
+/**
+ * The newest release, for a device that connects to no server: from beside the web app its owner uses, which is what they approve there. The
+ * builds are on the releases page of a GitHub project, or at the app's own server. Everything about them is the signature's word, so where
+ * they come from does not matter.
+ */
+async function publishedRelease(app: string): Promise<Release> {
+  const r = await fetch(`${app}/release.sig.json`, { redirect: "follow", signal: AbortSignal.timeout(20_000) });
+  if (!r.ok) throw new Error(r.status === 404 ? `there is no signed release at ${app}` : `${app} answered ${r.status}`);
+  const signed: unknown = await r.json().catch(() => null);
+  if (!validateSignedReleaseShape(signed)) throw new Error(`unexpected release data from ${app}`);
+  const { version, protocol, minDaemonProtocol, platforms } = signed.manifest;
+  return { version, protocol, minDaemonProtocol, platforms, signed };
+}
+/** Where a build of that release is. */
+const buildUrl = (cfg: Config, version: string, platform: string) => cfg.releases && !cfg.server ? `${cfg.releases}/download/v${version}/${buildName(platform)}` : `${cfg.server ?? cfg.app}/dl/${platform}`;
+
 export async function fetchRelease(cfg: Config): Promise<Release> {
+  if (!cfg.server) {
+    if (!cfg.app) throw new Error(`${NO_SERVER}, and does not know where you open Doroko, so it cannot look for updates. Connect it to one: doroko server https://…`);
+    return publishedRelease(cfg.app);
+  }
   const r = await fetch(`${cfg.server}/api/device/release`, {
     headers: { "x-doroko-protocol": String(PROTOCOL_VERSION) },
     redirect: "error", signal: AbortSignal.timeout(15_000),
@@ -207,7 +227,7 @@ export async function requestCliApproval(cfg: Config, chk: UpdateCheck & { relea
   if (!runningDaemon()) throw new Error("Doroko is not running on this device, so no browser can reach it to approve the update. Start it first: doroko start");
   const cliRequest = crypto.randomUUID(), signed = chk.release.signed!;
   updaterequest.ask(cliRequest, signed);
-  log(`Approve v${chk.latest} (request ${cliRequest.slice(0, 8)}) in a trusted browser:\n  ${cfg.server}/#/d/${cfg.deviceId}`);
+  log(`Approve v${chk.latest} (request ${cliRequest.slice(0, 8)}) in a trusted browser:\n  ${appUrl(cfg)}#/d/${cfg.deviceId}`);
   log("Waiting up to 10 minutes. Press Ctrl+C to cancel.");
   try {
     const until = Date.now() + 10 * 60_000;
@@ -224,9 +244,9 @@ export async function requestCliApproval(cfg: Config, chk: UpdateCheck & { relea
 }
 
 /** The program as the server has it. The packed size is the server's word only, and so is what comes: the caller checks the hash and size of the result. */
-export async function fetchBuild(url: string, dest: string, size: number, packed: unknown, log: (m: string) => void, what: string) {
+export async function fetchBuild(url: string, dest: string, size: number, packed: unknown, log: (m: string) => void, what: string, follow = false) {
   const mb = (n: number) => (n / 1048576).toFixed(0), gz = dest + ".gz";
-  if (!Number.isSafeInteger(packed) || (packed as number) <= 0 || (packed as number) >= size) { log(`downloading ${what} (${mb(size)} MB)`); await downloadTo(url, dest, { size, log }); return; }
+  if (!Number.isSafeInteger(packed) || (packed as number) <= 0 || (packed as number) >= size) { log(`downloading ${what} (${mb(size)} MB)`); await downloadTo(url, dest, { size, log, follow }); return; }
   log(`downloading ${what} (${mb(packed as number)} MB, ${mb(size)} MB unpacked)`);
   try {
     await downloadTo(url + ".gz", gz, { size: packed as number, log });
@@ -261,7 +281,7 @@ export async function applyUpdate(cfg: Config, opts: { by: UpdateAuthority; forc
   const exe = exePath(), next = platform() === "win32" ? exe.replace(/\.exe$/i, "") + ".new.exe" : exe + ".new";
   const old = `${exe}.old-${Date.now()}`, prev = backupExePath();
   rmSync(next, { force: true });
-  await fetchBuild(`${cfg.server}/dl/${chk.platform}`, next, asset.size, chk.release.packed?.[chk.platform], log, `${chk.latest} for ${chk.platform}`);
+  await fetchBuild(buildUrl(cfg, chk.latest, chk.platform), next, asset.size, chk.release.packed?.[chk.platform], log, `${chk.latest} for ${chk.platform}`, !cfg.server);
 
   // Step 2: verify SHA-256 hash
   const buf = readFileSync(next);

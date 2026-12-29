@@ -4,6 +4,7 @@ import { localState, serverKey } from "./accountkey.ts";
 import { useLiveConnection, useLiveEvents } from "./live.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import { Logo } from "./icons.tsx";
+import { STATIC } from "./build.ts";
 import { Button } from "./ui.tsx";
 
 /**
@@ -35,7 +36,7 @@ export function KeyGate({ children, onLogout }: { children: ComponentChildren; o
         <div class="keygate-brand"><Logo size={36} /><h1>Trust this browser</h1></div>
         {state === "error" && <><p class="faint">Could not check your account key.</p>{why && <p class="faint small">{why}</p>}<Button onClick={() => { setState("loading"); void check(); }}>Try again</Button></>}
         {state === "setup" && <>
-          <p class="faint small">Approve this browser from one that already holds your account key, or use your recovery code.</p>
+          <p class="faint small">{STATIC ? "Use your recovery code to trust this browser again." : "Approve this browser from one that already holds your account key, or use your recovery code."}</p>
           <AccountKeySection onReady={() => void check()} />
         </>}
         <Button ghost sm icon="logout" onClick={onLogout}>Sign out</Button>

@@ -58,8 +58,8 @@ const pqOf = (s: State | null): PqRootKey => s?.pqRoot?.pk ?? null;
 
 // ---------------- the account this device's owner said it belongs to (typed here, never from the server) ----------------
 const pairFile = () => join(configDir(), "account-pair.json");
-export function issuePairCode(acct: string) {
-  const pairing = newPairCode();
+/** `pairing`: the one that comes from a setup code (shared/setup.ts). */
+export function issuePairCode(acct: string, pairing = newPairCode()) {
   const tmp = pairFile() + "." + randomUUID();
   try {
     writeFileSync(tmp, JSON.stringify({ acct, pairing, expires: Date.now() + 600000 }), { mode: 0o600 });
@@ -172,7 +172,7 @@ export function status() {
 }
 
 /** `doroko account reset`, on the device only. */
-export function reset() { rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); rmSync(pairFile(), { force: true }); cache = undefined; }
+export function reset() { rmSync(join(configDir(), "meet.json"), { force: true }); rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); rmSync(pairFile(), { force: true }); cache = undefined; }
 export const hasState = () => existsSync(file()) || existsSync(expectFile());
 
 const REFUSED = "This device accepts only browsers trusted for its owner's account key. Trust this browser in Account, or (on the device) see: doroko account";

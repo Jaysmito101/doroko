@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { nostrBoard, tryBoard } from "../shared/board.ts";
 import { MAX_MEET_RELAYS, PUBLIC_RELAYS, relayName, relayUrl, viaName, type MeetMode, type MeetView, type RelayState, type Via } from "../shared/meet.ts";
 import { toast } from "./api.ts";
+import { STATIC } from "./build.ts";
 import { deviceNameOf } from "./devicekeys.ts";
 import { meetView, setMeet } from "./meet.ts";
 import { Button, Card, Field, Section, Segmented, Sheet } from "./ui.tsx";
@@ -36,16 +37,16 @@ export function FindDevices() {
     setTested((t) => ({ ...t, [url]: said }));
   };
   const remove = (url: string) => {
-    if (relays.length === 1) return toast("Add another relay first, or choose Server only to stop using them", true);
+    if (relays.length === 1) return toast(STATIC ? "Add another relay first: without one nothing finds your devices" : "Add another relay first, or choose Server only to stop using them", true);
     if (confirm(`Stop using ${relayName(url)}?`)) void save({ relays: relays.filter((u) => u !== url) }, "Relay removed");
   };
   return (
     <Section title="Finding devices" action={<Button sm icon="plus" disabled={!view || busy || relays.length >= MAX_MEET_RELAYS} onClick={() => setAdding(true)}>Add relay</Button>}>
       <Card class="stack">
         <p class="faint small">Before a browser and a device connect directly, something has to introduce them. Public relays can do that instead of the Doroko server, so you reach your devices even while it is down. If one way does not answer, the other is tried.</p>
-        <Segmented label="Find devices through" value={mode} disabled={!view || busy} onChange={(m) => { if (m !== mode) void save({ mode: m }, m === "off" ? "Relays off" : m === "relays" ? "Relays first" : "Server first"); }}
-          options={[["relays", "Relays first"], ["server", "Server first"], ["off", "Server only"]]} />
-        <p class="faint small">A relay sees the IP addresses of your browsers and devices, and when and how much they send. It cannot read or change it, or tell whose it is. Adding devices and browsers still needs the server.</p>
+        {!STATIC && <Segmented label="Find devices through" value={mode} disabled={!view || busy} onChange={(m) => { if (m !== mode) void save({ mode: m }, m === "off" ? "Relays off" : m === "relays" ? "Relays first" : "Server first"); }}
+          options={[["relays", "Relays first"], ["server", "Server first"], ["off", "Server only"]]} />}
+        <p class="faint small">A relay sees the IP addresses of your browsers and devices, and when and how much they send. It cannot read or change it, or tell whose it is.{!STATIC && <> Devices that use no server are only found this way.</>}</p>
         {problem && <p class="faint small">{problem}</p>}
         {view && <div class="list">{relays.map((url) => (
           <div class="item" key={url}>

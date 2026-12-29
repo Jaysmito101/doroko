@@ -1,3 +1,4 @@
+import { STATIC } from "./build.ts";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { REFRESH_EVENT, api, rpc, useLoad } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -52,7 +53,7 @@ export function TopBar({ route, connected, away, online, wide, onToggleNav }: {
   }
   const labels = crumbs.map((x) => x.label).join("\n");
   useEffect(() => setTopbarLabels(labels.split("\n")), [labels]); // a page title the breadcrumb already shows is not repeated
-  const [state, stateLabel] = !online ? ["off", "Offline"] : connected ? ["ok", "Connected"] : ["warn", away ? "Server unreachable" : "Reconnecting"];
+  const [state, stateLabel] = !online ? ["off", "Offline"] : connected ? ["ok", "Connected"] : STATIC ? ["warn", "Looking for your devices"] : ["warn", away ? "Server unreachable" : "Reconnecting"];
   return (
     <header class="topbar">
       <nav class="topbar-crumbs" aria-label="You are here">

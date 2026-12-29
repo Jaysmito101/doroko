@@ -52,8 +52,10 @@ export function sendNotice(raw: Omit<DeviceNotice, "t">) {
 }
 /** Returns how many browsers took it. One that no longer exists is forgotten. */
 export async function pushAll(targets: Map<string, import("../shared/alerts.ts").PushTarget>, m: import("./push.ts").PushMessage): Promise<number> {
-  const { push } = await import("./push.ts"), { loadConfig } = await import("./config.ts"), { replica } = await import("./peerruntime.ts");
-  const contact = new URL(loadConfig().server).origin; // who to ask about these alerts: the server's address, never the person's
+  const { push } = await import("./push.ts"), { appUrl, loadConfig } = await import("./config.ts"), { replica } = await import("./peerruntime.ts");
+  const app = appUrl(loadConfig()); // who to ask about these alerts: the address Doroko is opened at, never the person's
+  if (!app) return 0;
+  const contact = new URL(app).origin;
   const got = await Promise.all([...targets].map(async ([id, to]) => { const r = await push(to, m, contact); if (r === "gone") replica().alerts({ drop: id }); return r; }));
   return got.filter((r) => r === "sent").length;
 }

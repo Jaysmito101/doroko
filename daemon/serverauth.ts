@@ -1,10 +1,10 @@
 import { deviceText, type DeviceProof } from "../shared/identity.ts";
 import type { AccountCred } from "../shared/account.ts";
-import type { Config } from "./config.ts";
+import type { ServerConfig } from "./config.ts";
 import type { Identity } from "./identity.ts";
 
 /** How this device signs in to the server: its key over the server's challenge, and the credential its account signed (shared/identity.ts). */
-export function deviceProof(cfg: Pick<Config, "server" | "deviceId">, purpose: string, nonce: string, identity: Identity, cred?: AccountCred): DeviceProof {
+export function deviceProof(cfg: Pick<ServerConfig, "server" | "deviceId">, purpose: string, nonce: string, identity: Identity, cred?: AccountCred): DeviceProof {
   const origin = new URL(cfg.server).origin, idpk = identity.publicHex;
   return { id: cfg.deviceId, idpk, origin, sig: identity.sign(new TextEncoder().encode(deviceText(purpose, origin, nonce, cfg.deviceId, idpk))), ...(cred ? { cred } : {}) };
 }

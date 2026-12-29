@@ -7,15 +7,20 @@ import { readFileSync } from "node:fs";
  * no allow-same-origin it can never read Doroko's cookies, storage or DOM, nor call its API. `connect-src 'none'` and no external sources mean
  * no network at all (no fetch, beacons, external scripts, styles, fonts or images), so it cannot send what it sees anywhere but back to the
  * dashboard, which checks every message. No forms, popups or top navigation are allowed. Only the dashboard (same origin) may frame it.
+ * The static web app (scripts/build-web.ts) has this page as a file, on a host that sends no such header: there the rules are in the page
+ * itself, only the iframe's own attribute sandboxes it, and it does nothing at all unless it is (its origin is then opaque, "null"). So
+ * another site that frames or opens it cannot run anything as this origin.
  * It is static and holds nothing secret; everything the widget is comes from the dashboard after the frame says it is ready.
  */
-export const WIDGET_FRAME_CSP = [
-  "sandbox allow-scripts", "default-src 'none'", "script-src 'unsafe-inline' 'unsafe-eval'", "style-src 'unsafe-inline'",
-  "img-src data: blob:", "font-src data:", "media-src data: blob:", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'",
-].join("; ");
+const FRAME_RULES = [
+  "default-src 'none'", "script-src 'unsafe-inline' 'unsafe-eval'", "style-src 'unsafe-inline'",
+  "img-src data: blob:", "font-src data:", "media-src data: blob:", "connect-src 'none'", "form-action 'none'", "base-uri 'none'",
+];
+export const WIDGET_FRAME_CSP = ["sandbox allow-scripts", ...FRAME_RULES, "frame-ancestors 'self'"].join("; ");
 
 const HOST = String.raw`(() => {
   "use strict";
+  if (self.origin !== "null") return;
   const P = window.parent, post = (m) => P.postMessage(m, "*");
   let data = null, started = false;
   const listeners = [];
@@ -145,8 +150,8 @@ svg.chart { display: block; width: 100%; height: auto; overflow: visible; } svg.
 .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; font-size: 12px; color: var(--text-2); } .legend i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 2px; vertical-align: -1px; }
 `;
 
-function frame(js = "", css = "") {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><style>${CSS}${css}</style></head><body><script id="host">${js}\n${HOST}</script></body></html>`;
+function frame(js = "", css = "", rules = "") {
+  return `<!doctype html><html><head><meta charset="utf-8">${rules && `<meta http-equiv="Content-Security-Policy" content="${rules}">`}<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><style>${CSS}${css}</style></head><body><script id="host">${js}\n${HOST}</script></body></html>`;
 }
 
 // Ship the pinned browser distribution and its notice only to visual frames. No
@@ -156,4 +161,7 @@ const visualAsset = (file: string) => readFileSync(new URL(file, import.meta.url
 const player = visualAsset("./visual-player.js") + "\n" + visualAsset("./code-guide.js");
 const styles = visualAsset("./visual-player.css") + "\n" + visualAsset("./code-guide.css");
 export const WIDGET_FRAME_HTML = frame();
-export const VISUAL_FRAME_HTML = frame(`/* ${d3File("LICENSE")} */\n${d3File("dist/d3.min.js")}\n;${player}`, styles);
+const visualScript = `/* ${d3File("LICENSE")} */\n${d3File("dist/d3.min.js")}\n;${player}`;
+export const VISUAL_FRAME_HTML = frame(visualScript, styles);
+/** For a host that sends no headers of ours. */
+export const FRAME_FILES = { "widget-frame.html": frame("", "", FRAME_RULES.join("; ")), "visual-frame.html": frame(visualScript, styles, FRAME_RULES.join("; ")) };

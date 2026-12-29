@@ -1,3 +1,4 @@
+import { STATIC } from "./build.ts";
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type Simulation, type SimulationLinkDatum, type SimulationNodeDatum } from "d3-force";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, rpc } from "./api.ts";
@@ -139,7 +140,7 @@ export function NetworkMap({ devices, close }: { devices: Device[]; close: () =>
           {selNode.device && <Button sm icon="arrow-right" onClick={() => { close(); go(["d", selNode.device!]); }}>Open device</Button>}
         </div>}
 
-        {(!selNode || selNode.kind === "server") && <section class="stack tight">
+        {!STATIC && (!selNode || selNode.kind === "server") && <section class="stack tight">
           <h3>Server</h3>
           {browsers === null ? <p class="small warn-text">The server does not answer. Devices you are already connected to keep working.</p>
             : server ? <dl class="nmap-server">
@@ -156,7 +157,7 @@ export function NetworkMap({ devices, close }: { devices: Device[]; close: () =>
           <Segmented value={filter} label="Show connections" onChange={(v) => setFilter(v as typeof filter)} options={[
             ["all", `All ${mine.length}`], ["peer", `Peer ${count(isPeer)}`], ["relay", `Relay ${count((e) => e.route === "relay")}`], ["server", `Server ${count((e) => e.route === "server")}`]]} />
           {browsers === undefined || links === undefined ? <p class="small faint">Checking routes…</p> : null}
-          {browsers === null && selNode && selNode.kind !== "server" && <p class="small warn-text">Browser status unavailable.</p>}
+          {!STATIC && browsers === null && selNode && selNode.kind !== "server" && <p class="small warn-text">Browser status unavailable.</p>}
           {!!unavailable.length && <p class="small warn-text">No route report from {unavailable.map((d) => d.name).join(", ")}.</p>}
           {links !== undefined && !shown.length && <p class="small faint">No connections here.</p>}
           <ul class="nconn">

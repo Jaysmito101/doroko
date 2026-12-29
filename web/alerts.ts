@@ -1,3 +1,4 @@
+import { BASE } from "./build.ts";
 import { useEffect, useState } from "preact/hooks";
 import type { AlertRule, AlertSettings, PushTarget } from "../shared/alerts.ts";
 import { localState } from "./accountkey.ts";
@@ -66,7 +67,7 @@ const b64hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(
 export async function disablePush(): Promise<void> {
   const id = mine();
   remember(""); emit();
-  try { await (await (await navigator.serviceWorker?.getRegistration("/"))?.pushManager?.getSubscription())?.unsubscribe(); } catch { /* the devices drop it when the push service says it is gone */ }
+  try { await (await (await navigator.serviceWorker?.getRegistration(BASE))?.pushManager?.getSubscription())?.unsubscribe(); } catch { /* the devices drop it when the push service says it is gone */ }
   if (id) await setAlerts({ drop: id }).catch(() => {});
 }
 

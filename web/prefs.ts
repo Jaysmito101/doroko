@@ -1,3 +1,4 @@
+import { BASE } from "./build.ts";
 import { useEffect, useState } from "preact/hooks";
 
 /** A boolean preference remembered in this browser only (localStorage may be unavailable: then it just isn't remembered). */
@@ -67,9 +68,9 @@ export function notifyAgentDone(n: { title: string; body: string; tag: string; h
 
 export async function showBrowserNotification(title: string, body: string, tag: string, hash = location.hash) {
   try {
-    const registration = await navigator.serviceWorker?.getRegistration("/");
+    const registration = await navigator.serviceWorker?.getRegistration(BASE);
     if (registration?.active && registration.showNotification) {
-      await registration.showNotification(title, { body, tag, icon: "/icon-192.png", data: { hash }, renotify: true } as NotificationOptions);
+      await registration.showNotification(title, { body, tag, icon: BASE + "icon-192.png", data: { hash }, renotify: true } as NotificationOptions);
       return;
     }
   } catch (error) { console.warn("Service worker notification failed", error); }

@@ -282,12 +282,13 @@ export class Replica {
   }
 
   /** How devices find each other, after `change`. The secret is made when it is first set, and again (`renew`) once a key was removed since. */
-  meet(change?: { mode?: MeetMode; relays?: string[] } | "renew"): MeetSettings | null {
+  meet(change?: { mode?: MeetMode; relays?: string[] } | { first: MeetSettings } | "renew"): MeetSettings | null {
     const seq = this.current().revoked?.seq ?? -1, secret = () => randomBytes(32).toString("hex");
     const { prefs } = this.transaction(undefined, map => {
       if (!change) return;
       const had = meetOf(map.get("meet"));
       if (change === "renew") { if (had && had.seq < seq) map.set("meet", JSON.stringify({ ...had, secret: secret(), seq })); return; }
+      if ("first" in change) { if (!had) map.set("meet", JSON.stringify(change.first)); return; } // chosen in the browser that set up the first device
       const next = { mode: change.mode ?? had?.mode ?? "off", relays: change.relays ?? had?.relays ?? PUBLIC_RELAYS, secret: had?.secret ?? secret(), seq: had?.seq ?? seq };
       if (JSON.stringify(next) !== JSON.stringify(had)) map.set("meet", JSON.stringify(next));
     });

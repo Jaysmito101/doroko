@@ -6,6 +6,9 @@ import { authenticate, checkDevice, deviceNameOf } from "./devicekeys.ts";
 import { MAX_DASH_REQUEST_BYTES, parseDashEvent, type DashEvent, type DashTerminalMsg } from "../shared/protocol.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS } from "../shared/rpc.ts";
 import { firstWay, ordered } from "../shared/meet.ts";
+import type { Meeting } from "../shared/meeting.ts";
+import { SETUP_LABEL } from "../shared/setup.ts";
+import { STATIC } from "./build.ts";
 import { meeting, meetSettings } from "./meetcopy.ts";
 import { anyOpen, browserRoutes, onRtcChange, closeAllChannels, configureRtc, introductions, noteMet, reachable, rtcPairRequest, rtcRequest, rtcRoute, rtcWake, setWatch } from "./rtcrpc.ts";
 import { RelayPipe, type RelayIn } from "../shared/relay.ts";
@@ -30,7 +33,7 @@ export function nameBrowser(pk: string, name: string) {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", e => { if (e.key === nameKey(browserPk)) reportNetwork(); });
   let timer: ReturnType<typeof setTimeout>;
-  onRtcChange(() => { clearTimeout(timer); timer = setTimeout(() => { reportNetwork(); tellOnline(); }, 200); });
+  onRtcChange(() => { clearTimeout(timer); timer = setTimeout(() => { reportNetwork(); tellOnline(); if (STATIC) emitConn(); }, 200); });
 }
 let sock: WebSocket | null = null;
 let open = false;
@@ -62,15 +65,15 @@ const MAX_PENDING_REQUESTS = 128;
 export const liveActive = (dev?: string) => dev ? !!rtcRoute(dev) : open || anyOpen();
 
 /** The server cannot be reached right now: what it would have said may be shown from this browser's copy instead. */
-export class ServerAway extends Error { constructor() { super("The Doroko server cannot be reached right now."); this.name = "ServerAway"; } }
-let away = false, awayTimer: ReturnType<typeof setTimeout> | undefined;
+export class ServerAway extends Error { constructor() { super(STATIC ? "This needs a Doroko server, and this app runs without one." : "The Doroko server cannot be reached right now."); this.name = "ServerAway"; } }
+let away = STATIC, awayTimer: ReturnType<typeof setTimeout> | undefined;
 function setAway(v: boolean) {
   clearTimeout(awayTimer);
   if (away === v) return;
   away = v; emitConn(); tellOnline();
   if (!v) return;
   for (const [id, p] of pendingRequests) if (!p.sent && p.body.t === "api" && p.body.method === "GET") settleRequest(id, (r) => r.reject(new ServerAway())); // there may be a copy here to show
-  knockedAt = 0; void knock();
+  tried.clear(); void knock();
 }
 
 /**
@@ -110,7 +113,7 @@ const emitConn = () => connListeners.forEach((f) => f());
 export function useLiveConnection() {
   const [, tick] = useState(0);
   useEffect(() => { const f = () => tick((n) => n + 1); connListeners.add(f); return () => { connListeners.delete(f); }; }, []);
-  return { connected: open, everConnected: everOpen, away };
+  return { connected: STATIC ? anyOpen() : open, everConnected: everOpen || STATIC, away };
 }
 
 function inUse() { return listeners.size > 0 || terminalListeners.size > 0 || watches.size > 0 || pendingRequests.size > 0; }
@@ -196,7 +199,7 @@ function openPipe(dev: string, ch: string): RelayPipe {
 function dropPipes() { const all = [...pipes.values()]; pipes.clear(); for (const p of all) p.finish("the connection to the server was lost"); }
 
 function connect() {
-  if (stopped || sock) return;
+  if (STATIC || stopped || sock) return;
   clearTimeout(awayTimer);
   if (!away) awayTimer = setTimeout(() => { if (!open) setAway(true); }, 5000);
   let s: WebSocket;
@@ -346,6 +349,7 @@ function wake() {
 if (typeof document !== "undefined") { document.addEventListener("visibilitychange", wake); addEventListener("online", wake); }
 
 function rawDashRpc<T = unknown>(deviceId: string, method: string, params: Record<string, unknown> = {}, timeoutOverride?: number): Promise<T> {
+  if (STATIC) return Promise.reject(new ServerAway());
   requestSeq = (requestSeq + 1) % 0x7fffffff;
   const id = `${Date.now().toString(36)}_${requestSeq.toString(36)}`;
   const body = { t: "rpc", id, dev: deviceId, method, params };
@@ -372,12 +376,16 @@ function rawDashRpc<T = unknown>(deviceId: string, method: string, params: Recor
  * One sealed setup request to a device: through one this tab is already connected to, the owner's relays or the server, in the order they
  * chose (shared/meet.ts). Any of them only carries it: the device proves itself, and so does this browser.
  */
+/** A device being added without a server (web/setupdevice.ts) is only where its one-time code says. */
+let adding: { dev: string; meeting: Meeting } | undefined;
+export const addThrough = (a: { dev: string; meeting: Meeting } | undefined) => { adding = a; };
 async function setupRpc<T>(deviceId: string, method: "e2e.open" | "e2e.rpc", params: Record<string, unknown>, timeout: number): Promise<T> {
+  if (adding?.dev === deviceId) return (await adding.meeting.ask<T>(SETUP_LABEL, method, params, Math.min(timeout, 20_000))).value;
   const relays = await meeting().catch(() => undefined), mode = (await meetSettings())?.mode ?? "off";
   const r = await firstWay<T>(ordered<T>(mode, {
     device: introductions<T>(deviceId, method, params),
     ...(relays ? { relay: () => relays.ask<T>(deviceId, method, params, Math.min(timeout, 20_000)) } : {}),
-    server: async () => {
+    server: STATIC ? undefined : async () => {
       if (away && relays) throw new ServerAway(); // nothing to wait for: when it is back, everything is tried again
       return { value: await rawDashRpc<T>(deviceId, method, params, timeout), via: { by: "server" } };
     },
@@ -387,24 +395,34 @@ async function setupRpc<T>(deviceId: string, method: "e2e.open" | "e2e.rpc", par
 }
 
 /**
- * The server is away and nothing is connected: look for the owner's devices through the relays, a few at a time. The first one found
- * leads to the others.
+ * With relays on, a device is online when either side knows it: the server has a connection to it, or it answers through the relays. So look
+ * there for those the server does not have (all of them, while it is away), a few at a time and ever more rarely when one does not answer.
+ * One that is found leads to the others.
  */
-const KNOCK_MS = 60_000;
-let knocking = false, knockedAt = 0;
+const KNOCK_MS = 30_000, KNOCK_MAX_MS = 10 * 60_000;
+let knocking = false;
+const tried = new Map<string, { at: number; n: number }>();
+const missing = () => [...shownOnline.keys()].filter((d) => {
+  const t = tried.get(d);
+  return !mustUpdate.has(d) && !deviceOnline(d) && (!t || Date.now() - t.at >= Math.min(KNOCK_MAX_MS, KNOCK_MS * 2 ** (t.n - 1)));
+});
 async function knock() {
-  if (!away || knocking || anyOpen() || Date.now() - knockedAt < KNOCK_MS / 2 || document.hidden) return;
+  if (knocking || typeof document === "undefined" || document.hidden || !missing().length) return;
   knocking = true;
   try {
     if (!await meeting()) return;
-    const devs = [...shownOnline.keys()].filter((d) => !mustUpdate.has(d));
-    if (devs.length) knockedAt = Date.now();
-    for (let i = 0; i < devs.length && away && !anyOpen(); i += 3)
-      await Promise.any(devs.slice(i, i + 3).map((d) => dashboardRpc(d, "mesh.list"))).catch(() => {});
+    for (let some = missing().slice(0, 3); some.length; some = missing().slice(0, 3)) {
+      for (const d of some) tried.set(d, { at: Date.now(), n: (tried.get(d)?.n ?? 0) + 1 });
+      const found = await Promise.any(some.map((d) => dashboardRpc(d, "mesh.list").then(() => { tried.delete(d); }))).then(() => true, () => false);
+      if (found) await new Promise((r) => setTimeout(r, 1500)); // it says whom it can introduce
+    }
   } finally { knocking = false; }
 }
+/** This one was just added: look for it now. */
+export const lookFor = (dev: string) => { tried.delete(dev); if (!shownOnline.has(dev)) shownOnline.set(dev, false); void knock(); };
 if (typeof document !== "undefined") {
-  setInterval(() => void knock(), KNOCK_MS);
+  setInterval(() => void knock(), KNOCK_MS / 2);
+  addEventListener("online", () => { tried.clear(); void knock(); });
   document.addEventListener("visibilitychange", () => void knock());
 }
 
@@ -523,6 +541,7 @@ async function relayRequest<T>(deviceId: string, sess: PqSession, method: string
 
 export type DashboardApiResult<T> = { ok: boolean; status: number; data: T };
 export function dashboardApi<T = any>(path: string, method: string, body: unknown): Promise<DashboardApiResult<T>> {
+  if (STATIC) return Promise.reject(new ServerAway());
   requestSeq = (requestSeq + 1) % 0x7fffffff;
   const id = `${Date.now().toString(36)}_${requestSeq.toString(36)}`;
   const reqBody = { t: "api", id, path, method, body };

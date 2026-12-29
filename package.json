@@ -1,11 +1,12 @@
 {
   "name": "doroko",
   "private": true,
-  "version": "0.5.20",
+  "version": "0.5.21",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "build:web": "bun scripts/build-web.ts",
+    "build:static": "bun scripts/build-web.ts --static",
     "build:daemon": "bun scripts/build-daemon.ts",
     "build": "bun run build:web && bun run build:daemon",
     "start": "bun server/index.ts",

@@ -29,7 +29,7 @@ try {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, sid);
   const ev = async (expr: string) => { const r = await cdp.send<any>("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true }, sid); if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails.exception?.description ?? r.exceptionDetails).slice(0, 300)); return r.result?.value; };
   const until = async (expr: string, ms = 20_000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await ev(expr)) return true; } catch {} await Bun.sleep(150); } return false; };
-  await cdp.send("Page.navigate", { url: server.url.href }, sid);
+  await cdp.send("Page.navigate", { url: server.url.href + "#login" }, sid);
   if (!await until("!!navigator.serviceWorker?.controller", 10000)) throw new Error("Worker did not take control");
   const paths: string[] = await ev("caches.keys().then(async keys => (await (await caches.open(keys[0])).keys()).map(r => new URL(r.url).pathname))");
   if (!paths.includes("/index.html") || paths.some(p => p.startsWith("/api/"))) throw new Error("Unexpected cache contents");

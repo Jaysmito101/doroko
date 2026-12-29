@@ -1,3 +1,4 @@
+import { BASE } from "./build.ts";
 import { useEffect, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
 import { alertTag, alertText, needsYou, noticeHref, parseQuiet, threadOf, type AlertRule } from "../shared/alerts.ts";
@@ -151,7 +152,7 @@ function show(i: InboxItem) {
 }
 /** Its alert goes away with the question. */
 function closeAlert(i: InboxItem) {
-  void navigator.serviceWorker?.getRegistration("/").then((r) => r?.getNotifications({ tag: alertTag(i) })).then((all) => all?.forEach((n) => n.close())).catch(() => {});
+  void navigator.serviceWorker?.getRegistration(BASE).then((r) => r?.getNotifications({ tag: alertTag(i) })).then((all) => all?.forEach((n) => n.close())).catch(() => {});
 }
 
 // ---------------- the list ----------------

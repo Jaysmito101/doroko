@@ -74,7 +74,7 @@ try {
   const dialogs: string[] = []; let acceptDialogs = true;
   cdp.on((m, p, s) => { if (m === "Page.javascriptDialogOpening" && s === sid) { dialogs.push(String(p.message)); void cdp.send("Page.handleJavaScriptDialog", { accept: acceptDialogs }, sid); } });
   const deviceFp = /([0-9A-F]{4}( [0-9A-F]{4}){9})/.exec(Bun.spawnSync([process.execPath, "daemon/main.ts", "fingerprint"], { cwd: root, env: dEnv as any }).stdout.toString())?.[1] ?? "?";
-  await cdp.send("Page.navigate", { url: B + "/" }, sid);
+  await cdp.send("Page.navigate", { url: B + "/#login" }, sid);
   ok(await until(`document.body.innerText.includes('Use recovery code')`), "the dashboard identity page loads");
   await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Use recovery code').click()`);
   await until(`!!document.querySelector('#code')`);

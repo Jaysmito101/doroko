@@ -7,6 +7,7 @@ import { closeSync, openSync, rmSync, writeSync } from "node:fs";
  */
 export type DownloadOptions = {
   size?: number; log?: (m: string) => void;
+  /** Go where the address points on to (a GitHub release does). Only for what is checked against a signature. */ follow?: boolean;
   /** No data for this long: the connection is dead. */ stallMs?: number;
   totalMs?: number; piece?: number; parallel?: number;
   /** A connection slower than `slowRate` (bytes a second) over `slowMs` is replaced, up to `swaps` times in all: then the network is just slow. */
@@ -40,7 +41,7 @@ export async function downloadTo(url: string, dest: string, opts: DownloadOption
     }, slowMs) : undefined;
     arm();
     try {
-      const res = await fetch(url, { redirect: "error", signal: ctl.signal, keepalive: false, ...(end ? { headers: { Range: `bytes=${from}-${end - 1}` } } : {}) });
+      const res = await fetch(url, { redirect: opts.follow ? "follow" : "error", signal: ctl.signal, keepalive: false, ...(end ? { headers: { Range: `bytes=${from}-${end - 1}` } } : {}) });
       if (end && res.status === 200) { ctl.abort(); throw new NoPieces(); }
       if (res.status !== (end ? 206 : 200) || !res.body) {
         const text = `download failed (${res.status})`;

@@ -1,28 +1,28 @@
 import { SaveRecoveryFile, lastCopyWarning } from "./recoveryui.tsx";
-import { clearIdentity } from "./accountkey.ts";
+import { clearIdentity, savedIdentity } from "./accountkey.ts";
 import { clearChatCache } from "./chats-cache.ts";
 import { forgetApprovals } from "./approvals.ts";
 import { closeAllChannels } from "./rtcrpc.ts";
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AccountPage } from "./account.tsx";
-import { restoreAccount, useToasts } from "./api.ts";
+import { restoreAccount } from "./api.ts";
 import { DevicePage, DevicesPage } from "./devices.tsx";
-import { Icon, Logo } from "./icons.tsx";
+import { Logo } from "./icons.tsx";
 import { Login } from "./login.tsx";
 import { finishLocalCheck } from "./local-proof.ts";
 import { LogsPage } from "./logs.tsx";
-import { TopBar, useRelayed } from "./topbar.tsx";
+import { Frame, Toasts } from "./frame.tsx";
 import { KeyGate } from "./keygate.tsx";
 import { useBrowserApprovals } from "./browserpairui.tsx";
 import { Palette } from "./palette.tsx";
 import { href, useRoute } from "./router.ts";
 import { sawPage } from "./usage.ts";
 import { chordTarget, isTyping } from "./shortcuts.ts";
-import { useFlag } from "./prefs.ts";
 import { applyTheme } from "./theme.ts";
 import { useLiveConnection } from "./live.ts";
-import { ErrorBoundary, Sheet } from "./ui.tsx";
+import { BASE, STATIC } from "./build.ts";
+import { Landing, LOGIN, wantsLogin } from "./landing.tsx";
 import { WorkspacePage } from "./workspace.tsx";
 import { CalendarPage } from "./calendar/page.tsx";
 import { ChatsPage } from "./chats.tsx";
@@ -34,11 +34,6 @@ import { ToolsPage } from "./tools/page.tsx";
 import type { ComponentType } from "preact";
 
 applyTheme();
-
-function Toasts() {
-  const list = useToasts();
-  return <div class="toasts" aria-live="polite">{list.map((t) => <div class={"toast" + (t.bad ? " toast-bad" : "")} key={t.id}>{t.msg}</div>)}</div>;
-}
 
 /** Whether this browser has a network connection (the browser's own best guess; it updates the moment the connection drops or returns). */
 function useOnline() {
@@ -107,23 +102,11 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;
   else if (a === "d" && b) page = <DevicePage key={b} id={b} />;
   else page = <ChatsPage route={route} />;
-  const onAccount = a === "account";
-  const onTerminal = a === "terminal";
-  const onDesktop = a === "desktop";
-  const onBrowser = a === "browser";
-  const onChats = !a || a === "inbox" || a === "new" || a === "c";
-  const onCalendar = a === "calendar";
-  const onLearn = a === "learn", onPersonas = a === "personalities";
-  const [more, setMore] = useState(false);
-  useEffect(() => setMore(false), [route]);
   const unread = useInboxFeed();
   usePersonaSync();
   const online = useOnline();
   const { connected, everConnected, away } = useLiveConnection();
-  const relayed = useRelayed();
   const [searching, setSearching] = useState(false);
-  const [wide, setWide] = useFlag("nav-wide", false); // desktop: icons only (default) or icons with names
-  const tip = (t: string) => (wide ? {} : { title: t });
   const parts = useRef(route.parts);
   parts.current = route.parts;
   useEffect(() => {
@@ -144,36 +127,12 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     return () => removeEventListener("keydown", key);
   }, []);
   return (
-    <div class={"app" + (wide ? "" : " nav-icons")}>
-      <nav class="nav" aria-label="Main">
-        <div class="brand nav-brand"><Logo size={24} /><span class="nav-brand-text">Doroko</span></div>
-        <a class="nav-link" href={href([])} {...tip("Chats")} aria-current={onChats ? "page" : undefined} aria-label={unread ? `Chats, ${unread} unread notifications` : undefined}><span class="nav-ico"><Icon name="message" size={20} />{unread > 0 && <span class="nav-badge">{unread > 99 ? "99+" : unread}</span>}</span><span>Chats</span></a>
-        <a class="nav-link" href={href(["devices"])} {...tip("Devices")} aria-current={!onChats && !onAccount && !onTerminal && !onDesktop && !onBrowser && !onCalendar && !onLearn && !onPersonas ? "page" : undefined}><Icon name="monitor" size={20} /><span>Devices</span></a>
-        <a class="nav-link" href={href(["calendar"])} {...tip("Calendar")} aria-current={onCalendar ? "page" : undefined}><Icon name="calendar" size={20} /><span>Calendar</span></a>
-        <a class="nav-link" href={href(["terminal"])} {...tip("Remote shell")} aria-current={onTerminal ? "page" : undefined}><Icon name="terminal" size={20} /><span><span class="nav-label-short">Shell</span><span class="nav-label-long">Remote shell</span></span></a>
-        <a class="nav-link nav-wide" href={href(["learn"])} {...tip("Learning")} aria-current={onLearn ? "page" : undefined}><Icon name="mentor" size={20} /><span>Learning</span></a>
-        <a class="nav-link nav-wide" href={href(["personalities"])} {...tip("Agents")} aria-current={onPersonas ? "page" : undefined}><Icon name="smile" size={20} /><span>Agents</span></a>
-        <a class="nav-link nav-wide" href={href(["browser"])} {...tip("Browser")} aria-current={onBrowser ? "page" : undefined}><Icon name="globe" size={20} /><span>Browser</span></a>
-        <a class="nav-link nav-wide" href={href(["desktop"])} {...tip("Desktop")} aria-current={onDesktop ? "page" : undefined}><Icon name="desktop" size={20} /><span>Desktop</span></a>
-        <a class="nav-link nav-wide" href={href(["account"])} {...tip("Account")} aria-current={onAccount ? "page" : undefined}><Icon name="user" size={20} /><span>Account</span></a>
-        <button type="button" class="nav-link nav-search" aria-label="Search (Ctrl+K)" {...tip("Search (Ctrl+K)")} onClick={() => setSearching(true)}><Icon name="search" size={20} /><span>Search</span><kbd class="nav-kbd">Ctrl K</kbd></button>
-        <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onAccount || onLearn || onPersonas ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
-        <a class="nav-foot" href={href(["account"])} aria-current={onAccount ? "page" : undefined} {...tip("Account and settings")}><span class="nav-avatar" aria-hidden="true">{(user[0] ?? "?").toUpperCase()}</span><span class="truncate">{user.slice(0, 12)}</span></a>
-      </nav>
-      <main class="main"><TopBar route={route} connected={connected} away={away} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && !connected && (everConnected || away) && <div class="offline" role="status"><Icon name="alert" size={16} /> {away ? "Server unreachable · working with your devices and saved data" : "Reconnecting…"}</div>}{online && connected && relayed && <a class="offline" href={href(relayed.ids.length === 1 ? ["d", relayed.ids[0]!] : ["devices"])} title={relayed.title}><Icon name="globe" size={16} /> {relayed.label}</a>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{page}</ErrorBoundary></main>
-      {more && <Sheet title="More" onClose={() => setMore(false)}>
-        <div class="menu-list">
-          <a class="menu-item" href={href(["learn"])}><Icon name="mentor" size={18} /><span>Learning</span></a>
-          <a class="menu-item" href={href(["personalities"])}><Icon name="smile" size={18} /><span>Agents</span></a>
-          <a class="menu-item" href={href(["browser"])}><Icon name="globe" size={18} /><span>Remote browser</span></a>
-          <a class="menu-item" href={href(["desktop"])}><Icon name="desktop" size={18} /><span>Remote desktop</span></a>
-          <a class="menu-item" href={href(["account"])}><Icon name="user" size={18} /><span>Account</span></a>
-        </div>
-      </Sheet>}
+    <>
+      <Frame route={route} user={user} unread={unread} online={online} connected={connected} everConnected={everConnected} away={away} onSearch={() => setSearching(true)}>{page}</Frame>
       {searching && <Palette route={route} onClose={() => setSearching(false)} />}
       {!everConnected && !away && <Connecting />}
       <Toasts />
-    </div>
+    </>
   );
 }
 
@@ -183,6 +142,7 @@ function App() {
   const [offline, setOffline] = useState(false);
   const [ready, setReady] = useState(false);
   const [backup, setBackup] = useState("");
+  const [known, setKnown] = useState(false); // this browser has an account, signed out or not: it needs no introduction
   const created = async (code: string) => {
     const account = await restoreAccount();
     if (!account) throw new Error("Browser authorization failed");
@@ -192,15 +152,19 @@ function App() {
   useEffect(() => {
     const channel = new BroadcastChannel("doroko-identity");
     channel.onmessage = () => location.reload();
-    void restoreAccount().then(account => {
+    void restoreAccount().then(async account => {
+      if (!account) setKnown(!!await savedIdentity().catch(() => undefined));
       setUser(account);
       setReady(true);
     }).catch(() => setOffline(true));
 
-    const un = () => { setBackup(""); setUser(null); };
+    const un = () => { setBackup(""); setKnown(true); setUser(null); };
     addEventListener("doroko:unauth", un);
     return () => { channel.close(); removeEventListener("doroko:unauth", un); };
   }, []);
+  useEffect(() => { // signed in: that page is behind them
+    if (user && location.hash === LOGIN) { history.replaceState(null, "", href([])); dispatchEvent(new HashChangeEvent("hashchange")); }
+  }, [user]);
   useEffect(() => {
     if (!offline) return;
     const retry = () => location.reload();
@@ -210,6 +174,7 @@ function App() {
   if (offline) return <main class="main"><h1>Doroko</h1><p>Offline. Reconnect to verify your identity and access your devices.</p>
     <button onClick={() => location.reload()}>Retry</button></main>;
   if (!ready) return null;
+  if (!user && !known && !wantsLogin(location.hash)) return <Landing />;
   const out = async () => {
     if (!confirm("Forget this browser’s keys? To sign in again you need another trusted browser, or your recovery code with one of your devices or your recovery file." + await lastCopyWarning())) return;
     await Promise.race([disablePush(), new Promise((r) => setTimeout(r, 4000))]); // while this browser may still tell your devices
@@ -219,7 +184,7 @@ function App() {
     const channel = new BroadcastChannel("doroko-identity");
     channel.postMessage("logout");
     channel.close();
-    location.replace("/");
+    location.replace(BASE);
   };
   return user ? <KeyGate onLogout={out}>
     <Shell user={user} onLogout={out} />
@@ -235,7 +200,9 @@ function App() {
 }
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  void navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(e => console.warn("Offline dashboard unavailable", e));
+  void navigator.serviceWorker.register(BASE + "sw.js", { updateViaCache: "none" }).catch(e => console.warn("Offline dashboard unavailable", e));
 }
 
-if (!finishLocalCheck()) render(<App />, document.getElementById("app")!);
+// A page host cannot send the header that keeps other sites from framing this one, as Doroko's server does. So it does not open in a frame.
+if (STATIC && window.top !== window) document.body.textContent = "Open Doroko in a tab of its own.";
+else if (!finishLocalCheck()) render(<App />, document.getElementById("app")!);

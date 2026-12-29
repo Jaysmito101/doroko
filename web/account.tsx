@@ -1,3 +1,5 @@
+import { STATIC } from "./build.ts";
+import { restoreAccount } from "./api.ts";
 import { forgetDeviceKey, listRemembered } from "./devicekeys.ts";
 import { AlertSettingsForm } from "./inbox.tsx";
 import { usePageTitle } from "./prefs.ts";
@@ -133,7 +135,10 @@ const Notifications = () => <Section title="Notifications"><Card><AlertSettingsF
 export function AccountPage({ onLogout, browserRequests }: { onLogout: () => void; browserRequests: ApprovalRequest[] }) {
   usePageTitle("Account");
   const { data, error, loading, reload } = useLoad(async () => {
-    const r = await api<Account>("/api/account");
+    const r = await api<Account>("/api/account").catch(async (e) => { // the server is away: the page is about what this browser has
+      if ((e as Error).name !== "ServerAway") throw e;
+      return { ok: true, data: { accountId: await restoreAccount() } as Account };
+    });
     if (!r.ok) throw new Error("failed to load account");
     return r.data;
   }, []);
@@ -147,12 +152,12 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <AccountKeySection requests={browserRequests} />
           <Appearance />
           <MentorSettings />
-          <EncryptedDashboard />
+          {!STATIC && <EncryptedDashboard />}
           <FindDevices />
           <TurnRelays />
           <DeviceKeys />
           <Notifications />
-          <UsageStatistics />
+          {!STATIC && <UsageStatistics />}
           <Section title="Security">
             <Disclosure icon="shield" title="Security activity" meta={<span class="small">kept by each device</span>}><Activity /></Disclosure>
           </Section>

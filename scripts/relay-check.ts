@@ -68,7 +68,7 @@ try {
   const go = (hash: string) => ev(`location.hash = ${JSON.stringify(hash)}`);
   const shot = async (name: string) => { if (process.env.SHOTS) writeFileSync(join(process.env.SHOTS, name + ".png"), Buffer.from((await cdp.send<any>("Page.captureScreenshot", {}, sid)).data, "base64")); };
 
-  await cdp.send("Page.navigate", { url: B + "/" }, sid);
+  await cdp.send("Page.navigate", { url: B + "/#login" }, sid);
   await until(says("Use recovery code"));
   await ev(`[...document.querySelectorAll('button')].find(b => b.textContent === 'Use recovery code').click()`);
   await until(`!!document.querySelector('#code')`);

@@ -64,7 +64,7 @@ try {
   console.log("PASS replay rejected and password routes retired");
   browser = await launch({ width: 1024, height: 768 });
   const { cdp } = browser;
-  async function open(hash = "") {
+  async function open(hash = "#login") {
     const { browserContextId } = await cdp.send<any>("Target.createBrowserContext", {});
     const { targetId } = await cdp.send<any>("Target.createTarget", { browserContextId, url: origin + "/" + hash });
     const { sessionId } = await cdp.send<any>("Target.attachToTarget", { targetId, flatten: true });
@@ -181,6 +181,8 @@ try {
   console.log("PASS revoked browser disconnected and denied reentry");
   await restored.evaluate("location.hash='#/account'; window.confirm = () => true");
   await restored.click("Sign out and forget this browser");
+  await restored.wait("!!document.querySelector('.land')"); // nobody's browser any more: the first page
+  await restored.evaluate("location.hash = '#login'");
   await restored.wait("document.body.innerText.includes('Create new account')");
   await restored.evaluate("location.reload()");
   await restored.wait("document.body.innerText.includes('Create new account')");

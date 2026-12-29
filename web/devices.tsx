@@ -1,4 +1,6 @@
 import { lastCopyWarning } from "./recoveryui.tsx";
+import { BASE, STATIC } from "./build.ts";
+import { SetupDevice } from "./setupui.tsx";
 import { LocalBadge } from "./local.tsx";
 import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
@@ -41,6 +43,11 @@ const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= DIRECT_UPDATE_PROT
  * enter the code printed by the device in a browser that holds the account key.
  */
 function AddDevice({ onClose }: { onClose: () => void }) {
+  const [by, setBy] = useState<"server" | "relays">(STATIC ? "relays" : "server");
+  if (by === "relays") return <SetupDevice onClose={onClose} {...(STATIC ? {} : { onServer: () => setBy("server") })} />;
+  return <AddWithServer onClose={onClose} onRelays={() => setBy("relays")} />;
+}
+function AddWithServer({ onClose, onRelays }: { onClose: () => void; onRelays: () => void }) {
   const [install, setInstall] = useState<{ command: string; enrollment: string; expiresInSec: number } | null>(null);
   const [plat, setPlat] = useState(/Win/i.test(navigator.platform) ? "windows" : /Mac/i.test(navigator.platform) ? "macos" : "linux");
   const [busy, setBusy] = useState(false);
@@ -88,6 +95,7 @@ function AddDevice({ onClose }: { onClose: () => void }) {
         </Field>
         {error && <Notice tone="warn">{error}</Notice>}
         <Button primary block disabled={busy} onClick={gen}>Generate install command</Button>
+        <Button ghost block disabled={busy} onClick={onRelays}>Add it without the server</Button>
       </> : <>
         <ol class="steps-list small">
           <li>Run this on the device within {Math.ceil(install.expiresInSec / 60)} minutes.</li>
@@ -174,7 +182,7 @@ export function DevicesPage() {
                   <div class="card-title row"><span class="cluster"><Icon name="monitor" size={18} />{d.favorite && "★ "}{d.name}{d.online && <LocalBadge dev={d.id} />}</span>{d.group && <Badge>{d.group}</Badge>}</div>
                   <div class="device-meta"><span>{d.os}/{d.arch}</span><span>v{d.version || "?"}</span><span>{d.online ? "Online" : seen(d.last_seen)}</span>
                     {(d.freshness === "outdated" || d.refused) && <Badge tone="warn">{approvalHeld(d) ? "Update approved" : d.refused ? "Approve update" : "Update available"}</Badge>}
-                    {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">Newer than server</Badge>}</div>
+                    {(d.freshness === "ahead" || d.protocolAhead) && <Badge tone="accent">{STATIC ? "Newer than the release" : "Newer than server"}</Badge>}</div>
                 </div>
                 <Icon name="chevron-right" class="faint" />
               </div>
@@ -330,7 +338,7 @@ function TunnelsSection({ id, online }: { id: string; online: boolean }) {
     <Section title="Tunnels" action={d && total > 0 ? <Button sm ghost danger icon="x" disabled={!!busy}
       onClick={() => { if (confirm("Close every tunnel on this device? Tunnels opened here are removed, nothing stays exposed, and open connections end at once.")) void run("all", "tunnel.killAll", {}, "All tunnels closed"); }}>Close all</Button> : undefined}>
       {t.error && !d && <ErrorBox msg={t.error} retry={t.reload} />}
-      {d && none && <p class="faint xs">No tunnels. Expose a port on this device with <code>doroko expose &lt;port&gt;</code>, or open another device's port here with <code>doroko tunnel add &lt;device&gt; &lt;port&gt;</code>. Everything is end-to-end encrypted: this server only relays it.</p>}
+      {d && none && <p class="faint xs">No tunnels. Expose a port on this device with <code>doroko expose &lt;port&gt;</code>, or open another device's port here with <code>doroko tunnel add &lt;device&gt; &lt;port&gt;</code>. Everything is end-to-end encrypted{STATIC ? "." : ": this server only relays it."}</p>}
       {d && d.opened.length > 0 && <>
         <p class="small"><b>Opened here</b> <span class="faint xs">(localhost on this device leads to another device)</span></p>
         <div class="list">{d.opened.map((x) => (
@@ -388,9 +396,9 @@ export function DevicePage({ id }: { id: string }) {
   const updateDaemon = async (force = false, cliRequest?: string) => {
     try {
       // the approval names exactly the signed release the server offers now; the device checks both before it installs anything
-      const res = await fetch("/release.sig.json", { cache: "no-store" });
+      const res = await fetch(BASE + "release.sig.json", { cache: "no-store" });
       const signed: unknown = res.ok ? await res.json() : null;
-      if (!validateSignedReleaseShape(signed)) throw new Error("This server has no signed release to install.");
+      if (!validateSignedReleaseShape(signed)) throw new Error("There is no signed release here to install.");
       if (signed.manifest.version !== dev.data?.latest) throw new Error("The release changed. Refresh the device page.");
       const approval = await approveUpdate(id, signed, cliRequest);
       if (cliRequest) {
@@ -474,7 +482,7 @@ export function DevicePage({ id }: { id: string }) {
           </Notice>
         )}
         {(d.freshness === "ahead" || d.protocolAhead) && (
-          <Notice tone="accent">This device runs a newer daemon (v{d.version}, protocol {d.protocol}) than the server (v{d.latest}). Update the server to match.</Notice>
+          <Notice tone="accent">This device runs a newer daemon (v{d.version}, protocol {d.protocol}) than {STATIC ? "the latest release" : "the server"} (v{d.latest}).{!STATIC && " Update the server to match."}</Notice>
         )}
 
 
@@ -539,7 +547,7 @@ export function DevicePage({ id }: { id: string }) {
                 <dt>Name</dt><dd>{d.name}</dd>
                 <dt>System</dt><dd>{d.os}/{d.arch}</dd>
                 <dt>Daemon</dt><dd>v{d.version || "?"} <span class="faint">(protocol {d.protocol ?? 1})</span></dd>
-                <dt>Server offers</dt><dd>v{d.latest ?? "?"}</dd>
+                {(!STATIC || d.latest) && <><dt>{STATIC ? "Latest release" : "Server offers"}</dt><dd>v{d.latest || "?"}</dd></>}
                 <dt>Last seen</dt><dd>{d.online ? "now" : d.last_seen ? ago(d.last_seen) + " ago" : "not known"}</dd>
                 <dt>ID</dt><dd class="mono">{d.id}</dd>
                 <dt>Encryption key</dt><dd>{d.fingerprint ? <><span class="mono">{d.fingerprint}</span><span class="faint xs"> · compare with <span class="mono">doroko fingerprint</span> on the device. Agents on your devices use it for end-to-end encrypted messages and commands.</span></> : <span class="faint">none yet (update the device)</span>}</dd>

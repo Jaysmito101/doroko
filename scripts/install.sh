@@ -1,23 +1,33 @@
 #!/bin/sh
 # Doroko installer (Linux + macOS). Approve updates in the dashboard.
-#   enroll: curl -fsSL <server>/install.sh | DOROKO_TOKEN='...' sh
+#   enroll:           curl -fsSL <server>/install.sh | DOROKO_TOKEN='...' sh
+#   without a server: curl -fsSL <site>/install.sh | DOROKO_ACCOUNT='...' sh
 set -eu
 umask 077
 SERVER='{{SERVER}}'
+DOWNLOAD='{{DOWNLOAD}}'
+RELAYS='{{RELAYS}}'
 HASHES='{{HASHES}}'
 PUBKEYS='{{PUBKEYS}}'
 KEY_FINGERPRINT='{{RELEASE_FINGERPRINT}}'
 TOKEN="${DOROKO_TOKEN:-}"; unset DOROKO_TOKEN
 ACCOUNT="${DOROKO_ACCOUNT:-}"; unset DOROKO_ACCOUNT
 ALLOW_UNSIGNED="${DOROKO_ALLOW_UNSIGNED_INSTALL:-0}"
+ALONE=0; [ -z "$TOKEN" ] && [ -n "$ACCOUNT" ] && ALONE=1   # added through relays: connects to no server
 TOTAL=9; N=0
 
 if [ -t 1 ]; then C1='\033[36m'; C2='\033[90m'; CG='\033[32m'; CY='\033[33m'; CR='\033[31m'; C0='\033[0m'; else C1=''; C2=''; CG=''; CY=''; CR=''; C0=''; fi
+# Prints the one-time code and waits until it was entered.
+add_alone() {
+  set --
+  for r in $RELAYS; do set -- "$@" --relay "$r"; done
+  "$BIN" setup "$@"
+}
 step() { N=$((N + 1)); printf "${C1}[%s/%s] %s${C0}\n" "$N" "$TOTAL" "$1"; }
 ok()   { printf "${C2}      %s${C0}\n" "$1"; }
 die()  { printf "\n${CR}Installation failed: %s${C0}\n" "$1" >&2; exit 1; }
 
-printf '\nDoroko installer\nServer: %s\nKey SHA-256: %s\n\n' "$SERVER" "$KEY_FINGERPRINT"
+printf '\nDoroko installer\nFrom: %s\nKey SHA-256: %s\n\n' "$SERVER" "$KEY_FINGERPRINT"
 
 step "Checking this machine"
 [ "$(id -u)" -ne 0 ] || die "do not run as root; the daemon runs as your user."
@@ -51,15 +61,17 @@ BIN="$DIR/doroko"
 LINKDIR="$HOME/.local/bin"
 LINK="$LINKDIR/doroko"
 enroll_device() {
+  if [ "$ALONE" = 1 ]; then DOROKO_ACCOUNT="$ACCOUNT" "$BIN" setup --prepare || die "this device could not be set up. The error above says why."; return; fi
   DOROKO_TOKEN="$TOKEN" DOROKO_ACCOUNT="$ACCOUNT" "$BIN" enroll --server "$SERVER" || die "enrollment failed. Check the error above before generating a new command in the dashboard."
 }
 if [ -f "$DIR/config.json" ]; then
-  [ -n "$TOKEN" ] || die "already enrolled. Approve updates on the device page in a trusted browser."
+  [ -n "$TOKEN$ACCOUNT" ] || die "already enrolled. Approve updates on the device page in a trusted browser."
   ok "already enrolled. Using the installed daemon without replacing it."
   enroll_device
+  if [ "$ALONE" = 1 ]; then add_alone || exit 1; fi
   exit 0
 fi
-[ -n "$TOKEN" ] || die "generate an install command from the dashboard (it includes a one-time token)."
+[ -n "$TOKEN$ACCOUNT" ] || die "generate an install command from the dashboard (it includes a one-time token)."
 ok "new installation"
 
 step "Preparing a private install folder"
@@ -113,18 +125,18 @@ step "Downloading the Doroko daemon"
 tmp="$BIN.new"
 packed=0
 if command -v gzip >/dev/null 2>&1; then
-  code=$(curl -sIL --proto '=https,http' -o /dev/null -w '%{http_code}' "$SERVER/dl/$plat.gz" 2>/dev/null || true)
+  code=$(curl -sIL --proto '=https,http' -o /dev/null -w '%{http_code}' "$DOWNLOAD$plat.gz" 2>/dev/null || true)
   [ "$code" = 200 ] && packed=1   # otherwise a server without packed builds
 fi
 if [ "$packed" = 1 ]; then
-  curl -fL --proto '=https,http' --progress-bar -o "$tmp.gz" "$SERVER/dl/$plat.gz" || { rm -f "$tmp.gz"; die "download failed"; }
+  curl -fL --proto '=https,http' --progress-bar -o "$tmp.gz" "$DOWNLOAD$plat.gz" || { rm -f "$tmp.gz"; die "download failed"; }
   ok "$(du -h "$tmp.gz" | awk '{print $1}') downloaded"
   # never more than the signed size (one byte over is enough to fail the check below)
   if [ -n "${want_size:-}" ]; then gzip -dc "$tmp.gz" 2>/dev/null | head -c "$((want_size + 1))" > "$tmp" || true
   else gzip -dc "$tmp.gz" > "$tmp" || { rm -f "$tmp" "$tmp.gz"; die "the download could not be unpacked"; }; fi
   rm -f "$tmp.gz"
 else
-  curl -fL --proto '=https,http' --progress-bar -o "$tmp" "$SERVER/dl/$plat" || die "download failed"
+  curl -fL --proto '=https,http' --progress-bar -o "$tmp" "$DOWNLOAD$plat" || die "download failed"
   ok "$(du -h "$tmp" | awk '{print $1}') downloaded"
 fi
 
@@ -228,10 +240,13 @@ UNIT
   fi
 fi
 
-step "Starting the daemon and waiting for it to connect"
+if [ "$ALONE" = 1 ]; then step "Starting the daemon and adding this device to your account"; else step "Starting the daemon and waiting for it to connect"; fi
 if [ "$SERVICE_OK" != 1 ]; then "$BIN" start || true; fi
 sleep 1
-if "$BIN" status --wait 40; then
+if [ "$ALONE" = 1 ]; then
+  if add_alone; then printf "\n${CG}Doroko is installed.${C0}\n"
+  else printf "\n${CY}Doroko is installed, but this device was NOT added yet. For a new code:  doroko setup${C0}\n"; fi
+elif "$BIN" status --wait 40; then
   printf "\n${CG}Doroko is installed and connected. The device is now online in your dashboard.${C0}\n"
 else
   printf "\n${CY}Doroko is installed, but this device has NOT connected to the server yet.${C0}\n"

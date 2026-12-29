@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, toast } from "./api.ts";
 import { relayProblem, type TurnRelay, type TurnView } from "../shared/turn.ts";
+import { STATIC } from "./build.ts";
 import { forgetIce } from "./rtcrpc.ts";
 import { addRelay, removeRelay, turnSettings } from "./turn.ts";
 import { Button, Card, Field, Section, Segmented, Sheet } from "./ui.tsx";
@@ -33,12 +34,12 @@ export function TurnRelays() {
     <Section title="Relay" action={<Button sm icon="plus" onClick={() => setAdding(true)}>Add TURN</Button>}>
       <Card class="stack">
         <p class="faint small">For when your browser and a device, or two devices, cannot reach each other directly (strict firewalls, carrier NAT). A relay only forwards packets that are encrypted end to end.</p>
-        <div class="row">
+        {!STATIC && <div class="row">
           <div><div class="card-title">Doroko server</div>
             <div class="faint small">{own && !own.allowed ? "Turned off by whoever runs this server" : "Last resort when nothing else connects. Not for video or remote desktop. The server sees which devices talk, when and how much, never what."}</div></div>
           <Segmented label="Relay through the Doroko server" value={own?.on ? "on" : "off"} disabled={!own?.allowed || busy} onChange={(v) => void turnOwn(v === "on")} options={[["on", "On"], ["off", "Off"]]} />
-        </div>
-        <p class="faint small">Or your own TURN servers, such as coturn on a small machine. Your devices keep them and share them with each other; the Doroko server never gets them.</p>
+        </div>}
+        <p class="faint small">{STATIC ? "Use your own TURN servers" : "Or your own TURN servers"}, such as coturn on a small machine. Your devices keep them and share them with each other{STATIC ? "" : "; the Doroko server never gets them"}.</p>
         {problem && <p class="faint small">{problem}</p>}
         {list && !list.length && <p class="faint small">{own?.on ? "No TURN relay set up." : "No relay set up: only direct connections are possible."}</p>}
         {list && list.length > 0 && <div class="list">{list.map((e) => (

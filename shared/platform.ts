@@ -16,5 +16,8 @@ export function platformKeys(platform: string, arch: string): string[] {
   return glibc ? (musl && musl !== glibc ? [glibc, musl] : [glibc]) : [];
 }
 
+/** What a release calls the build for a platform (scripts/build-daemon.ts). */
+export const buildName = (platform: string) => `doroko-daemon-${platform}${platform.startsWith("windows-") ? ".exe" : ""}`;
+
 /** Which C library THIS program was built for. The musl builds are compiled with DOROKO_LIBC=musl baked in (scripts/build-daemon.ts). */
 export const builtLibc = (): Libc => (process.env.DOROKO_LIBC === "musl" ? "musl" : "glibc");

@@ -1,10 +1,13 @@
 # Doroko installer (Windows). Approve updates in the dashboard.
-#   enroll:  $env:DOROKO_TOKEN='...'; irm <server>/install.ps1 | iex
+#   enroll:            $env:DOROKO_TOKEN='...'; irm <server>/install.ps1 | iex
+#   without a server:  $env:DOROKO_ACCOUNT='...'; irm <site>/install.ps1 | iex
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
 
 $Server         = '{{SERVER}}'
+$Download       = '{{DOWNLOAD}}'
+$Relays         = '{{RELAYS}}'
 $Sha256         = '{{SHA256}}'
 $PubKeysRaw     = '{{PUBKEYS}}'
 $KeyFingerprint = '{{RELEASE_FINGERPRINT}}'
@@ -18,6 +21,7 @@ $Token          = $env:DOROKO_TOKEN
 $env:DOROKO_TOKEN = $null   # don't leak into child processes
 $AccountCode = $env:DOROKO_ACCOUNT
 $env:DOROKO_ACCOUNT = $null
+$Alone          = -not $Token -and $AccountCode   # added through relays: connects to no server
 $Total          = 9
 $n              = 0
 
@@ -169,7 +173,19 @@ function Expand-Build([string]$From, [string]$To, [long]$Max) {
   } finally { $in.Dispose() }
 }
 
+# Prints the one-time code and waits until it was entered.
+function Add-DorokoAlone {
+  $extra = @(); foreach ($r in ($Relays -split ' ')) { if ($r) { $extra += '--relay'; $extra += $r } }
+  & $Exe setup @extra
+}
+
 function Register-DorokoDevice {
+  if ($Alone) {
+    $env:DOROKO_ACCOUNT = $AccountCode
+    try { & $Exe setup --prepare; if ($LASTEXITCODE -ne 0) { throw 'This device could not be set up. The error above says why.' } }
+    finally { $env:DOROKO_ACCOUNT = $null }
+    return
+  }
   $env:DOROKO_TOKEN = $Token
   $env:DOROKO_ACCOUNT = $AccountCode
   try { & $Exe enroll --server $Server; if ($LASTEXITCODE -ne 0) { throw 'Enrollment failed. Check the error above before generating a new command in the dashboard.' } }
@@ -179,7 +195,7 @@ function Register-DorokoDevice {
 function Install-Doroko {
   Write-Host ''
   Write-Host 'Doroko installer' -ForegroundColor White
-  Write-Host "Server: $Server"
+  Write-Host "From: $Server"
   Write-Host "Key SHA-256: $KeyFingerprint" -ForegroundColor DarkGray
   Write-Host ''
 
@@ -188,12 +204,13 @@ function Install-Doroko {
   $me = [System.Security.Principal.WindowsIdentity]::GetCurrent()
   if ($me.IsSystem) { throw 'Do not run Doroko as SYSTEM; run as your normal user account.' }
   if (Test-Path -LiteralPath (Join-Path $Dir 'config.json')) {
-    if (-not $Token) { throw 'Already enrolled. Approve updates on the device page in a trusted browser.' }
+    if (-not $Token -and -not $Alone) { throw 'Already enrolled. Approve updates on the device page in a trusted browser.' }
     Ok 'Already enrolled. Using the installed daemon without replacing it.'
     Register-DorokoDevice
+    if ($Alone) { Add-DorokoAlone }
     return
   }
-  if (-not $Token) { throw 'Generate an install command from the dashboard (it includes a one-time token).' }
+  if (-not $Token -and -not $Alone) { throw 'Generate an install command from the dashboard (it includes a one-time token).' }
   Ok 'new installation'
 
   Step 'Preparing a private install folder'
@@ -238,13 +255,13 @@ function Install-Doroko {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $gz = "$New.gz"
   $packed = $false
-  try { Invoke-WebRequest -UseBasicParsing -Uri "$Server/dl/windows-x64.gz" -OutFile $gz; $packed = $true }
+  try { Invoke-WebRequest -UseBasicParsing -Uri "${Download}windows-x64.gz" -OutFile $gz; $packed = $true }
   catch { if ([int]$_.Exception.Response.StatusCode -ne 404) { throw } }   # a server without packed builds
   if ($packed) {
     $got = (Get-Item $gz).Length
     try { Expand-Build $gz $New $wantSize } finally { Remove-Item -Force $gz -ErrorAction SilentlyContinue }
     Ok ('{0:N1} MB received, {1:N1} MB unpacked' -f ($got / 1MB), ((Get-Item $New).Length / 1MB))
-  } else { Invoke-WebRequest -UseBasicParsing -Uri "$Server/dl/windows-x64" -OutFile $New }
+  } else { Invoke-WebRequest -UseBasicParsing -Uri "${Download}windows-x64{{EXE}}" -OutFile $New }
   Ok ('{0:N1} MB in {1:N1}s' -f ((Get-Item $New).Length / 1MB), $sw.Elapsed.TotalSeconds)
 
   Step 'Verifying the download (SHA-256 and size)'
@@ -302,14 +319,17 @@ Loop
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
   Ok "scheduled task '$TaskName' registered"
 
-  Step 'Starting the daemon and waiting for it to connect'
+  if ($Alone) { Step 'Starting the daemon and adding this device to your account' } else { Step 'Starting the daemon and waiting for it to connect' }
   Start-ScheduledTask -TaskName $TaskName
   Start-Sleep -Milliseconds 800
-  & $Exe status --wait 40
+  if ($Alone) { Add-DorokoAlone } else { & $Exe status --wait 40 }
   $connected = ($LASTEXITCODE -eq 0)
 
   Write-Host ''
-  if ($connected) {
+  if ($Alone) {
+    if ($connected) { Write-Host 'Doroko is installed.' -ForegroundColor Green }
+    else { Write-Host 'Doroko is installed, but this device was NOT added yet. For a new code:  doroko setup' -ForegroundColor Yellow }
+  } elseif ($connected) {
     Write-Host 'Doroko is installed and connected. The device is now online in your dashboard.' -ForegroundColor Green
   } else {
     Write-Host 'Doroko is installed, but this device has NOT connected to the server yet.' -ForegroundColor Yellow

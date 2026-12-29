@@ -201,8 +201,9 @@ for all your devices at once:
 - **Server first**: the other way round.
 
 A device that is already connected always comes before both. The list starts with four public Nostr relays and holds up to six; you can add your own.
-**Test** sends a message from this browser and back. The device page says what introduced the two, such as *Met through nos.lol*. Adding devices and
-browsers, and signing in, still need the server. A relay that was down is tried again after at most about 6 minutes.
+**Test** sends a message from this browser and back. The device page says what introduced the two, such as *Met through nos.lol*. The list of
+devices goes by both: with relays on, a device is online when the server has it or when it answers through a relay. Pairing browsers and signing in
+still need the server, unless you use the static version below. A relay that was down is tried again after at most about 6 minutes.
 
 Traffic is peer to peer whenever there is a path. A relay (your TURN server, or the Doroko server if you turned it on) is used only while there is
 none; the top bar then says *Via server relay* or *Via TURN relay*, as do the device page and the network map. Doroko keeps looking for a direct
@@ -212,7 +213,49 @@ device. With both relays on, the one that answers faster is used. When the serve
 - an open dashboard keeps working with every device it is connected to, and reaches others through them;
 - a dashboard opened again starts from this browser's own copy: the app, the device list, chats and calendars it has seen. With public relays on
   it finds your devices through them. Without, it can connect to them again when the server is back;
-- anything that belongs to the server waits: adding devices, account changes.
+- anything that belongs to the server waits: pairing browsers, install commands, account changes.
+
+#### Without a server
+
+A device does not have to use the server. **Devices → Add device → Add it without the server** shows a command for it, and `doroko setup <account code>` does
+the same where Doroko is already installed. The device prints a one-time code (5 groups of 4, good for 10 minutes) to enter in the browser; the two then
+meet through public relays, and each proves to the other that it knows the code. If you already have devices, relays must be on first.
+
+```sh
+doroko setup <account code>     # add this device to an account without a server (--relay wss://… for relays of your own)
+doroko server                   # which server this device uses, if any
+doroko server https://…         # use one from now on
+doroko server off               # stop; it is then found through relays, which must be on
+```
+
+**The static version** is the same dashboard as plain files, for any web host: `bun run build:static` puts it in `dist/static`, and it works in a folder of a
+site too. Your account is then only in your browsers and on your devices. It differs from the server version:
+
+| | With a server | Static |
+|---|---|---|
+| Chats, files, Git, shell, agents, calendar, notifications | Yes | Yes |
+| Finding devices | Server, relays or both | Relays only |
+| Another browser | QR code, link or recovery | `doroko account recover --relays` on a device, and your recovery code |
+| When no direct path exists | Doroko server's relay or your TURN relay | Your TURN relay |
+| Installing and updating devices | From the server | From your GitHub Releases |
+| Usage statistics | Optional | None |
+
+The recovery file alone brings back the account there, but not where the devices are, so use a device when one still runs.
+
+**On GitHub Pages:** `.github/workflows/pages.yml` builds and publishes it on every push to `main` and after every release.
+
+1. Push the repository to GitHub, and choose *Settings → Pages → Source → GitHub Actions*.
+2. For installing and updating devices, publish a signed release: set up the signing key as for `release.yml`, then push a `v*` tag. A signed release is good
+   for 90 days, so publish a new one before that. Without one the site works, but has no installer.
+3. Optionally set the repository variable `DOROKO_PUBLIC_RELAYS` to relays of your own, with spaces between.
+
+Elsewhere, set `DOROKO_SITE`, `DOROKO_RELEASES` and `DOROKO_RELEASE_FILE` for the build (see `scripts/build-web.ts`).
+
+- **Give it an address of its own.** All project pages at `<name>.github.io` count as one site to a browser, so a script on any of them could read your account key.
+  Use a custom domain, or a GitHub account with no other pages.
+- **Keep that address.** Browsers store your key for it alone. At a new one you have to recover your account.
+- **Whoever can change the site can change the code that holds your key.** Protect the repository and its `main` branch as you would the server.
+- GitHub Pages cannot send security headers, so the page carries its own rules and does not open inside another site's frame.
 
 ### Live updates
 
@@ -425,3 +468,5 @@ gets. **Clear** (trash icon) deletes the log on the device, everything or only e
 `bun scripts/make-icons.ts` regenerates the PNG app icons (`web/icon-*.png`, `apple-touch-icon.png`) from `web/icon.svg`; it needs the same optional `puppeteer-core` and a Chrome/Edge. The icons are committed, so you only run it if you change the SVG.
 `bun run ui-check` drives the dashboard in a real browser at phone and desktop sizes (chat, git buttons, code viewer, keyboard, accessibility) against a throwaway server, device and fake agent. It is optional: it needs `bun add -d puppeteer-core` and Chrome, Edge or Chromium (or `CHROME_PATH`), and otherwise prints that it was skipped.
 `bun scripts/visual-check.ts` uses `puppeteer-core` and `CHROME_PATH` to exercise the visual player and all four code guides at phone and desktop widths. Set `SHOTS` to an existing folder to save screenshots.
+`bun scripts/landing-check.ts` checks the first page and the sample of the app on it (`web/demo`: the app's own components with made-up data).
+`bun scripts/static-check.ts` checks the static version and devices without a server in a real browser, with relays of its own.

@@ -1,11 +1,15 @@
-import { mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { refreshAgentEnv } from "./agentenv.ts";
 import { hostname, platform, arch } from "node:os";
 import { join } from "node:path";
 import { watchServer, retryDelay } from "./serverconnection.ts";
 import { parseServerMsg } from "../shared/protocol.ts";
 import { DAEMON_VERSION, MIN_PEER_PROTOCOL, PROTOCOL_VERSION, cmpVersion, protocolOk } from "../shared/version.ts";
-import { checkServer, enrolled, loadConfig, type Config } from "./config.ts";
+import { checkServer, enrolled, hasServer, loadConfig, saveConfig, type Config, type ServerConfig } from "./config.ts";
+import * as setup from "./setup.ts";
+import { SETUP_MINUTES } from "../shared/setup.ts";
+import { meets, relayName } from "../shared/meet.ts";
+import * as meeting from "./meeting.ts";
 import { createHash, randomBytes } from "node:crypto";
 import * as account from "./account.ts";
 import { enrollPurpose } from "../shared/identity.ts";
@@ -19,7 +23,7 @@ import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel, s
 import { exposePort, unexposePort } from "./policycli.ts";
 import { tunnelPolicy } from "./policy.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
-import { configDir, configPath } from "./paths.ts";
+import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, undenyPath } from "./policycli.ts";
@@ -53,7 +57,7 @@ async function enroll(serverArg: string) {
   // Already set up for this server: it stays the device it is. Otherwise its id comes from the machine, so the same one is not added twice
   // when its settings were lost; only when another device of the account answers to that id, it takes a random one.
   let prev: Config | null = null;
-  try { if (enrolled()) { const c = loadConfig(); if (new URL(c.server).origin === server) prev = c; } } catch {}
+  try { if (enrolled()) { const c = loadConfig(); if (!c.server || new URL(c.server).origin === server) prev = c; } } catch {}
   const startOver = () => { dropIdentity(configDir()); account.reset(); }; // a removed key never counts again: it takes a new one, and the owner's approval
   const st = account.state();
   if (st?.revoked?.revoked.includes(st.cred.pk) || (prev && readStatus()?.state === "revoked")) startOver();
@@ -76,20 +80,65 @@ async function enroll(serverArg: string) {
     else throw new Error("the server sent an invalid enrollment");
   }
   rmSync(join(configDir(), "status.json"), { force: true }); // the server accepted this machine: clear any old "removed" marker
-  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(configPath(), JSON.stringify({ server, deviceId } satisfies Config), { mode: 0o600 });
-  try { chmodSync(configPath(), 0o600); } catch {}
+  saveConfig({ server, deviceId });
   console.log(member ? `already belongs to your account on ${server}: kept this device (no duplicate added)` : "enrolled with " + server);
   await trustFromInstall();
 }
 
-const REMOVED_MSG = "This device was removed from its account, so its access no longer works. Run `doroko uninstall` to clean up, or generate a new install command in the dashboard to enroll again.";
+/**
+ * `doroko setup [account code]`: add this device without a Doroko server (shared/setup.ts), or authorize one whose server cannot be reached.
+ * `--prepare` only writes down whose device it is: the installer runs that first, and the rest once the daemon runs.
+ */
+async function setupCmd(args: string[]) {
+  const relays: string[] = [], words: string[] = [];
+  for (let i = 0; i < args.length; i++) if (args[i] === "--relay") relays.push(args[++i] ?? ""); else if (!args[i]!.startsWith("--")) words.push(args[i]!);
+  const code = words.join("") || process.env.DOROKO_ACCOUNT || "", st = account.state();
+  if (st?.revoked?.revoked.includes(st.cred.pk) || (enrolled() && readStatus()?.state === "revoked")) { dropIdentity(configDir()); account.reset(); rmSync(join(configDir(), "status.json"), { force: true }); }
+  if (account.pinned()) { console.log(`This device already belongs to account key ${fingerprint(account.pinned()!)}. To move it to another account, run first: doroko account reset`); return; }
+  if (code) console.log(`Account key ${account.trust(code).fingerprint}`);
+  const acct = account.expected();
+  if (!acct) throw new Error("usage: doroko setup <account code>   (Doroko shows it under Devices → Add device)");
+  if (!enrolled()) {
+    const hw = machineHash(undefined);
+    saveConfig({ deviceId: hw ? createHash("sha256").update(hw).digest("base64url").slice(0, 16) : randomBytes(12).toString("base64url") });
+  }
+  if (args.includes("--prepare")) return;
+  if (!runningDaemon()) console.log("Starting Doroko in the background... " + startDaemon());
+  const got = await setup.begin(acct, relays), until = Date.now() + SETUP_MINUTES * 60_000;
+  console.log(`\nEnter this code in Doroko, under Devices → Add device:\n\n     ${got.code}\n\nIt works once, within ${SETUP_MINUTES} minutes. This device waits at ${got.relays.map(relayName).join(", ")}.`);
+  while (Date.now() < until) {
+    await Bun.sleep(1000);
+    if (account.pinned()) { console.log("\nThis device now belongs to your account. You can close this."); return; }
+  }
+  setup.clear();
+  throw new Error("nobody entered the code in time. Run doroko setup again for a new one.");
+}
+
+/** `doroko server [address | off]`: whether this device also connects to a Doroko server. */
+async function serverCmd(args: string[]) {
+  const cfg = loadConfig(), to = args[0];
+  if (!to) { console.log(cfg.server ? `Connects to ${cfg.server}\nStop using a server:  doroko server off` : "Uses no Doroko server: browsers and your other devices find it through relays.\nUse one:  doroko server https://doroko.example.com"); return; }
+  if (!account.pinned()) throw new Error("authorize this device for your account first");
+  if (to === "off") {
+    if (!cfg.server) { console.log("This device uses no server already."); return; }
+    if (!meets(peerruntime.meetSettings())) throw new Error("without a server this device can only be found through relays, and those are off. Turn them on first: Account → Finding devices → Relays first");
+    const { server, secret: _, ...rest } = cfg;
+    saveConfig({ ...rest, app: new URL(server).origin, releases: undefined });
+    console.log(`No longer connects to ${server}. It is only asked for updates, when you check for one.`);
+  } else {
+    const server = checkServer(to).origin;
+    saveConfig({ ...cfg, server });
+    console.log(`Connects to ${server} from now on.`);
+  }
+  if (runningDaemon()) { console.log(await stopDaemon()); console.log(startDaemon()); }
+}
+
+const REMOVED_MSG = "This device was removed from its account, so its access no longer works. Run `doroko uninstall` to clean up, or add it again: Doroko shows the command under Devices → Add device.";
 
 // ---------------- the daemon (foreground; started by the OS service or `doroko start`) ----------------
 function run() {
   const cfg = loadConfig();
   account.onChange(() => uplink.hello());
-  const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device";
   const logger = new Logger(configDir());
   assertSafeExecution(logger);
   peerruntime.init(logger);
@@ -102,6 +151,7 @@ function run() {
   recoverContinuations(logger);
   void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
+  setup.watch(logger); // `doroko setup` waits for a browser through this daemon
   updaterequest.watch(logger); // `doroko update` in a terminal here asks the browsers through this daemon
   let attempt = 0;
   let ws: WebSocket | null = null;
@@ -119,15 +169,34 @@ function run() {
   for (const sig of ["SIGINT", "SIGTERM"] as const)
     process.on(sig, () => { logger.info(`received ${sig}, shutting down`); setStatus({ state: "stopping" }); setTimeout(() => process.exit(0), 100); });
 
-  logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}, server ${cfg.server}`);
+  logger.info(`daemon ${VERSION} starting (${platform()}/${arch()}), pid ${process.pid}, ${cfg.server ? `server ${cfg.server}` : "no server"}`);
 
-  const removedFromServer = () => {
+  const removed = () => {
     logger.warn("this device was removed from its account; stopping. Run `doroko uninstall` to clean up.");
     setStatus({ state: "revoked", lastError: REMOVED_MSG, nextRetryAt: 0 });
     setTimeout(() => process.exit(0), 300); // exit 0: no supervisor restarts a device its owner removed
   };
 
-  const connect = () => {
+  /** Without a server there is nothing to connect to: browsers and devices come in through the relays (daemon/meeting.ts), or the local network. */
+  const alone = () => {
+    let was = "", moved = false;
+    const look = () => {
+      const s = account.state();
+      if (s?.revoked?.revoked.includes(s.cred.pk)) return removed();
+      if (s && !moved) { moved = true; void migrateLocalSchedules(logger); }
+      const all = meeting.view().relays, up = all.filter((r) => r.state === "open").length, relays = all.length ? `${up} of ${all.length} relays` : "";
+      const lastError = !s ? "not added to an account yet. Run: doroko setup" : !all.length ? "relays are off and this device uses no server, so only your devices on the same network find it. Turn them on (Account → Finding devices) or run: doroko server https://…"
+        : up ? "" : "none of the relays can be reached right now";
+      if (was === (was = JSON.stringify([relays, lastError]))) return;
+      setStatus({ state: s && up ? "connected" : "disconnected", relays, lastError, nextRetryAt: 0 });
+      logger[lastError ? "warn" : "info"](lastError || `can be found through ${relays}`);
+    };
+    look();
+    setInterval(look, 2000);
+  };
+
+  const connect = (cfg: ServerConfig) => {
+    const wsUrl = cfg.server.replace(/^http/, "ws") + "/ws/device", again = () => connect(cfg);
     setStatus({ state: "connecting", nextRetryAt: 0 });
     // The old secret is only for a device from before 0.5.15 that was never authorized: it has nothing else to show yet.
     const sock = new WebSocket(wsUrl, (cfg.secret && !account.pinned() ? { headers: { authorization: `Bearer ${cfg.deviceId}.${cfg.secret}` } } : {}) as any);
@@ -186,17 +255,17 @@ function run() {
       // What runs over WebRTC stays up without the server: dashboard channels and their watches (daemon/rtcrpc.ts), remote shells,
       // remote desktop video, channels between devices and direct file transfers. Each ends on its own when its peer goes away.
       // So do the sessions that set up channels: a browser may come in through another device meanwhile.
-      if (ev.code === 4001) return removedFromServer(); // removed in the dashboard while connected
+      if (ev.code === 4001) return removed(); // removed in the dashboard while connected
       if (ev.code === 4002) { // the server refuses this (too old) daemon: keep the explanation set by the "incompatible" message, retry slowly
         logger.warn("the server refused this daemon as too old; retrying in 60s");
         setStatus({ state: "disconnected", nextRetryAt: Date.now() + 60_000 });
-        setTimeout(connect, 60_000);
+        setTimeout(again, 60_000);
         return;
       }
       if (ev.code === 4003) {
         const msg = "the server does not know this device: it was never authorized for an account (or that took too long). Generate a new install command in the dashboard and run it here.";
         logger.warn(msg); setStatus({ state: "disconnected", lastError: msg, nextRetryAt: Date.now() + 60_000 });
-        setTimeout(connect, 60_000);
+        setTimeout(again, 60_000);
         return;
       }
       const delay = retryDelay(attempt++);
@@ -204,11 +273,11 @@ function run() {
       // Keep local jobs and authenticated WebRTC sessions alive even through long outages.
       logger.warn(`disconnected: ${why}; retry in ${Math.round(delay / 1000)}s`);
       setStatus({ state: "disconnected", lastError: why, attempt, nextRetryAt: Date.now() + delay });
-      setTimeout(connect, delay);
+      setTimeout(again, delay);
     };
     sock.onerror = (ev: any) => { errMsg = String(ev?.message ?? ev?.error?.message ?? "connection failed").slice(0, 160); }; // onclose handles reconnect
   };
-  connect();
+  if (hasServer(cfg)) connect(cfg); else alone();
 }
 
 // ---------------- CLI ----------------
@@ -224,10 +293,11 @@ async function probeServer(server: string): Promise<string> {
 function describe(st: DaemonStatus | null): string {
   if (st?.state === "revoked") return "REMOVED from its account (access revoked)";
   if (!st) return "not running";
-  if (st.state === "connected") return `connected for ${ago(st.since)}`;
+  if (st.state === "connected") return st.relays ? `can be found through ${st.relays}` : `connected for ${ago(st.since)}`;
   if (st.state === "connecting") return "connecting...";
   if (st.state === "starting") return "starting...";
   if (st.state === "stopping") return "stopping";
+  if (st.relays !== undefined) return "cannot be found right now";
   return `disconnected ${ago(st.since)} ago, retrying${st.nextRetryAt > Date.now() ? ` in ${Math.ceil((st.nextRetryAt - Date.now()) / 1000)}s` : ""} (attempt ${st.attempt})`;
 }
 
@@ -254,9 +324,9 @@ async function status(opts: { wait: number; json: boolean }): Promise<number> {
   console.log(`  Link     ${describe(st)}`);
   const srvInfo = st?.serverVersion ? ` (v${st.serverVersion}, protocol ${st.serverProtocol})` : "";
   console.log(`  Version  ${VERSION} (protocol ${PROTOCOL_VERSION})${st?.latest && cmpVersion(st.latest, VERSION) > 0 ? `   UPDATE AVAILABLE: ${st.latest}, run \`doroko update\`` : ""}`);
-  console.log(`  Server   ${cfg.server}${srvInfo}`);
+  console.log(`  Server   ${cfg.server ? cfg.server + srvInfo : "none (doroko server https://… to use one)"}`);
   if (st?.serverProtocol && st.serverProtocol < PROTOCOL_VERSION) console.log(`  Notice   the server is older than this daemon (protocol ${st.serverProtocol} < ${PROTOCOL_VERSION}); ask the admin to update the server`);
-  if (!connected && !revoked) console.log(`  Reach    ${await probeServer(cfg.server)}`);
+  if (!connected && !revoked && cfg.server) console.log(`  Reach    ${await probeServer(cfg.server)}`);
   if (st?.lastError) console.log(`  Problem  ${st.lastError}`);
   console.log(`  Device   ${cfg.deviceId}`);
   console.log(`  Data     ${configDir()}`);
@@ -294,8 +364,8 @@ async function updateCmd(args: string[]): Promise<number> {
   const cfg = loadConfig();
   const chk = await checkUpdate(cfg);
   console.log(`  Installed  v${chk.current}  (protocol ${chk.protocol})`);
-  console.log(`  Server     v${chk.latest}  (protocol ${chk.serverProtocol})  ${cfg.server}`);
-  if (chk.state === "ahead") { console.log("\nThis daemon is NEWER than the server. Update the server instead."); return 11; }
+  console.log(`  ${cfg.server ? "Server " : "Release"}    v${chk.latest}  (protocol ${chk.serverProtocol})  ${cfg.server ?? cfg.app}`);
+  if (chk.state === "ahead") { console.log("\nThis daemon is NEWER than what is offered there."); return 11; }
   if (args.includes("--check")) {
     console.log(chk.state === "outdated" ? "\nUpdate available. Run: doroko update" : "\nUp to date.");
     return chk.state === "outdated" ? 10 : 0;
@@ -416,6 +486,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko                    make sure the daemon is running, then show its status
   doroko status [--wait S]  connection state (--wait S: wait up to S seconds to connect; --json for scripts)
   doroko start | stop | restart
+  doroko setup <account code> [--relay wss://…]   add this device without a Doroko server: prints a one-time code to enter in Doroko
+  doroko server [address | off]   connect to a Doroko server too, or stop using one (then it is only found through relays)
   doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
   doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
   doroko update [--check]   request trusted browser approval to update (--check only reports, --force requests reinstall)
@@ -456,6 +528,8 @@ async function main() {
   switch (cmd) {
     case "run": return run();
     case "enroll": { const i = rest.indexOf("--server"); await enroll(rest[i + 1] ?? ""); return; }
+    case "setup": return setupCmd(rest);
+    case "server": return serverCmd(rest);
     case "version": case "--version": case "-v": console.log(VERSION); return;
     case "help": case "--help": case "-h": console.log(HELP); return;
     case "status": {
@@ -545,7 +619,7 @@ async function main() {
 Post-quantum signatures: ${"pq" in s && s.pq ? "on" : "off (turn them on in the dashboard: Account → Account key)"}
 In the dashboard, Account shows your account key's fingerprint: the two must match. Only browsers trusted for it can reach this device.
 Recovery copy: ${hasCopy() ? "kept here. Lost all your browsers? Run: doroko account recover" : "not here yet; this device gets it when a trusted browser connects"}`
-        : "This device has no account key yet: any signed-in dashboard of its owner can reach it. Set one up in the dashboard (Account → Account key), then authorize this device.");
+        : "This device belongs to no account yet. Doroko shows how to add it under Devices → Add device.");
       return;
     }
     case "mesh": {

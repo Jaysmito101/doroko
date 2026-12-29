@@ -1,3 +1,4 @@
+import { VISUAL_FRAME, WIDGET_FRAME } from "../build.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Block } from "../../shared/agentchat.ts";
 import { VISUAL_MARKER, WIDGET_LIMITS, clampHeight } from "../../shared/widget.ts";
@@ -50,7 +51,7 @@ function Frame({ b, threadId, devId, full }: { b: W; threadId: string; devId: st
   }, [b.html, b.id, threadId, devId]);
   useEffect(() => { if (ready.current) ref.current?.contentWindow?.postMessage({ t: "data", data: b.data ?? "null" }, "*"); }, [b.data]);
   return <>
-    <iframe ref={ref} class={"widget-frame" + (full ? " full" : "")} src={b.html.startsWith(VISUAL_MARKER) ? "/widget-frame?visual=1" : "/widget-frame"} sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title={b.title} height={full ? undefined : h} />
+    <iframe ref={ref} class={"widget-frame" + (full ? " full" : "")} src={b.html.startsWith(VISUAL_MARKER) ? VISUAL_FRAME : WIDGET_FRAME} sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title={b.title} height={full ? undefined : h} />
     {(status || error) && <p class={"widget-status xs" + (error ? " err-text" : " faint")}>{error ? `Widget error: ${error}` : status}</p>}
   </>;
 }

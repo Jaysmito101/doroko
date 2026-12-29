@@ -74,7 +74,7 @@ export function parseMeet(v: unknown): MeetSettings | null {
 /** Whether relays are in use at all. */
 export const meets = (m: MeetSettings | null | undefined): m is MeetSettings => !!m && m.mode !== "off" && m.relays.length > 0;
 /** The ways in the order the owner chose. `device`: through devices that are connected already, always the nearest. */
-export function ordered<T>(mode: MeetMode, w: { device?: Way<T>[]; relay?: Way<T>; server?: Way<T> }): Way<T>[] {
+export function ordered<T>(mode: MeetMode, w: { device?: Way<T>[]; relay?: Way<T>; server?: Way<T> | undefined }): Way<T>[] {
   const relay = mode === "off" || !w.relay ? [] : [w.relay], server = w.server ? [w.server] : [];
   return [...(w.device ?? []), ...(mode === "server" ? [...server, ...relay] : [...relay, ...server])];
 }

@@ -9,6 +9,7 @@ import { hit, peek } from "./ratelimit.ts";
 import { hasBuild, packedSize, plainBuilds, readBuild } from "./builds.ts";
 import { respond, respondFile, json, err, readJson, dashboardPermissions } from "./http.ts";
 import { handleAccount } from "./account.ts";
+import { DEMO_CSP } from "./csp.ts";
 import { VISUAL_FRAME_HTML, WIDGET_FRAME_CSP, WIDGET_FRAME_HTML } from "./widgetframe.ts";
 import { deviceRequest, initDeviceRequests, type Peer } from "./devicerequests.ts";
 import { dismiss, invite, invited, join as joinAccount, proveDevice, type Known } from "./devices.ts";
@@ -29,7 +30,8 @@ import { makeRelay } from "./relay.ts";
 import { handleUsage, noteBrowser, sawActivity, sawDevice } from "./usage.ts";
 import { validateRpc, RPC_TIMEOUT_MS, RPC_DEFAULT_TIMEOUT_MS } from "../shared/rpc.ts";
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { keyFingerprint, trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
+import { installScripts } from "./installers.ts";
+import { trustedReleaseKeys, verifyConnectingDaemon, verifySignedRelease, type ReleasePublicKey, type SignedRelease } from "../shared/release.ts";
 import { fingerprint } from "../shared/fingerprint.ts";
 import { DAEMON_VERSION, DIRECT_UPDATE_PROTOCOL, PROTOCOL_VERSION, freshness, protocolOk } from "../shared/version.ts";
 
@@ -277,25 +279,7 @@ const releaseAllowed = () => Boolean(signedRelease) || (allowUnsigned && hashes.
 if (hashes.size === 0) console.warn("warning: no daemon builds in dist/daemon - run `bun run build:daemon`");
 else if (!signedRelease && !allowUnsigned) console.error("warning: daemon binaries lack a valid manifest.sig.json — /dl downloads are disabled until signed");
 
-const pubKeyLines = pubKeys.filter((k) => !k.revoked).map((k) => `${k.id} ${k.pubHex}`).join("\n");
-const primaryFp = pubKeys[0] ? await keyFingerprint(pubKeys[0].pubHex) : "";
-const tpl = (n: string) => readFileSync(join(import.meta.dir, "..", "scripts", n), "utf8");
-const scripts = {
-  "install.ps1": () => releaseAllowed() && hashes.has("windows-x64")
-    ? tpl("install.ps1")
-        .replace("{{SERVER}}", config.origin)
-        .replace("{{SHA256}}", hashes.get("windows-x64")!)
-        .replace("{{PUBKEYS}}", pubKeys.filter((k) => !k.revoked).map((k) => `${k.id}:${k.pubHex}`).join(";"))
-        .replace("{{RELEASE_FINGERPRINT}}", primaryFp)
-    : null,
-  "install.sh": () => releaseAllowed() && hashes.size
-    ? tpl("install.sh")
-        .replace("{{SERVER}}", config.origin)
-        .replace("{{HASHES}}", [...hashes].map(([p, h]) => `${p} ${h}`).join("\n"))
-        .replace("{{PUBKEYS}}", pubKeyLines)
-        .replace("{{RELEASE_FINGERPRINT}}", primaryFp)
-    : null,
-} as const;
+const scripts = releaseAllowed() ? await installScripts({ site: config.origin, download: `${config.origin}/dl/`, hashes, keys: pubKeys }) : { "install.ps1": null, "install.sh": null };
 
 // ---------- routes ----------
 type Ctx = { req: Request; url: URL; ip: string; session?: Session };
@@ -508,7 +492,7 @@ const server = Bun.serve<WsData>({
       }
       if (path === "/install.ps1" || path === "/install.sh") {
         if (!hit(`install:${ip}`, 30, 60_000)) return respond("slow down", 429);
-        const s = scripts[path.slice(1) as keyof typeof scripts]();
+        const s = scripts[path.slice(1) as keyof typeof scripts];
         return s ? respond(s, 200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" })
                  : respond("signed daemon build not available", 503);
       }
@@ -526,8 +510,10 @@ const server = Bun.serve<WsData>({
       const dashboard = path === "/" || path === "/index.html";
       const a = assets.get(dashboard ? "/index.html" : path);
       if (!a) return respond("not found", 404);
+      const demo = path === "/demo.html"; // the sample on the first page: framed there, without an origin, so its files are another origin's to it
       return respond(a.body as unknown as BodyInit, 200, {
         "Content-Type": a.type,
+        ...(demo ? { "Content-Security-Policy": DEMO_CSP, "X-Frame-Options": "SAMEORIGIN" } : /^\/(demo|index)-[a-z0-9]+\.(js|css)$/.test(path) ? { "Cross-Origin-Resource-Policy": "cross-origin" } : {}),
         // Keep Cloudflare from injecting an inline challenge into the strict-CSP dashboard.
         ...(dashboard ? { "Permissions-Policy": dashboardPermissions, "Cache-Control": "no-store, no-transform" }
           : { "Cache-Control": path === "/sw.js" || path.endsWith(".html") ? "no-store" : "public, max-age=3600" }),

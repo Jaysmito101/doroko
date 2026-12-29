@@ -35,7 +35,9 @@ export type ServerKey = { pq?: PqBundle | null; rootPk: string | null; wrapped: 
 
 import type { SignedRelease } from "../shared/release.ts";
 import { nostrBoard } from "../shared/board.ts";
-import { firstWay, PUBLIC_RELAYS } from "../shared/meet.ts";
+import { firstWay, type MeetSettings } from "../shared/meet.ts";
+import { FIRST_RELAYS, STATIC } from "./build.ts";
+import { meetSettings, saveMeet } from "./meetcopy.ts";
 import { Meeting } from "../shared/meeting.ts";
 import { streamCodec } from "./codec.ts";
 import { saveTurnCopy, turnCopy } from "./turncopy.ts";
@@ -164,6 +166,11 @@ let server: { at: number; v: ServerKey } | undefined;
  */
 export async function serverKey(fresh = false): Promise<ServerKey> {
   if (!fresh && server && Date.now() - server.at < 60_000) return server.v;
+  if (STATIC) { // there is no server to ask
+    const v = view(await savedRecord() ?? { rootPk: (await me()).cred?.acct ?? null, wrapped: null, creds: [], revoked: null });
+    server = { at: Date.now(), v };
+    return v;
+  }
   let r: { ok: boolean; status: number; data: ServerKey & { /** Browsers it saw lately. */ browsers?: AccountCred[]; old?: { creds: AccountCred[]; removed: string[] } } };
   try { r = await api!("/api/account/key" + ((await savedRecord())?.moved ? "" : "?old=1")); }
   catch (e) {
@@ -446,6 +453,8 @@ export async function savedIdentity() {
 
 /** `created`: the account is new (for the owner's own usage figures, if the server keeps any). */
 async function authenticate(client: CryptoKey, cred: AccountCred, created = false) {
+  server = undefined;
+  if (STATIC) return; // nobody to sign in to: the devices check this browser's credential themselves
   const { nonce } = await identity<{ nonce: string }>("challenge");
   const rootPk = cred.acct;
   const sig = await sign(client, identityText(location.origin, nonce, rootPk, cred.pk));
@@ -499,13 +508,14 @@ let handed: { id: string; h: Handover } | undefined;
 async function fetched(from: RecoverySource): Promise<Handover> {
   if ("file" in from) return { copy: parseRecoveryFile(from.file) };
   const { id, meet } = await handoverKeys(from.device);
+  if (STATIC && !meet) throw new Error("That code is for a browser that uses a Doroko server. On the device, run: doroko account recover --relays");
   if (handed?.id === id) return handed.h;
   // A long code means the device waits on the public relays too. Only there does this browser, which knows of no others, look for it.
-  const relays = meet ? new Meeting({ secret: meet, boards: PUBLIC_RELAYS.map((url) => nostrBoard(url)), codec: streamCodec }) : undefined, by = hex(crypto.getRandomValues(new Uint8Array(16)));
+  const relays = meet ? new Meeting({ secret: meet, boards: FIRST_RELAYS.map((url) => nostrBoard(url)), codec: streamCodec }) : undefined, by = hex(crypto.getRandomValues(new Uint8Array(16)));
   try {
     const { value } = await firstWay<{ sealed: string }>([
       ...(relays ? [() => relays.ask<{ sealed: string }>(RECOVERY_LABEL, RECOVERY_METHOD, { by }, 15_000)] : []),
-      async () => ({ value: await identity<{ sealed: string }>("handover", { id }), via: { by: "server" } }),
+      ...(STATIC ? [] : [async () => ({ value: await identity<{ sealed: string }>("handover", { id }), via: { by: "server" as const } })]),
     ]);
     handed = { id, h: await openHandover(from.device, value.sealed) };
   } finally { relays?.close(); }
@@ -513,6 +523,7 @@ async function fetched(from: RecoverySource): Promise<Handover> {
 }
 /** Without a source and signed out: only a server from before 0.5.16 may have the copy, under the recovery code's hash. */
 async function legacyRecovery(codeBytes: Uint8Array<ArrayBuffer>): Promise<ServerKey> {
+  if (STATIC) throw new Error("Your devices keep the recovery copy. Get it from one of them, or from your recovery file.");
   const r = await api!<ServerKey & { error?: string }>("/api/identity/recover", "POST", { locator: await locatorFor(codeBytes) });
   if (r.status === 404) throw new Error("Your devices keep the recovery copy, not this server. Get it from one of them, or from your recovery file.");
   if (!r.ok) throw new Error(r.data?.error ?? "Could not ask the server.");
@@ -537,6 +548,8 @@ export async function trustWithRecoveryCode(code: string, signedOut = false, fro
   await trustHere(root, k.pq && pqSeed ? { record: k.pq.record, seed: pqSeed } : undefined, k.revoked, signedOut);
   handed = undefined;
   if (h?.ice) await saveTurnCopy(h.ice).catch(() => {}); // so it can reach a device that needs a relay
+  if (h?.meet) await saveMeet(h.meet).catch(() => {}); // and find them without the server; which there are, it hears from the first one
+  if (h?.devices?.length) await writeCachedSchedule("@told", h.devices.map((d) => ({ id: d.id, pk: d.pk, own: d.name, favorite: false })));
   if (k.copy) await learn({ rootPk, creds: [], revoked: k.revoked, copy: k.copy });
   else await adopt(k);
   const pqRoot = root.pq?.pk ?? null, inboxed = full(k.inbox);
@@ -703,7 +716,7 @@ export type PairStep =
  * Authorize a device, checked from both sides: the device must have been told this account on the device itself (by the install command or
  * `doroko account trust`), and the person enters the pairing code shown on that device before the browser signs its credential.
  */
-export async function pairDevice(deviceId: string, name: string): Promise<PairStep> {
+export async function pairDevice(deviceId: string, name: string, meet?: MeetSettings): Promise<PairStep> {
   const { root, rootPk, k } = await rootHere(), pqRoot = root.pq?.pk ?? null;
   const { result: st, idpk } = await pairRpc<{ acct: string | null; expect?: string | null; cred?: unknown; pqpk?: unknown }>(deviceId, "account.status", {});
   if (st.acct && st.acct !== rootPk) throw new Error(`${name} belongs to another account key. To move it, run doroko account reset on that device.`);
@@ -730,8 +743,10 @@ export async function pairDevice(deviceId: string, name: string): Promise<PairSt
       if (current.rootPk !== rootPk) throw new Error("The account key changed. Start pairing again.");
       if (current.k.revoked?.revoked.includes(idpk)) throw new Error("This device key was revoked.");
       const cred = await signCred(current.root, { kind: "device", pk: idpk, dev: deviceId, label: name.slice(0, 64).replace(/[\x00-\x1f\x7f|]/g, " "), iat: Date.now() }, st.pqpk);
-      const inbox = await currentInbox(), pqRecord = await currentPqRoot();
-      await pairRpc(deviceId, "account.pin", { cred, revoked: current.k.revoked ?? undefined, inbox, pqRoot: pqRecord }, idpk);
+      const inbox = await currentInbox(), pqRecord = await currentPqRoot(), found = meet ?? await meetSettings(); // how it finds the others
+      const alone = !current.k.creds.some((c) => c.kind === "device" && c.dev !== deviceId && !current.k.revoked?.revoked.includes(c.pk));
+
+      await pairRpc(deviceId, "account.pin", { cred, revoked: current.k.revoked ?? undefined, inbox, pqRoot: pqRecord, ...(found ? { meet: found, alone } : {}) }, idpk);
       await publishCredential(cred);
       // a device that was added again has a new key: the old one is of no use to anyone
       const before = current.k.creds.filter((c) => c.kind === "device" && c.dev === deviceId && c.pk !== idpk).map((c) => c.pk);
@@ -881,6 +896,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
 }
 
 export async function pendingApprovals(): Promise<ApprovalRequest[]> {
+  if (STATIC) return [];
   const s = await me();
   if (!s.root || !s.rootPk) return [];
   const r = await api!<ApprovalRequest[]>("/api/account/pair/requests");

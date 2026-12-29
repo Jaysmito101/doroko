@@ -3,7 +3,7 @@ import { homedir, platform } from "node:os";
 import { delimiter, join } from "node:path";
 import { DAEMON_VERSION, PROTOCOL_VERSION, cmpVersion } from "../shared/version.ts";
 import { detectAgents } from "./agents.ts";
-import { checkServer, enrolled, loadConfig } from "./config.ts";
+import { enrolled, loadConfig } from "./config.ts";
 import { configDir } from "./paths.ts";
 import { agentPolicy, allowedRoots, browserPolicy, ownerPolicy, policyStatus, updatePolicy } from "./policy.ts";
 import { findBrowser } from "./browsercdp.ts";
@@ -31,9 +31,8 @@ export async function runDoctor(): Promise<number> {
     out(); return 1;
   }
   let cfg: ReturnType<typeof loadConfig>;
-  try { cfg = loadConfig(); add("ok", `enrolled with ${cfg.server}`); }
+  try { cfg = loadConfig(); add("ok", cfg.server ? `enrolled with ${cfg.server}` : "set up without a Doroko server"); }
   catch (e) { add("fail", `config problem: ${e instanceof Error ? e.message : e}`, `Config lives in ${configDir()}. Re-run the install command from the dashboard.`); out(); return 1; }
-  try { checkServer(cfg.server); } catch (e) { add("fail", String(e instanceof Error ? e.message : e)); }
 
   // 2. the daemon process
   const st = runningDaemon(), persisted = readStatus();
@@ -41,13 +40,13 @@ export async function runDoctor(): Promise<number> {
   else if (!st) add("fail", "the daemon is not running", "Start it with `doroko start`; if it keeps stopping, see `doroko logs`.");
   else {
     add("ok", `daemon running (pid ${st.pid}, v${st.version})`);
-    if (st.state === "connected") add("ok", "connected to the server");
+    if (st.state === "connected") add("ok", cfg.server ? "connected to the server" : `can be found through ${st.relays || "relays"}`);
     else add("warn", `daemon state: ${st.state}${st.lastError ? ` (${st.lastError})` : ""}`, "See `doroko logs` for the history.");
   }
 
   // 3. can we reach the server at all (whether it lets this device in shows in the daemon's state above), and is there an update
-  let reachable = false;
-  try {
+  let reachable = !cfg.server && !!cfg.app;
+  if (cfg.server) try {
     const t0 = Date.now();
     const r = await fetch(cfg.server, { redirect: "manual", signal: AbortSignal.timeout(8000) });
     reachable = true; add("ok", `server reachable (HTTP ${r.status}, ${Date.now() - t0} ms)`);
@@ -59,7 +58,7 @@ export async function runDoctor(): Promise<number> {
       const rel = await fetchRelease(cfg);
       const c = cmpVersion(DAEMON_VERSION, rel.version);
       if (c < 0) add("warn", `a newer daemon is available (v${rel.version}, this is v${DAEMON_VERSION})`, "Run `doroko update`.");
-      else if (c > 0) add("warn", `this daemon (v${DAEMON_VERSION}) is newer than the server's (v${rel.version})`, "Update the server to match.");
+      else if (c > 0) add("warn", `this daemon (v${DAEMON_VERSION}) is newer than ${cfg.server ? "the server's" : "the latest release"} (v${rel.version})`, cfg.server ? "Update the server to match." : "");
       else add("ok", `daemon is up to date (v${DAEMON_VERSION})`);
       if (rel.protocol < PROTOCOL_VERSION) add("warn", `the server speaks an older protocol (${rel.protocol} < ${PROTOCOL_VERSION})`, "Some features need a server update.");
     } catch (e) {
