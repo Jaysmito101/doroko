@@ -28,6 +28,7 @@ import { CalendarPage } from "./calendar/page.tsx";
 import { ChatsPage } from "./chats.tsx";
 import { useInboxFeed } from "./inbox.tsx";
 import { disablePush } from "./alerts.ts";
+import { startTour } from "./tour.ts";
 import { LearnPage } from "./learn.tsx";
 import { PersonalitiesPage, usePersonaSync } from "./persona.tsx";
 import { ToolsPage } from "./tools/page.tsx";
@@ -194,7 +195,7 @@ function App() {
         <div class="mono recovery-code" style={{ color: "var(--text)" }}>{backup}</div>
         <SaveRecoveryFile />
       </details>
-      <button onClick={() => setBackup("")}>Dismiss</button>
+      <button onClick={() => { setBackup(""); void startTour(); }}>Dismiss</button>
     </div></aside>}
   </KeyGate> : <><Login onCreated={created} /><Toasts /></>;
 }

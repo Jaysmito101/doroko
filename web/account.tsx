@@ -13,6 +13,7 @@ import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
 import { FindDevices } from "./meetui.tsx";
 import { TurnRelays } from "./turnui.tsx";
+import { startTour } from "./tour.ts";
 import { MentorSettings } from "./chat/mentor.tsx";
 
 type Account = { accountId: string };
@@ -155,7 +156,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
   }, []);
   return (
     <>
-      <Header title="Account" sub={data?.accountId} />
+      <Header title="Account" sub={data?.accountId}><Button sm icon="info" onClick={() => void startTour()}>Show me around</Button></Header>
       <div class="page page-left page-form">
         {error && <ErrorBox msg={error} retry={reload} />}
         {loading && !data && <Spinner />}

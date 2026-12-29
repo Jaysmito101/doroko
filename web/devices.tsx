@@ -9,7 +9,7 @@ import { validateSignedReleaseShape } from "../shared/release.ts";
 import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { UsageDetails } from "./agentusage.tsx";
 import { Icon } from "./icons.tsx";
-import { go, href } from "./router.ts";
+import { go, href, useRoute } from "./router.ts";
 import { metText } from "./meetui.tsx";
 import { onRtcChange, rtcInfo } from "./rtcrpc.ts";
 import { approvalHeld, holdApproval } from "./approvals.ts";
@@ -152,6 +152,8 @@ export function DevicesPage() {
   }, [], 5000, (e) => e.t === "online");
   const [mapping, setMapping] = useState(false);
   const [adding, setAdding] = useState(false);
+  const route = useRoute();
+  useEffect(() => { if (route.q.has("add")) { setAdding(true); history.replaceState(null, "", href(["devices"])); } }, [route]); // the end of the tour (web/tour.ts)
   const [editing, setEditing] = useState<string>();
   const devices = data ?? [], online = devices.filter((d) => d.online);
   const selected = devices.find((d) => d.id === editing);

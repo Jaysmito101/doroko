@@ -1,5 +1,6 @@
 /* Doroko UI: tokens -> base -> components -> layout -> code viewers. */
 @import "@xterm/xterm/css/xterm.css";
+@import "driver.js/dist/driver.css";
 @import "./styles/tokens.css";
 @import "./styles/base.css";
 @import "./styles/components.css";
