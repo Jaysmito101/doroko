@@ -28,7 +28,7 @@ export function HandoverSheet({ devId, wsId, meta, mode: initial = "move", globa
   const choice = useAgentChoice(place.dev, dir.agents(place.dev), place.agent);
   const same = !fork && samePlace(place, { dev: devId, ws: wsId, agent: meta.agent });
   const online = !!dir.devices.find((d) => d.id === place.dev)?.online;
-  const files = useCarry(devId, wsId, place, online, (dev, ws) => setPlace((p) => p.dev === dev ? { ...p, ws } : p)), blocked = files.checking || (files.how !== "none" && !!files.look?.busy);
+  const files = useCarry(devId, wsId, place, online, (dev, ws) => setPlace((p) => p.dev === dev ? { ...p, ws } : p), dir.reload), blocked = files.checking || files.cloning || (files.how !== "none" && !!files.look?.busy);
   const send = async () => {
     setBusy(true);
     try {

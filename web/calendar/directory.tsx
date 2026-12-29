@@ -9,7 +9,10 @@ type Ws = { id: string; name: string };
 export type Directory = {
   devices: Device[]; loading: boolean; /** Whether an online device has answered with its workspaces and agents (an empty answer counts). */ ready: (d: string) => boolean;
   ws: (dev: string) => Ws[]; agents: (dev: string) => AgentInfo[];
+  /** Ask a device for its workspaces again. */ reload: (dev: string) => Promise<void>;
 };
+/** Its workspaces, without those still being cloned. */
+const workspacesOf = async (dev: string) => (await rpc<(Ws & { state?: string })[]>(dev, "ws.list")).filter((w) => !w.state);
 export const AGENT_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", opencode: "opencode", antigravity: "Antigravity" };
 /** The calendar, queues and handovers need a daemon that can report back. */
 const canPlan = (d: Device) => d.protocol >= 19;
@@ -22,12 +25,12 @@ export function useDirectory(): Directory {
   useEffect(() => {
     let alive = true;
     for (const id of online.split(",").filter(Boolean)) {
-      rpc<Ws[]>(id, "ws.list").then((l) => { if (alive) setWs((p) => ({ ...p, [id]: l })); }).catch(() => { if (alive) setWs((p) => ({ ...p, [id]: [] })); });
+      workspacesOf(id).then((l) => { if (alive) setWs((p) => ({ ...p, [id]: l })); }).catch(() => { if (alive) setWs((p) => ({ ...p, [id]: [] })); });
       rpc<AgentInfo[]>(id, "agents.detect").then((l) => { if (alive) setAgents((p) => ({ ...p, [id]: l.filter((a) => a.installed && a.sessions !== false) })); }).catch(() => { if (alive) setAgents((p) => ({ ...p, [id]: [] })); });
     }
     return () => { alive = false; };
   }, [online]);
-  return { devices: devices.data ?? [], loading: devices.loading && !devices.data, ready: (d) => d in ws && d in agents, ws: (d) => ws[d] ?? [], agents: (d) => agents[d] ?? [] };
+  return { devices: devices.data ?? [], loading: devices.loading && !devices.data, ready: (d) => d in ws && d in agents, ws: (d) => ws[d] ?? [], agents: (d) => agents[d] ?? [], reload: async (d) => { const l = await workspacesOf(d); setWs((p) => ({ ...p, [d]: l })); } };
 }
 
 export const workspaceName = (dir: Directory, t: Pick<Target, "dev" | "ws">) => dir.ws(t.dev).find((w) => w.id === t.ws)?.name;

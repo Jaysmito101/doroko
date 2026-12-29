@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { CAL_LIMITS } from "../shared/calendar.ts";
-import { CARRY, CARRY_BRANCH, OID, type CarryLook, type CarryResult } from "../shared/carry.ts";
+import { CARRY, CARRY_BRANCH, CLONE_URL, OID, type CarryLook, type CarryResult } from "../shared/carry.ts";
 import { refName, relPath } from "../shared/rpc.ts";
 import { active } from "./agentlock.ts";
 import { exec, isRepoRoot, operation, auditRepo, remoteHost, repo, runGit, safeRemoteError } from "./git.ts";
@@ -41,8 +41,8 @@ const current = async (root: string) => (await runGit(root, ["symbolic-ref", "--
 async function remotesOf(root: string) {
   const names = (await runGit(root, ["remote"], { allowFail: true })).split("\n").map((x) => x.trim()).filter((x) => refName(x) === x);
   const all = await Promise.all(names.slice(0, 20).map(async (name) => {
-    const url = (await runGit(root, ["remote", "get-url", name], { allowFail: true })).trim(), id = remoteId(url);
-    return id ? { name, key: createHash("sha256").update(id).digest("hex").slice(0, 32), host: remoteHost(url) } : null;
+    const url = (await runGit(root, ["remote", "get-url", name], { allowFail: true })).trim(), id = remoteId(url), clone = cloneUrl(url);
+    return id ? { name, key: createHash("sha256").update(id).digest("hex").slice(0, 32), host: remoteHost(url), ...(clone ? { clone } : {}) } : null;
   }));
   return all.filter((x) => x !== null);
 }
@@ -60,6 +60,20 @@ export function remoteId(raw: string): string | null {
   }
   path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
   return host && path ? `${host}/${path}`.toLowerCase() : null;
+}
+
+/** Where another device can clone it from: the https address, also for an ssh remote, never with a user name or password. */
+export function cloneUrl(raw: string): string | undefined {
+  let url = "";
+  try {
+    const u = new URL(raw);
+    if (u.protocol === "https:") url = `https://${u.host}${u.pathname}`;
+    else if (u.protocol === "ssh:") url = `https://${u.hostname}${u.pathname}`;
+  } catch {
+    const m = /^(?:[^@/\\]+@)?([^:/\\]{2,}):\/?(.+)$/.exec(raw);
+    if (m) url = `https://${m[1]}/${m[2]}`;
+  }
+  return url.length <= 300 && CLONE_URL.test(url) && !url.includes("..") ? url : undefined;
 }
 
 /** How this copy stands; with `ask` (the other copy's branch and commits) also what both have. */

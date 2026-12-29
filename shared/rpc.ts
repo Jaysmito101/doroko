@@ -2,7 +2,7 @@
 // Validated on BOTH the server and the daemon: the daemon never trusts the server.
 // There is deliberately NO generic "run command" method; every operation is an explicit allowlisted verb.
 
-import { CARRY, CARRY_BRANCH, OID } from "./carry.ts";
+import { CARRY, CARRY_BRANCH, CLONE_URL, OID } from "./carry.ts";
 import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
@@ -204,8 +204,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "ws.remove": { const w = ws(); return w ? { ws: w } : null; }
     case "ws.clone": {
       if (typeof p.url !== "string" || p.url.length > 300) return null;
-      // https only, no embedded credentials, no odd characters
-      if (!/^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._~\/-]+$/.test(p.url)) return null;
+      if (!CLONE_URL.test(p.url)) return null;
       return { url: p.url };
     }
     case "git.status":

@@ -41,6 +41,23 @@ export async function carry(from: Spot, to: Spot, how: Exclude<CarryHow, "none">
   return { ...done, ...(left ? { left } : {}) };
 }
 
+/** Clone a repository on a device and wait for it; the id of the new workspace there. */
+export async function cloneThere(dev: string, url: string): Promise<string> {
+  type Row = { id: string; name: string; state?: string };
+  const list = () => rpc<Row[]>(dev, "ws.list"), before = new Set((await list()).map((w) => w.id));
+  const job = await rpc<{ id: string; name: string }>(dev, "ws.clone", { url });
+  for (let i = 0; i < 420; i++) { // a device gives a clone ten minutes
+    await new Promise((r) => setTimeout(r, 1500));
+    let rows: Row[];
+    try { rows = await list(); } catch { continue; } // away for a moment: the clone goes on
+    const state = rows.find((w) => w.id === job.id)?.state;
+    if (state?.startsWith("error")) throw new Error(state.replace(/^error: /, "").replace(/^Cloning into .*?\.\.\.\s*/, "").replace(/^fatal: /, "").trim());
+    const made = !state && rows.find((w) => !w.state && w.name === job.name && !before.has(w.id));
+    if (made) return made.id;
+  }
+  throw new Error("it is taking too long; look under that device's workspaces later");
+}
+
 /** What the agent that takes over is told about the files. */
 export const carriedText = (r: CarryResult, from: Spot) => [
   `The working files came along from ${from.device}: ${r.files} changed file${r.files === 1 ? "" : "s"}, uncommitted, on ${r.branch ? `the branch ${r.branch}` : "a detached HEAD"}.`,

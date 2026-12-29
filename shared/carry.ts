@@ -1,5 +1,5 @@
 /** Files that travel with a handover: the working folder of one copy of a repository put into another copy of it (daemon/carry.ts). */
-export type CarryRemote = { name: string; /** Says which repository it is without giving its address away: equal keys are the same one. */ key: string; host: string };
+export type CarryRemote = { name: string; /** Says which repository it is without giving its address away: equal keys are the same one. */ key: string; host: string; /** The https address to clone it from, without anyone's sign-in. */ clone?: string };
 export type CarryLook = {
   repo: boolean;
   /** The branch checked out ("" when there is none, or its name is one Doroko does not pass around). */
@@ -14,6 +14,8 @@ export type CarryHow = "patch" | "branch" | "none";
 
 export const CARRY = { commits: 500, find: 40 } as const;
 export const CARRY_BRANCH = /^doroko\/handover-[0-9a-f]{16}$/;
+/** What a workspace may be cloned from: https only, no sign-in in it, no odd characters. */
+export const CLONE_URL = /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?\/[A-Za-z0-9._~\/-]+$/;
 export const OID = /^[0-9a-f]{40,64}$/;
 
 /** The remote both copies have, "origin" first. */

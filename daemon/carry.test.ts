@@ -51,6 +51,8 @@ test("the same repository is recognised however it is reached", async () => {
   const same = ["https://github.com/Me/App.git", "https://token@github.com/me/app", "git@github.com:me/app.git", "ssh://git@github.com:22/me/app.git/"].map(carry.remoteId);
   expect(new Set(same)).toEqual(new Set(["github.com/me/app"]));
   expect(["C:\\repos\\app", "/srv/app.git", "file:///srv/app"].map(carry.remoteId)).toEqual([null, null, null]);
+  expect(["https://me:token@github.com/me/app.git", "git@github.com:me/app.git", "ssh://git@github.com:22/me/app.git"].map(carry.cloneUrl)).toEqual(Array(3).fill("https://github.com/me/app.git"));
+  expect(["C:\\repos\\app", "/srv/app.git", "file:///srv/app", "http://hub/app", "https://hub/a/$(x)", "git@hub:../../etc"].map(carry.cloneUrl)).toEqual(Array(6).fill(undefined));
   const look = await carry.look(A);
   expect(look).toMatchObject({ repo: true, branch: "main", changes: 0 });
   expect(JSON.stringify(look)).not.toContain("hub.git"); // the address itself is not given away

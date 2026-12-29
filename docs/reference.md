@@ -442,7 +442,7 @@ instructions. Planned tasks for that conversation follow it. The old one stays, 
 images are copied where possible, and tool output is shortened. Both devices must be online.
 
 When both workspaces are copies of the same git repository (the same remote, or commits in common), the working files can come along; Doroko finds the
-copy on the other device by itself. You choose how: a **patch** goes from device to device through your browser's encrypted channels, and everything
+copy on the other device by itself, or offers to clone it there from the same remote. You choose how: a **patch** goes from device to device through your browser's encrypted channels, and everything
 arrives as uncommitted changes; a **temporary branch** (`doroko/handover-…`) is pushed to a remote both have, fetched, and deleted, so commits stay
 commits, but whoever can read that repository can see it meanwhile and it may start CI. Either way the files land on the same branch, uncommitted.
 Changes the target had of its own go into a git stash first, overlapping edits become conflicts to resolve, and if something fails the target is put
