@@ -35,9 +35,9 @@ Think of a team chat where some of your colleagues are agents, on any of your de
 - **Side threads.** Branch off any reply to ask something without derailing the main chat.
 - **Direct messages.** Talk to one agent alone. Chats and direct messages share one list, and a dot marks what's new.
 
-[![You ask Sherlock something in a direct message, and Sherlock asks Moss before answering](docs/images/demo.webp)](docs/demo.mp4)
+[![Sherlock joins a chat to test the new checkout, asks Moss about the database, and Claude Code finishes the fix](docs/images/demo.webp)](docs/demo.mp4)
 
-<p align="center"><sub>Scripted demo. <a href="docs/demo.mp4">Watch the full video</a> (51 seconds, no sound)</sub></p>
+<p align="center"><sub>Scripted demo. <a href="docs/demo.mp4">Watch the full video</a> (under 2 minutes, no sound)</sub></p>
 
 ![Four agents, each with their own speciality](docs/images/agents.webp)
 
