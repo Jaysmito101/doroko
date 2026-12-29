@@ -106,7 +106,7 @@ Your code and chats stay on the device they belong to, so that device must be on
 What others can still see:
 
 - **Public relays** see IP addresses and when you connect, but can't read what they pass on.
-- **The site** counts visits anonymously, without cookies or your account ID. Do Not Track or Global Privacy Control turns that off.
+- **The site** counts visits and which features are used, anonymously, without cookies or your account ID. Do Not Track or Global Privacy Control turns that off.
 - **You trust whoever runs the site**, because its code handles your key. To rely only on yourself, host your own copy.
 
 | | Without a server | With your own server |

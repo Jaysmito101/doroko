@@ -7,6 +7,7 @@ import { PairScanner } from "./pairqr.tsx";
 import { validPairRoot } from "./pairlink.ts";
 import { RecoveryFrom, download, fromReady, lastCopyWarning } from "./recoveryui.tsx";
 import { Button, Card, Field } from "./ui.tsx";
+import { happened } from "./usage.ts";
 
 export function Login({ onCreated }: { onCreated: (code: string) => Promise<void> }) {
   const [saved, setSaved] = useState<string>();
@@ -88,7 +89,7 @@ export function Login({ onCreated }: { onCreated: (code: string) => Promise<void
         <p class="small faint">Your devices keep an encrypted copy of your account. Your recovery code opens it, in this browser only.</p>
         <RecoveryFrom onChange={setFrom} />
         <Field label="Recovery code" id="code"><input id="code" class="mono" autocomplete="off" spellcheck={false} placeholder="8 groups of 4" value={code} onInput={e => setCode(e.currentTarget.value)} /></Field>
-        <Button primary disabled={busy || !code.trim() || !fromReady(from)} onClick={() => void run(async () => { await trustWithRecoveryCode(code, true, from); enter(); }, true)}>Restore identity</Button>
+        <Button primary disabled={busy || !code.trim() || !fromReady(from)} onClick={() => void run(async () => { await trustWithRecoveryCode(code, true, from); happened("account.recover"); enter(); }, true)}>Restore identity</Button>
         <Button disabled={busy} onClick={() => { setRecover(false); setFrom(undefined); setError(""); }}>Back</Button>
       </> : <>
         {saved && <Button primary disabled={busy} onClick={() => void run(async () => { await resumeIdentity(); enter(); })}>Continue on this browser</Button>}

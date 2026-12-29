@@ -206,7 +206,7 @@ export function answer(dev: string, method: string, p: Record<string, any>): unk
     case "desk.list": return desks[dev] ?? [];
     case "chat.threads": return [...chats.values()].filter((c) => c.dev === dev && !deskThreads.has(c.meta.id)).map((c) => c.meta);
     case "chat.thread": { const c = need(p.thread), from = Number(p.rev) || 0; return { thread: c.meta, rev: c.rev, turns: c.turns.filter((t) => t.rev > from || !from), total: c.turns.length, boot: "sample" } satisfies ThreadPoll; }
-    case "chat.send": return send(dev, p);
+    case "chat.send": dispatchEvent(new Event("doroko:tried")); return send(dev, p);
     case "chat.stop": case "chat.stopTurn": need(p.thread).stop = true; return true;
     case "chat.branch": return branch(need(p.thread), p.turn, p.on);
     case "chat.react": { const c = need(p.thread), t = c.turns.find((x) => x.id === p.turn); if (t) { t.reacts = reacted(t.reacts, nod(YOU_ARE, p.mark, Date.now(), p.on), p.set); touch(c, t); } return true; }

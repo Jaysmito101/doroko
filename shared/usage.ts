@@ -37,14 +37,28 @@ export function pageOf(parts: string[], q: URLSearchParams = new URLSearchParams
   return a === "new" || q.get("new") === "1" ? "/chats/new" : "/chats";
 }
 
-/** Things someone does on a device, by the request that does it. */
+/**
+ * Things someone does. The first ones by the request to a device that does it, so only requests that nothing but a person's own action makes:
+ * not one the app also sends by itself (persona.put, chat.export) or to look something up (git.stash). The others are said by the page.
+ */
 export const FEATURES: Record<string, string> = {
   "chat.send": "Message sent", "chat.branch": "Side thread opened", "chat.import": "Chat imported", "chat.native.import": "Chat imported", "chat.undo": "Reply undone",
-  "desk.start": "Agent session started", "persona.scout": "Agent created with help", "continuous.start": "Continuous task started", "continuous.approve": "Continuous task approved",
+  "chat.answer": "Question answered", "chat.react": "Reaction added", "chat.queue.send": "Queued message sent now", "chat.stop": "Reply stopped", "chat.stopTurn": "Agent's reply stopped",
+  "chat.resolve": "Side thread resolved or reopened", "chat.delete": "Chat deleted", "chat.compact": "Chat summed up", "chat.handedover": "Chat handed over",
+  "chat.mentor": "Mentor Mode changed", "chat.autoContinue": "Auto-continue changed", "chat.checkpoint.restore": "Checkpoint restored",
+  "desk.start": "Agent session started", "persona.scout": "Agent created with help", "persona.develop": "Agent developed with help", "persona.vote": "Agent rated",
+  "continuous.start": "Continuous task started", "continuous.approve": "Continuous task approved",
+  "continuous.publish": "Proposal published", "continuous.reject": "Proposal rejected", "continuous.rework": "Proposal sent back",
   "git.commit": "Git commit", "git.push": "Git push", "git.pull": "Git pull", "git.merge": "Git merge", "git.checkout": "Git checkout",
-  "fs.write": "File saved", "ws.add": "Workspace added", "ws.clone": "Repository cloned", "tools.run": "Tool run",
-  "account.create": "Account created", "device.add": "Device added", // said by the static version only: elsewhere the server sees these itself
+  "git.fetch": "Git fetch", "git.branch.create": "Git branch created", "git.tag.create": "Git tag created", "git.revert": "Git revert", "git.cherrypick": "Git cherry-pick",
+  "git.discard": "Git changes discarded", "git.resolve": "Git conflict resolved",
+  "fs.write": "File saved", "fs.delete": "File deleted", "fs.rename": "File renamed", "fs.mkdir": "Folder created",
+  "ws.add": "Workspace added", "ws.clone": "Repository cloned", "ws.remove": "Workspace removed", "tools.run": "Tool run", "tools.save": "Tool saved",
+  "turn.set": "TURN relays changed", "meet.set": "Finding devices changed", "daemon.update": "Device update started",
   "schedule.save": "Calendar entry saved", "workspace.notes.save": "Note saved",
+  // said by the static version only: elsewhere the server sees these itself, or nobody is signed in yet
+  "account.create": "Account created", "account.recover": "Account recovered", "device.command": "Install command copied", "device.add": "Device added",
+  "welcome.try": "Sample tried", "welcome.open": "Open Doroko clicked", "welcome.source": "Source code clicked",
 };
 export const USAGE_AGENTS = ["claude-code", "codex", "opencode", "antigravity"];
 export type Used = { page: Page } | { did: string; agent?: string };

@@ -23,6 +23,10 @@ for (const id of READ) localStorage.setItem("doroko-chat-seen-" + id, String(Dat
 /** To the page around this one, which leads to the real app. */
 const openDoroko = () => parent.postMessage("doroko:open", "*");
 
+/** Told once, and only that: the page around this one may count it (web/usage.ts). What was typed stays here. */
+let told = false;
+addEventListener("doroko:tried", () => { if (!told) parent.postMessage("doroko:tried", "*"); told = true; });
+
 /** The first gesture: "Ask @" in the message box, which shows who can be asked. Not once somebody does something themselves. */
 async function invite() {
   let touched = false;

@@ -154,7 +154,7 @@ async function site() {
 
   // ---------- devices ----------
   const names = () => counted.map((c) => c.payload.name ?? c.payload.title);
-  ok(await wait(() => ["First page", "Account created", "Devices"].every((n) => names().includes(n)), 10_000), "its use is counted in the Umami it was built with", names());
+  ok(await wait(() => ["First page", "Open Doroko clicked", "Account created", "Devices"].every((n) => names().includes(n)), 10_000), "its use is counted in the Umami it was built with", names());
   const alpha = box("alpha"), bravo = box("bravo");
   const a = await add(p, "alpha", alpha);
   ok(!config(alpha).server && config(alpha).app?.replace(/\/$/, "") === HOME.replace(/\/$/, ""), "it has no server, and knows where its app is", config(alpha));

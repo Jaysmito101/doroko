@@ -83,7 +83,7 @@ outside code runs in the page that holds an account's keys.
 - People see on their Account page that the server keeps these statistics and where.
 
 **The static version** has no server, so the page tells Umami itself, still without its script: only that one address is added to what the page may
-reach. It sends the page or feature name, screen size and language, and Umami sees the IP address and browser. No account ID, device or cookie is
+reach. It sends the page or feature name, also what is clicked on the first page (Open Doroko, Source code, the sample tried), screen size and language, and Umami sees the IP address and browser. No account ID, device or cookie is
 sent, and nothing at all when the browser has Do Not Track or Global Privacy Control on. Set the two variables for the build.
 
 ## The device daemon and the `doroko` command

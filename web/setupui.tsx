@@ -26,7 +26,7 @@ export function SetupDevice({ onClose, onServer }: { onClose: () => void; onServ
   const own = FIRST_RELAYS.join() === PUBLIC_RELAYS.join() ? "" : FIRST_RELAYS.map((r) => ` --relay ${r}`).join("");
   const site = appAddress(), command = !account ? "" : plat === "windows" ? `$env:DOROKO_ACCOUNT='${account}'; irm ${site}install.ps1 | iex`
     : plat === "unix" ? `curl -fsSL ${site}install.sh | DOROKO_ACCOUNT='${account}' sh` : `doroko setup ${account}${own}`;
-  const copy = () => void navigator.clipboard.writeText(command).then(() => toast("Copied"), () => toast("Select and copy it", true));
+  const copy = () => void navigator.clipboard.writeText(command).then(() => { happened("device.command"); toast("Copied"); }, () => toast("Select and copy it", true));
   const add = async () => {
     setBusy(true); setError("");
     try { const d = await setupDevice(code); happened("device.add"); toast(`${d.name} is added`); onClose(); }

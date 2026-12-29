@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "preact/hooks";
 import { BASE, RELEASES } from "./build.ts";
-import { COUNTED, sawWelcome } from "./usage.ts";
+import { COUNTED, happened, sawWelcome } from "./usage.ts";
 import { Icon, Logo } from "./icons.tsx";
 import { getTheme } from "./theme.ts";
 
@@ -16,8 +16,13 @@ export const wantsLogin = (hash: string) => hash === LOGIN || hash === "#recover
 export function Landing() {
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(sawWelcome, []);
-  useEffect(() => { // all it can ask for is what the button here does
-    const on = (e: MessageEvent) => { if (frame.current && e.source === frame.current.contentWindow && e.data === "doroko:open") location.hash = LOGIN; };
+  useEffect(() => { // all it can ask for is what the button here does, and say that it was tried
+    let tried = false;
+    const on = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow) return;
+      if (e.data === "doroko:open") { happened("welcome.open"); location.hash = LOGIN; }
+      else if (e.data === "doroko:tried" && !tried) { tried = true; happened("welcome.try"); }
+    };
     addEventListener("message", on);
     return () => removeEventListener("message", on);
   }, []);
@@ -26,11 +31,11 @@ export function Landing() {
       <Logo size={26} />
       <div class="land-say">
         <h1>Your coding agents, on all your computers, in one chat.</h1>
-        <p>No account to sign up for, and a server only if you want one.{RELEASES && <> <a href={RELEASES.replace(/\/releases$/, "")} rel="noreferrer">Source code</a></>}</p>
+        <p>No account to sign up for, and a server only if you want one.{RELEASES && <> <a href={RELEASES.replace(/\/releases$/, "")} target="_blank" rel="noreferrer" onClick={() => happened("welcome.source")}>Source code</a></>}</p>
       </div>
-      <a class="btn btn-primary" href={LOGIN}>Open Doroko</a>
+      <a class="btn btn-primary" href={LOGIN} onClick={() => happened("welcome.open")}>Open Doroko</a>
     </header>
-    <p class="land-note"><Icon name="message" size={13} /><span>A sample to try. Nothing you type is sent.{COUNTED && " Visits are counted anonymously."}</span></p>
+    <p class="land-note"><Icon name="message" size={13} /><span>A sample to try. Nothing you type is sent.{COUNTED && " Visits and clicks are counted anonymously."}</span></p>
     <iframe ref={frame} class="land-app" title="A sample of Doroko" src={`${BASE}demo.html?theme=${getTheme()}`} sandbox="allow-scripts" referrerpolicy="no-referrer" />
   </main>;
 }

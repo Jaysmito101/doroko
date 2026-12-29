@@ -42,7 +42,7 @@ async function flush() {
 let missed = 0;
 async function tell(to: NonNullable<typeof UMAMI>, events: Used[]) {
   for (const e of events) {
-    const at = "page" in e ? { url: e.page, title: PAGES[e.page] } : { url: "/device", name: FEATURES[e.did]!, ...(e.agent ? { data: { agent: e.agent } } : {}) };
+    const at = "page" in e ? { url: e.page, title: PAGES[e.page] } : { url: e.did.startsWith("welcome.") ? "/welcome" : "/device", name: FEATURES[e.did]!, ...(e.agent ? { data: { agent: e.agent } } : {}) };
     const sent = fetch(to.url + "/api/send", {
       method: "POST", mode: "cors", credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", keepalive: true, headers: { "content-type": "application/json" },
       body: JSON.stringify({ type: "event", payload: { website: to.website, hostname: location.hostname, screen: `${screen.width}x${screen.height}`, language: navigator.language, ...at } }),
@@ -54,7 +54,7 @@ async function tell(to: NonNullable<typeof UMAMI>, events: Used[]) {
 
 /** The static version only: the first page was opened, or something happened that a server would have seen itself. */
 export const sawWelcome = () => { if (UMAMI) add({ page: "/welcome" }); };
-export const happened = (did: "account.create" | "device.add") => { if (UMAMI) add({ did }); };
+export const happened = (did: "account.create" | "account.recover" | "device.command" | "device.add" | "welcome.try" | "welcome.open" | "welcome.source") => { if (UMAMI) add({ did }); };
 export function sawPage(route: Route) {
   const page = pageOf(route.parts, route.q);
   if (page === last) return;
@@ -63,6 +63,6 @@ export function sawPage(route: Route) {
 }
 /** A request to a device succeeded: counted when it is one of the things people do (shared/usage.ts), and never with what was in it. */
 export function didOnDevice(method: string, params: Record<string, unknown>) {
-  if (!Object.hasOwn(FEATURES, method)) return;
+  if (!Object.hasOwn(FEATURES, method) || (method === "chat.react" && params.set === false)) return; // taking one back is not another one
   add({ did: method, ...(USAGE_AGENTS.includes(params.agent as string) ? { agent: params.agent as string } : {}) });
 }
