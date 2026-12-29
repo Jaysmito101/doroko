@@ -35,9 +35,13 @@ A server upgraded from before 0.5.16 may still have its old copy, which opens wi
 
 ### Starting fresh
 
-Password accounts cannot be migrated. A new identity has separate devices and history. To replace a saved identity, sign out and choose **Create new account**.
+Password accounts cannot be migrated. A new identity has its own browsers and devices. To replace a saved identity, sign out and choose **Create new account**.
 
-For each previously paired machine, stop the daemon with `doroko stop`, run `doroko account reset` locally, then run the new dashboard's **Add device** install command and complete pairing. The server leaves `doroko.db` untouched. Sessions and devices reference the full SHA-256 fingerprint of the lowercase hex root public key. There is no separate users table.
+For each previously paired machine, stop the daemon with `doroko stop`, run `doroko account reset` locally, then run the new dashboard's **Add device** install command and complete pairing.
+
+Chats, agents, tasks and workspaces stay on the device, and so do the settings your devices share: their names, groups and favourites, TURN relays, quiet hours, chat rules and what you have read. The device takes them along to the new account. What only the old account's browsers can open or use starts fresh: GitHub connections, notifications and alerts when Doroko is closed, and how devices are found, whose secret those browsers know. A device removed from its account gets a new key when it is added again, so its name, group and favourite do not follow. If a device goes to **someone else's** account, use `doroko account reset --forget` (after `doroko stop`), or they get your TURN passwords too. `doroko uninstall` deletes everything.
+
+The server leaves `doroko.db` untouched. Sessions and devices reference the full SHA-256 fingerprint of the lowercase hex root public key. There is no separate users table.
 
 | Env | Default | Notes |
 |---|---|---|

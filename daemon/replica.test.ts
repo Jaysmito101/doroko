@@ -64,6 +64,53 @@ test("notifications do not fill the store, and cleared ones stay cleared", () =>
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("settings stay with the devices when they move to another account, and nothing of the old one's own does", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mesh-"));
+  try {
+    const account = () => {
+      const sk = ed25519.utils.randomSecretKey(), acct = Buffer.from(ed25519.getPublicKey(sk)).toString("hex");
+      return (dev: string) => {
+        const body = { v: 1, acct, kind: "device", pk: dev.repeat(64), dev, label: dev, iat: 1 } as const;
+        return new Replica(join(dir, dev), () => ({ acct, cred: { ...body, sig: Buffer.from(ed25519.sign(new TextEncoder().encode(credText(body)), sk)).toString("hex") } }), () => {});
+      };
+    };
+    const was = account(), now = account(), a0 = was("a"), b0 = was("b"), chat = "c".repeat(16), id = Date.now() * 4096;
+    const relay = { kind: "static" as const, urls: ["turn:a.example.com:3478"], username: "me", key: "pw", at: 5 };
+    a0.snapshot(); b0.merge(a0.snapshot()); a0.merge(b0.snapshot());
+    a0.settings(["name", "a", "Desk"]); a0.settings(["favorite", "b", "on"]); a0.alerts({ quiet: "22:00-08:00 UTC" }); a0.turn({ add: relay }); a0.turn({ add: { ...relay, at: 6 } });
+    a0.seen({ since: 5, at: { [chat]: 1000 } }); a0.addNotice(id, "s1." + "A".repeat(4000));
+    a0.vault("1".repeat(64), "G".repeat(80)); a0.meet({ mode: "relays" });
+    a0.alerts({ push: { id: "1".repeat(16), to: { endpoint: "https://web.push.apple.com/Q", p256dh: "A".repeat(87), auth: "A".repeat(22), pub: "A".repeat(87), key: "A".repeat(43), by: "e".repeat(64), label: "Safari" } } });
+    b0.merge(a0.snapshot());
+    const secret = a0.meet()!.secret, old = JSON.stringify(a0.snapshot());
+
+    const a = now("a");
+    expect(a.settings([]).map((d) => [d.id, d.name])).toEqual([["a", "Desk"]]); // the other one has not moved yet
+    expect(a.alerts()).toMatchObject({ quiet: "22:00-08:00 UTC", push: [] });
+    expect(a.seen().at).toEqual({ [chat]: 1000 });
+    expect([a.inbox(), a.vault(), a.meet()]).toEqual([[], {}, null]);
+    const raw = Buffer.from(a.snapshot().update, "base64").toString("latin1");
+    for (const gone of [secret, "GGGGGGGG", "web.push.apple.com"]) expect(raw).not.toContain(gone);
+
+    // changed and removed there before the second one comes along with the same old copy
+    a.settings(["name", "a", "Studio"]); a.alerts({ quiet: null }); a.meet({ mode: "relays" });
+    const [gone, kept] = [...a.turn().keys()]; a.turn({ remove: gone! });
+    const b = now("b");
+    expect(b.turn().size).toBe(2);
+    b.merge(a.snapshot()); a.merge(b.snapshot());
+    for (const r of [a, b]) {
+      expect(r.settings([]).map((d) => [d.id, d.name, d.favorite])).toEqual([["b", "b", true], ["a", "Studio", false]]);
+      expect([...r.turn().keys()]).toEqual([kept!]);
+      expect(r.alerts().quiet).toBeNull();
+      expect(r.meet()).toEqual(a.meet()!);
+    }
+    expect(JSON.stringify(was("a").snapshot())).toBe(old); // going back finds the old account as it was
+
+    b.forget();
+    expect(account()("b").turn().size).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("offline edits converge, survive restart and cannot grant or restore membership", () => {
   const dir = mkdtempSync(join(tmpdir(), "mesh-"));
   try {

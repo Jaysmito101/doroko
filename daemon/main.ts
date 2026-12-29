@@ -517,7 +517,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko account recover    get your account back in a new browser, with a one-time code from here and your recovery code there
   doroko account recover --relays     the same, also through public relays (when this device cannot reach the server, and relays are not turned on)
   doroko account recover --file [path]  save the encrypted recovery copy as a file instead
-  doroko account reset      forget it (to move this device to another account); only possible here, on the device
+  doroko account reset [--forget]  forget it (to move this device to another account; --forget: without its settings); only possible here, on the device
   doroko peers [forget <device>]  the other devices whose keys this one remembers (forget: learn a reinstalled device's new key)
   doroko uninstall [--yes]  stop the daemon and remove Doroko from this machine
   doroko version
@@ -590,9 +590,13 @@ async function main() {
     }
     case "account": {
       if (rest[0] === "reset") {
-        if (!account.hasState()) { console.log("This device has no account key."); return; }
+        if (!account.hasState() && !rest.includes("--forget")) { console.log("This device has no account key."); return; }
+        if (rest.includes("--forget") && runningDaemon()) throw new Error("stop Doroko first, or it writes its settings down again: doroko stop");
         if (!rest.includes("--yes") && !rest.includes("-y") && !confirm("Forget this device's account key? Until a trusted browser of an account sets one again, any signed-in dashboard of its owner can reach it. Continue?")) { console.log("cancelled"); return; }
         account.reset();
+        if (rest.includes("--forget")) peerruntime.replica().forget();
+        console.log(rest.includes("--forget") ? "The settings it shared with your other devices are forgotten here too."
+          : "Its settings (names, groups, TURN relays with their passwords, quiet hours, chat rules) go along to its next account. If that one is not yours, first run: doroko stop && doroko account reset --forget");
         console.log("Account key forgotten. Restart the daemon (doroko restart) so open sessions end.");
         return;
       }

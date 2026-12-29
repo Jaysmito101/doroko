@@ -94,6 +94,25 @@ function meetOf(v: unknown): MeetSettings | null {
   try { return parseMeet(JSON.parse(v)); } catch { return null; }
 }
 
+/**
+ * The settings stay with the device when it moves to another account: what it takes along the first time it writes for that one. Left out is
+ * what belongs to the account before: its GitHub vault and notifications (sealed for its browsers), its browsers' push targets, and how its
+ * devices and browsers find each other, with a secret they all know.
+ */
+const CARRIED = (k: string, v: unknown) => key.test(k) ? (k.startsWith("favorite:") ? v === "yes" : label(v)) : TURN_KEY.test(k) ? !!relayOf(v) : !k.startsWith("alert:push:") && isAlert(k, v);
+function carry(doc: Y.Doc, from: Snapshot) {
+  const old = new Y.Doc();
+  Y.applyUpdate(old, Buffer.from(from.update, "base64"));
+  for (const [k, v] of old.getMap<string>("preferences")) if (CARRIED(k, v)) {
+    // Every device that moves writes the same setting as the same edit. So one that moves later repeats what the others have, and does not
+    // undo what was changed or removed there since.
+    const one = new Y.Doc();
+    one.clientID = parseInt(digest(JSON.stringify([k, v])).slice(0, 8), 16);
+    one.getMap<string>("preferences").set(k, v);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(one));
+  }
+}
+
 export type Summary = { vector: string; members: string; history: string; /** The browsers, the relay choice and the recovery copy. */ people?: string; /** Notifications: how they all stand, and whose text is here. */ notices?: string; have?: number[] };
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 export function summarize(s: Snapshot): Summary {
@@ -159,8 +178,13 @@ export class Replica {
         const row = db.query("SELECT data FROM replicas WHERE root=?").get(a.acct) as { data: string } | null;
         const saved: Snapshot | undefined = row ? JSON.parse(row.data) : undefined;
         const doc = new Y.Doc();
+        let carriedSeen: Seen | undefined;
         const prefs = doc.getMap<string>("preferences");
-        const devices = new Map<string, AccountCred>(), clients = new Map<string, AccountCred>(), pqRoot = a.pqRoot?.pk ?? null, lists: Note[][] = [], seens: (Seen | undefined)[] = [read];
+        if (!row) try { // the row written last is of the account this device was in until now
+          const last = db.query("SELECT data FROM replicas ORDER BY rowid DESC LIMIT 1").get() as { data: string } | null, from: Snapshot | null = last && JSON.parse(last.data);
+          if (from) { carry(doc, from); carriedSeen = from.seen; }
+        } catch { /* settings that cannot be read do not keep the device out of its new account */ }
+        const devices = new Map<string, AccountCred>(), clients = new Map<string, AccountCred>(), pqRoot = a.pqRoot?.pk ?? null, lists: Note[][] = [], seens: (Seen | undefined)[] = [read, carriedSeen];
         let relay: RelayChoice | undefined, recovery: RecoveryCopy | undefined, meet: string | undefined;
         for (const source of [saved, incoming]) {
           if (!source) continue;
@@ -215,6 +239,12 @@ export class Replica {
         throw error;
       }
     } finally { db.close(true); }
+  }
+
+  /** Forget the settings of every account this device was in, so that the next one starts without them. */
+  forget() {
+    const db = new Database(this.file);
+    try { db.exec("PRAGMA busy_timeout=2000; PRAGMA secure_delete=ON; DROP TABLE IF EXISTS replicas"); } finally { db.close(true); }
   }
 
   snapshot() { return this.transaction().snapshot; }
