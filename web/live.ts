@@ -9,7 +9,7 @@ import { firstWay, ordered } from "../shared/meet.ts";
 import type { Meeting } from "../shared/meeting.ts";
 import { SETUP_LABEL } from "../shared/setup.ts";
 import { STATIC } from "./build.ts";
-import { meeting, meetSettings } from "./meetcopy.ts";
+import { behindWay, meeting, meetSettings } from "./meetcopy.ts";
 import { anyOpen, browserRoutes, onRtcChange, closeAllChannels, configureRtc, introductions, noteMet, reachable, rtcPairRequest, rtcRequest, rtcRoute, rtcWake, setWatch } from "./rtcrpc.ts";
 import { RelayPipe, type RelayIn } from "../shared/relay.ts";
 import { currentInbox, currentPqRoot, currentRevocations, proofFor } from "./accountkey.ts";
@@ -381,7 +381,7 @@ let adding: { dev: string; meeting: Meeting } | undefined;
 export const addThrough = (a: { dev: string; meeting: Meeting } | undefined) => { adding = a; };
 async function setupRpc<T>(deviceId: string, method: "e2e.open" | "e2e.rpc", params: Record<string, unknown>, timeout: number): Promise<T> {
   if (adding?.dev === deviceId) return (await adding.meeting.ask<T>(SETUP_LABEL, method, params, Math.min(timeout, 20_000))).value;
-  const relays = await meeting().catch(() => undefined), mode = (await meetSettings())?.mode ?? "off";
+  const relays = await meeting().catch(() => undefined), mode = (await meetSettings())?.mode ?? "off", behind = await behindWay<T>(deviceId, method, params, Math.min(timeout, 20_000)).catch(() => undefined);
   const r = await firstWay<T>(ordered<T>(mode, {
     device: introductions<T>(deviceId, method, params),
     ...(relays ? { relay: () => relays.ask<T>(deviceId, method, params, Math.min(timeout, 20_000)) } : {}),
@@ -389,6 +389,7 @@ async function setupRpc<T>(deviceId: string, method: "e2e.open" | "e2e.rpc", par
       if (away && relays) throw new ServerAway(); // nothing to wait for: when it is back, everything is tried again
       return { value: await rawDashRpc<T>(deviceId, method, params, timeout), via: { by: "server" } };
     },
+    behind,
   }), { final: (e) => /(?:unknown|mismatched) e2e session/i.test(String(e)) }); // the device's own word: another way there gets the same answer
   if (method === "e2e.rpc") noteMet(deviceId, r.via);
   return r.value;

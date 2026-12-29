@@ -43,7 +43,7 @@ import * as activity from "./activity.ts";
 import { BROWSER_TTL_S, turnServers, turnViews } from "./turn.ts";
 import type { TurnRelay, TurnSettings } from "../shared/turn.ts";
 import * as meeting from "./meeting.ts";
-import { relayName, type MeetMode, type MeetSettings } from "../shared/meet.ts";
+import { relayName, type MeetMode, type MeetSettings, type MeetView } from "../shared/meet.ts";
 import * as p2p from "./p2p.ts";
 import { open as openRelay } from "./relay.ts";
 import { others as listsOfOthers } from "./chatlists.ts";
@@ -105,8 +105,8 @@ export function endSessionsSoon() { setTimeout(() => { e2e.closeAll(); rtcrpc.cl
  */
 const answers = new Map<string, { at: number; answer: Promise<RpcResponse> }>();
 const ANSWER_MS = 60_000, MAX_ANSWERS = 200;
-export function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server", pairingOnly = false): Promise<RpcResponse> {
-  if (via !== "server" || !SERVER_ALLOWED.has(method)) return handle(logger, method, raw, via, pairingOnly);
+export function handleRpc(logger: Logger, method: string, raw: unknown, via: Via = "server", pairingOnly = false, by?: string): Promise<RpcResponse> {
+  if (via !== "server" || !SERVER_ALLOWED.has(method)) return handle(logger, method, raw, via, pairingOnly, by);
   const now = Date.now(), key = createHash("sha256").update(JSON.stringify([method, validateRpc(method, raw)])).digest("base64");
   const had = answers.get(key);
   if (had && now - had.at < ANSWER_MS) return had.answer;
@@ -117,8 +117,8 @@ export function handleRpc(logger: Logger, method: string, raw: unknown, via: Via
   void answer.then((r) => { if (!r.ok) forget(); }, forget);
   return answer;
 }
-/** Entry point for every request. Re-validates everything: the server is not trusted. */
-async function handle(logger: Logger, method: string, raw: unknown, via: Via, pairingOnly: boolean): Promise<RpcResponse> {
+/** Entry point for every request. Re-validates everything: the server is not trusted. `by`: the trusted browser whose session it came in, if that is known. */
+async function handle(logger: Logger, method: string, raw: unknown, via: Via, pairingOnly: boolean, by?: string): Promise<RpcResponse> {
   if (via === "e2e" && !E2E_ONLY.has(method)) return { ok: false, error: "use the direct connection" }; // the server negotiates; it does not carry requests
   if (via !== "e2e" && E2E_ONLY.has(method)) return { ok: false, error: "invalid request" };
   if (via === "rtc" && (method.startsWith("peer.") || method.startsWith("e2e.") || method.startsWith("rtc."))) return { ok: false, error: "not available from the dashboard" };
@@ -130,7 +130,10 @@ async function handle(logger: Logger, method: string, raw: unknown, via: Via, pa
   const p = validateRpc(method, raw);
   if (!p) { logger.warn(`rpc rejected (invalid): ${method.slice(0, 40)}`); return { ok: false, error: "invalid request" }; }
   if (method === "rtc.open") {
-    try { return { ok: true, result: await rtcrpc.open(logger, p as any, (m, params) => handleRpc(logger, m, params, "rtc", pairingOnly), pairingOnly, (ch) => openRelay(ch, "")) }; }
+    try { return { ok: true, result: await rtcrpc.open(logger, p as any, async (m, params) => {
+      const r = await handleRpc(logger, m, params, "rtc", pairingOnly);
+      return m === "meet.get" && r.ok && by ? { ...r, result: { ...r.result as MeetView, ...peerruntime.catchUpFor(by) } } : r;
+    }, pairingOnly, (ch) => openRelay(ch, "")) }; }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
   }
   if (method === "e2e.open") {
@@ -139,7 +142,7 @@ async function handle(logger: Logger, method: string, raw: unknown, via: Via, pa
   }
   if (method === "e2e.rpc") {
     try {
-      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw, onlyPair) => handleRpc(logger, innerM, innerRaw, "e2e", onlyPair));
+      const result = await e2e.runEncryptedRpc(p as PqEnvelope, (innerM, innerRaw, onlyPair, browser) => handleRpc(logger, innerM, innerRaw, "e2e", onlyPair, browser));
       return { ok: true, result };
     }
     catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }

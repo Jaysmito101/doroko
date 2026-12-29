@@ -101,6 +101,7 @@ try {
   for (const u of ["relay.primal.net", "nos.lol", "nostr.mom", "offchain.pub"]) { await until(`${rm(u)}.disabled === false`); await ev(`${rm(u)}.click()`); await until(`!${named(u)}`); }
   ok(await ev(`[...document.querySelectorAll('.item-title')].filter((x) => /127|\\.(net|lol|mom|pub)$/.test(x.textContent)).length`) === 2, "and the public ones are taken off the list", await text());
   ok(one.connections() + two.connections() === 0, "nothing has connected to a relay so far");
+  await wait(() => /channel to .* \(set up by /.test(log("alpha") + log("bravo")), 45_000); // or one of them still asks for the other through the relays while the labels are counted
   await press("Relays first");
   ok(await wait(() => new Set(one.labels()).size === 6 && new Set(two.labels()).size === 6), "turned on, both devices watch both relays", [one.labels().length, two.labels().length]);
   ok(await until(`/\\d+ ms from your device/.test(${row(one.url)}.innerText)`, 15_000), "the settings say the relays work, and how fast", await text());

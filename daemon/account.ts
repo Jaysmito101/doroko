@@ -172,7 +172,7 @@ export function status() {
 }
 
 /** `doroko account reset`, on the device only. */
-export function reset() { rmSync(join(configDir(), "meet.json"), { force: true }); rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); rmSync(pairFile(), { force: true }); cache = undefined; }
+export function reset() { rmSync(join(configDir(), "meet.json"), { force: true }); rmSync(join(configDir(), "catchup.json"), { force: true }); rmSync(file(), { force: true }); rmSync(expectFile(), { force: true }); rmSync(pairFile(), { force: true }); cache = undefined; }
 export const hasState = () => existsSync(file()) || existsSync(expectFile());
 
 const REFUSED = "This device accepts only browsers trusted for its owner's account key. Trust this browser in Account, or (on the device) see: doroko account";

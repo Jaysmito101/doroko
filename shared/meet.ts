@@ -43,7 +43,7 @@ export type MeetMode = "relays" | "server" | "off";
 export type MeetSettings = { mode: MeetMode; relays: string[]; secret: string; seq: number };
 export type RelayState = { url: string; state: "idle" | "connecting" | "open" | "failing"; ms?: number; error?: string };
 /** What a trusted browser is given, with how the relays look from the device that answers. */
-export type MeetView = { settings: MeetSettings | null; relays: RelayState[] };
+export type MeetView = { settings: MeetSettings | null; relays: RelayState[]; /** 32 random-looking bytes only this device and the browser that asks have, for finding it after the secret changed (daemon/catchup.ts). */ catchup?: string };
 
 /** Public Nostr relays that take short-lived messages from anyone. Independent of each other, and of Doroko. */
 export const PUBLIC_RELAYS = ["wss://relay.primal.net", "wss://nos.lol", "wss://nostr.mom", "wss://offchain.pub"];
@@ -73,9 +73,9 @@ export function parseMeet(v: unknown): MeetSettings | null {
 }
 /** Whether relays are in use at all. */
 export const meets = (m: MeetSettings | null | undefined): m is MeetSettings => !!m && m.mode !== "off" && m.relays.length > 0;
-/** The ways in the order the owner chose. `device`: through devices that are connected already, always the nearest. */
-export function ordered<T>(mode: MeetMode, w: { device?: Way<T>[]; relay?: Way<T>; server?: Way<T> | undefined }): Way<T>[] {
+/** The ways in the order the owner chose. `device`: through devices that are connected already, always the nearest. `behind`: relays again, for when this side missed a change. */
+export function ordered<T>(mode: MeetMode, w: { device?: Way<T>[]; relay?: Way<T>; server?: Way<T> | undefined; behind?: Way<T> | undefined }): Way<T>[] {
   const relay = mode === "off" || !w.relay ? [] : [w.relay], server = w.server ? [w.server] : [];
-  return [...(w.device ?? []), ...(mode === "server" ? [...server, ...relay] : [...relay, ...server])];
+  return [...(w.device ?? []), ...(mode === "server" ? [...server, ...relay] : [...relay, ...server]), ...(mode === "off" || !w.behind ? [] : [w.behind])];
 }
 export const viaName = (v: Via, device: (id: string) => string) => v.by === "server" ? "the server" : v.by === "relay" ? relayName(v.url) : device(v.id);

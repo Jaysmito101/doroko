@@ -3,7 +3,7 @@ import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { testRelay } from "../scripts/test-relay.ts";
 import { nostrBoard, tryBoard, type Board } from "./board.ts";
 import { firstWay, ordered, parseMeet, relayList, relayUrl, type Way } from "./meet.ts";
-import { Meeting, type Reply } from "./meeting.ts";
+import { askBehind, Meeting, type Reply } from "./meeting.ts";
 import type { Codec } from "./rtcrpc.ts";
 
 const codec: Codec = { deflate: async (b) => new Uint8Array(deflateRawSync(b)), inflate: async (b, max) => new Uint8Array(inflateRawSync(b, { maxOutputLength: max })) };
@@ -52,6 +52,20 @@ describe("meeting through relays", () => {
     await b.post(d.label("dev1"), btoa("z".repeat(3000))); await b.post(d.label("dev1"), "not base64 at all!");
     await Bun.sleep(800); expect(runs).toBe(0);
   });
+  test("a device can be found under other secrets as well, from when it says so until it stops; also on relays it used before", async () => {
+    const [r, old] = relays(2), pair = "12".repeat(32), d = device([r!, old!], () => ({ ok: true, result: "here" })); await ready(r!); await ready(old!);
+    const late = meeting([r!], { secret: other });
+    await expect(late.ask("dev1", "x", {}, 500, pair)).rejects.toThrow("did not answer");
+    d.also([pair]); await ready(r!, 6); await ready(old!, 6);
+    expect((await late.ask<string>("dev1", "x", {}, 3000, pair)).value).toBe("here");
+    await expect(late.ask("dev1", "x", {}, 500)).rejects.toThrow("did not answer"); // its own is still worth nothing
+    expect((await meeting([r!]).ask<string>("dev1", "x", {}, 3000)).value).toBe("here");
+    // whoever asks uses another relay by now
+    const [elsewhere] = relays(1), far = meeting([elsewhere!], { secret: other });
+    expect((await askBehind<string>(far, [elsewhere!.url], { secret: pair, relays: [old!.url] }, codec, "dev1", "x", {}, 3000)).value).toBe("here");
+    d.also([]); for (let i = 0; i < 100 && r!.labels().length > 3; i++) await Bun.sleep(10);
+    await expect(late.ask("dev1", "x", {}, 500, pair)).rejects.toThrow("did not answer");
+  }, 15_000);
   test("a note replayed or doubled by a relay is acted on once; an altered one not at all", async () => {
     const [r] = relays(1); let runs = 0; device([r!], () => { runs++; return { ok: true }; }); await ready(r!);
     r!.mode = "twice"; const me = meeting([r!]); await me.ask("dev1", "x", {}, 3000);
@@ -108,7 +122,8 @@ describe("ways to meet", () => {
     const d = way("server", 0), r = way("relay", 0), s = way("server", 0);
     expect(ordered("relays", { device: [d], relay: r, server: s })).toEqual([d, r, s]);
     expect(ordered("server", { device: [d], relay: r, server: s })).toEqual([d, s, r]);
-    expect(ordered("off", { relay: r, server: s })).toEqual([s]);
+    expect(ordered("off", { relay: r, server: s, behind: d })).toEqual([s]);
+    expect(ordered("server", { relay: r, server: s, behind: d })).toEqual([s, r, d]);
   });
   test("relay addresses: encrypted, plain, each once", () => {
     expect(relayUrl(" wss://Relay.Example.com/ ")).toBe("wss://relay.example.com");

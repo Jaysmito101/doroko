@@ -1,6 +1,6 @@
 import { nostrBoard } from "../shared/board.ts";
 import { meets, parseMeet, type MeetSettings } from "../shared/meet.ts";
-import { Meeting } from "../shared/meeting.ts";
+import { askBehind, Meeting, type Behind } from "../shared/meeting.ts";
 import { readCachedSchedule, writeCachedSchedule } from "./chats-cache.ts";
 import { streamCodec } from "./codec.ts";
 
@@ -32,7 +32,22 @@ export async function meeting(): Promise<Meeting | undefined> {
   }
   return on?.meeting;
 }
-function forget() { forgets++; settings = undefined; on?.meeting.close(); on = undefined; }
+/** For each device: what it gave this browser to find it with after a change this browser missed. Only what a device says about itself is kept here. */
+const KEYS = "@meet-behind";
+let keys: Promise<Record<string, Behind>> | undefined;
+const behindKeys = () => keys ??= readCachedSchedule<Record<string, Behind>>(KEYS).then((r) => r?.value ?? {}, () => ({})) as Promise<Record<string, Behind>>;
+export async function saveBehind(dev: string, key: unknown, relays: string[]) {
+  const all = await behindKeys(), at = forgets, had = all[dev];
+  if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key) || !relays.length || (had?.secret === key && had.relays.join() === relays.join())) return;
+  all[dev] = { secret: key, relays };
+  if (at === forgets) await writeCachedSchedule(KEYS, all);
+}
+/** The last way to a device, when it does not answer the usual one: this browser may have been closed while the secret changed. */
+export async function behindWay<T>(dev: string, method: string, params: unknown, ms: number) {
+  const now = await meeting(), using = (await meetSettings())?.relays ?? [], b = (await behindKeys())[dev];
+  return now && b ? () => askBehind<T>(now, using, b, streamCodec, dev, method, params, ms) : undefined;
+}
+function forget() { forgets++; settings = undefined; keys = undefined; on?.meeting.close(); on = undefined; }
 if (typeof addEventListener === "function") {
   addEventListener("doroko:unauth", forget);
   addEventListener("online", () => on?.meeting.nudge());

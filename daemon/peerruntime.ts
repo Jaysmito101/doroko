@@ -1,6 +1,6 @@
 import { Mesh, type Roster } from "./mesh.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { parseMeet, type MeetSettings } from "../shared/meet.ts";
+import { meets, parseMeet, type MeetSettings } from "../shared/meet.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";
@@ -11,6 +11,7 @@ import * as deviceinfo from "./deviceinfo.ts";
 import { makeHandlers } from "./peerhandlers.ts";
 import { linked, request } from "./uplink.ts";
 import * as meeting from "./meeting.ts";
+import * as catchup from "./catchup.ts";
 import * as relay from "./relay.ts";
 import * as personas from "./persona.ts";
 import { makeShelf } from "./shelf.ts";
@@ -37,11 +38,13 @@ const TICK_MS = 5_000;
 export function init(logger: Logger) {
   log = logger;
   if (timer) return;
+  upTo = deviceinfo.get(loadConfig().deviceId)?.at ?? 0;
   refreshMesh();
   let last = Date.now(), nets = addresses(), ticks = 0;
   timer = setInterval(() => {
-    const now = Date.now(), slept = now - last > TICK_MS * 4, here = addresses(), moved = here !== nets;
+    const now = Date.now(), before = last, slept = now - last > TICK_MS * 4, here = addresses(), moved = here !== nets;
     last = now; nets = here;
+    if (slept && n?.overlay.reach().length) upTo = before; // still listed: nothing has noticed yet that those channels are gone
     if (slept || moved) { // channels may be dead without anything saying so: find out now, and connect again right away
       logger.info(slept ? "this device was asleep: checking its connections" : "the network changed: checking connections");
       n?.wake(); meeting.nudge(); mesh?.reset(); refreshMesh();
@@ -112,19 +115,42 @@ export function meetSettings(): MeetSettings | null {
 /** The relays this device can be found through, as the shared settings say now. */
 export function followMeeting() {
   const s = accountState(), mine = s && !s.revoked?.revoked.includes(s.cred.pk); // one that was removed has nothing to do there any more
-  try { if (log && timer) meeting.follow(mine ? meetSettings() : null, node().opts.id, log); } catch { /* the settings are busy: tried again at the next change, or in a minute */ }
+  try {
+    if (!log || !timer) return;
+    const now = mine ? meetSettings() : null, me = node();
+    meeting.follow(now, me.opts.id, log);
+    if (!s || !meets(now)) return;
+    const others = newest(members()).filter((c) => c.pk !== s.cred.pk && !s.revoked?.revoked.includes(c.pk));
+    catchup.uses(now.secret);
+    for (const c of others) if (me.connected(c.dev!) && !me.roundabout(c.dev!)) catchup.metOn(c.dev!, now.relays);
+    meeting.also(catchup.listenFor(identity(), others.map((c) => ({ pk: c.pk, seen: deviceinfo.get(c.dev!)?.at })), s.revoked?.revoked ?? []));
+  } catch { /* the settings are busy: tried again at the next change, or in a minute */ }
+}
+/** For a browser that is connected: how it finds this device again if it misses a new secret. */
+export function catchUpFor(browser: string): { catchup?: string } {
+  const now = meetSettings();
+  if (!meets(now)) return {};
+  catchup.uses(now.secret); catchup.gave(browser);
+  return { catchup: catchup.keyFor(identity(), browser) };
+}
+/** The same for another device: the two work it out by themselves. */
+function behind(to: string) {
+  const c = newest(members()).find((x) => x.dev === to);
+  return c && { secret: catchup.between(identity(), c.pk), relays: catchup.relaysOf(to) };
 }
 function renewMeeting() {
   try {
     const seq = accountState()?.revoked?.seq ?? -1, ids = newest(members()).map((c) => c.dev!).sort();
-    if (meeting.due(seq, Math.max(0, ids.indexOf(node().opts.id)))) { replica().meet("renew"); log?.info("a browser or device was removed: made a new secret for finding each other through relays"); }
+    if (meeting.due(seq, Math.max(0, ids.indexOf(node().opts.id))) && replica().meet()) { replica().meet("renew"); log?.info("a browser or device was removed: made a new secret for finding each other through relays"); }
   } catch { /* not authorized (any more), or busy: tried again in a moment */ }
 }
 /** Whom to stay connected to while the server is away: the owner's devices that were up lately, or that this one has heard nothing of yet, looked for through the relays. */
 const AWAY_MS = 3 * 86400_000;
+/** When this device was last up before it was off or asleep. Who was there around then counts as well: after a long sleep nobody has been heard of lately. */
+let upTo = 0;
 function lately(): Roster {
   const seen = deviceinfo.list(members()), now = Date.now();
-  return newest(members()).filter((c) => { const s = seen.get(c.dev!); return !s || (!s.gone && now - s.seen < AWAY_MS); }).map((c) => ({ id: c.dev!, idpk: c.pk, name: c.label }));
+  return newest(members()).filter((c) => { const s = seen.get(c.dev!); return !s || (!s.gone && s.seen > Math.min(now, upTo || now) - AWAY_MS); }).map((c) => ({ id: c.dev!, idpk: c.pk, name: c.label }));
 }
 
 /** The server is back: channels that failed without it are worth trying at once. */
@@ -146,11 +172,11 @@ const link: PeerLink = {
     if (found.length > 1) throw new PeerError(`more than one device is named "${(who.name ?? "").slice(0, 60)}"`);
     return found[0] ?? request<PeerInfo>("peer.key", who);
   },
-  open: (to, body) => meeting.toDevice(to, "peer.open", { from: node().opts.id, ...body }, () => request<Awaited<ReturnType<PeerLink["open"]>>>("peer.open", { to, ...body }, 30_000), 10_000).catch((e) => {
+  open: (to, body) => meeting.toDevice(to, "peer.open", { from: node().opts.id, ...body }, () => request<Awaited<ReturnType<PeerLink["open"]>>>("peer.open", { to, ...body }, 30_000), 10_000, behind(to)).catch((e) => {
     if (e instanceof Error && e.message === "that device is offline") throw new Error(`${devicesOf(members()).find((d) => d.id === to)?.name ?? "that device"} is offline`);
     throw e;
   }),
-  rpc: (to, env) => meeting.toDevice(to, "peer.rpc", { from: node().opts.id, env }, () => request<Awaited<ReturnType<PeerLink["rpc"]>>>("peer.rpc", { to, env }, 170_000), 25_000),
+  rpc: (to, env) => meeting.toDevice(to, "peer.rpc", { from: node().opts.id, env }, () => request<Awaited<ReturnType<PeerLink["rpc"]>>>("peer.rpc", { to, env }, 170_000), 25_000, behind(to)),
   through: meeting.through,
   frame: () => { throw new PeerError("the channel closed"); }, // streams travel on the channel itself, never through the server
 };

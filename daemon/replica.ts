@@ -149,7 +149,7 @@ export class Replica {
     this.revoke({ v: 1, acct: a.acct, seq: r.seq, revoked: r.revoked, sig: r.sig, ...(r.pq ? { pq: r.pq } : {}) });
   }
 
-  private transaction(incoming?: Partial<Snapshot>, edit?: (prefs: Y.Map<string>, members: AccountCred[], notes: Note[]) => void, read?: Seen) {
+  private transaction(incoming?: Partial<Snapshot>, edit?: (prefs: Y.Map<string>, members: AccountCred[], notes: Note[]) => void, read?: Seen, behind = false) {
     const a = this.current();
     const db = new Database(this.file);
     try {
@@ -161,9 +161,10 @@ export class Replica {
         const doc = new Y.Doc();
         const prefs = doc.getMap<string>("preferences");
         const devices = new Map<string, AccountCred>(), clients = new Map<string, AccountCred>(), pqRoot = a.pqRoot?.pk ?? null, lists: Note[][] = [], seens: (Seen | undefined)[] = [read];
-        let relay: RelayChoice | undefined, recovery: RecoveryCopy | undefined;
+        let relay: RelayChoice | undefined, recovery: RecoveryCopy | undefined, meet: string | undefined;
         for (const source of [saved, incoming]) {
           if (!source) continue;
+          if (source === incoming) meet = prefs.get("meet");
           const { members: devs = [], browsers = [], update } = source;
           if (!Array.isArray(devs) || devs.length > 400 || !Array.isArray(browsers) || browsers.length > 400 || (update !== undefined && (typeof update !== "string" || update.length > MAX_HISTORY)) || (source.notices !== undefined && (!Array.isArray(source.notices) || source.notices.length > 2000))) throw new Error("Invalid replica");
           for (const [creds, kind, into] of [[devs, "device", devices], [browsers, "client", clients]] as const) for (const c of creds) {
@@ -180,6 +181,8 @@ export class Replica {
         }
         if (Y.getState(doc.store, this.author.id) !== this.author.clock) this.author = { id: new Y.Doc().clientID, clock: 0 };
         doc.clientID = this.author.id;
+        // said again after what came, so that it is the last word there as well
+        if (behind && meet !== undefined && prefs.get("meet") !== meet) prefs.set("meet", meet);
         // Notifications of 0.4.63 and before were kept among the settings: they move out once.
         for (const k of [...prefs.keys()].filter(k => /^(notice|read):[0-9]{16}$/.test(k))) {
           const s = prefs.get(k);
@@ -215,7 +218,11 @@ export class Replica {
   }
 
   snapshot() { return this.transaction().snapshot; }
-  merge(value: unknown) { this.transaction(value as Snapshot); }
+  /**
+   * `behind`: whoever sends it has not heard of the latest removal, so how to find each other may come from the one that was removed: what
+   * this device has of that stays.
+   */
+  merge(value: unknown, behind = false) { this.transaction(value as Snapshot, undefined, undefined, behind); }
 
   /** Browsers that proved they belong to the account here. Nothing is written for those known already. */
   addBrowsers(creds: AccountCred[]) {
@@ -287,7 +294,7 @@ export class Replica {
     const { prefs } = this.transaction(undefined, map => {
       if (!change) return;
       const had = meetOf(map.get("meet"));
-      if (change === "renew") { if (had && had.seq < seq) map.set("meet", JSON.stringify({ ...had, secret: secret(), seq })); return; }
+      if (change === "renew") { if (had && had.seq !== seq) map.set("meet", JSON.stringify({ ...had, secret: secret(), seq })); return; }
       if ("first" in change) { if (!had) map.set("meet", JSON.stringify(change.first)); return; } // chosen in the browser that set up the first device
       const next = { mode: change.mode ?? had?.mode ?? "off", relays: change.relays ?? had?.relays ?? PUBLIC_RELAYS, secret: had?.secret ?? secret(), seq: had?.seq ?? seq };
       if (JSON.stringify(next) !== JSON.stringify(had)) map.set("meet", JSON.stringify(next));

@@ -1,6 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { isPqSeed, newPqSeed, pqSigner, type PqSigner } from "../shared/pqsig.ts";
 
 /**
@@ -9,7 +11,14 @@ import { isPqSeed, newPqSeed, pqSigner, type PqSigner } from "../shared/pqsig.ts
  * encrypted traffic between them but cannot sign as any of them. See daemon/peer.ts.
  * `pq` is its post-quantum half (ML-DSA-65): made the same way, and vouched for by the credential the account's root signed.
  */
-export type Identity = { publicHex: string; sign(message: Uint8Array): string; pq: PqSigner };
+export type Identity = {
+  publicHex: string; sign(message: Uint8Array): string; pq: PqSigner;
+  /**
+   * 32 bytes, in hex, that only this device and the one with that key can work out (X25519 between the two keys), or only this device. For
+   * labels on relays (daemon/catchup.ts), never to protect content: that is what the channel's own, post-quantum key exchange is for.
+   */
+  between(peerHex: string, use: string): string; own(use: string): string;
+};
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 const unhex = (s: string) => Uint8Array.from(Buffer.from(s, "hex"));
@@ -35,7 +44,12 @@ export function loadIdentity(dir: string): Identity {
     renameSync(tmp, file);
   }
   const sk = unhex(secret);
-  return { publicHex: hex(ed25519.getPublicKey(sk)), sign: (m) => hex(ed25519.sign(m, sk)), pq: pqSigner(pqSeed) };
+  const publicHex = hex(ed25519.getPublicKey(sk)), text = (s: string) => new TextEncoder().encode(s);
+  return {
+    publicHex, sign: (m) => hex(ed25519.sign(m, sk)), pq: pqSigner(pqSeed),
+    between: (peer, use) => hex(hkdf(sha256, x25519.getSharedSecret(ed25519.utils.toMontgomerySecret(sk), ed25519.utils.toMontgomery(unhex(peer))), undefined, text(`doroko-between-v1|${use}|${[publicHex, peer].sort().join("|")}`), 32)),
+    own: (use) => hex(hkdf(sha256, sk, undefined, text(`doroko-own-v1|${use}`), 32)),
+  };
 }
 
 export const hasIdentity = (dir: string) => existsSync(join(dir, "identity.json"));

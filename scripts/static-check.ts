@@ -2,8 +2,9 @@
 // two relays of our own (nothing here contacts a public one) and two real devices that were never told of a server. An account is made, both
 // devices are added by their one-time codes and used, the page starts again without its host, and the account is recovered in another browser.
 // A compiled older daemon installs the release the site offers. And with a Doroko server: a device that does not use it is added and listed all
-// the same, joins it, and leaves it. Optional like ui-check.ts: without a browser it exits 0.
-//   bun scripts/static-check.ts [site | server]     (one half; they can run side by side)
+// the same, joins it, and leaves it. And a device that is removed while another one is off and a browser is closed: both must find the rest
+// again, though the removed one is the first they meet. Optional like ui-check.ts: without a browser it exits 0.
+//   bun scripts/static-check.ts [site | server | away]     (one part; they can run side by side)
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,11 +15,11 @@ import { signManifest } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION } from "../shared/version.ts";
 import { testRelay } from "./test-relay.ts";
 
-if (!process.argv[2]) { // both halves, one after the other
-  for (const half of ["site", "server"]) { console.log("---", half); if (await Bun.spawn([process.execPath, import.meta.path, half], { stdout: "inherit", stderr: "inherit" }).exited) process.exitCode = 1; }
+if (!process.argv[2]) { // all parts, one after the other
+  for (const half of ["site", "server", "away"]) { console.log("---", half); if (await Bun.spawn([process.execPath, import.meta.path, half], { stdout: "inherit", stderr: "inherit" }).exited) process.exitCode = 1; }
   process.exit();
 }
-const withServer = process.argv[2] === "server";
+const withServer = process.argv[2] === "server", away = process.argv[2] === "away";
 const root = join(import.meta.dir, ".."), exe = findBrowser();
 if (!exe) { console.log("static-check skipped: no Chrome/Edge/Chromium found (set DOROKO_BROWSER_PATH)"); process.exit(0); }
 const tmp = mkdtempSync(join(tmpdir(), "doroko-static-")), at = () => `[${Math.round(performance.now() / 1000)}s]`;
@@ -28,18 +29,18 @@ for (const k of ["DOROKO_BRIDGE_URL", "DOROKO_BRIDGE_TOKEN", "DOROKO_ACCOUNT", "
 process.env.DOROKO_TASK = "DorokoStaticNoSuchTask"; process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS = "1";
 const one = testRelay(), two = testRelay(), procs: Bun.Subprocess[] = [], relays = [one.url, two.url];
 
-const PORT = 11000 + Math.floor(Math.random() * 800) + (withServer ? 1000 : 0), HOME = `http://localhost:${PORT}/${withServer ? "" : "doroko/"}`, plat = platformKey(process.platform, process.arch)!;
+const PORT = 11000 + Math.floor(Math.random() * 800) + (withServer ? 1000 : away ? 2000 : 0), HOME = `http://localhost:${PORT}/${withServer ? "" : "doroko/"}`, plat = platformKey(process.platform, process.arch)!;
 /** A signed release of this version, and the version before it, whose keys are this run's own. */
 const relSk = ed25519.utils.randomSecretKey(), keys = JSON.stringify([{ id: "check-key", pubHex: Buffer.from(ed25519.getPublicKey(relSk)).toString("hex") }]);
 const newExe = join(tmp, buildName(plat)), oldExe = join(tmp, "old-" + buildName(plat));
-if (!withServer) {
+if (!withServer && !away) {
   const compile = (out: string, version?: string) => Bun.spawn([process.execPath, "build", "daemon/main.ts", "--compile", "--minify", "--outfile", out, "--define", `process.env.DOROKO_RELEASE_PUBKEYS=${JSON.stringify(keys)}`, ...(version ? ["--define", `process.env.DOROKO_BUILD_VERSION=${JSON.stringify(version)}`] : [])], { cwd: root, stdout: "ignore", stderr: "inherit" }).exited;
   if ((await Promise.all([compile(newExe), compile(oldExe, "0.5.1")])).some(Boolean)) throw new Error("could not build the daemons");
   const buf = readFileSync(newExe), sha256 = new Bun.CryptoHasher("sha256").update(buf).digest("hex");
   writeFileSync(join(tmp, "manifest.sig.json"), JSON.stringify(signManifest({ version: DAEMON_VERSION, protocol: PROTOCOL_VERSION, minDaemonProtocol: PROTOCOL_VERSION, releaseSeq: 2, issuedAt: Date.now(), expiresAt: Date.now() + 3600_000, platforms: { [plat]: { sha256, size: buf.length } } }, "check-key", Buffer.from(relSk).toString("hex"))));
 }
 const built = Bun.spawnSync([process.execPath, "scripts/build-web.ts", ...(withServer ? [] : ["--static"])], { cwd: root, env: { ...process.env, DOROKO_DIST: tmp, DOROKO_PUBLIC_RELAYS: relays.join(" "),
-  ...(withServer ? {} : { DOROKO_RELEASE_PUBKEYS: keys, DOROKO_RELEASES: `http://127.0.0.1:${PORT}/releases`, DOROKO_RELEASE_FILE: join(tmp, "manifest.sig.json"), DOROKO_SITE: HOME }) }, stdout: "pipe", stderr: "inherit" });
+  ...(withServer ? {} : { DOROKO_SITE: HOME, ...(away ? {} : { DOROKO_RELEASE_PUBKEYS: keys, DOROKO_RELEASES: `http://127.0.0.1:${PORT}/releases`, DOROKO_RELEASE_FILE: join(tmp, "manifest.sig.json") }) }) }, stdout: "pipe", stderr: "inherit" });
 if (built.exitCode) { console.log(built.stdout.toString()); process.exit(1); }
 /** A host like GitHub Pages: files, no headers of ours, nothing outside the folder. Releases are elsewhere, and pointed on from there. */
 const asked: string[] = [];
@@ -223,6 +224,51 @@ async function site() {
   ok(!r.errors.length, "and no error on the page", r.errors);
 }
 
+/** One device is removed while another is off and a browser is closed. Neither a server nor the local network helps them. */
+async function removedMeanwhile() {
+  const p = await tab(HOME + "#login");
+  await p.press("Create new account"); await p.until("!!document.querySelector('.recovery-code')");
+  const code = await p.ev("document.querySelector('.recovery-code').textContent") as string;
+  await p.press("Dismiss").catch(() => p.press("I saved both"));
+  const hotel = box("hotel"), sierra = box("sierra"), xray = box("xray"), h = await add(p, "hotel", hotel), s = await add(p, "sierra", sierra), x = await add(p, "xray", xray);
+  const kept = (b: Box) => { try { return JSON.parse(readFileSync(join(b.dir, "catchup.json"), "utf8")) as { tag: string; since: number; browsers: Record<string, unknown>; relays: Record<string, string[]> }; } catch { return { tag: "", since: 0, browsers: {}, relays: {} }; } };
+  const stop = async (b: Box) => { b.up!.kill(); await b.up!.exited; }, from = (b: Box) => { const n = b.log().length; return () => b.log().slice(n); };
+  await wait(async () => { const r = cli(hotel, "account"); await r.done; return r.out.includes("kept here"); }, 90_000);
+  const back = cli(hotel, "account", "recover", "--relays"); await wait(() => back.out.includes("Keep this running"), 30_000);
+  const r = await tab(HOME + "#recover");
+  await r.type("#device-code", /([A-Z2-9]{4}-){4}[A-Z2-9]{4}/.exec(back.out)?.[0] ?? ""); await r.type("#code", code); await r.press("Restore identity");
+  ok(await r.until("!!document.querySelector('.nav')", 45_000), "and a second browser", await r.text());
+  await r.go("#/devices");
+  ok(await wait(() => [hotel, sierra, xray].every((b) => Object.keys(kept(b).browsers).length === 2), 90_000), "each device gave both browsers a secret of their own", [hotel, sierra, xray].map(kept));
+  ok(await wait(() => [s, x].every((d) => kept(hotel).relays[d]) && kept(sierra).relays[h], 90_000), "the devices are connected to each other", [hotel, sierra, xray].map(kept));
+  const old = kept(hotel).tag;
+  ok(old && [sierra, xray].every((b) => kept(b).tag === old) && !kept(hotel).since, "all go by the same secret");
+
+  // ---------- removed while the others are away ----------
+  await r.open("about:blank"); await stop(sierra); await stop(xray);
+  await p.go(`#/d/${x}`); await wait(() => p.ev(`[...document.querySelectorAll("button, summary")].find((b) => b.textContent.includes("Manage device")).click(), true`)); await p.press("Remove from account");
+  ok(await wait(() => kept(hotel).tag !== old, 60_000), "with it removed, the device that is on makes a new secret", await p.text() + hotel.log().slice(-600));
+  await p.open("about:blank"); await stop(hotel);
+  const sl = from(sierra), xl = from(xray), hl = from(hotel), met = (log: string) => /channel to .* \(set up by /.test(log);
+  xray.run(); sierra.run();
+  ok(await wait(() => met(sl() + xl()), 90_000) && kept(sierra).tag === old, "the one that was off meets the removed one first, and knows nothing yet", sl() + "\n---\n" + xl());
+  const after = from(xray); hotel.run();
+  ok(await wait(() => kept(sierra).tag === kept(hotel).tag && kept(hotel).tag !== old, 120_000), "it still finds the other, and has the new secret", sl().slice(-900) + "\n---\n" + hl().slice(-900));
+  await Bun.sleep(12_000);
+  ok(kept(xray).tag === old && kept(sierra).tag === kept(hotel).tag && !met(after()), "the removed one learned nothing, and reached nobody again", [kept(xray), after().slice(-900)]);
+
+  // ---------- the browser that was closed ----------
+  await stop(hotel); await stop(sierra);
+  await r.open(HOME + "#/devices");
+  ok(await wait(() => list(r).then((l) => Object.keys(l).length === 3 && Object.values(l).filter(Boolean).length === 1), 60_000), "the browser that was closed meets the removed one first: only that is on", await list(r));
+  hotel.run(); sierra.run();
+  ok(await wait(() => list(r).then((l) => Object.keys(l).length === 2 && Object.values(l).every(Boolean)), 150_000), "it still finds the others, and no longer lists the removed one", [await list(r), await r.text(), hl().slice(-600)]);
+  await r.reload(); await r.go("#/devices");
+  ok(await wait(() => list(r).then((l) => Object.keys(l).length === 2 && Object.values(l).every(Boolean)), 60_000), "opened again it is the same", await list(r));
+  ok(await wait(() => Object.values(kept(hotel).browsers as Record<string, { tag: string }>).some((b) => b.tag === kept(hotel).tag), 30_000), "and it has the new secret", kept(hotel));
+  ok(!r.errors.length && !p.errors.length, "no error on the page", [r.errors, p.errors]);
+}
+
 async function server() {
   const p = await tab(HOME + "#login");
   await p.press("Create new account"); await p.until("!!document.querySelector('.recovery-code')"); await p.press("Dismiss").catch(() => p.press("I saved both"));
@@ -259,7 +305,7 @@ try {
   viewer = await launch({ width: 1280, height: 800 });
   process.env.LOCALAPPDATA = mine.l; process.env.XDG_CONFIG_HOME = mine.x;
 
-  if (withServer) await server(); else await site();
+  if (withServer) await server(); else if (away) await removedMeanwhile(); else await site();
 } catch (e) { failed++; console.log("CRASH", at(), e); }
 finally {
   one.stop(); two.stop(); host?.kill();

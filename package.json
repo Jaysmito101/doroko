@@ -1,7 +1,7 @@
 {
   "name": "doroko",
   "private": true,
-  "version": "0.5.21",
+  "version": "0.5.22",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {

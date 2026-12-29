@@ -7,7 +7,7 @@ import { Lan } from "./peerlan.ts";
 import type { Shelf } from "./shelf.ts";
 
 type Route = PeerInfo & { path: string[] };
-type Edge = { /** The shelf revisions this neighbor says it holds, the ones it was already sent, and the ones it was last told of. */ holds?: Record<string, unknown>; gave: Map<string, string>; told?: string;  sent?: Summary; summary?: Summary; revokedSeq?: number; wire: Wire; peer: PeerInfo; root: string; routes: Route[]; updated: number };
+type Edge = { /** The shelf revisions this neighbor says it holds, the ones it was already sent, and the ones it was last told of. */ holds?: Record<string, unknown>; gave: Map<string, string>; told?: string;  sent?: Summary; summary?: Summary; revokedSeq?: number; /** The number of the list of removed keys it goes by. */ theirSeq?: number; /** It had missed a removal when it connected, and has not taken over what is known here since. */ behind?: boolean; wire: Wire; peer: PeerInfo; root: string; routes: Route[]; updated: number };
 type Packet = { k: "mesh"; path: string[]; token: string; kind: "open" | "rpc" | "reply" | "data"; body: unknown };
 const validId = (s: unknown): s is string => typeof s === "string" && /^[\w-]{1,32}$/.test(s);
 const validPath = (p: unknown): p is string[] => Array.isArray(p) && p.length >= 1 && p.length <= 8 && p.every(validId) && new Set(p).size === p.length;
@@ -52,14 +52,22 @@ export class Overlay {
       const sync = m as { k?: string; root?: string; revoked?: unknown; snapshot?: unknown; summary?: Summary };
       if (sync?.k === "replica1" && sync.root === root) {
         try {
-          if (sync.revoked) this.node.opts.replica?.acceptRevocations(sync.revoked);
+          if (sync.revoked) {
+            this.node.opts.replica?.acceptRevocations(sync.revoked);
+            const { seq } = sync.revoked as { seq?: unknown };
+            if (Number.isSafeInteger(seq)) edge.theirSeq = seq as number;
+          }
           const summary = sync.summary;
           if (summary && typeof summary.vector === "string" && summary.vector.length <= 1048576 &&
               typeof summary.history === "string" && summary.history.length === 64 &&
               typeof summary.members === "string" && summary.members.length === 64 &&
               (summary.notices === undefined || typeof summary.notices === "string" && summary.notices.length === 64) &&
               (summary.have === undefined || Array.isArray(summary.have) && summary.have.length <= 200)) edge.summary = summary;
-          if (sync.snapshot && this.allowed(edge)) this.node.opts.replica?.merge(sync.snapshot);
+          const late = (edge.theirSeq ?? -1) < (this.node.opts.account?.()?.revoked?.seq ?? -1), { replica } = this.node.opts;
+          if (late) edge.behind = true;
+          if (sync.snapshot && this.allowed(edge)) replica?.merge(sync.snapshot, edge.behind);
+          // both know the same now, so nothing it heard from the removed one is still on its way
+          if (edge.behind && !late && edge.summary && replica && summarize(replica.snapshot()).vector === edge.summary.vector) edge.behind = false;
         } catch { this.node.opts.logger.warn("Rejected mesh replica update"); }
         return;
       }

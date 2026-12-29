@@ -215,6 +215,16 @@ device. With both relays on, the one that answers faster is used. When the serve
   it finds your devices through them. Without, it can connect to them again when the server is back;
 - anything that belongs to the server waits: pairing browsers, install commands, account changes.
 
+#### When something is removed while others are off
+
+Removing a browser or device makes a new secret for the relays. A device that was off, or a browser that was closed, still has the old one. For
+those, each pair of devices has a second secret worked out from their own keys, and each device gives every browser one of its own while they are
+connected. A device listens under it only for those that may have missed the change, for up to 180 days for a browser, and never for one that was
+removed. It is tried last, and only sets up a connection: the signed list of removed keys and the new secret come over that. Settings from a
+device that is on the list, or has not heard of it yet, do not change how the others are found.
+
+Both sides need 0.5.22 or newer before the removal, and a relay in common: the relays in use when the two last met are tried as well.
+
 #### Without a server
 
 A device does not have to use the server. **Devices → Add device → Add it without the server** shows a command for it, and `doroko setup <account code>` does
