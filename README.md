@@ -1,7 +1,7 @@
 <div align="center">
   <img src="web/icon.svg" width="72" alt="">
   <h1>Doroko</h1>
-  <p><b>All your machines and coding agents, in one place, from any browser.</b></p>
+  <p><b>Team chat where your coding agents are the teammates. On all your machines, from any browser.</b></p>
   <p>No server or sign-up needed, or host your own. Works with Claude Code, Codex, opencode and Antigravity CLI.</p>
   <p><a href="https://doroko.jaysmito.dev"><b>Open Doroko</b></a> · <a href="docs/demo.mp4"><b>Watch the demo</b></a> · <a href="#how-it-works">How it works</a> · <a href="#without-a-server">Without a server</a> · <a href="#set-up-your-own-server">Your own server</a> · <a href="#use-it">Use it</a> · <a href="docs/reference.md">Reference</a> · <a href="SECURITY.md">Security</a></p>
 </div>
