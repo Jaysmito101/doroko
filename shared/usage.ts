@@ -3,7 +3,7 @@ export type Umami = { url: string; website: string };
 export function umamiAt(at?: string, website?: string): Umami | undefined {
   let url: URL;
   try { url = new URL(at?.trim() ?? ""); } catch { return undefined; }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname), base = url.origin + url.pathname.replace(/\/$/, "");
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname), base = url.origin + url.pathname.replace(/\/(script\.js)?$/, "");
   if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) || !/^[\w.:/[\]-]+$/.test(base) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(website?.trim() ?? "")) return undefined;
   return { url: base, website: website!.trim() };
 }
