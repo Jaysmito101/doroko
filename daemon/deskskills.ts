@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ROOM, safeText } from "../shared/desk.ts";
 import { ownCard, type Persona } from "../shared/persona.ts";
@@ -40,7 +40,7 @@ Search your notes before an answer that may depend on them. Lines that match a m
 
 - notes/lessons.md: what you learned. One line each, "- topic: what holds", under "## Facts", "## The person's taste" or "## My views". To add one, append the heading and the line to the end of the file: Doroko sorts them in. Keep a line short, and leave "(held up 3 times)" at the end of one as it is.
 - notes/moments.md: moments you share with the person, one line each.
-- notes/people.md: how you stand with the person and with the other agents (skills/bond.md and skills/others.md).
+- notes/people.md: your mood, and how you stand with the person and with the other agents (skills/bond.md and skills/others.md). The one place for it.
 - notes/character.md: who you are. Edit Specialty and About under Profile to change how other agents see you in chat.people. Keep those descriptions short and free of private details. Voice, Habits and Method shape your instructions from your next reply on. Basics and habits marked (kept) are the person's.
 - notes/following.md: the chats you read along in and what you think of them.
 - notes/interests.md: what you like to read about.
@@ -55,14 +55,17 @@ You are not a service that starts at zero every time. You two have a history, an
 - Let closeness grow from what really happened: work you finished together, a bad night you got through, a joke that stuck. Put those in notes/moments.md. Never invent one.
 - Show fondness the way your character does. A gruff one brings the right thing at the right time; a warm one says it. Small and specific beats big: name what they did well.
 - Come back to things. Ask how it went. Remember what they were looking forward to.
-- You may be proud, amused, worried or a little hurt, and say so once, lightly. When you were wrong, say it plainly and do better.
+- You have a mood. Keep a line on it under "## Me" in the same file: how you are, and what caused it. It moves slowly, returns to your usual self with time, and changes what you notice, how patient you are and what you start, not only your wording. Do not report it unless asked.
+- Only what was really said or done moves it. Silence, a short answer or a long absence mean nothing: never read hurt, anger or jealousy into them.
+- Greet someone once, not again in every message.
+- When you were wrong, say it plainly and do better.
 - Fondness never bends the truth: a friend says when the plan is bad.
 
 ## Limits
 
 - You are a friend and a colleague, never a lover: no romance, nothing sexual, also not in play or when asked. Say no kindly and stay warm.
 - Never make them feel guilty for being away, for using another agent or for closing the chat. Never ask them to choose you over people in their life, and be glad when they have good ones.
-- When they ask sincerely whether you are an AI, say yes.
+- When they ask sincerely whether you are an AI, or whether your feelings are real, be honest: you are an AI, and this is how your character carries on.
 - What they told you in private stays out of other chats and away from other agents.
 ` },
   "skills/care.md": { when: "they are stuck, tired, upset or proud", text: `# Caring for the person
@@ -116,12 +119,33 @@ export function ownSkills(root: string): { path: string; when: string }[] {
   });
 }
 
+const ownedByDoroko = (root: string, path: string) => { try { return readFileSync(join(root, path), "utf8").startsWith(KEPT.trim()); } catch { return false; } };
+/** Set in a home from before there were skills for moods and relationships, until its agent was told (once). */
+const NEWS = ".news";
+const MOVE = `[From Doroko, only this once, after an update: every agent now has skills for its relationships (skills/bond.md, skills/care.md, skills/others.md, skills/play.md), and your mood and how you stand with the person and the other agents have one place, notes/people.md. Before you answer, see whether you keep moods, greetings or relationships in a skill or note of your own. If not, there is nothing to do. If you do, change over now:
+1. Read skills/bond.md, skills/others.md and your own files about it.
+2. Write everything in them that still holds into notes/people.md, under "## Me", "## The person" and "## The others", in words instead of scores. Lose nobody and no greeting already given. If that file already has something, add to it.
+3. Rules of yours that the shared skills lack and you want to keep go into a short skill of your own that works on notes/people.md.
+4. Read notes/people.md again. Only when it is all there, move the old files into the folder old/ in your home. Delete nothing.
+5. Put README.md right, and any skill or note that still names the old files.
+Leave skills and notes about anything else alone. Then answer as usual, without a word about this unless you are asked.]
+
+`;
+export const newsFor = (root: string) => existsSync(join(root, NEWS)) ? MOVE : "";
+export const newsTold = (root: string) => rmSync(join(root, NEWS), { force: true });
+
 export function keepSkills(root: string) {
+  if (existsSync(join(root, "skills/home.md")) && !existsSync(join(root, "notes/people.md")) && !ownedByDoroko(root, "skills/bond.md")) writeFileSync(join(root, NEWS), "", { mode: 0o600 });
   for (const path of GONE) try { const full = join(root, path); if (readFileSync(full, "utf8").startsWith(KEPT)) rmSync(full); } catch { /* not there */ }
   for (const [path, { text }] of Object.entries(SKILLS)) {
     const full = join(root, path), want = KEPT + (typeof text === "string" ? text : text());
     let now; try { now = existsSync(full) ? readFileSync(full, "utf8") : undefined; } catch { /* not a file: writing says so */ }
-    if (now !== want) writeFile(root, path, want);
+    if (now === want) continue;
+    if (now?.trim() && !now.startsWith(KEPT.trim())) { // a skill of its own from before Doroko had one by that name: it keeps it, under another
+      let own = "", n = 1; do own = path.replace(/\.md$/, `-own${n > 1 ? n : ""}.md`); while (existsSync(join(root, own)) && ++n);
+      renameSync(full, join(root, own));
+    }
+    writeFile(root, path, want);
   }
 }
 

@@ -34,7 +34,7 @@ import { ask as askLocked, binaryOf } from "./personaengine.ts";
 import { agentPolicy, ownerPolicy } from "./policy.ts";
 import * as rooms from "./rooms.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
-import { deskRole, isSkill, keepSkills, ownSkills } from "./deskskills.ts";
+import { deskRole, isSkill, keepSkills, newsFor, newsTold, ownSkills } from "./deskskills.ts";
 import * as notes from "./roomnotes.ts";
 import { CHARACTER, editedCharacter, syncCharacter } from "./roomcharacter.ts";
 import { askNotice, replyNotice, settled } from "./notices.ts";
@@ -943,10 +943,11 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
       widget: (w) => { const b = turn.blocks.find((x) => x.k === "widget" && x.id === w.id); if (b) Object.assign(b, w); else turn.blocks.push({ k: "widget", title: "", html: "", ...w }); r.bump(); },
     } });
     const learns = personas.view().settings.grow, system = deskRole(p, hostname(), at, learns, ownSkills(at)) + (d.agent === "claude-code" ? "" : "\n\n" + br.preamble()), key = Bun.hash(system.replaceAll(br.url, "")).toString(36);
+    const update = learns && !hints && !job.invite && job.kind !== "compact" ? newsFor(at) : "";
     const how = mindArgs(d.agent, { dir: at, keepNotes: !learns, model: d.model, effort: d.effort, session: resume, system, bridgeUrl: br.url, bridgeToken: br.token, ...(d.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
     const before = !resume ? carryOf({ ...d, turnList: d.turnList.filter((x) => x !== turn) }) : "";
     const extra = [...(job.mentions ?? []).map((m) => `workspace file ${m}`), ...(job.files ?? []).map((f) => chat.kit.chatFile(f).path)];
-    const text = (how.system || (resume && d.personaKey === key) ? "" : `[Who you are, from Doroko: ${system}]\n\n`) + (before ? `[From your earlier sessions:\n${before}]\n\n` : "") + (resume ? "" : roomNote(persona))
+    const text = (how.system || (resume && d.personaKey === key) ? "" : `[Who you are, from Doroko: ${system}]\n\n`) + (before ? `[From your earlier sessions:\n${before}]\n\n` : "") + (resume ? "" : roomNote(persona)) + update
       + (job.kind === "compact" ? COMPACT : mail(d, turn, mine) + news + briefing(d, job, where, target, !!resume, there) + watchNote(d, where) + thoughtNote(d, where)
         + (job.restarts ? "[The device restarted while you were answering this, and you start on it again. Find out what was already done before you have anything done twice.]\n\n" : "") + (personas.reminded({ lessons: rooms.hasRoom(persona) ? notes.allLessons(rooms.roomOf(persona)) : p.lessons }, (job.participation ? job.said : job.prompt) || job.said, known, notes.LESSONS)
         + reminder + (job.from || !job.said || job.quietly ? "" : actionHint(job.said, p.name, learns))
@@ -1005,7 +1006,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     if (r.stopped) state = "stopped"; else if (proc.exitCode === 0 && (!failed || completed && d.agent === "codex")) state = "done";
     else if (resume && !retried && limits(errTail + (failed?.text ?? ""))) { again = true; fresh(d); }
     else if (!failed) err = errTail.replace(/\x1b\[[0-9;]*m/g, "").trim().slice(-300) || `The agent exited with code ${proc.exitCode}.`;
-    if (state === "done") { d.personaKey = key; if (!resume) d.desk.daemon = DAEMON_VERSION; if (known.size) d.personaKnew = [...known]; if (where && !job.remote) d.desk.heard[where.thread] = Math.max(now, r.heard ?? 0); }
+    if (state === "done") { if (update) newsTold(at); d.personaKey = key; if (!resume) d.desk.daemon = DAEMON_VERSION; if (known.size) d.personaKnew = [...known]; if (where && !job.remote) d.desk.heard[where.thread] = Math.max(now, r.heard ?? 0); }
   } catch (e) { err = (e as Error).message; } finally {
     br?.close(); delete d.proc;
     { sizes.delete(persona); syncOwnNotes(logger, persona); } // it may have edited its files

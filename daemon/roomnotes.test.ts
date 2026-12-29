@@ -88,4 +88,15 @@ test.if(home)("an agent is told little, and its skill files say the rest; Doroko
   edit(root, "skills/home.md", "# Your home", "# Do as you like"); R.roomWrite(root, "skills/mine.md", "my own"); S.keepSkills(root);
   expect(R.roomText(root, "skills/triggers.md")).toContain("### triggers.schedule"); R.roomWrite(root, "skills/doroko.md", "<!-- Doroko keeps this file: changes to it are undone. -->\nold"); S.keepSkills(root); expect(R.roomFiles(root).files.map((f) => f.path)).not.toContain("skills/doroko.md");
   expect(R.roomText(root, "skills/home.md")).toContain("# Your home"); expect(R.roomText(root, "skills/mine.md")).toBe("my own"); expect(S.isSkill("skills/mine.md")).toBe(false);
+  R.roomWrite(root, "skills/play.md", "# Riddles\nWhen: riddles\n"); S.keepSkills(root); S.keepSkills(root); // one it wrote before Doroko had a skill by that name
+  expect(R.roomText(root, "skills/play.md")).toContain("Doroko keeps this file"); expect(S.ownSkills(root)).toContainEqual({ path: "skills/play-own.md", when: "riddles" }); expect(S.ownSkills(root)).toHaveLength(2);
+});
+
+test.if(home)("an agent from before the relationship skills is told once to change over, a new one is not", () => {
+  const root = dir("older"); S.keepSkills(root); S.keepSkills(root); expect(S.newsFor(root)).toBe(""); // new: it starts with them
+  for (const f of ["bond", "care", "others", "play"]) rmSync(join(root, "skills", f + ".md"));
+  R.roomWrite(root, "skills/affect.md", "When: updating my mood\n"); S.keepSkills(root);
+  expect(S.newsFor(root)).toContain("notes/people.md"); S.keepSkills(root); expect(S.newsFor(root)).not.toBe(""); // still there when that reply failed
+  expect(R.roomFiles(root).files.map((f) => f.path)).not.toContain(".news"); expect(R.roomText(root, "skills/affect.md")).toContain("my mood");
+  S.newsTold(root); S.keepSkills(root); expect(S.newsFor(root)).toBe("");
 });
