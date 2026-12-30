@@ -35,6 +35,7 @@ import { toolSummary } from "../../shared/transcript.ts";
 
 // Sheets: fetched when one is first opened
 const UsageSheet = lazy(() => import("../agentusage.tsx").then((m) => m.UsageSheet));
+const PollSheet = lazy(() => import("./pollcard.tsx").then((m) => m.PollSheet));
 const ThreadMap = lazy(() => import("./threadmap.tsx").then((m) => m.ThreadMap));
 const FollowUpSheet = lazy(() => import("./handover.tsx").then((m) => m.FollowUpSheet));
 const HandoverSheet = lazy(() => import("./handover.tsx").then((m) => m.HandoverSheet));
@@ -108,7 +109,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const openCards = (meta?.board ?? []).filter((c) => c.state !== "done").length;
   const info = installed.find((a) => a.id === meta?.agent), name = channel ? "Channel" : info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts" | "channel" | "board">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts" | "channel" | "board" | "poll">(""), [pollStart, setPollStart] = useState("");
   const [prefill, setPrefill] = useState<Prefill | undefined>(startWith), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -302,8 +303,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     if (to) onClose?.();
   };
   const mentorChip = meta?.mentor && <MentorChip state={meta.learning} threadId={threadId} mainId={mainId} />;
-  const mapButton = !!meta?.family && <button type="button" class="ctx-btn map-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
-    <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
+  const mapButton = !!(meta?.family || meta?.notes) && <button type="button" class="ctx-btn map-btn" onClick={() => setSheet("threads")} title={meta.notes ? "Threads and shared notes" : "Threads: see them all, search, go to one"} aria-label={`Threads (${meta.family ?? 0})${meta.notes ? `, shared notes (${meta.notes})` : ""}`}>
+    <Icon name="thread" size={16} />{!!meta.family && <span class="git-n">{meta.family}</span>}
   </button>;
   const resolveLabel = meta?.resolved ? "Reopen" : channel && !meta?.branch ? "Archive" : "Resolve", resolveIcon: IconName = meta?.resolved ? "undo" : "check";
   const resolveItem: MenuItem | false = canResolve && { icon: resolveIcon, label: resolveLabel, onClick: () => void resolve() };
@@ -316,7 +317,8 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   // "/name" in the message box: the conversation's actions without leaving the keyboard
   const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona" && t.via !== "call" && !t.guest);
   const commands: SlashCommand[] = (!meta || moved ? [] : [
-    ...(meta.family ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
+    ...(meta.family || meta.notes ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
+    ...(channel ? [{ name: "poll", hint: "Let everybody here vote on something", icon: "list" as IconName, run: (a: string) => { setPollStart(a); setSheet("poll"); } }] : []),
     { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
     { name: "compact", hint: "Summarise the history to shrink the context", icon: "minimize", run: () => { if (running) toast("Wait for the reply to finish", true); else void compact(); } },
     { name: "fork", hint: "Copy this conversation, keep this one", icon: "branch", run: () => setSheet("fork") },
@@ -342,7 +344,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       if (!p) { setSheet("context"); return; }
       rpc(devId, "chat.pins", { thread: threadId, pins: [...(meta.pins ?? []), p] }).then(() => { toast(`Pinned ${p}`); void refresh(); }, (e) => toast((e as Error).message, true));
     } },
-  ] as SlashCommand[]).filter((c) => !channel || ["threads", "rename", "resolve", "copy"].includes(c.name));
+  ] as SlashCommand[]).filter((c) => !channel || ["poll", "threads", "rename", "resolve", "copy"].includes(c.name));
 
   return (
     <div class={"chat" + (peek ? " peeking" : "")} ref={chat} onClickCapture={peekClick} style={fit ? { "--tp": `${fit.view}px` } : undefined}>
@@ -457,6 +459,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       })}</div>}
       {model.sheet}
       {meta?.board && sheet === "board" && <BoardSheet dev={devId} meta={meta} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
+      {meta && sheet === "poll" && <PollSheet devId={devId} threadId={threadId} start={pollStart} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "channel" && <ChannelSheet dev={devId} meta={meta} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {sheet === "alerts" && <ChatAlerts chat={mainId ?? threadId} onClose={() => setSheet("")} />}

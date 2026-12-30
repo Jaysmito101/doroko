@@ -1,6 +1,8 @@
 import { EMOTES, REACTIONS } from "../../../shared/follow.ts";
+import { NOTE } from "../../../shared/agentchat.ts";
 import { CARD, CARD_STATES, PRIORITIES, type CardState, type Priority } from "../../../shared/channel.ts";
-import { ApiError, spend, type Action, type Field, type Session, type TeamHooks } from "../types.ts";
+import { POLL, pollChange } from "../../../shared/poll.ts";
+import { ApiError, bad, spend, type Action, type Field, type Session, type TeamHooks } from "../types.ts";
 
 /** The person's agents, for whoever answers in a chat: its own coding agent, or one of them (daemon/team.ts). Part of the chat capability of both. */
 export const teamOf = (s: Session): TeamHooks => { if (!s.hooks.team) throw new ApiError(409, "the person's agents cannot be reached from here"); return s.hooks.team; };
@@ -28,6 +30,25 @@ export const board: Action = {
   input: [{ name: "id", type: "string", max: 10, desc: "The card to change: its number." }, { name: "title", type: "string", max: CARD.title, desc: "What is to be done, in one line." }, { name: "note", type: "text", max: CARD.note, desc: "Details, or the result when it is done. Replaces the old note." },
     { name: "state", type: "enum", values: Object.keys(CARD_STATES), desc: "todo (default), doing or done. A card nobody has becomes yours with doing." }, { name: "priority", type: "enum", values: Object.keys(PRIORITIES), desc: "Only when it matters what comes first." }, { name: "file", type: "string", max: 200, desc: "One file to add, as evidence or material: the name of a picture, video or document on your reply (your helper puts it there with media.send), or a path in your home. At most 24 MB." }, { name: "who", type: "string", max: 60, desc: 'Whose it is: a member\'s name, "me", "person" or "nobody". They are not called by this: write their @name in your reply.' }],
   run: (s, i) => { spend(s, "board", 20, "uses of the board"); return teamOf(s).board({ ...(i.id ? { id: i.id.replace(/^#/, "") } : {}), ...(i.priority ? { priority: i.priority as Priority } : {}), ...(i.title ? { title: i.title } : {}), ...(i.note === undefined ? {} : { note: i.note }), ...(i.state ? { state: i.state as CardState } : {}), ...(i.who ? { who: i.who } : {}), ...(i.file ? { file: i.file } : {}) }); },
+};
+export const notes: Action = {
+  name: "notes", method: "POST", path: "/notes", summary: "The shared notes of the channel you are answering in, which every member can read, add, edit and delete. With no input it lists them, with only an \"id\" it shows that note in full. \"title\" and \"text\" without an id add one; with an id they change it.", markdown: true,
+  input: [{ name: "id", type: "id", desc: "The note, from the list." }, { name: "title", type: "string", max: NOTE.title, desc: "What it is about, clear from the title alone." },
+    { name: "text", type: "text", max: NOTE.text, desc: "The whole note: decisions, facts, paths. Replaces the old text, so read it before you edit. Never secrets." }, { name: "delete", type: "boolean", desc: "true, with an id: delete the note, for everybody." }],
+  run: (s, i) => { spend(s, "notes", 20, "uses of the channel's notes"); return teamOf(s).notes({ ...(i.id ? { id: i.id } : {}), ...(i.title === undefined ? {} : { title: i.title }), ...(i.text === undefined ? {} : { text: i.text }), ...(i.delete ? { delete: true } : {}) }); },
+};
+export const poll: Action = {
+  name: "poll", method: "POST", path: "/poll", summary: "A poll in the channel or thread you are answering in: the way to settle a choice there. Every agent in it and the person can vote, and all see who voted for what. \"question\" and \"options\" start one, an \"id\" with \"vote\" votes, with \"close\" ends it. Only an \"id\" shows that poll, no input the latest ones.", markdown: true,
+  input: [{ name: "id", type: "string", max: 10, desc: "The poll: its number." }, { name: "question", type: "string", max: POLL.question, desc: "What is to be decided, clear without the messages before it." },
+    { name: "options", type: "string[]", max: POLL.option, maxItems: POLL.options, desc: `2 to ${POLL.options} different answers.` }, { name: "multiple", type: "boolean", desc: "Several options may be picked." },
+    { name: "vote", type: "string", max: 40, desc: 'The number of your option ("2"), or of several ("1,3"). Voting again replaces your vote. With a new poll: your own vote on it.' }, { name: "close", type: "boolean", desc: "true: end your poll. It also ends once everybody has voted, and the result is posted for all." }],
+  run: (s, i) => {
+    const id = i.id?.replace(/^#/, ""), picks = i.vote?.split(/[\s,]+/).filter(Boolean).map((x: string) => Number(x.replace(/^#/, "")) - 1);
+    const asks = i.question !== undefined || i.options !== undefined, does = asks || picks || i.close;
+    const q = does ? pollChange({ ...(id ? { id } : {}), ...(asks ? { question: i.question, options: i.options } : {}), ...(asks && i.multiple ? { multi: true } : {}), ...(picks ? { picks } : {}), ...(i.close ? { close: true } : {}) }) : id ? { id } : {};
+    if (!q) throw bad(`give a "question" and 2 to ${POLL.options} different "options", or an "id" with either "vote" (option numbers) or "close"`);
+    spend(s, "poll", 12, "uses of polls"); return teamOf(s).poll(q);
+  },
 };
 export const asset: Action = {
   name: "asset", method: "POST", path: "/asset", summary: "Save a file of a card (a screenshot, a video, a document) to your home, to look at it.",

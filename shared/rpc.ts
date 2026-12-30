@@ -7,6 +7,7 @@ import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
+import { pollChange } from "./poll.ts";
 import { flowInput, flowRules } from "./channelflow.ts";
 import { type ChannelWorkspace, CARD, CHANNEL, CHANNEL_AGENT, CHANNEL_WS, channelName, isCardState, isPriority } from "./channel.ts";
 import { LIMITS } from "./agentchat.ts";
@@ -595,6 +596,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return input && typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, input } : null;
     }
     case "channel.history": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && /^[1-9]\d{0,8}$/.test(p.id) ? { thread: p.thread, id: p.id } : null;
+    case "channel.poll": {
+      const { thread, ...rest } = p, change = pollChange(rest);
+      return change && typeof thread === "string" && HEX16.test(thread) ? { thread, ...change } : null;
+    }
     case "channel.card": {
       const card = p.id === undefined ? "" : typeof p.id === "string" && /^[1-9]\d{0,8}$/.test(p.id) ? p.id : null;
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || card === null) return null;

@@ -1,3 +1,4 @@
+import { pollResult } from "./poll.ts";
 import { unprompted, type Block, type Turn } from "./agentchat.ts";
 
 /** The first of these fields a tool call carries as text. Long inputs arrive cut short (not valid JSON any more), so the field is then read from what is there. */
@@ -55,6 +56,7 @@ function blockLine(b: Block): string | null {
     case "media": return `> Sent ${b.kind}: ${b.name}${b.caption ? ` (${b.caption})` : ""}`;
     case "process": return `> Background process: ${b.name} (${b.state}${b.code !== undefined && b.code !== null ? `, exit ${b.code}` : ""})`;
     case "checkpoint": return `> Checkpoint: ${b.name}${b.restoredAt ? " (restored)" : ""}`;
+    case "poll": return `> Poll #${b.id} (${b.closedAt ? "closed" : "open"}): ${pollResult(b)}`;
     case "wait": return `> Waited for ${b.what}: ${b.state}`;
   }
 }
@@ -67,7 +69,7 @@ export function transcriptMarkdown(meta: { title: string; agent: string; device?
   const head = `# ${meta.title}\n\nConversation with ${meta.agent}${meta.device ? ` on ${meta.device}` : ""}${meta.workspace ? `, workspace ${meta.workspace}` : ""}. Next replies use ${meta.model ? `${meta.model}${meta.effort ? `, ${meta.effort}` : ""}` : "the agent's default model"}.\n`;
   const kept = turns.filter((t) => !t.presence && !(t.participating && t.quiet && !t.blocks.length));
   const parts = kept.map((t) => {
-    if (t.message) return `## You (${new Date(t.startedAt).toISOString()})\n\n${t.prompt.trim()}\n`;
+    if (t.message) return `## You (${new Date(t.startedAt).toISOString()})\n\n${[t.prompt.trim(), ...t.blocks.flatMap((b) => b.k === "poll" ? [blockLine(b)] : [])].join("\n\n")}\n`;
     const out = [...(unprompted(t) ? [] : [`## You (${new Date(t.startedAt).toISOString()})${t.via ? ` [${t.via}]` : ""}`, "", t.prompt.trim(), ""]), ...(t.via === "call" ? ["_Answered in a side thread._", ""] : [`## ${t.guest && t.persona ? t.persona.name : "Agent"}${t.via === "persona" ? " (wrote first)" : ""}${t.model ? ` (${t.model}${t.effort ? `, ${t.effort}` : ""})` : ""}`, ""])];
     for (const b of t.blocks) { const l = blockLine(b); if (l) out.push(l, ""); }
     if (t.state === "stopped") out.push("_Stopped._", "");

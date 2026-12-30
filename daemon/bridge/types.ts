@@ -1,3 +1,4 @@
+import type { PollChange } from "../../shared/poll.ts";
 import type { Coding, FlowInput } from "../../shared/channelflow.ts";
 import type { AskExtra, Block } from "../../shared/agentchat.ts";
 import type { CardState, ChannelWorkspace, Priority } from "../../shared/channel.ts";
@@ -53,8 +54,12 @@ export type TeamHooks = {
   work(q: FlowInput, coding?: Coding): Promise<unknown>;
   workspaces(): Promise<ChannelWorkspace[]>;
   /** The board of the channel they are in, after a change if one is given. `who`: a member's name, "me", "person" or "nobody". */ board(q: BoardInput): Promise<string>;
+  /** The notes of the channel they are in: all titles, one in full (only `id`), or after a change. */ notes(q: NoteInput): Promise<string>;
+  /** The polls of the channel they are in: the latest, one (only `id`), or after a change. */ poll(q: PollInput): Promise<string>;
   /** A file of a card, brought to where this agent can open it. */ asset(q: { id: string; file: string }): Promise<unknown>;
 };
+export type PollInput = PollChange | { id?: string };
+export type NoteInput = { id?: string; title?: string; text?: string; delete?: boolean };
 export type BoardInput = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority; who?: string; /** One file to add: how the one that asks calls it. */ file?: string; /** Its name, when `file` is only an id. */ name?: string };
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {

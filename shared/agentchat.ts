@@ -1,5 +1,6 @@
 import type { Rules } from "./channelflow.ts";
 import type { Card, ChannelWorkspace } from "./channel.ts";
+import type { Poll } from "./poll.ts";
 import type { AskKind, FormField } from "./asks.ts";
 import type { PersonaPick, PersonaRef } from "./persona.ts";
 import type { Desk, DeskPlace } from "./desk.ts";
@@ -32,6 +33,8 @@ export type Block =
   | { k: "checkpoint"; id: string; name: string; tree: string; at: number; files: number; restoredAt?: number }
   /** Something the agent is waiting for (a process ending, a port opening, a file changing, a delay); updated when it happens. */
   | { k: "wait"; id: string; what: string; state: "waiting" | "happened" | "timeout" | "cancelled"; resume: boolean; at: number; until: number; detail?: string }
+  /** A vote in a channel (shared/poll.ts). The message that asks says the same in words. */
+  | { k: "poll" } & Poll
   /** Work an agent had a helper do (daemon/desks.ts): a hidden conversation, whose steps are fetched when it is opened. */
   | { k: "helper"; id: string; /** On this device ("": not started yet). */ thread: string; task: string; state: "waiting" | "running" | "done" | "error" | "stopped"; at: number; endedAt?: number };
 
@@ -86,7 +89,7 @@ export type Turn = {
   /** On an agent's desk: the chat this reply went to. */
   place?: DeskPlace;
   /** A message posted into the conversation before anyone decides whether to answer. */
-  message?: { invited: string[]; host?: true };
+  message?: { invited: string[]; host?: true; /** A poll, or its result: for everybody, whoever its words name. */ poll?: true };
   presence?: { joined: boolean; people: PersonaRef[]; /** What made them come or go, in a few words. */ why?: string };
   participating?: true;
   /** Another agent asked this one to join: who, and what it decided. */
@@ -243,8 +246,10 @@ export type ThreadSummary = {
   topic?: string;
   channelWorkspaces?: ChannelWorkspace[];
   channelRules?: Rules;
+  /** How many notes its members keep there. */
+  notes?: number;
   /** A channel's board: only when that channel itself is read (chat.thread). */
-  board?: Card[]; /** How many cards it ever had: the next one gets the number after. */ cardCount?: number;
+  board?: Card[]; /** How many cards it ever had: the next one gets the number after. */ cardCount?: number; /** The same for its polls. */ pollCount?: number;
   /** The tree it is part of (the main conversation and every side thread below it), when it has side threads: how many of those. */
   family?: number;
 };
@@ -253,7 +258,8 @@ export type Resolved = { at: number; auto?: true };
 export type TreeNode = { id: string; parent?: string; n?: number; depth: number; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved;
   match?: true; hits?: { reply: number; text: string }[] };
 /** Something an agent shared with every conversation of its tree. */
-export type SharedNote = { id: string; from: string; title: string; text: string; at: number };
+export type SharedNote = { id: string; from: string; title: string; text: string; at: number; /** In a channel: the agent that last wrote it. */ by?: { id: string; name: string } };
+export const NOTE = { title: 80, text: 4000, max: 30 } as const;
 /** A main conversation and everything below it, each parent before its threads. */
 export type ThreadTree = { root: string; nodes: TreeNode[]; notes: SharedNote[] };
 export type BranchOf = { parent: string; turn: string; n: number; title: string; at: number; on?: "ask" };
@@ -362,5 +368,6 @@ export function blockBytes(b: Block): number {
     case "checkpoint": return b.name.length + 96;
     case "wait": return b.what.length + (b.detail?.length ?? 0) + 64;
     case "helper": return b.task.length + 64;
+    case "poll": return JSON.stringify(b).length;
   }
 }

@@ -54,7 +54,7 @@ export function ThreadMapView({ tree, current, q, onQ, onPick, onUnshare }: {
           <li key={x.id}>
             <details><summary><span class="truncate">{x.title}</span><span class="tmap-when">{ago(x.at)}</span></summary>
               <p class="tmap-note">{x.text}</p>
-              <span class="tmap-sub">From “{nameOf(x.from)}”</span></details>
+              <span class="tmap-sub">{x.by ? `By ${x.by.name}, in` : "From"} “{nameOf(x.from)}”</span></details>
             <IconButton icon="x" label={`Remove the note “${x.title}”`} onClick={() => onUnshare(x.id)} />
           </li>
         ))}</ul>

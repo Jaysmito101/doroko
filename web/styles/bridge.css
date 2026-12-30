@@ -202,3 +202,16 @@
 .rcard-chip > svg { flex: none; color: var(--accent); }
 .rcard-chip { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-style: dashed; }
 .rcard-chip.is-live { border-style: solid; }
+
+/* A poll in a channel */
+.poll-options, .poll-inputs { display: flex; flex-direction: column; gap: 6px; }
+.poll-option { position: relative; display: flex; flex-direction: column; gap: 2px; min-height: 40px; justify-content: center; padding: 7px 10px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-2); background: linear-gradient(var(--surface-3), var(--surface-3)) 0 / var(--n) 100% no-repeat var(--surface); color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.poll-option:hover:not(:disabled) { border-color: var(--border-strong); }
+.poll-option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.poll-option:disabled { cursor: default; opacity: 1; }
+.poll-option.on { border-color: var(--accent); }
+.poll-option.won .poll-text { font-weight: 650; }
+.poll-line { display: flex; align-items: center; gap: 8px; } .poll-line svg { flex: none; color: var(--accent); }
+.poll-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.poll-who { color: var(--text-3); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.poll-input { display: flex; align-items: center; gap: 4px; } .poll-input input { flex: 1; min-width: 0; }

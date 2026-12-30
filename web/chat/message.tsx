@@ -1,3 +1,4 @@
+import { PollCard } from "./pollcard.tsx";
 import { isChannel } from "../../shared/channel.ts";
 import { Preview } from "../local.tsx";
 import type { ComponentChildren } from "preact";
@@ -72,7 +73,7 @@ const VIA: Record<Exclude<NonNullable<Turn["via"]>, "persona" | "round" | "call"
 
 /** Your message. A long one is cut to a few lines until you open it. `onEdit` puts its words back in the message box. */
 export function UserMessage({ turn, at, onEdit, threads, onThread }: { turn: Turn; at: Place; onEdit?: (text: string) => void; threads?: BranchView[]; onThread?: (open?: string) => void }) {
-  const devId = at.devId;
+  const devId = at.devId, poll = turn.blocks.find((b): b is Extract<Block, { k: "poll" }> => b.k === "poll" && !!turn.message);
   const asked = turn.via === "agent", long = asked ? turn.prompt.length > 480 || turn.prompt.split("\n").length > 6 : turn.prompt.length > 900 || turn.prompt.split("\n").length > 14;
   const [open, setOpen] = useState(false), from = useAgent(devId, asked ? turn.by : undefined), to: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, [profile, setProfile] = useState(false);
   const via = turn.via && turn.via !== "persona" && turn.via !== "round" && turn.via !== "call" && VIA[turn.via];
@@ -85,14 +86,14 @@ export function UserMessage({ turn, at, onEdit, threads, onThread }: { turn: Tur
           {at.who && <ReactButton {...spot} />}
           <CopyButton text={turn.prompt} label="Copy message" />
           {onThread && !threads?.length && <IconButton icon="thread" label="Start a thread from your message" onClick={() => onThread()} />}
-          {onEdit && <IconButton icon="pencil" label="Edit and send again" onClick={() => onEdit(turn.prompt)} />}
+          {onEdit && !turn.message?.poll && <IconButton icon="pencil" label="Edit and send again" onClick={() => onEdit(turn.prompt)} />}
         </div>
       </Head>
       {turn.attachments.length > 0 && <div class="atts">{turn.attachments.map((a) => a.file ? <span key={a.id} class="chip"><Icon name="file" size={12} />{a.name} · {fmtSize(a.size)}</span> : <Attached key={a.id} devId={devId} id={a.id} name={a.name} size={a.size} />)}</div>}
-      <div class="bubble">
+      {poll ? <PollCard b={poll} devId={devId} threadId={at.threadId} /> : <div class="bubble">
         <p class={long && !open ? "clamped" : ""}>{turn.prompt.split(/(@[^\s@]+)/g).map((p, i) => (p.startsWith("@") && p.length > 1 ? <span class="mention" key={i}>{p}</span> : p))}</p>
         {long && <button type="button" class="more-text" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show less" : "Show more"}</button>}
-      </div>
+      </div>}
       <Reactions {...spot} can={!!at.who} />
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={onThread} />}
     </div>
@@ -246,6 +247,7 @@ type ReplyProps = { turn: Turn; at: Place; latest: boolean; compactWork?: boolea
   threads?: BranchView[]; onThread?: (open?: string) => void; onSendBack?: (direct: boolean) => void };
 export function AssistantMessage(p: ReplyProps) {
   const { turn, threads, onThread } = p;
+  if (turn.message?.poll) return null; // shown as your message
   if (turn.discussion && !turn.persona) return null;
   const left = !!turn.left?.length && <p class="left-note"><span class="faces">{turn.left.slice(0, 6).map((x) => <RefAvatar key={x.id} dev={p.at.devId} p={x} size={16} />)}</span><span>{turn.left.length > 3 ? `${turn.left.length} agents` : turn.left.map((x) => x.name).join(" and ")} left this chat. Tag {turn.left.length > 1 ? "them" : `@${handleOf(turn.left[0]!.name)}`} to bring {turn.left.length > 1 ? "them " : ""}back.</span></p>;
   // Nothing was said: its reaction is on the message, and who read it is one line, without an empty reply around it.
@@ -259,7 +261,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
   const watched = useRef(running), [profile, setProfile] = useState(false), asker = turn.via === "agent" && turn.by !== "Scheduled task" ? turn.by : undefined, askedBy = useAgent(at.devId, asker);
   if (running) watched.current = true;
   const [picked, setPicked] = useState<boolean | null>(null);
-  const parts = partsOf(turn.blocks), last = turn.blocks[turn.blocks.length - 1];
+  const parts = partsOf(turn.blocks.some((b) => b.k === "poll") ? turn.blocks.filter((b) => b.k !== "text") : turn.blocks), last = turn.blocks[turn.blocks.length - 1];
   const { work, steps, shown } = running ? { work: [], steps: [], shown: parts } : foldWork(parts, compactWork ? 1 : undefined);
   const open = picked ?? (!compactWork && watched.current && latest);
 
@@ -276,6 +278,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
       }
       case "process": return <ProcessCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "checkpoint": return <CheckpointCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} running={running} />;
+      case "poll": return <PollCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "wait": return <WaitCard key={p.key} b={b} devId={at.devId} threadId={at.threadId} />;
       case "helper": return <HelperCard key={p.key} b={b} at={at} />;
       case "notice": return <NoticeCard key={p.key} b={b} />;

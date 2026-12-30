@@ -46,7 +46,7 @@ export const FEATURES: Record<string, string> = {
   "chat.answer": "Question answered", "chat.react": "Reaction added", "chat.queue.send": "Queued message sent now", "chat.stop": "Reply stopped", "chat.stopTurn": "Agent's reply stopped",
   "chat.resolve": "Side thread resolved or reopened", "chat.delete": "Chat deleted", "chat.compact": "Chat summed up", "chat.handedover": "Chat handed over",
   "chat.mentor": "Mentor Mode changed", "chat.autoContinue": "Auto-continue changed", "chat.checkpoint.restore": "Checkpoint restored",
-  "desk.start": "Agent session started", "persona.scout": "Agent created with help", "persona.develop": "Agent developed with help", "persona.vote": "Agent rated",
+  "desk.start": "Agent session started", "persona.scout": "Agent created with help", "persona.develop": "Agent developed with help", "persona.vote": "Agent rated", "channel.poll": "Poll used",
   "continuous.start": "Continuous task started", "continuous.approve": "Continuous task approved",
   "continuous.publish": "Proposal published", "continuous.reject": "Proposal rejected", "continuous.rework": "Proposal sent back",
   "git.commit": "Git commit", "git.push": "Git push", "git.pull": "Git pull", "git.merge": "Git merge", "git.checkout": "Git checkout",

@@ -4,7 +4,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readF
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, RESOLVE_AFTER_MS, blockBytes, lastReplied, staysOpen, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, NOTE, RESOLVE_AFTER_MS, blockBytes, lastReplied, staysOpen, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
@@ -682,18 +682,37 @@ export function tree(id: string, q = ""): ThreadTree {
   return { root: root.id, nodes, notes: root.shared ?? [] };
 }
 
-const MAX_SHARED = 30;
-/** An agent shares something with its whole tree. The same title from the same conversation replaces what it said before; past MAX_SHARED the oldest go. */
+/** An agent shares something with its whole tree. The same title from the same conversation replaces what it said before; past NOTE.max the oldest go. */
 export function share(logger: Logger, from: string, title: string, text: string): SharedNote {
   load();
   if (!threads.has(from)) throw new Error("unknown thread");
   const root = threads.get(rootOf(from))!;
   const same = root.shared?.find((x) => x.from === from && x.title.toLowerCase() === title.toLowerCase());
   const note: SharedNote = { id: same?.id ?? randomBytes(8).toString("hex"), from, title, text, at: Date.now() };
-  root.shared = [note, ...(root.shared ?? []).filter((x) => x !== same)].slice(0, MAX_SHARED);
+  root.shared = [note, ...(root.shared ?? []).filter((x) => x !== same)].slice(0, NOTE.max);
   root.rev++; save(root); notify(root.ws, "chat");
   logger.info(`agent thread ${from}: shared a note with its threads`);
   return note;
+}
+/** A member adds, edits or deletes a note of its channel, whoever wrote it. `from`: where in the channel it did. A full list refuses: no note goes unasked. */
+export function channelNote(logger: Logger, t: Thread, c: { id?: string; title?: string; text?: string; delete?: boolean }, from: string, by: { id: string; name: string }): SharedNote[] {
+  if (!isChannel(t) || t.branch) throw new Error("only a channel has these notes");
+  const notes = t.shared ?? [], had = c.id ? notes.find((x) => x.id === c.id) : undefined, rest = notes.filter((x) => x !== had);
+  if (c.id && !had) throw new Error("that note is not there (any more): chat.notes lists them");
+  if (c.delete) {
+    if (!had) throw new Error('say which note to delete: its "id"');
+    if (rest.length) t.shared = rest; else delete t.shared;
+  } else {
+    const title = (c.title ?? had?.title ?? "").replace(/\s+/g, " ").trim(), text = (c.text ?? had?.text ?? "").trim();
+    if (!title || !text) throw new Error("a note needs a title and a text");
+    const same = rest.find((x) => x.title.toLowerCase() === title.toLowerCase());
+    if (same) throw new Error(`there is a note with that title already: edit it (id ${same.id})`);
+    if (!had && notes.length >= NOTE.max) throw new Error(`a channel keeps at most ${NOTE.max} notes: delete or merge some first`);
+    t.shared = [{ id: had?.id ?? randomBytes(8).toString("hex"), from, title, text, at: Date.now(), by: { id: by.id, name: by.name } }, ...rest];
+  }
+  t.rev++; save(t); notify(t.ws, "chat");
+  logger.info(`channel ${t.id}: a note was ${c.delete ? "deleted" : had ? "edited" : "added"}`);
+  return t.shared ?? [];
 }
 /** The person removes a shared note. */
 export function unshare(id: string, note: string) {
@@ -735,7 +754,7 @@ export function poll(id: string, rev: number): ThreadPoll {
   const turns = t.turnList.filter((x) => x.rev > rev).map((turn) => turn.participating && turn.state === "running" && !turn.place ?
     { ...turn, prompt: "", blocks: turn.blocks.filter((b) => b.k !== "text"), ...(onlyReading(t, turn) ? { quiet: true as const } : {}) } : turn);
   const origin = branchOrigin(t);
-  return { thread: { ...summary(t), ...(isChannel(t) && !t.branch ? { board: boardView(t.board ?? []), channelWorkspaces: t.channelWorkspaces ?? [], channelRules: t.channelRules ?? DEFAULT_RULES } : {}), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
+  return { thread: { ...summary(t), ...(isChannel(t) && !t.branch ? { board: boardView(t.board ?? []), channelWorkspaces: t.channelWorkspaces ?? [], channelRules: t.channelRules ?? DEFAULT_RULES, notes: t.shared?.length ?? 0 } : {}), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
 }
 
 function branchOrigin(t: Thread): ThreadSummary["branchOrigin"] {

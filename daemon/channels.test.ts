@@ -174,6 +174,23 @@ test("the board: the person and the members add, take and move cards", async () 
   const plain = { ...full, id: "cd".repeat(8), ws: "w1", board: undefined }; chat.kit.threads.set(plain.id, plain as any); await expect(as(ann, plain as any).board({})).rejects.toThrow("only a channel"); chat.kit.threads.delete(plain.id);
 });
 
+test("the notes of a channel: any member adds, reads, edits and deletes them, also from a side thread or another device", async () => {
+  const { team, asked } = await import("./team.ts"), { channelFlow } = await import("./channelflow.ts"), t = chat.createChannel(log, { name: "notes", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!;
+  const as = (p: any, at = full) => team(log, at, () => "x", { persona: p.id, name: p.name, left: 0 });
+  expect(await as(ann).notes({})).toBe("This channel has no notes."); expect(chat.poll(t.id, 0).thread.notes).toBe(0);
+  await as(ann).notes({ title: "Port", text: "it is 8080" }); const id = full.shared![0]!.id;
+  expect(await as(ben).notes({})).toBe(`- ${id} "Port" (Annika)`); expect(await as(ben).notes({ id })).toContain("it is 8080");
+  await asked(as(ben), { do: "notes", input: { id, text: "it is 9090" } }); expect(full.shared).toMatchObject([{ id, title: "Port", text: "it is 9090", by: { id: ben.id } }]);
+  await expect(as(ann).notes({ title: "port", text: "x" })).rejects.toThrow(id); await expect(as(ann).notes({ title: "Only a title" })).rejects.toThrow("needs a title and a text");
+  await expect(as(ann).notes({ id: "00".repeat(8), text: "x" })).rejects.toThrow("not there"); await expect(as(ann).notes({ delete: true })).rejects.toThrow("which note");
+  await expect(asked(as(ann), { do: "notes", input: { title: "a".repeat(81), text: "x" } })).rejects.toThrow("invalid"); await expect(asked(as(ann), { do: "notes", input: { id, delete: "yes" } })).rejects.toThrow("invalid");
+  expect(desks.readingNote(full, ann, [])).toContain('"Port"'); expect(((await channelFlow(log, full, { action: "skill" }, { id: ann.id, name: ann.name })) as any).notes).toMatchObject([{ id, title: "Port" }]);
+  await chat.personsCard(log, { thread: t.id, title: "Go", who: ben.id }); const side = chat.branch(log, t.id, full.turnList.at(-1)!.id, undefined, "ask"), inside = chat.kit.threads.get(side.id)!;
+  await as(ann, inside).notes({ title: "Schema", text: "v2" }); expect(full.shared!.map((n) => n.title)).toEqual(["Schema", "Port"]); expect(inside.shared).toBeUndefined(); expect(chat.poll(t.id, 0).thread.notes).toBe(2);
+  await as(ben, inside).notes({ id, delete: true }); expect(full.shared!.map((n) => n.title)).toEqual(["Schema"]);
+  for (let i = 1; i < 30; i++) await as(ann).notes({ title: `n${i}`, text: "x" }); await expect(as(ann).notes({ title: "one more", text: "x" })).rejects.toThrow("at most 30"); expect(full.shared).toHaveLength(30);
+  const plain = { ...full, id: "ce".repeat(8), ws: "w1", shared: undefined }; chat.kit.threads.set(plain.id, plain as any); await expect(as(ann, plain as any).notes({})).rejects.toThrow("only a channel"); chat.kit.threads.delete(plain.id);
+});
 test("a full board lets go of what was finished first, never of open work", () => {
   const card = (n: number, state: "todo" | "done") => ({ id: String(n).padStart(6, "0"), title: `c${n}`, state, at: 1000 - n }), full = Array.from({ length: 100 }, (_, n) => card(n, n < 98 ? "todo" : "done"));
   const next = changeBoard(full, { title: "new" }, YOU_REF, 5000, "7"); expect(next).toHaveLength(100); expect(next.some((c) => c.title === "c99")).toBe(false); expect(next.some((c) => c.title === "c98")).toBe(true);
@@ -257,4 +274,57 @@ test("members open threads themselves, under what they are about, and only those
   const two = of(await asked(as(ann), { do: "post", input: { where: "thread", under: "person", message: "@Carla, a detail" } })); expect(two.branch!.turn).toBe(mine); expect(seats(two)).toEqual([ann.id, carla.id].sort()); await expect(as(ann).post({ where: "thread", under: "@Nobody", message: "x" })).rejects.toThrow('"under"');
   const note = desks.readingNote(full, ann, []), inside = desks.readingNote(one, ann, []); expect(note).toContain("Use threads of your own accord"); expect(inside).toContain("one of its threads"); expect(inside).not.toContain("of your own accord");
   chat.del(log, t.id);
+});
+
+test("members read at the same time, up to three; those the message is for go first, and a held draft is read again alone", async () => {
+  expect(desks.mustWait({ again: false, after: false }, [])).toBe(false); expect(desks.mustWait({ again: true, after: true }, [])).toBe(false);
+  const team = ["Carla", "Dora", "Emil", "Fred"].map((name) => { const p = P.create({ name, voice: "calm", work: ["maps"], field: "maps" }, "you"); P.setHome(p.id, "elsewhere"); return P.get(p.id)!; }), [c, d, e, f] = team as [any, any, any, any];
+  /** A channel where some are reading already: whether another one starts beside them. */
+  const joins = async (name: string, reading: any[], prompt: string, before?: (t: any) => void) => {
+    const t = chat.kit.threads.get(chat.createChannel(log, { name, agents: [...reading.map((p) => p.id), f.id] }).id)! as any, now = Date.now(), base = { attachments: [], startedAt: now, blocks: [], rev: 1 };
+    t.turnList.push({ ...base, id: "a".repeat(12), prompt, endedAt: now, state: "done", quiet: true, message: { invited: [] } });
+    for (const [i, p] of reading.entries()) t.turnList.push({ ...base, id: `${i}`.repeat(12), prompt: "", endedAt: 0, state: "running", via: "round", quiet: true, guest: true, participating: true, persona: { id: p.id, name: p.name } });
+    before?.(t); desks.checkConversation(log, t, 100); await Bun.sleep(300);
+    const started = t.turnList.some((x: any) => x.participating && x.persona?.id === f.id); chat.del(log, t.id); return started;
+  };
+  try {
+    expect(await joins("two", [c, d], "What do you all think?")).toBe(true);
+    expect(await joins("three", [c, d, e], "What do you all think?")).toBe(false);
+    expect(await joins("named", [c], "Carla, what do you think?")).toBe(false);
+    expect(await joins("both", [c], "Carla and Fred, what do you think?")).toBe(true);
+    expect(await joins("again", [c], "What do you all think?", (t) => desks.holdStaleReply(t, c.id, new Set()))).toBe(false); // she reads again
+    expect(await joins("held", [c], "What do you all think?", (t) => desks.holdStaleReply(t, f.id, new Set()))).toBe(false); // he would
+    expect(await joins("alone", [], "What do you all think?", (t) => desks.holdStaleReply(t, f.id, new Set()))).toBe(true);
+  } finally { for (const p of team) P.remove(p.id); }
+});
+
+test("a poll: agents and the person ask, vote and close, and the result is posted once everybody voted", async () => {
+  const { team, asked } = await import("./team.ts"), { personsPoll } = await import("./polls.ts"), { channelFlow } = await import("./channelflow.ts"), { poll: action } = await import("./bridge/capabilities/team.ts");
+  const t = chat.createChannel(log, { name: "polls", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!, as = (p: any, at = full) => team(log, at, () => "x", { persona: p.id, name: p.name, left: 0 });
+  const said = () => full.turnList.map((x) => x.prompt || x.blocks.flatMap((b) => b.k === "text" ? [b.text] : []).join("")).filter((x) => x.startsWith("Poll #") || x.startsWith("Every")), get = (id: string, at = full) => at.turnList.flatMap((x) => x.blocks).find((b) => b.k === "poll" && b.id === id) as any;
+  expect(await as(ann).poll({})).toBe("This channel has no polls.");
+  // an agent asks, with its own vote
+  expect(await as(ann).poll({ question: "Tabs or spaces?", options: ["Tabs", "Spaces"], picks: [0] })).toContain("1. Tabs: 1 (Annika)");
+  expect(full.turnList.at(-1)).toMatchObject({ guest: true, persona: { id: ann.id } }); expect(said()).toEqual(["Poll #1: Tabs or spaces?\n1. Tabs\n2. Spaces"]);
+  const note = desks.readingNote(full, ben, []); expect(note).toContain("- #1 Tabs or spaces? 1. Tabs 2. Spaces (you have not voted)"); expect(note).toContain("prefer a poll"); expect(desks.readingNote(full, ann, [])).toContain("(you voted 1)");
+  const live = await channelFlow(log, full, { action: "skill" }, { id: ann.id, name: ann.name }) as any; expect(live.openPolls).toEqual([{ id: "1", question: "Tabs or spaces?", votes: 1 }]); expect(live.tools.join(" ")).toContain("preferred way to vote");
+  await expect(as(ben).poll({ id: "1", picks: [0, 1] })).rejects.toThrow("only one"); await expect(as(ben).poll({ id: "1", picks: [4] })).rejects.toThrow("from 1 to 2"); await expect(as(ben).poll({ id: "1", close: true })).rejects.toThrow("only who asked"); await expect(as(ben).poll({ id: "7", picks: [0] })).rejects.toThrow("no such poll");
+  // from another device; all agents voted: the one that asked hears of it, once
+  await asked(as(ben), { do: "poll", input: { id: "1", picks: [1] } }); expect(said()).toHaveLength(2); expect(said()[1]).toContain("the person not yet"); expect(get("1").closedAt).toBeUndefined();
+  await as(ben).poll({ id: "1", picks: [0] }); expect(said()).toHaveLength(2); expect(get("1").votes).toHaveLength(2);
+  personsPoll(log, t.id, { id: "1", picks: [0] }); expect(get("1").closedAt).toBeGreaterThan(0); expect(said().at(-1)).toBe("Poll #1 is closed. Tabs: 3."); await expect(as(ben).poll({ id: "1", picks: [1] })).rejects.toThrow("closed");
+  // the person asks; a name in it calls nobody in particular
+  personsPoll(log, t.id, { question: "Should Annika ship it?", options: ["Yes", "No"], multi: true }); const mine = full.turnList.at(-1)!; expect(mine.message).toEqual({ invited: [], poll: true }); expect(desks.meantFor(full, mine)).toEqual([]);
+  personsPoll(log, t.id, { id: "2", picks: [0, 1] }); personsPoll(log, t.id, { id: "2", picks: [] }); expect(get("2").votes).toEqual([]); personsPoll(log, t.id, { id: "2", close: true }); expect(said().at(-1)).toBe("Poll #2 is closed. no votes.");
+  // in a side thread the numbers go on, and it is found from the channel
+  const side = chat.branch(log, t.id, mine.id, undefined, "ask"), inside = chat.kit.threads.get(side.id)!; await as(ann, inside).poll({ question: "Here?", options: ["a", "b"] }); expect(get("3", inside)).toBeDefined(); expect(await as(ben).poll({ id: "3", picks: [1] })).toContain("2. b: 1 (Benno)");
+  // what an agent types
+  const calls: any[] = [], run = (i: any) => action.run({ used: new Map(), hooks: { team: { poll: async (q: any) => { calls.push(q); return ""; } } } } as any, i);
+  await run({ id: "#3", vote: "1, 2" }); await run({ question: "Q", options: ["a", "b"], multiple: true, vote: "2" }); await run({ id: "3" }); await run({}); await run({ id: "3", close: true });
+  expect(calls).toEqual([{ id: "3", picks: [0, 1] }, { question: "Q", options: ["a", "b"], multi: true, picks: [1] }, { id: "3" }, {}, { id: "3", close: true }]);
+  for (const bad of [{ id: "3", vote: "yes" }, { question: "Q", options: ["a"] }, { question: "Q" }, { vote: "1" }, { id: "3", vote: "0" }]) expect(async () => run(bad)).toThrow("option");
+  await expect(asked(as(ann), { do: "poll", input: { id: "3", picks: ["1"] } })).rejects.toThrow("invalid");
+  const v = (p: object) => validateRpc("channel.poll" as any, { thread: t.id, ...p } as any) as any;
+  expect(v({ id: "1", picks: [0] })).toEqual({ thread: t.id, id: "1", picks: [0] }); for (const p of [{ id: "1" }, { id: "1", picks: [0], close: true }, { id: "1", picks: [99] }, { question: "Q", options: ["A", "a"] }, { question: "Q\n", options: ["a", "b"] }]) expect(v(p)).toBeNull();
+  const plain = { ...full, id: "cf".repeat(8), ws: "w1" }; chat.kit.threads.set(plain.id, plain as any); await expect(as(ann, plain as any).poll({})).rejects.toThrow("only a channel"); expect(() => personsPoll(log, plain.id, { id: "1", picks: [0] })).toThrow("unknown channel"); chat.kit.threads.delete(plain.id);
 });

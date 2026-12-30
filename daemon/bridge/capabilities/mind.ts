@@ -5,7 +5,7 @@ import { channelStatus } from "../../channelwork.ts";
 import * as peerruntime from "../../peerruntime.ts";
 import { DESK } from "../../../shared/desk.ts";
 import { ApiError, bad, spend, type Capability, type Field, type MindHooks, type PlanInput, type Session } from "../types.ts";
-import { asset, board, invite, people, post, react, reading, teamOf, where } from "./team.ts";
+import { asset, board, invite, notes, people, poll, post, react, reading, teamOf, where } from "./team.ts";
 
 /** What an agent (daemon/desks.ts) has beside the tools of its home. Only sessions that carry the `mind` hooks see any of this. */
 const mind = (s: Session): MindHooks => { if (!s.hooks.mind) throw new ApiError(409, "only for agents"); return s.hooks.mind; };
@@ -118,7 +118,7 @@ const chat: Capability = {
     { name: "wait", method: "GET", path: "/wait/{id}", summary: "Keep waiting for the answer.", markdown: true, input: [{ name: "id", type: "string", max: 60, in: "path", required: true, desc: "From chat.send, or the @name of an agent that is answering here." }, device,
       { name: "dev", type: "string", max: 64, desc: "Exact device id, when known." }, secs],
       run: (s, i) => CHAT_ID.test(i.id) ? mind(s).errandWait(i.id, i.device, i.timeoutSec ?? 90, i.dev) : teamOf(s).wait(i.id, i.timeoutSec ?? 90) },
-    invite, reading, post, react, board, asset,
+    invite, reading, post, react, board, notes, poll, asset,
   ],
 };
 const destination: Field[] = [
