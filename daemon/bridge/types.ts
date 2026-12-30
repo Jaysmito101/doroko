@@ -42,6 +42,7 @@ export type MindHooks = {
   /** Its own folder (daemon/rooms.ts). */ room: RoomHooks;
   /** Its own earlier conversations. */ recollect(about: string): string; recollected(id: string): string;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number, detail?: { reply?: number }): Promise<string>;
+  /** A direct message to the person, on its own page. */ dm(message: string): unknown;
   errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number, dev?: string): Promise<string>;
 };
 /** The person's agents, as whoever answers in a chat can reach them (daemon/team.ts). */

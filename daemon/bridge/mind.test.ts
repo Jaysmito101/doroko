@@ -48,3 +48,10 @@ test("only the main agent asks for approval", async () => {
   expect(await approve(session({ mind: {} }), "k", "May I?")).toBe("yes");
   await expect(approve(session({}), "k", "May I?")).rejects.toThrow(/approval/);
 });
+
+test("a message to the person goes to them, not to an agent of that name", async () => {
+  const sent: string[] = [], s = session({ mind: { dm: (m: string) => { sent.push(m); return { sent: true }; } }, channelWork: true }), send = resolve("chat.send", s);
+  for (const to of ["person", "@person", "You"]) await invoke(s, send, { to, message: `for ${to}` });
+  expect(sent).toEqual(["for person", "for @person", "for You"]);
+  await expect(invoke(s, send, { to: "nobody", message: "x" })).rejects.toThrow('"person"');
+});

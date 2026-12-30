@@ -222,7 +222,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     post: async ({ message, where, under }) => {
       open();
       if (where === "here") throw new ApiError(400, "your reply is shown here anyway");
-      if (where === "private") throw new ApiError(400, 'use chat.send with to: "@name" and where: "private" to write to another agent');
+      if (where === "private") throw new ApiError(400, 'use chat.send with to: "@name" and where: "private" to write to another agent, or with to: "person" for a direct message to the person');
       const at = place(where, message, under), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
       if (at === t) throw new ApiError(400, "that is this conversation: just reply");
       at.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: ++at.rev, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });

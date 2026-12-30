@@ -42,6 +42,7 @@ import * as notes from "./roomnotes.ts";
 import { CHARACTER, editedCharacter, syncCharacter } from "./roomcharacter.ts";
 import { askNotice, replyNotice, settled } from "./notices.ts";
 import { sendNotice } from "./uplink.ts";
+import { plainWords } from "../shared/alerts.ts";
 import { notify } from "./watch.ts";
 import * as workspaces from "./workspaces.ts";
 
@@ -1340,6 +1341,16 @@ function roomHooks(logger: Logger, d: DeskThread, r: Running): MindHooks["room"]
   };
 }
 type Hands = { hands: boolean; place?: Thread; where?: DeskPlace };
+/** It writes to the person of its own accord, on its own page, from whichever chat it is in. */
+export function directMessage(d: DeskThread, r: Running, o: Pick<Hands, "hands">, message: string) {
+  if (!o.hands) throw new ApiError(409, "not for this message: just answer it");
+  if (!r.job.remote && (r.job.kind === "talk" || r.job.thread === d.id)) throw new ApiError(400, "this is your direct chat with the person: just reply");
+  const p = personas.get(d.desk.persona); if (!p) throw new ApiError(404, "this agent was deleted");
+  const turn: Turn = { ...spoken(message), persona: refOf(p) };
+  chat.appendConversationTurn(d, turn);
+  sendNotice({ ws: d.ws, thread: d.id, turn: turn.id, kind: "notify", level: "info", title: `${p.name} wrote to you`, body: plainWords(message, 400) });
+  return { sent: true, note: "It is in your direct chat with the person, and they are notified. Do not repeat it here." };
+}
 function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: Set<Turn>): MindHooks {
   const owner = `desk:${d.id}`, name = d.title;
   /** A planned task that plans another one could go on forever: that is what "every" is for. */
@@ -1438,6 +1449,7 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: S
       if (!device && r.job.participation === "work" && t?.id === r.job.thread && !guestHere(t, d.desk.persona)) throw new ApiError(403, "you are no longer reading this conversation");
       return device && device.toLowerCase() !== hostname().toLowerCase()
       ? (await askPeer<{ text: string }>(await openChannel(device), { op: "query", q: "transcript", thread: id, max, agents: true, ...(detail ? { detail: true, ...(detail.reply ? { reply: detail.reply } : {}) } : {}), ...asReader() } as PeerOp)).text : readable(id, max, detail, me()); },
+    dm: (message) => directMessage(d, r, o, message),
     errand: (e) => errand(logger, d, r, o, e),
     errandWait: async (id, device, sec, dev) => {
       const until = Date.now() + sec * 1000;

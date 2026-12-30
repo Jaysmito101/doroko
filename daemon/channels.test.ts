@@ -413,3 +413,15 @@ test("an agent on this device finds earlier attachments by name, and a message o
   expect(op([{ ...fine, name: "../a.png" }, { ...fine, mime: "image/svg+xml" }, { ...fine, id: "x" }, { ...fine, size: -1 }])).toBeUndefined();
   chat.del(log, t.id);
 });
+
+test("an agent writes the person a direct message from a channel, on its own page", () => {
+  const t = chat.createChannel(log, { name: "direct", agents: [ann.id] }), full = chat.kit.threads.get(t.id)!, id = "fd".repeat(8);
+  const d: any = { id, agent: "codex", ws: "", title: "Annika", createdAt: 1, updatedAt: 1, turns: 0, running: true, rev: 1, turnList: [], desk: { persona: ann.id, jobs: [], heard: {}, workspaces: [], speak: 1, looks: [] } };
+  chat.kit.threads.set(id, d);
+  const r = (job: object): any => ({ job: { kind: "call", thread: t.id, prompt: "", said: "", ...job }, turn: {} }), before = full.turnList.length;
+  expect(desks.directMessage(d, r({}), { hands: true }, "The cap clashes with #3.")).toMatchObject({ sent: true });
+  expect(d.turnList).toMatchObject([{ via: "persona", state: "done", persona: { id: ann.id }, blocks: [{ k: "text", text: "The cap clashes with #3." }] }]); expect(full.turnList).toHaveLength(before);
+  expect(desks.view().find((x) => x.id === ann.id)?.preview).toBe("The cap clashes with #3.");
+  expect(() => desks.directMessage(d, r({ kind: "talk", thread: id }), { hands: true }, "x")).toThrow("just reply"); expect(() => desks.directMessage(d, r({}), { hands: false }, "x")).toThrow("not for this message");
+  chat.kit.threads.delete(id); chat.del(log, t.id);
+});
