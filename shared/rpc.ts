@@ -642,6 +642,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.q === undefined) return { thread: p.thread };
       return typeof p.q === "string" && p.q.length <= 100 && !/[\x00-\x1f\x7f]/.test(p.q) ? { thread: p.thread, q: p.q } : null;
     }
+    case "chat.move": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) && (p.to === undefined || typeof p.to === "string" && HEX16.test(p.to)) ? { thread: p.thread, turn: p.turn, ...(p.to ? { to: p.to } : {}) } : null;
     case "chat.unshare": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.note === "string" && HEX16.test(p.note) ? { thread: p.thread, note: p.note } : null;
     case "chat.mentor": return typeof p.thread === "string" && HEX16.test(p.thread) && p.enabled === true ? { thread: p.thread, enabled: true } : null;
     case "chat.mentorProfile": {

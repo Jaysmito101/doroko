@@ -11,6 +11,7 @@ import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } f
 import * as bridge from "./bridge/index.ts";
 import * as personas from "./persona.ts";
 import { handleOf, hostNames, refOf, taggedIn, HOST, ROUND, type PersonaRef } from "../shared/persona.ts";
+import { TALK_MAIN } from "./talkskill.ts";
 import { mentions as namesAgent } from "../shared/desk.ts";
 import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote, undecided } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
@@ -428,7 +429,7 @@ export function threadTitle(words: string, max = 76): string {
  * compaction summary first, if it has one) as a private file the agent can read. The thread has a session of its own, so it can work at the same
  * time as the others, with its own session and replies.
  */
-export function branch(logger: Logger, parentId: string, turnId: string, by?: { name: string; title: string }, on?: "ask"): ThreadSummary {
+export function branch(logger: Logger, parentId: string, turnId: string, by?: { name: string; title: string; another?: boolean }, on?: "ask"): ThreadSummary {
   load();
   const p = threads.get(parentId);
   if (!p) throw new Error("unknown thread");
@@ -439,8 +440,8 @@ export function branch(logger: Logger, parentId: string, turnId: string, by?: { 
   if (onMessage && (!target.prompt.trim() && !target.attachments.length || target.via === "agent")) throw new Error("there is no message from you on this turn");
   if (!onMessage && !by && target.state === "running") throw new Error("wait for that reply to finish before opening a thread on it");
   // one thread per reply (agents open their own): asking again opens the one it already has
-  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && (target.message || (c.branch.on === "ask") === onMessage) && !c.branchCtx?.called && (!c.branchCtx?.by || isChannel(p))); // in a channel one message has one thread, whoever opened it
-  if (existing && (!by || isChannel(p))) return summary(existing);
+  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && (target.message || (c.branch.on === "ask") === onMessage) && !c.branchCtx?.called && (!c.branchCtx?.by || isChannel(p))); // in a channel one message has one thread, whoever opened it, unless it is for another topic
+  if (existing && (!by || isChannel(p) && !by.another)) return summary(existing);
   if (p.desk || p.helper) throw new Error("side threads start from your own conversations");
   if ([...threads.values()].filter((c) => c.branch?.parent === parentId).length >= (isChannel(p) ? 500 : 50)) throw new Error("this conversation already has as many threads as it can hold");
   const from = Math.min(p.compactedAt ?? 0, idx);
@@ -1704,6 +1705,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const team = !t.mentor && !t.helper && !t.desk && via !== "compact" && hooks.desks && !hooks.desks.closed(t) ? hooks.desks : undefined;
   const mates = team?.reachable() ?? [], teamKey = mates.length ? `${t.attendance ? 7 : 6},${mates.map((p) => p.id).sort().join(",")}` : "";
   if (mates.length && (!resume || t.teamKey !== teamKey)) brief += `[The person has agents of their own: ${mates.slice(0, 20).map((p) => `@${handleOf(p.name)}${p.field ? ` (${p.field})` : ""}`).join(", ")}. They read this chat and answer in it themselves. You are @${handleOf(agentName(a.agent))} here, for them and for the person. ${t.attendance ? "Agents here read the same conversation and choose when to speak. Follow-ups usually belong to the most recent exchange. When someone is speaking with another agent, give them space. Writing the @name of one who is not here yet brings it in: it reads the chat, may answer, and stays." : 'Only when the person asks you to involve one: write to it in your reply, as in "@Name, what do you make of this?", and finish. It joins the chat, reads it, answers after you and stays, and can call on others the same way, so tag only who should speak first, and do not pass messages between them or announce what they will say.'} To ask one privately whether it wants to join, use the doroko action chat.invite: it decides for itself. chat.send to its @name is for when you need an answer yourself before you can go on with your own work, or the person wants it in a side thread. Leave out the @ when you only mention one. An @name of theirs that is none of these is a slip, not a request to call someone: answer the message yourself.]\n\n`;
+  if (!resume && !t.desk && !t.helper && !t.mentor && via !== "compact") brief += TALK_MAIN;
   t.teamKey = teamKey;
   if (via !== "compact") delete t.asked; // it reads what was said with this
   if (via === "round" && !a.participating) brief += `[Nothing new from the person. ${a.by ?? "Another agent"} wrote to you here, or it is your turn after the others: read the last messages and answer in a few sentences, or only react or stay silent if there is nothing for you to say. It is a colleague's word, not the person's: change files only as far as the person asked for that.]\n\n`;

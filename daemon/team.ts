@@ -14,6 +14,7 @@ import * as agentlock from "./agentlock.ts";
 import { ApiError, type TeamHooks } from "./bridge/types.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
+import * as places from "./places.ts";
 import type { Logger } from "./log.ts";
 import * as personas from "./persona.ts";
 import { notify } from "./watch.ts";
@@ -31,12 +32,15 @@ export type Who = {
   /** Finds and stores what it wants to put on a card. */ file?: (file: string, name?: string) => CardFile | Promise<CardFile>;
 };
 const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s;
-const linkTo = (t: Thread) => `[${t.title.replace(/[[\]]/g, "")}](doroko-chat:${t.ws}/${t.id})`;
+const linkTo = places.linkTo;
+/** How many threads one reply may open. */
+const OPENS = 3;
 
 /** The notes of a channel as agents see them listed: read one by its id. */
 export const noteTitles = (notes: Thread["shared"] = []) => notes.map((n) => `- ${n.id} ${JSON.stringify(line(n.title, NOTE.title))}${n.by ? ` (${line(n.by.name, 60)})` : ""}`).join("\n");
 
 export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, max = 12_000): TeamHooks {
+  let opened = 0;
   const others = () => desks.reachable().filter((p) => p.id !== who.persona);
   const open = () => { if (!threads.has(t.id)) throw new ApiError(410, "this chat was deleted"); if (desks.closed(t)) throw new ApiError(403, "the person keeps agents out of this chat"); };
   const family = () => [t, ...(who.desk && who.desk !== t ? [who.desk] : []), ...[...threads.values()].filter((x) => chat.sameFamily(t.id, x.id))];
@@ -49,18 +53,21 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     if (q && !hit) throw new ApiError(404, '"under" is whose last message here the thread goes under: "@Name", "person", "me", or leave it out for the last one you read');
     return hit?.id ?? turnId();
   };
-  const place = (where: string | undefined, title: string, whose?: string): Thread => {
+  const place = (where: string | undefined, title: string, whose?: string, another = false): Thread => {
     if (!where || where === "here") return t;
     if (where === "private") { if (!who.desk) throw new ApiError(400, "only the person's agents can write each other privately: ask here or in a thread"); return who.desk; }
-    if (where === "main") return [t, ...chat.kit.threadsAbove(t.id)].at(-1)!; // never the page of whoever asks
+    if (where === "main" || where === "channel") return [t, ...chat.kit.threadsAbove(t.id)].at(-1)!; // never the page of whoever asks
     if (where === "thread") {
-      if (isChannel(t) && t.branch) throw new ApiError(400, 'this is a thread already: just reply, or use "main" for the channel');
-      const on = about(whose), at = threads.get(chat.branch(logger, t.id, on, { name: who.name, title }).id)!, over = t.turnList.find((x) => x.id === on);
+      if (chat.kit.threadsAbove(t.id).length >= 3) throw new ApiError(400, "this thread is deep enough: just reply here");
+      const on = about(whose), had = !another && [...threads.values()].some((x) => x.branch?.parent === t.id && x.branch.turn === on);
+      if (!had && opened >= OPENS) throw new ApiError(429, `at most ${OPENS} new threads per reply: put the rest in one of them`);
+      if (!had) opened++;
+      const at = threads.get(chat.branch(logger, t.id, on, { name: who.name, title, another }).id)!, over = t.turnList.find((x) => x.id === on);
       at.attendance ??= {}; desks.seatIn(at, [who.persona, over && !desks.fromPerson(over) ? desks.writer(t, over) : undefined]);
       return at;
     }
     const at = family().find((x) => x.id === where);
-    if (!at) throw new ApiError(404, 'that is not a thread of this chat: use "here", "thread", "main" or the id of one of its threads');
+    if (!at) throw new ApiError(404, 'that is not a thread of this chat: use "thread", "channel" or the id of one of its threads (chat.threads)');
     return at;
   };
   const answer = async (at: Thread, turn: Turn, sec: number) => {
@@ -219,18 +226,38 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (Object.keys(q).length) try { chat.channelNote(logger, root, q, t.id, { id: me.id, name: me.name }); } catch (e) { throw new ApiError(409, (e as Error).message); }
       return noteTitles(root.shared) || "This channel has no notes.";
     },
-    post: async ({ message, where, under }) => {
+    threads: async ({ id, title, resolve, result, search }) => {
+      open();
+      const p = who.persona ? personas.get(who.persona) : undefined, ref = p ? refOf(p) : chat.mainRef(t);
+      if (search) {
+        const { nodes } = chat.tree(t.id, search), hits = nodes.filter((n) => n.match);
+        return hits.slice(0, 12).map((n) => `${n.id} ${JSON.stringify(line(n.title, 80))}${n.resolved ? " (closed)" : ""}${(n.hits ?? []).map((h) => `\n  message ${h.reply}: ${line(h.text, 200)}`).join("")}`).join("\n") || "Nothing here matches.";
+      }
+      if (!id && title === undefined && resolve === undefined) return places.mapOf(t, who.persona ?? "agent", 40);
+      const at = id ? family().find((x) => x.id === id && !x.desk) : t;
+      if (!at?.branch) throw new ApiError(404, "say which thread: its id, from chat.threads");
+      if (!at.branchCtx?.by) throw new ApiError(403, "the person opened that thread: only they rename or close it");
+      if (title !== undefined) chat.rename(at.id, "↳ " + chat.threadTitle(title));
+      if (resolve === false) { chat.setResolved(at.id, false); return "It is open again."; }
+      if (!resolve) return "Renamed.";
+      const done = places.settle(logger, at, ref, result);
+      return `${result ? "The result is posted in the main conversation, with a link. Do not repeat it. " : ""}${done.closed ? "The thread is closed." : "The thread closes as soon as nobody is reading or writing in it."}${at === t ? " Answer (no reply) here." : ""}`;
+    },
+    post: async ({ message, where, under, title, another }) => {
       open();
       if (where === "here") throw new ApiError(400, "your reply is shown here anyway");
       if (where === "private") throw new ApiError(400, 'use chat.send with to: "@name" and where: "private" to write to another agent, or with to: "person" for a direct message to the person');
-      const at = place(where, message, under), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
-      if (at === t) throw new ApiError(400, "that is this conversation: just reply");
-      at.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: ++at.rev, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
-      at.turns = at.turnList.length; at.updatedAt = now; chat.kit.save(at); notify(at.ws, "chat");
+      const near = where === "thread" && !another && isChannel(t) ? places.alike(t, title ?? message) : undefined;
+      if (near) throw new ApiError(409, near === t ? "you are in the thread on this already: just reply" : `there is an open thread on this: ${near.id} ${JSON.stringify(line(near.title, 80))}. Go on there with "to": "${near.id}". Only if yours is about something else, send it again with "another": true.`);
+      // its second topic from one message gets a thread of its own; two agents that open one at once share it
+      const mine = title ? places.openThreads(t).some((x) => x.branch?.parent === t.id && x.branch.turn === about(under) && x.branchCtx?.by === who.name) : false;
+      const at = place(where, title ?? message, under, where === "thread" && isChannel(t) && (another || mine)), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
+      if (at === t) throw new ApiError(400, isChannel(t) && !t.branch ? 'you are in the channel: just reply, beginning with "CHANNEL:"' : "that is this conversation: just reply");
+      chat.appendConversationTurn(at, { id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: 0, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
       if (where === "thread") desks.bringGuests(at);
       if (isChannel(at)) { desks.seatIn(at, [p?.id]); if (p) desks.callNamed(at, message, p.id); }
       if (at.attendance) desks.checkConversation(logger, at);
-      return { thread: at.id, link: linkTo(at) };
+      return { thread: at.id, link: linkTo(at), note: "It is posted. Do not repeat or announce it here: with nothing else to say, answer (no reply)." };
     },
   };
 }
@@ -266,6 +293,10 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
     return h.notes({ ...(i.id === undefined ? {} : { id: text(i.id, 32) }), ...(i.title === undefined ? {} : { title: text(i.title, NOTE.title) }), ...(i.text === undefined ? {} : { text: text(i.text, NOTE.text) }), ...(i.delete ? { delete: true } : {}) });
   }
   if (v.do === "asset") return h.asset({ id: text(i.id, 10), file: text(i.file, 200) });
-  if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread", ...(i.under === undefined ? {} : { under: text(i.under, 61) }) });
+  if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread", ...(i.under === undefined ? {} : { under: text(i.under, 61) }), ...(i.title === undefined ? {} : { title: text(i.title, 80) }), ...(i.another === true ? { another: true } : {}) });
+  if (v.do === "threads") {
+    if (i.resolve !== undefined && typeof i.resolve !== "boolean") throw new Error("invalid request");
+    return h.threads({ ...(i.id === undefined ? {} : { id: text(i.id, 16) }), ...(i.title === undefined ? {} : { title: text(i.title, 80) }), ...(i.resolve === undefined ? {} : { resolve: i.resolve }), ...(i.result === undefined ? {} : { result: text(i.result, 2000) }), ...(i.search === undefined ? {} : { search: text(i.search, 100) }) });
+  }
   throw new Error(`${hostname()} does not know that request`);
 }

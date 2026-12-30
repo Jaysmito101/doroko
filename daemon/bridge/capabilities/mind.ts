@@ -5,7 +5,7 @@ import { channelStatus } from "../../channelwork.ts";
 import * as peerruntime from "../../peerruntime.ts";
 import { DESK } from "../../../shared/desk.ts";
 import { ApiError, bad, spend, type Capability, type Field, type MindHooks, type PlanInput, type Session } from "../types.ts";
-import { asset, board, invite, notes, people, poll, post, react, reading, teamOf, where } from "./team.ts";
+import { asset, board, invite, inside, mapped, notes, people, poll, react, reading, teamOf, where } from "./team.ts";
 
 /** What an agent (daemon/desks.ts) has beside the tools of its home. Only sessions that carry the `mind` hooks see any of this. */
 const mind = (s: Session): MindHooks => { if (!s.hooks.mind) throw new ApiError(409, "only for agents"); return s.hooks.mind; };
@@ -102,24 +102,29 @@ const chat: Capability = {
     { name: "read", method: "GET", path: "/{id}", summary: "The newest part of a chat, one reply of it with every command and its output, or one of your earlier conversations in full.", markdown: true, input: [{ name: "id", type: "string", max: 16, in: "path", required: true, desc: "From chat.list or chat.search." }, device, { name: "max", type: "integer", min: 1000, maxValue: 30_000, desc: "Most characters (default 8000)." },
       { name: "detail", type: "boolean", desc: "What was really done: the tool calls of the latest reply with their output." }, { name: "reply", type: "integer", min: 1, maxValue: 100_000, desc: "With detail: of this reply instead (its number, from chat.list with search)." }],
       run: (s, i) => { if (CHAT_ID.test(i.id)) return mind(s).read(i.id, i.device, i.max ?? 8000, i.detail || i.reply ? { reply: i.reply } : undefined); spend(s, "memory", 12, "lookups"); return mind(s).recollected(i.id); } },
-    { name: "send", method: "POST", path: "/send", summary: "Send a message to a chat or an agent, or start a new chat in a workspace.", input: [
-      { name: "to", type: "string", max: 100, desc: 'A chat or side thread id to post as yourself, "@name" to ask another agent, or "person" for a direct message to the person you work for. Leave out to start a new chat in a workspace.' },
-      { name: "message", type: "text", max: 6000, required: true, desc: "With the context it needs: another chat does not see this one (an agent called with @name does)." }, where,
+    { name: "send", method: "POST", path: "/send", summary: "Say something anywhere else than in your reply: a thread, the channel or main chat, another chat, an agent, the person, or a new chat in a workspace.", input: [
+      { name: "to", type: "string", max: 100, desc: '"thread" for a new thread of this conversation, "channel" for its channel or main chat, the id of a thread or chat to post there as yourself, "@name" to ask another agent, or "person" for a direct message to the person you work for. Leave out to start a new chat in a workspace.' },
+      { name: "message", type: "text", max: 6000, required: true, desc: "With the context it needs: another chat does not see this one (an agent called with @name does)." }, ...inside, where,
       { name: "workspace", type: "string", max: 64, desc: "For a new chat: the workspace, by name." }, { name: "agent", type: "enum", values: [...AGENT_IDS], desc: "For a new chat: which coding agent (default: the one of the chat you are in)." }, device,
       { name: "timeoutSec", type: "integer", min: 0, maxValue: 100, desc: "With @name: most seconds to wait for its answer (default 90, 0: do not wait)." }],
-      answer: '{"sent": true, "id"} for a post, or with @name {"status", "id", "reply"?, "link"}. {"waiting": true}: delivery is queued.',
+      answer: '{"sent": true, "id" or "thread", "link"} for a post, or with @name {"status", "id", "reply"?, "link"}. {"waiting": true}: delivery is queued.',
       run: async (s, i) => {
         const message = i.message.trim();
         if (/^@?(person|user|you|dm)$/i.test(i.to?.trim() ?? "")) { spend(s, "dm", 5, "direct messages to the person"); return mind(s).dm(message); }
         if (i.to?.startsWith("@")) { const team = teamOf(s); spend(s, "team", 6, "questions to other agents"); return team.ask({ agent: i.to, message, where: i.where, sec: i.timeoutSec ?? 90 }); }
-        if (i.to && !CHAT_ID.test(i.to)) throw bad('"to" is a chat id or "@name", or "person" for a direct message to the person');
+        const near = /^(?:channel|main|thread)$/i.test(i.to ?? "");
+        if (near || CHAT_ID.test(i.to ?? "") && !i.device && s.hooks.team?.post) try {
+          spend(s, "post", 10, "posts");
+          return { sent: true, ...await teamOf(s).post({ message, where: near ? i.to.toLowerCase() : i.to, ...(i.title ? { title: i.title } : {}), ...(i.under ? { under: i.under } : {}), ...(i.another ? { another: true } : {}) }) as object };
+        } catch (e) { if (near || !/not a thread of this chat|not for this message/.test((e as Error).message)) throw e; } // another chat
+        if (i.to && !CHAT_ID.test(i.to)) throw bad('"to" is "thread", "channel", a chat id or "@name", or "person" for a direct message to the person');
         if (!i.to && s.hooks.channelWork) throw bad("Use chat.work to start a card in a linked workspace.");
         return mind(s).errand({ message, id: i.to, workspace: i.workspace, agent: i.agent, device: i.device });
       } },
     { name: "wait", method: "GET", path: "/wait/{id}", summary: "Keep waiting for the answer.", markdown: true, input: [{ name: "id", type: "string", max: 60, in: "path", required: true, desc: "From chat.send, or the @name of an agent that is answering here." }, device,
       { name: "dev", type: "string", max: 64, desc: "Exact device id, when known." }, secs],
       run: (s, i) => CHAT_ID.test(i.id) ? mind(s).errandWait(i.id, i.device, i.timeoutSec ?? 90, i.dev) : teamOf(s).wait(i.id, i.timeoutSec ?? 90) },
-    invite, reading, post, react, board, notes, poll, asset,
+    mapped, invite, reading, react, board, notes, poll, asset,
   ],
 };
 const destination: Field[] = [

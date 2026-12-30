@@ -23,6 +23,8 @@ import { AskVoice, ProfileOf, ReactButton, Reactions, RefAvatar, usePeople } fro
 import { handleOf, type PersonaRef, refOf } from "../../shared/persona.ts";
 import { AgentMark } from "./threadlist.tsx";
 import { isNew, useUnread } from "../unread.ts";
+import { MoveToThread } from "./movethread.tsx";
+import { CHANNEL_WS } from "../../shared/channel.ts";
 import { type HelperBlock, useHelperTurn } from "../agents.tsx";
 import { FormCard, PlanSignoff, ReviewCard, SecretCard } from "./askcards.tsx";
 import { ProcessCard } from "./processcard.tsx";
@@ -256,6 +258,7 @@ export function AssistantMessage(p: ReplyProps) {
   return threads?.length && onThread ? <div class="reply"><ThreadChip threads={threads} onOpen={(id) => onThread(id)} /></div> : null; // answered in the side thread
 }
 function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads, onThread, onSendBack }: ReplyProps) {
+  const [moving, setMoving] = useState(false);
   const running = turn.state === "running" && !turn.held;
   const [showTask, setShowTask] = useState(false);
   const watched = useRef(running), [profile, setProfile] = useState(false), asker = turn.via === "agent" && turn.by !== "Scheduled task" ? turn.by : undefined, askedBy = useAgent(at.devId, asker);
@@ -327,6 +330,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
         {at.who && text && <ReactButton dev={at.devId} thread={at.threadId} turn={turn} />}
         {text && <CopyButton text={text} label="Copy reply" />}
         {onThread && !threads?.length && turn.state !== "running" && <IconButton icon="thread" label="Open a side thread" onClick={() => onThread()} />}
+        {at.wsId === CHANNEL_WS && turn.guest && text && !threads?.length && <IconButton icon="arrow-right" label="Move to a thread" onClick={() => setMoving(true)} />}
         {onSendBack && text && <Menu icon="arrow-left" label="Send this reply back to where the thread was opened" title="Send back to where it was opened" items={[
           { icon: "send", label: "Send now", hint: "queued if it is busy", onClick: () => onSendBack(true) },
           { icon: "pencil", label: "Edit in its message box first", onClick: () => onSendBack(false) },
@@ -335,6 +339,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
         {usage && <span class="usage faint xs" title="Time taken and what the agent reported using">{usage}</span>}
       </div>}
       {latest && !running && <AskVoice dev={at.devId} thread={at.threadId} turn={turn} />}
+      {moving && <MoveToThread at={at} turn={turn} onClose={() => setMoving(false)} />}
     </div>
   );
 }

@@ -268,11 +268,11 @@ test("members open threads themselves, under what they are about, and only those
   const one = of(await as(ann).post({ where: "thread", message: "Which zoom levels?" })); expect(one.branch).toMatchObject({ parent: t.id, turn: "aaaaaaaaae01" }); expect(seats(one)).toEqual([ann.id, ben.id].sort()); expect(one.turnList.at(-1)!.blocks[0]).toMatchObject({ text: "Which zoom levels?" });
   desks.bringGuests(one); expect(seats(one)).not.toContain(carla.id); expect(of(await as(ben).post({ where: "thread", under: "me", message: "All of them" })).id).toBe(one.id); // the same thread
   expect(chat.branch(log, t.id, "aaaaaaaaae01").id).toBe(one.id); // the person's click opens that one too
-  await as(ben, one).post({ where: "main", message: "Tiles: all levels, done by noon." }); expect(page.turnList).toEqual([]); expect(full.turnList.at(-1)!.blocks[0]).toMatchObject({ text: "Tiles: all levels, done by noon." }); await expect(as(ben, one).post({ where: "thread", message: "x" })).rejects.toThrow("thread already");
+  await as(ben, one).post({ where: "main", message: "Tiles: all levels, done by noon." }); expect(page.turnList).toEqual([]); expect(full.turnList.at(-1)!.blocks[0]).toMatchObject({ text: "Tiles: all levels, done by noon." }); const deeper = of(await as(ben, one).post({ where: "thread", title: "Tile colours", message: "x" })); expect(deeper).toMatchObject({ title: "↳ Tile colours", branch: { parent: one.id } }); expect(seats(deeper)).toEqual([ben.id, ann.id].sort());
   desks.callNamed(one, "@Carla can you check?", ben.id); expect(seats(one)).toContain(carla.id); expect(full.turnList.filter((x) => x.presence)).toHaveLength(3); // she was a member: nothing to announce
 
   const two = of(await asked(as(ann), { do: "post", input: { where: "thread", under: "person", message: "@Carla, a detail" } })); expect(two.branch!.turn).toBe(mine); expect(seats(two)).toEqual([ann.id, carla.id].sort()); await expect(as(ann).post({ where: "thread", under: "@Nobody", message: "x" })).rejects.toThrow('"under"');
-  const note = desks.readingNote(full, ann, []), inside = desks.readingNote(one, ann, []); expect(note).toContain("Use threads of your own accord"); expect(inside).toContain("one of its threads"); expect(inside).not.toContain("of your own accord");
+  const note = desks.readingNote(full, ann, []), inside = desks.readingNote(one, ann, []); expect(note).toContain("You are here: #threads (the channel itself)"); expect(inside).toContain(`You are here: #threads > `); expect(inside).toContain("<- you are here"); expect(inside).toContain("Your reply is posted in this thread");
   chat.del(log, t.id);
 });
 

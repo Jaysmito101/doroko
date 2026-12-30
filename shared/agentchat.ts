@@ -308,7 +308,7 @@ export type Thread = ThreadSummary & {
   summary?: string; compactedAt?: number;
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
-  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string; /** What brought it here. */ why?: string; /** The agent that brought it in, when it was not the person. */ brought?: string }>;
+  attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string; /** What brought it here. */ why?: string; /** The agent that brought it in, when it was not the person. */ brought?: string; /** It reads only what the person writes to everybody there, until it says something or is named. */ once?: true }>;
   /** Legacy markers from when Codex shared a session across side threads. Cleared on the next reply. */
   sessionAt?: number; sessionKnows?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */

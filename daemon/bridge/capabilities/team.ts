@@ -55,9 +55,15 @@ export const asset: Action = {
   input: [{ name: "id", type: "string", max: 10, required: true, desc: "The card's number." }, { name: "file", type: "string", max: 200, required: true, desc: "The file's name, as chat.board shows it." }],
   answer: '{"path", "size", "note"}', run: (s, i) => { spend(s, "asset", 10, "files of cards"); return teamOf(s).asset({ id: i.id.replace(/^#/, ""), file: i.file }); },
 };
-export const post: Action = {
-  name: "post", method: "POST", path: "/post", summary: "Say something yourself in a side thread or the main conversation. In a channel, open threads of your own accord to keep details out of it; elsewhere when the person wants it there and not here.",
-  input: [{ name: "message", type: "text", max: 12_000, required: true, desc: "Markdown. Then only say here, in a few words, that it is there." }, { name: "where", type: "string", max: 16, required: true, desc: '"thread": a side thread of this chat, "main": the main conversation, or the id of one of its threads.' },
-    { name: "under", type: "string", max: 61, desc: 'With "thread": whose last message it goes under: "@Name", "person" or "me". In a channel, left out: the last message you read. A message that has a thread already gets no second one.' }],
-  answer: '{"thread", "link"}', run: (s, i) => { spend(s, "post", 4, "posts"); return teamOf(s).post({ message: i.message.trim(), where: i.where, ...(i.under ? { under: i.under } : {}) }); },
+/** Where a message of chat.send goes inside the conversation: "thread", the main one, or one of its threads. */
+export const inside: Field[] = [
+  { name: "title", type: "string", max: 80, desc: 'With "thread": what it is about, in a few words.' },
+  { name: "under", type: "string", max: 61, desc: 'With "thread", in a channel: whose last message it goes under: "@Name", "person" or "me". Left out: the last message you read.' },
+  { name: "another", type: "boolean", desc: 'With "thread": open it although an open thread is close to it.' },
+];
+export const mapped: Action = {
+  name: "threads", method: "GET", path: "/threads", summary: "The threads of the conversation you are in: where you are, which are open, who is in them, what is unread. With \"search\" what was said in them. With an \"id\" it changes a thread that an agent opened: a new title, or \"resolve\" with the \"result\", which is posted in the main conversation.", markdown: true,
+  input: [{ name: "id", type: "string", max: 16, desc: "The thread to change. Left out: the one you are in." }, { name: "title", type: "string", max: 80, desc: "Its new name." }, { name: "resolve", type: "boolean", desc: "true: it is settled, close it. false: open it again." },
+    { name: "result", type: "text", max: 2000, desc: "With resolve: what came of it, in a line or two." }, { name: "search", type: "string", max: 100, desc: "Words to look for in every message." }],
+  run: (s, i) => { spend(s, "threads", 20, "uses of the threads"); return teamOf(s).threads({ ...(i.id ? { id: i.id } : {}), ...(i.title ? { title: i.title } : {}), ...(i.resolve === undefined ? {} : { resolve: i.resolve }), ...(i.result?.trim() ? { result: i.result.trim() } : {}), ...(i.search?.trim() ? { search: i.search.trim() } : {}) }); },
 };

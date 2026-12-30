@@ -113,7 +113,7 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
         "chat.work: detail reads a card. start claims a card and runs in the selected workspace. A busy workspace queues the worker. Check with status or release to cancel before it starts. status shows the worker and report. release frees a finished or waiting claim. tell with text reaches your running worker before its next step: when somebody here changes what is wanted, pass it on at once, as the worker does not read the channel.",
         "chat.work publish saves the completed worker's revision for review. diff reads the immutable patch in pages. share applies the revision to another linked workspace through handover.",
         "chat.work comment, resolve, review and qa record feedback, approvals and test results against a revision. For QA, share the revision into the test workspace before starting its QA run.",
-        "chat.asset reads card evidence. chat.post opens a side thread for discussion. tunnel opens or exposes ports with the person's approval.",
+        "chat.asset reads card evidence. chat.threads lists the threads of this channel and closes a settled one with its result; chat.send opens one (to: thread, with a title), goes on in one (its id) or writes in the channel (to: channel). Give a card one thread, 'Card #3: what it is', for its questions, progress and review. tunnel opens or exposes ports with the person's approval.",
       ],
     };
   }

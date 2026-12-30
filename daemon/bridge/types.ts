@@ -49,7 +49,8 @@ export type MindHooks = {
 /** The person's agents, as whoever answers in a chat can reach them (daemon/team.ts). */
 export type TeamHooks = {
   list(): Promise<string>; ask(q: { agent: string; message: string; where?: string; sec: number }): Promise<unknown>;
-  wait(id: string, sec: number): Promise<unknown>; post(m: { message: string; where: string; /** Whose message a new thread goes under. */ under?: string }): Promise<unknown>;
+  wait(id: string, sec: number): Promise<unknown>; post(m: { message: string; where: string; /** Whose message a new thread goes under. */ under?: string; /** What a new thread is called. */ title?: string; /** Also when an open one is close. */ another?: boolean }): Promise<unknown>;
+  /** The threads of this conversation: all, those with certain words, or one to rename, close or reopen. */ threads(q: ThreadsInput): Promise<string>;
   /** Whether one reads along in this chat. Without a name: the one that asks. */ reading(q: { agent?: string; on: boolean; note?: string }): Promise<unknown>;
   /** Asks one privately whether it wants to join this chat. */ invite(q: { agent: string; note: string; sec: number }): Promise<unknown>;
   /** `to`: "message", "answer" or "@name". */ react(q: { mark: string; to?: string; note?: string }): Promise<unknown>;
@@ -61,6 +62,7 @@ export type TeamHooks = {
   /** A file of a card, brought to where this agent can open it. */ asset(q: { id: string; file: string }): Promise<unknown>;
 };
 export type PollInput = PollChange | { id?: string };
+export type ThreadsInput = { id?: string; title?: string; resolve?: boolean; result?: string; search?: string };
 export type NoteInput = { id?: string; title?: string; text?: string; delete?: boolean };
 export type BoardInput = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority; who?: string; /** One file to add: how the one that asks calls it. */ file?: string; /** Its name, when `file` is only an id. */ name?: string };
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */

@@ -10,7 +10,7 @@ test("an agent shares chat, triggers and the ways to show and ask with a normal 
   expect(ids({ mind: {} }).sort()).toEqual(["agents", "ask", "chat", "code", "devices", "helper", "notify", "plan", "progress", "room", "triggers", "visual", "widget"]);
   for (const id of ["shell", "process", "remote", "secret", "tunnel", "tools", "checkpoint", "media", "review"]) expect(available(capability(id)!, mind)).toBe(false);
   for (const id of ["helper", "room"]) expect(ids({})).not.toContain(id);
-  expect(names({ mind: {} }, "chat")).toEqual(["people", "work", "workspaces", "list", "search", "read", "send", "wait", "invite", "reading", "post", "react", "board", "notes", "poll", "asset"]);
+  expect(names({ mind: {} }, "chat")).toEqual(["people", "work", "workspaces", "list", "search", "read", "send", "wait", "threads", "invite", "reading", "react", "board", "notes", "poll", "asset"]);
 });
 
 test("channel work uses validated card inputs and calls the channel host", async () => {

@@ -693,7 +693,7 @@ test("an agent reads in its own session: its lines are its own, it knows whom a 
     expect(desks.readingNote(t, ann, [ask])).toContain("is for Benno, not for you"); expect(desks.readingNote(t, ben, [ask])).toContain("is for you.");
     expect(desks.readingNote(t, ann, [hey])).toContain("Only other agents wrote"); expect(desks.readingNote(t, ann, [hey])).toContain('Lines marked "You (Annika)" are your own');
     const guestNote = desks.readingNote(t, ben, [ask]);
-    expect(guestNote).toContain("Your reply is posted in the chat or thread these messages came from.");
+    expect(guestNote).toContain("Your reply is posted in the main chat.");
     expect(guestNote).toContain('Use the "DM:" prefix only if');
     expect(desks.readingNote({ ...t, desk: { persona: ben.id } }, ben, [ask])).toContain("Your reply is posted on your own DM page.");
 
