@@ -92,7 +92,7 @@ export function ReactButton(at: On) {
   return <span class="emotes" role="group" aria-label="React" ref={root}>{EMOTES.map((m) => { const mine = !!had.find((x) => x.mark === m)?.by.some((p) => p.id === YOU); return <button type="button" key={m} class={mine ? "mine" : ""} aria-pressed={mine} aria-label={SAYS[m]} title={SAYS[m]} onClick={() => { setOpen(false); void setReaction(at, m, !mine); }}>{REACTIONS[m]}</button>; })}</span>;
 }
 /** Who is in the conversation, its side threads included. An agent's face opens what can be done with it; the button at the end is about all of them. */
-export function ChatParticipants({ dev, meta, onChanged }: { dev: string; meta: ThreadSummary; onChanged: () => void }) {
+export function ChatParticipants({ dev, meta, onChanged, onInvite }: { dev: string; meta: ThreadSummary; onChanged: () => void; /** In a channel: add agents. */ onInvite?: () => void }) {
   const people = meta.participants ?? [], out = meta.notReading ?? [];
   if (!meta.participants && !meta.agents) return null;
   const call = async (method: string, more: object) => { try { await rpc(dev, method, { thread: meta.id, ...more }); onChanged(); } catch (e) { toast(/invalid request|unknown method/i.test((e as Error).message) ? "Update this device's daemon to choose who reads here" : (e as Error).message, true); } };
@@ -103,9 +103,10 @@ export function ChatParticipants({ dev, meta, onChanged }: { dev: string; meta: 
       return p.agent || p.id === meta.deskOf ? <span class="presence-person" key={p.id} role="img" aria-label={label} title={label}>{face}</span> :
         <Menu key={p.id} start class="presence-person" face={face} label={label} title={p.name} note={`${doing}${p.why ? ` · ${p.why}` : ""}`} items={[
           { icon: "message", label: "Open DM", onClick: () => go([], { dm: p.dm ?? p.id }) },
-          { icon: "x", label: "Remove from chat", hint: "until you tag it again", onClick: () => void call("chat.agentReads", { persona: p.id, on: false }) },
+          { icon: "x", label: "Remove from chat", hint: onInvite ? "until you add or tag it again" : "until you tag it again", onClick: () => void call("chat.agentReads", { persona: p.id, on: false }) },
         ]} />;
     })}
+    {onInvite && <Button sm ghost icon="plus" onClick={onInvite}>Add agents</Button>}
     <Menu start class="presence-settings" icon="agent" label="Manage agents in this chat" title="Agents in this chat" note={meta.agentsOut ? "Agents are kept out of this chat." : undefined} items={[
       ...(meta.agentsOut ? [] : out.map((x): MenuItem => ({ icon: "agent", label: `Let ${x.name} back in`, hint: "or tag it to call it now", onClick: () => void call("chat.agentReads", { persona: x.id, on: true }) }))),
       meta.agentsOut ? { icon: "check", label: "Let agents in again", onClick: () => void call("chat.agentsOut", { out: false }) }

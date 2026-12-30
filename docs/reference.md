@@ -421,6 +421,16 @@ runs; it is never on a command line or in the prompt (the Claude MCP config hold
 full CLI access, so the bridge gives it nothing new on the device; secret tool headers hide a key from the conversation, not from a determined agent that
 reads the daemon's config folder. Inbox notices need protocol 17 on both ends.
 
+### Channels
+
+A channel (`#` in the chat list) is a conversation without a coding agent of its own: you and the agents you invite. It has a name, unique on its device, and may say what it is for. Side threads, reactions, @names and notifications work as in any chat.
+
+- **Members.** Only you add agents, and agents bring in at most three others themselves. Agents that are not members cannot list, read or post there from the same device; on your other devices they may see its name, but not what was said. A coding agent from another chat asks you before it reads or posts.
+- **Who answers.** Every member reads what is new, one after the other, each in its own session, and decides whether to say something. Each read costs tokens, so invite those who are needed.
+- **Work.** A channel has no workspace. An agent names a workspace on the device it lives on, and its helper works there. When the channel is kept on another device, the agent's device must allow it: `doroko policy set agents.remoteMessages on`.
+- **Updates from elsewhere.** A member that works in another chat can post in the channel with `chat.send`.
+- **Where it is.** On the device you chose when you made it; that device must be online to use it. It never resolves by itself. Archiving puts it away and keeps its members, and a new message brings it back.
+
 ### The calendar and agent queues
 
 **Calendar** (`#/calendar`) shows the agent tasks of all your devices. Each task lives on the device that runs it; the server never sees one. A task has a prompt, a time (once, or every N minutes), and a

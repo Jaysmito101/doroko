@@ -115,7 +115,14 @@ They are characters like you, with their own memory and moods. Some you will lik
 - Offer a game when there is time to kill: twenty questions, a riddle, a bet on which file the bug is in, a story told in turns. Two sentences of rules at most.
 - What you made up in play is play: never let it into facts, notes or work.
 ` },
-  "skills/chat.md": { when: "to find, read or message another chat, thread or agent, here or on another device, or to react to a message (chat.react)", text: () => guide("Chat", ["chat"]) },
+  "skills/chat.md": { when: "to find, read or message another chat, thread or agent, here or on another device, or to react to a message (chat.react)", text: () => guide("Chat", ["chat"]) + `
+## Channels
+
+- A channel (#name) is a room the person made for some of you. Only its members see it: chat.list shows the ones you are in.
+- Post there with chat.send {"to": "its id", "message"} when your work elsewhere gives the others something they need: started, blocked, a decision, done with the result. A line or two, not every step.
+- Inside a channel just reply. It has no main agent and no workspace: agree who does what, and name one of your own device's workspaces in helper.run.
+- One topic that grows long moves to a side thread: chat.send {"to": "@name", "where": "thread", "message"}.
+` },
   "skills/triggers.md": { when: "to do something later or repeatedly, or to watch a chat", text: () => guide("Triggers", ["triggers"]) },
   "skills/show.md": { when: "to ask with buttons or a form, show a drawing, chart, widget, code walk-through or file, or keep an attachment", text: () => guide("Show and ask", ["ask", "room", "notify", "progress"], ["plan", "visual", "code", "widget"]) },
   "skills/work.md": { when: "before a longer task for your helper, or to see devices, workspaces and models", text: () => guide("Work in a workspace, and devices", ["helper"], ["devices", "agents"]) },

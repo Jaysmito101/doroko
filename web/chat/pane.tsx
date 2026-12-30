@@ -1,5 +1,7 @@
 import { handleOf, taggedIn } from "../../shared/persona.ts";
 import { ChatParticipants, usePeople } from "../persona.tsx";
+import { ChannelMark, ChannelSheet } from "../channel.tsx";
+import { isChannel } from "../../shared/channel.ts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
@@ -101,13 +103,14 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
 }) {
   const { turns, meta, error, refresh } = useThread(devId, wsId, threadId);
   const choice = useAgentChoice(devId, installed, meta?.agent);
-  const info = installed.find((a) => a.id === meta?.agent), name = info?.name ?? meta?.agent ?? "";
+  const channel = isChannel({ ws: meta?.ws ?? wsId }); // no main agent, no workspace: only the conversation
+  const info = installed.find((a) => a.id === meta?.agent), name = channel ? "Channel" : info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts" | "channel">("");
   const [prefill, setPrefill] = useState<Prefill | undefined>(startWith), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
-  const git = useGitStatus(devId, meta?.ws ?? wsId, `${turns.length}:${running}`);
+  const git = useGitStatus(devId, channel ? "" : meta?.ws ?? wsId, `${turns.length}:${running}`);
   // wide screens: a file link in the conversation opens beside it (Ctrl/⌘-click still goes to the file viewer)
   const [peek, setPeek] = useState<{ path: string; line?: number } | null>(null);
   useEffect(() => setPeek(null), [threadId]);
@@ -239,7 +242,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
     const who = taggedIn(o.text, people, new Set(o.mentions));
-    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...choice.options, participate: !meta.mentor, ...(queue ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
+    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...(channel ? {} : choice.options), participate: !meta.mentor, ...(queue && !channel ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
     if (!t) return false;
     void refresh(); onChanged();
     return true;
@@ -274,7 +277,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     catch (e) { toast(/invalid request/.test((e as Error).message) ? "Update this device's daemon to compact conversations" : (e as Error).message, true); }
     setCompacting(false);
   };
-  const mentorItem: MenuItem | false = !!meta && !meta.mentor && !moved && !running && !meta.limitWait && !queued.length && !meta.resolved && {
+  const mentorItem: MenuItem | false = !!meta && !channel && !meta.mentor && !moved && !running && !meta.limitWait && !queued.length && !meta.resolved && {
     icon: "mentor", label: "Enable Mentor Mode", hint: "Permanent", onClick: async () => {
       if (!confirm("Enable Mentor Mode permanently for this thread? The agent makes sure you know what you want, and decides when to guide you and when to do the work itself, with full access to files and commands. It shares one learner profile with the other Mentor Mode threads of this conversation. If the mentor stops you on something important, settle it before resolving.")) return;
       try {
@@ -300,7 +303,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const mapButton = !!meta?.family && <button type="button" class="ctx-btn map-btn" onClick={() => setSheet("threads")} title="Threads: see them all, search, go to one" aria-label={`Threads (${meta.family})`}>
     <Icon name="thread" size={16} /><span class="git-n">{meta.family}</span>
   </button>;
-  const resolveLabel = meta?.resolved ? "Reopen" : "Resolve", resolveIcon: IconName = meta?.resolved ? "undo" : "check";
+  const resolveLabel = meta?.resolved ? "Reopen" : channel && !meta?.branch ? "Archive" : "Resolve", resolveIcon: IconName = meta?.resolved ? "undo" : "check";
   const resolveItem: MenuItem | false = canResolve && { icon: resolveIcon, label: resolveLabel, onClick: () => void resolve() };
   const resolveButton = canResolve && <IconButton icon={resolveIcon} label={meta?.resolved ? `Reopen (resolved${meta.resolved.auto ? " after a week without activity" : ""})` : "Resolve: put this away; you can reopen it"} onClick={() => void resolve()} />;
   const ctx = meta?.context, big = (ctx ?? 0) >= CONTEXT_WARN;
@@ -310,7 +313,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
 
   // "/name" in the message box: the conversation's actions without leaving the keyboard
   const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona" && t.via !== "call" && !t.guest);
-  const commands: SlashCommand[] = !meta || moved ? [] : [
+  const commands: SlashCommand[] = (!meta || moved ? [] : [
     ...(meta.family ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
     { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
     { name: "compact", hint: "Summarise the history to shrink the context", icon: "minimize", run: () => { if (running) toast("Wait for the reply to finish", true); else void compact(); } },
@@ -337,7 +340,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       if (!p) { setSheet("context"); return; }
       rpc(devId, "chat.pins", { thread: threadId, pins: [...(meta.pins ?? []), p] }).then(() => { toast(`Pinned ${p}`); void refresh(); }, (e) => toast((e as Error).message, true));
     } },
-  ];
+  ] as SlashCommand[]).filter((c) => !channel || ["threads", "rename", "resolve", "copy"].includes(c.name));
 
   return (
     <div class={"chat" + (peek ? " peeking" : "")} ref={chat} onClickCapture={peekClick} style={fit ? { "--tp": `${fit.view}px` } : undefined}>
@@ -352,7 +355,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {mapButton}
         {resolveButton}
         {meta && <Menu label="Thread options" title="Thread" items={[
-          { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
+          !channel && { icon: "outline", label: "Context", hint: meta.pins?.length ? `${meta.pins.length} pinned` : undefined, onClick: () => setSheet("context") },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           mentorItem,
@@ -364,24 +367,31 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       </header> : <BarHeader class={"chat-head" + mentoring}>
         <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => up(base)} />
         {sideToggle}
-        {meta && <AgentMark agent={meta.agent} name={name} />}
+        {meta && (channel ? <ChannelMark /> : <AgentMark agent={meta.agent} name={name} />)}
         <div class="chat-title">
           <b class="truncate">{meta?.title ?? "…"}</b>
-          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
+          <span class="chat-sub truncate">{compacting ? <b class="live-text">Compacting…</b> : meta?.waiting ? <b class="warn-text">Needs your answer</b> : running || speaker ? <b class="live-text">{typing}</b> : channel ? <>{meta?.resolved ? "Archived · " : ""}{meta?.topic || "Channel"}</> : <>{meta?.resolved ? "Resolved · " : ""}{name}{meta?.model ? ` · ${meta.model}${meta.effort ? ` · ${meta.effort}` : ""}` : ""}{ctx ? <span class={big ? "warn-text" : ""} title="Active context: what every next message re-reads. Compact the conversation to shrink it."> · {tokens(ctx)} context</span> : ""}</>}</span>
         </div>
-        <GitChip g={git} at={at} />
+        {!channel && <GitChip g={git} at={at} />}
         {mentorChip}
         {mapButton}
-        {meta && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
+        {meta && !channel && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
         </button>}
-        {meta && !moved && !running && turns.length > 0 && <IconButton icon="minimize" class={big ? "" : "desk-only"} label={compacting ? "Compacting…" : `Compact conversation${ctx ? ` (${tokens(ctx)} context)` : ""}`} disabled={compacting} onClick={() => void compact()} />}
-        {meta && toWorkspace && <LocalMenu dev={devId} ws={meta.ws ?? wsId} />}
-        {toWorkspace && <IconButton icon="folder-open" class="desk-only" label="Open this chat's workspace (files, git)" onClick={() => go([...wsBase, "files"])} />}
-        {meta && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
-        {meta && !moved && turns.length > 0 && <IconButton icon="share" class="desk-only" label="Hand over to another agent" onClick={() => setSheet("handover")} />}
+        {meta && !channel && !moved && !running && turns.length > 0 && <IconButton icon="minimize" class={big ? "" : "desk-only"} label={compacting ? "Compacting…" : `Compact conversation${ctx ? ` (${tokens(ctx)} context)` : ""}`} disabled={compacting} onClick={() => void compact()} />}
+        {meta && !channel && toWorkspace && <LocalMenu dev={devId} ws={meta.ws ?? wsId} />}
+        {toWorkspace && !channel && <IconButton icon="folder-open" class="desk-only" label="Open this chat's workspace (files, git)" onClick={() => go([...wsBase, "files"])} />}
+        {meta && !channel && !moved && <IconButton icon="calendar" class="desk-only" label="Schedule a follow-up" onClick={() => setSheet("followup")} />}
+        {meta && !channel && !moved && turns.length > 0 && <IconButton icon="share" class="desk-only" label="Hand over to another agent" onClick={() => setSheet("handover")} />}
         {resolveButton}
-        {meta && <Menu label="Conversation options" title="Conversation" items={[
+        {meta && <Menu label={channel ? "Channel options" : "Conversation options"} title={channel ? "Channel" : "Conversation"} items={channel ? [
+          { icon: "agent", label: "Topic and agents", onClick: () => setSheet("channel") },
+          turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
+          { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
+          alertsItem,
+          resolveItem,
+          { icon: "trash", label: "Delete channel", danger: true, onClick: () => onDelete(meta) },
+        ] : [
           toWorkspace && { icon: "folder-open", label: "Open workspace", hint: "files", onClick: () => go([...wsBase, "files"]) },
           toWorkspace && { icon: "branch", label: "Open workspace · Git", onClick: () => go([...wsBase, "git"]) },
           toWorkspace && { icon: "message", label: "Open in the workspace's Agent tab", onClick: () => go([...wsBase, "agent", "chat"], { t: threadId, side: side ?? undefined }) },
@@ -400,9 +410,9 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         ]} />}
       </BarHeader>}
       {/unknown thread/.test(error) ? <div class="pad"><Empty icon="message" title="This conversation is gone">It was deleted.</Empty></div> : <div class={"chat-body" + mentoring}>
-        {meta && !moved && !meta.mentor && <ChatParticipants dev={devId} meta={meta} onChanged={() => { void refresh(); onChanged(); }} />}
+        {meta && !moved && !meta.mentor && <ChatParticipants dev={devId} meta={meta} onChanged={() => { void refresh(); onChanged(); }} onInvite={channel && !meta.branch && !meta.agentsOut ? () => setSheet("channel") : undefined} />}
         {error && <div class="pad"><ErrorBox msg={error} retry={refresh} /></div>}
-        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
+        {!meta && !error ? <div class="transcript-wrap"><Spinner /></div> : <OpenThread.Provider value={child}><Transcript key={threadId} turns={turns} at={at} who={{ name, agent: meta?.agent }} reading={meta?.reading} from={meta?.from} onRetry={moved || channel ? undefined : retry} onEdit={moved ? undefined : (text) => setPrefill({ text, n: Date.now() })}
           origin={meta?.branchOrigin} onOrigin={meta?.branch ? () => visit(meta.branch!.parent, meta.branch!.n) : undefined}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={(turn, open, on) => void openThread(turn, open, on)}
@@ -411,9 +421,9 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          people={[...(people.length && meta && !meta.mentor ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `invite to this chat · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={fileSuggester(devId, wsId)} allowImages={info?.images !== false} placeholder={meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.busyIn ? `Waits until “${meta.busyIn.title.replace(/^↳\s*/, "").slice(0, 40)}” is answered…` : meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.participants ? "Message the conversation…" : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
-          tools={<>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
-          more={[model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
+          people={[...(people.length && meta && !meta.mentor && !channel ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `invite to this chat · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={channel ? undefined : fileSuggester(devId, wsId)} allowImages={channel || info?.images !== false} placeholder={channel ? (meta?.branch ? "Reply in the thread…" : `Message #${meta?.title ?? "channel"}`) : meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.busyIn ? `Waits until “${meta.busyIn.title.replace(/^↳\s*/, "").slice(0, 40)}” is answered…` : meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.participants ? "Message the conversation…" : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          tools={channel ? undefined : <>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
+          more={channel ? [] : [model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}
       {peek && <FilePeek at={at} path={peek.path} line={peek.line} onClose={() => setPeek(null)} />}
       {path.length > 0 && meta && <div class="thread-cols" ref={cols}>{shown.map((id) => {
@@ -428,7 +438,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
               if (!confirm(`Delete this side thread${t.threads?.length ? " and the threads inside it" : ""}? It is removed from the device and cannot be recovered.`)) return;
               rpc(devId, "chat.delete", { thread: t.id }).then(() => { closeSide(id); void refresh(); }, (e) => toast((e as Error).message, true));
             }}
-            onSendBack={moved && !i ? undefined : (text, direct, from) => { // a chat that was handed over takes no messages, only threads
+            onSendBack={channel || moved && !i ? undefined : (text, direct, from) => { // a chat that was handed over takes no messages, only threads
               const to = from.branch?.parent ?? up;
               if (to !== threadId) { // opened inside another side thread: it goes there
                 if (!direct) { setStartSide({ thread: to, prefill: { text: text + "\n\n", n: Date.now(), append: true } }); closeSide(id); return; }
@@ -441,6 +451,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         </div>;
       })}</div>}
       {model.sheet}
+      {meta && sheet === "channel" && <ChannelSheet dev={devId} meta={meta} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {sheet === "alerts" && <ChatAlerts chat={mainId ?? threadId} onClose={() => setSheet("")} />}
       {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} />}

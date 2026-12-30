@@ -15,6 +15,8 @@ import { LocalMenu } from "./local.tsx";
 import type { Persona } from "../shared/persona.ts";
 import { DeskChat, type DeskOn, SessionOptions, stateOf, useDesks } from "./agents.tsx";
 import { Avatar, ProfileSheet, useAgentDirectory } from "./persona.tsx";
+import { ChannelMark, NewChannelSheet } from "./channel.tsx";
+import { isChannel } from "../shared/channel.ts";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { chatIsNew, isNew, useUnread } from "./unread.ts";
@@ -179,7 +181,7 @@ export function ChatsPage({ route }: { route: Route }) {
   const newDm = (d: DeskOn, at: number) => d.thread !== dm && isNew({ id: d.thread, updatedAt: at, turns: d.turns, running: isBusy(d) && !d.now }, since);
   const selected = contacts.find(({ desk }) => desk.thread === dm) ?? contacts.find(({ p }) => p.id === dm);
   usePageTitle(selected?.p.name, dm ? "Direct messages" : "Chats");
-  const [profile, setProfile] = useState(""), [held, setHeld] = useState<Row | null>(null); // the chat whose actions a long press opened
+  const [profile, setProfile] = useState(""), [making, setMaking] = useState(false), [held, setHeld] = useState<Row | null>(null); // the chat whose actions a long press opened
   // Only the list changes: the open conversation (and its side thread, or a new chat you are writing) stays where it is.
   const showList = (v: string) => go(a === "inbox" ? [] : route.parts, { ...Object.fromEntries(route.q), m: undefined, view: v === "chats" ? undefined : v });
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
@@ -199,12 +201,13 @@ export function ChatsPage({ route }: { route: Route }) {
   // On a phone the open chat covers the list: it is then drawn again every few seconds (it shows when you swipe back), not for every word that arrives.
   const covered = !!(open || fresh || dm) && !matchMedia("(min-width: 900px)").matches;
   if (!list.current.node || !covered || !list.current.settled || Date.now() - list.current.at > 5000) list.current = { at: Date.now(), settled: all.settled,
-    node: <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : selected?.desk.thread ?? ""} fresh={fresh} onHold={setHeld} /> };
+    node: <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : selected?.desk.thread ?? ""} fresh={fresh} onHold={setHeld} onChannel={() => setMaking(true)} /> };
   return (
     <div class={"chatsplit"}>
-      {held && <Sheet title={held.title} onClose={() => setHeld(null)}><div class="menu-list">{([
+      {making && <NewChannelSheet dir={dir} onClose={() => setMaking(false)} onOpen={goChat} />}
+      {held && <Sheet title={isChannel(held) ? `#${held.title}` : held.title} onClose={() => setHeld(null)}><div class="menu-list">{([
         ["pencil", "Rename", () => void rename(held, held.dev)],
-        held.resolved ? ["refresh", "Reopen", () => void setResolved(held.dev, held, false)] : ["check", "Resolve", () => void setResolved(held.dev, held, true)],
+        held.resolved ? ["refresh", "Reopen", () => void setResolved(held.dev, held, false)] : ["check", isChannel(held) ? "Archive" : "Resolve", () => void setResolved(held.dev, held, true)],
         ["trash", "Delete", () => void remove(held, held.dev)],
       ] as [IconName, string, () => void][]).map(([icon, label, act]) => <button type="button" key={label} class={"menu-item" + (label === "Delete" ? " danger" : "")} onClick={() => { setHeld(null); act(); }}><Icon name={icon} size={16} /><span>{label}</span></button>)}</div></Sheet>}
       <div ref={view} class={"agentview" + (open || fresh || dm ? " has-main" : "") + (side ? "" : " no-side")}>
@@ -247,49 +250,56 @@ export function ChatsPage({ route }: { route: Route }) {
   );
 }
 
-function AllChats({ dir, all, rows, isNew, place, current, fresh, onHold }: { onHold: (t: Row) => void; dir: Directory; all: ReturnType<typeof useAllChats>; rows: Row[]; isNew: (t: Row) => boolean; /** Listed with the new ones. */ place: (t: Row) => boolean; current: string; fresh: boolean }) {
+function AllChats({ dir, all, rows, isNew, place, current, fresh, onHold, onChannel }: { onHold: (t: Row) => void; onChannel: () => void; dir: Directory; all: ReturnType<typeof useAllChats>; rows: Row[]; isNew: (t: Row) => boolean; /** Listed with the new ones. */ place: (t: Row) => boolean; current: string; fresh: boolean }) {
   const [q, setQ] = useState(""), [showFilters, setShowFilters] = useState(false), [device, setDevice] = useState(""), [kind, setKind] = useState(""), [agent, setAgent] = useState(""), [status, setStatus] = useState(""), [shown, setShown] = useState(PAGE);
   // a workspace's name says where a chat is; its device only when two have one by that name
-  const twice = useMemo(() => { const on = new Map<string, Set<string>>(); for (const r of rows) if (!r.dm) { const n = workspaceName(dir, r) ?? ""; on.set(n, (on.get(n) ?? new Set()).add(r.dev)); } return new Set([...on].filter(([, d]) => d.size > 1).map(([n]) => n)); }, [rows]);
-  const agentsSeen = useMemo(() => [...new Set(rows.filter((r) => !r.dm).map((r) => r.agent))].sort(), [rows]);
+  const twice = useMemo(() => { const on = new Map<string, Set<string>>(); for (const r of rows) if (!r.dm && !isChannel(r)) { const n = workspaceName(dir, r) ?? ""; on.set(n, (on.get(n) ?? new Set()).add(r.dev)); } return new Set([...on].filter(([, d]) => d.size > 1).map(([n]) => n)); }, [rows]);
+  const agentsSeen = useMemo(() => [...new Set(rows.filter((r) => !r.dm && !isChannel(r)).map((r) => r.agent))].sort(), [rows]);
   const filtered = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return rows.filter((t) => {
       if (device && t.dev !== device) return false;
-      if (kind && (kind === "dms") !== !!t.dm) return false;
+      if (kind && kind !== (t.dm ? "dms" : isChannel(t) ? "channels" : "chats")) return false;
       if (agent && (t.dm || t.agent !== agent)) return false;
       if (status === "new" && !place(t)) return false;
       if (status === "active" && !busy(t)) return false;
       if (status === "waiting" && !asking(t)) return false;
       if (status === "resolved" ? !t.resolved : t.resolved && !q) return false; // put away: under its own filter, or found by searching
-      const text = `${t.title} ${t.preview ?? ""} ${t.dm ? dir.devices.find((d) => d.id === t.dev)?.name ?? "" : workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? ""}`.toLowerCase();
+      const text = `${isChannel(t) ? "#" : ""}${t.title} ${t.topic ?? ""} ${t.preview ?? ""} ${t.dm ? dir.devices.find((d) => d.id === t.dev)?.name ?? "" : workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? ""}`.toLowerCase();
       return words.every((w) => text.includes(w));
     });
   }, [rows, q, device, kind, agent, status, dir.devices.length]);
   const picked = !!(device || kind || agent || status), filtering = !!q || picked;
   const resolved = rows.filter((t) => t.resolved).length;
-  const sorted = orderThreads(filtered, place).slice(0, shown);
+  // Channels stand above the rest, where they are easy to find again.
+  const channels = filtered.filter((t) => isChannel(t)).sort((a, b) => Number(isNew(b)) - Number(isNew(a)) || movedAt(b) - movedAt(a)), others = filtered.filter((t) => !isChannel(t));
+  const sorted = orderThreads(others, place).slice(0, shown);
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setShown(PAGE); };
   if (!all.ready) return <Spinner />;
   if (!rows.length && !all.failed.length) return !all.settled ? <Spinner /> : (
-    <Card><Empty icon="message" title="No chats yet"><p class="small">Start one with any agent on any of your devices; it stays here so you can come back to it.</p><Button primary icon="plus" onClick={() => go([], { new: "1" })}>New chat</Button></Empty></Card>
+    <Card><Empty icon="message" title="No chats yet"><p class="small">Start one with any agent on any of your devices; it stays here so you can come back to it.</p><div class="row"><Button primary icon="plus" onClick={() => go([], { new: "1" })}>New chat</Button><Button icon="hash" onClick={onChannel}>New channel</Button></div></Empty></Card>
   );
   return (
     <div class="stack">
       <div class="chats-bar">
         <div class="thread-search grow"><Icon name="search" size={14} /><input type="search" value={q} placeholder="Search chats" aria-label="Search chats" onInput={(e) => reset(setQ)(e.currentTarget.value)} /></div>
         <IconButton icon="filter" label="Filters" class={picked ? "on" : undefined} aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)} />
+        <IconButton icon="hash" label="New channel" onClick={onChannel} />
         <IconButton icon="plus" label="New chat" class="chats-new" aria-pressed={fresh} onClick={() => go([], { new: "1" })} />
       </div>
       {(showFilters || picked) && <div class="chats-filters">
         <Select sm label="Device" value={device} onChange={reset(setDevice)} options={[{ value: "", label: "All devices" }, ...dir.devices.map((d) => ({ value: d.id, label: d.name, hint: d.online ? undefined : "offline" }))]} />
-        <Select sm label="Kind" value={kind} onChange={reset(setKind)} options={[{ value: "", label: "Chats and DMs" }, { value: "chats", label: "Chats only" }, { value: "dms", label: "DMs only" }]} />
+        <Select sm label="Kind" value={kind} onChange={reset(setKind)} options={[{ value: "", label: "All kinds" }, { value: "chats", label: "Chats only" }, { value: "channels", label: "Channels only" }, { value: "dms", label: "DMs only" }]} />
         <Select sm label="Agent" value={agent} onChange={reset(setAgent)} options={[{ value: "", label: "All agents" }, ...agentsSeen.map((a) => ({ value: a, label: AGENT_LABEL[a] ?? a }))]} />
         <Select sm label="Status" value={status} onChange={reset(setStatus)} options={STATUS.map(([value, label]) => ({ value, label }))} />
         {picked && <Button sm ghost onClick={() => { setDevice(""); setKind(""); setAgent(""); setStatus(""); setShown(PAGE); setShowFilters(false); }}>Clear</Button>}
       </div>}
       {all.failed.length > 0 && <p class="faint xs">Could not reach {all.failed.join(", ")}: its chats are not listed right now.</p>}
       {!filtered.length ? <p class="faint small center">{filtering ? "No chats match." : "No open chats."}</p> : <>
+        {channels.length > 0 && <section>
+          <h2 class="thread-day">Channels</h2>
+          <ul class="threads">{channels.map((t) => <ChatRow key={t.dev + t.id} t={t} dir={dir} sel={t.id === current} fresh={isNew(t)} twice={twice} onHold={onHold} />)}</ul>
+        </section>}
         {groupThreads(sorted, "", Date.now(), place).map(([title, list]) => (
           <section key={title}>
             <h2 class="thread-day">{title}</h2>
@@ -297,8 +307,8 @@ function AllChats({ dir, all, rows, isNew, place, current, fresh, onHold }: { on
           </section>
         ))}
         <div class="row chats-more">
-          <span class="faint xs">{Math.min(shown, filtered.length)} of {filtered.length}</span>
-          {filtered.length > shown && <Button sm onClick={() => setShown(shown + PAGE)}>Show more</Button>}
+          {others.length > 0 && <span class="faint xs">{Math.min(shown, others.length)} of {others.length}</span>}
+          {others.length > shown && <Button sm onClick={() => setShown(shown + PAGE)}>Show more</Button>}
         </div>
       </>}
       {resolved > 0 && !filtering && <button type="button" class="thread-day thread-fold" onClick={() => reset(setStatus)("resolved")}><Icon name="chevron-right" size={12} />{RESOLVED} ({resolved})</button>}
@@ -317,7 +327,7 @@ function ChatLine({ warm, onHold, to, face, title, at, where, tip, sub, count = 
       {face}
       <span class="thread-main">
         <span class="thread-top"><span class="thread-title truncate">{title}</span><time class="thread-when" dateTime={new Date(at).toISOString()}>{shortWhen(at)}</time></span>
-        <span class="thread-line"><span class="thread-where truncate">{where}</span><span class="thread-sub truncate">{sub}</span>
+        <span class="thread-line">{where && <span class="thread-where truncate">{where}</span>}<span class="thread-sub truncate">{sub}</span>
           {count > 0 && <span class="thread-count" role="img" aria-label={`${count} side thread${count === 1 ? "" : "s"}`}><Icon name="thread" size={11} />{count}</span>}{fresh && <NewDot />}</span>
       </span>
     </a>
@@ -333,11 +343,11 @@ function DmRow({ t, dm: { desk, p }, dir, sel, fresh }: { t: Row; dm: NonNullabl
 }
 
 function ChatRow({ t, dir, sel, fresh, twice, onHold }: { onHold: (t: Row) => void; t: Row; dir: Directory; sel: boolean; /** Something new in it. */ fresh: boolean; twice: Set<string> }) {
-  const ws = workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? "", device = dir.devices.find((d) => d.id === t.dev)?.name ?? "", name = AGENT_LABEL[t.agent] ?? t.agent;
-  const sub = t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b>
-    : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name;
-  return <ChatLine warm={() => warmThread(t.dev, t.id)} onHold={() => onHold(t)} to={href(["c", t.dev, t.ws, t.id])} sel={sel} fresh={fresh} title={t.title} at={movedAt(t)} where={twice.has(ws) ? `${ws} · ${device}` : ws || device} tip={[name, ws, device, t.cached && "saved copy, its device is offline"].filter(Boolean).join(" · ")}
-    face={<ThreadMark t={t} name={name} />} sub={sub} count={t.threads?.filter((k) => k.turns > 0 || k.running).length} />;
+  const ws = workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? "", device = dir.devices.find((d) => d.id === t.dev)?.name ?? "", name = AGENT_LABEL[t.agent] ?? t.agent, channel = isChannel(t), working = channel ? (t.participants ?? []).filter((p) => p.status === "working") : [];
+  const sub = t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : working.length ? <b class="live-text">{working.length > 1 ? `${working.length} agents are working…` : `${working[0]!.name} is working…`}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b>
+    : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || (channel ? t.topic || "No messages yet" : name);
+  return <ChatLine warm={() => warmThread(t.dev, t.id)} onHold={() => onHold(t)} to={href(["c", t.dev, t.ws, t.id])} sel={sel} fresh={fresh} title={t.title} at={movedAt(t)} where={channel ? "" : twice.has(ws) ? `${ws} · ${device}` : ws || device} tip={[channel ? t.topic || "Channel" : name, ws, device, t.cached && "saved copy, its device is offline"].filter(Boolean).join(" · ")}
+    face={channel ? <span class="thread-mark"><ChannelMark />{working.length > 0 && <i class="live" />}</span> : <ThreadMark t={t} name={name} />} sub={sub} count={t.threads?.filter((k) => k.turns > 0 || k.running).length} />;
 }
 
 /** The right-hand side when no conversation is open: a new chat, as in the workspace's Agent tab, with where it runs chosen at the top. */

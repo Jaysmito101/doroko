@@ -20,6 +20,7 @@ export function useGitStatus(devId: string, wsId: string, key: unknown) {
   const [g, setG] = useState<GitStatus | null>(null);
   useEffect(() => {
     let alive = true;
+    if (!wsId) { setG(null); return; }
     rpc<GitStatus>(devId, "git.status", { ws: wsId }).then((r) => { if (alive) setG(r); }, () => { if (alive) setG(null); });
     return () => { alive = false; };
   }, [devId, wsId, key]);

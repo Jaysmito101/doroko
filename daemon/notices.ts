@@ -4,6 +4,7 @@ import { plainWords, threadOf } from "../shared/alerts.ts";
 import { BRIDGE_LIMITS, type DeviceNotice } from "../shared/bridge.ts";
 import type { Block, Thread, Turn } from "../shared/agentchat.ts";
 import { DESK_WS } from "../shared/desk.ts";
+import { isChannel } from "../shared/channel.ts";
 import { HOST, type PersonaRef } from "../shared/persona.ts";
 import { CONNECTORS } from "./agents.ts";
 import { writeAtomic } from "./atomicfile.ts";
@@ -38,7 +39,7 @@ export function describe(n: Notice): Notice {
   const who: PersonaRef = p ? { id: p.id, name: p.name, emoji: p.emoji, hue: p.hue, v: p.v } : { id: HOST, name: nameOf(t.agent), emoji: "", hue: 0, v: 0, agent: t.agent };
   return {
     ...n, ws: t.desk ? DESK_WS : root.ws, thread: root.id, ...(path.length > 1 ? { side: path.slice(1).join(".").slice(-(17 * 8 - 1)) } : {}),
-    ...(turn ? { turn: turn.id } : {}), ...(t.desk ? { desk: t.desk.persona } : {}), chat: t.desk ? t.title : root.title, who: t.desk && !p ? { ...who, id: t.desk.persona, name: t.title } : who,
+    ...(turn ? { turn: turn.id } : {}), ...(t.desk ? { desk: t.desk.persona } : {}), chat: t.desk ? t.title : isChannel(root) ? `#${root.title}` : root.title, who: t.desk && !p ? { ...who, id: t.desk.persona, name: t.title } : who,
   };
 }
 

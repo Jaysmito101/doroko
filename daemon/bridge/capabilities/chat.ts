@@ -4,6 +4,7 @@ import { invite, people, post, react, reading, teamOf, where } from "./team.ts";
 import { AGENT_IDS, CAL_LIMITS } from "../../../shared/calendar.ts";
 import { EFFORT_ID, MODEL_ID } from "../../../shared/peerops.ts";
 import { HOST } from "../../../shared/persona.ts";
+import { isChannel } from "../../../shared/channel.ts";
 import { approve, digest, preview, requireApproval } from "./ask.ts";
 import { ask, openChannel, trustLine } from "./peerutil.ts";
 
@@ -323,6 +324,12 @@ export const chat: Capability = {
         const target = chat.list().find((t) => t.id === i.id);
         if (!target) throw new ApiError(404, "unknown conversation (chat.list shows the ids)");
         if (target.handedOver) throw new ApiError(409, "that conversation was handed over to another device; message it there");
+        if (isChannel(target)) {
+          await control(s, `send:${target.id}:${digest(msg)}`, `Let this ${s.agent} agent post in your channel "#${one(target.title)}"? The agents there read it.\n\n"${preview(msg)}"`, "The person did not allow posting there. Continue without it.");
+          spend(s, "send", 50, "messages to other conversations");
+          try { chat.postFrom(s.logger ?? quiet, s.thread, target.id, msg); } catch (e) { throw new ApiError(409, (e as Error).message); }
+          return { queued: false, id: target.id, title: `#${target.title}`, willRun: "posted: its members read it and may answer there" };
+        }
         await control(s, `send:${target.id}:${digest(`${i.model ?? ""}\0${i.effort ?? ""}\0${msg}`)}`,
           `Let this ${s.agent} agent send a message to your conversation "${one(target.title)}" (${target.agent}${i.model ? `, model ${one(i.model)}` : ""})?\n\n"${preview(msg)}"`,
           "The person did not allow sending that message. Continue without it.");
@@ -441,6 +448,7 @@ export const chat: Capability = {
         if (!target) throw new ApiError(409, "No active conversation in this mode; pass id to rename a specific session.");
         const chat = await import("../../agentchat.ts");
         const current = target === s.thread;
+        if (chat.list().some((t) => t.id === target && isChannel(t))) throw new ApiError(403, "only the person renames a channel");
         if (!current) { // another conversation: the person approves this exact rename (a read approval does not cover it)
           const old = chat.list().find((t) => t.id === target);
           if (!old) throw new ApiError(404, "unknown conversation (leave out id to rename this one)");

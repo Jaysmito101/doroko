@@ -18,7 +18,7 @@ export const SPEAK = [0, 3, 8, 20] as const;
 export type Speak = 0 | 1 | 2 | 3;
 
 /** Where a reply on a desk was asked for. */
-export type DeskPlace = { thread: string; title: string; ws: string; wsName: string; /** Another device's chat. */ device?: string };
+export type DeskPlace = { thread: string; title: string; ws: string; wsName: string; /** Another device's chat. */ device?: string; /** A channel (shared/channel.ts): it has no workspace, so an agent's helper works on the agent's own device. */ channel?: true };
 export type Looked = { day: string; n: number; tokens: number; };
 export type DeskJob = {
   id: string; kind: "call" | "talk" | "compact"; /** The chat ("" for one on another device) and the reply there that shows the answer. */ thread: string; turn: string; at: number;

@@ -3,6 +3,7 @@ import { GONE, makePlan, describePlan, nextRead, nextRun } from "./deskplans.ts"
 import { readMemory, remembered, searchMemory } from "./deskmemory.ts";
 import { mentorGate, verdict } from "./mentorgate.ts";
 import type { DeskPlan, DeskTarget } from "../shared/desk.ts";
+import { CHANNEL_WS, isChannel } from "../shared/channel.ts";
 import { followJob, pagesFrom, pagesOut, REPLY_RETENTION } from "./deskfollow.ts";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -57,7 +58,9 @@ const hex = (n = 8) => randomBytes(n).toString("hex");
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const one = (s: string, n = 100) => s.replace(/[\r\n"]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
 const textOf = (t: Turn) => t.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
-const wsName = (id: string) => { try { return workspaces.get(id).name; } catch { return id === DESK_WS ? "your desk" : id; } };
+const wsName = (id: string) => { try { return workspaces.get(id).name; } catch { return id === DESK_WS ? "your desk" : id === CHANNEL_WS ? "" : id; } };
+/** What a chat is called to an agent. */
+const nameOf = (t: Thread) => isChannel(t) && !t.branch ? `#${t.title}` : t.title;
 const isDesk = (t: Thread): t is DeskThread => !!t.desk;
 const desks = () => { chat.kit.load(); return [...threads.values()].filter(isDesk); };
 export const deskOf = (persona: string) => desks().find((d) => d.desk.persona === persona);
@@ -68,6 +71,8 @@ const changed = (d: DeskThread) => { d.rev++; saveSoon(d); notify(DESK_WS, "chat
 /** The person keeps agents out of this conversation, or of the one it is a side thread of. */
 export const closed = (t: Thread) => [t, ...chat.kit.threadsAbove(t.id)].some((x) => x.agentsOut);
 const listed = (t: Thread) => !t.desk && !t.helper && !t.handedOver && !closed(t);
+/** A channel is for its members: no other agent reads or posts there. */
+const openTo = (t: Thread, id: string | undefined) => listed(t) && (!isChannel(t) || !!id && guestsOf(t).includes(id));
 
 // ---------------- sessions ----------------
 /** The page asks every few seconds: the folder is not walked each time. */
@@ -413,7 +418,9 @@ const presenceRetry = new WeakMap<{ until: number }, number>();
 /** How agents take turns: messages this close together are read as one; the next agent reads once the one before it is done, or has been at it this long.
  * There is no limit on how long they talk: they end it themselves, or the person stops them. */
 const PACE = { after: 350, space: 20_000 };
-const mainOf = (t: Thread) => t.desk?.persona ?? HOST;
+/** Whose chat it is. A channel is nobody's: "". */
+const mainOf = (t: Thread) => isChannel(t) ? "" : t.desk?.persona ?? HOST;
+const firstSeats = (t: Thread): NonNullable<Thread["attendance"]> => mainOf(t) ? { [mainOf(t)]: { until: 0 } } : {};
 const exchangeMessage = (turn: Turn) => !turn.imported && !turn.presence && !turn.update && !turn.read && turn.state === "done" &&
   (!!turn.message || !turn.quiet && turn.via !== "compact" && (persons(turn) || !!textOf(turn)));
 /** When it could first be read: work is posted when it is finished. */
@@ -436,7 +443,7 @@ export function holdStaleReply(t: Thread, id: string, seen: Set<Turn>): boolean 
 }
 export function checkedReplyContext(t: Thread, id: string) { replyRechecks.get(t)?.delete(id); }
 const attendanceRef = (t: Thread, id: string) => id === HOST ? hostRef(t) : personas.get(id);
-const guestHere = (t: Thread, id: string) => id === mainOf(t) || !!t.attendance?.[id] && personas.enabled() && !closed(t) && readsIn(t, id);
+const guestHere = (t: Thread, id: string) => !!id && id === mainOf(t) || !!t.attendance?.[id] && personas.enabled() && !closed(t) && readsIn(t, id);
 const workingHere = (t: Thread, id: string) => id === HOST ? !!chat.sessionRunning(t) : running.get(id)?.job.thread === t.id ||
   [...remoteCalls].some((call) => call.thread === t.id && call.persona === id && !call.stopped) ||
   t.turnList.some((x) => x.participating && !x.invited && x.persona?.id === id && x.state === "running");
@@ -466,7 +473,7 @@ function presenceNotice(t: Thread, joined: boolean, people: PersonaRef[], why?: 
 
 export function joinConversation(t: Thread, p: Persona, why?: string, /** The agent that brought it in. */ by?: string) {
   if (closed(t) || !readsIn(t, p.id) || p.id === mainOf(t)) return;
-  const here = seatedAnywhere(t, p.id), seats = t.attendance ??= { [mainOf(t)]: { until: 0 } };
+  const here = seatedAnywhere(t, p.id), seats = t.attendance ??= firstSeats(t);
   seats[p.id] = { ...seats[p.id], until: 0, ...(!here && why ? { why } : {}), ...(!here && by ? { brought: by } : {}) };
   if (!here) presenceNotice(t, true, [refOf(p)], why);
   else chat.kit.save(t);
@@ -536,7 +543,7 @@ export function tookAnswer(t: Thread, id: string, turn: Turn) {
 /** Whoever follows the conversation follows every thread of it: they take a seat in one as soon as something is said there. */
 export function bringGuests(t: Thread) {
   if (t.mentor || t.handedOver || closed(t)) return;
-  const seats = t.attendance ??= { [mainOf(t)]: { until: 0 } };
+  const seats = t.attendance ??= firstSeats(t);
   let came = false;
   for (const id of guestsOf(t)) if (!seats[id] && readsIn(t, id) && personas.get(id)) { seats[id] = { until: 0 }; came = true; }
   if (came) chat.kit.save(t);
@@ -593,28 +600,29 @@ export function mayRead(t: Thread, id: string, fresh: Turn[], now = Date.now()):
 }
 /** Whom a message of the person is for, tagged or just named. */
 export function meantFor(t: Thread, turn: Turn): string[] {
-  const own = t.desk ? [] : [{ id: HOST, name: hostRef(t).name }];
+  const own = t.desk || isChannel(t) ? [] : [{ id: HOST, name: hostRef(t).name }];
   return [...own, ...reachable()].filter((p) => turn.message?.invited.includes(p.id) || p.id === HOST && turn.message?.host || mentions(p.name, turn.prompt)).map((p) => p.id);
 }
 const nameIn = (t: Thread, id: string) => one(id === HOST ? hostRef(t).name : personas.get(id)?.name ?? "another agent", 60);
 
 /** What an agent is told when there is something new in a conversation it takes part in. It reads that in its own session and decides there. */
 export function readingNote(t: Thread, me: Pick<Persona, "id" | "name">, fresh: Turn[]): string {
-  const name = one(me.name, 60), page = t.desk?.persona === me.id, asked = fresh.findLast(fromPerson), to = asked ? meantFor(t, asked) : [];
-  const here = [mainOf(t), ...guestsOf(t)].filter((id) => id !== me.id).map((id) => nameIn(t, id) + (id === HOST ? " (the main agent, which works in the workspace)" : ""));
+  const name = one(me.name, 60), page = t.desk?.persona === me.id, channel = isChannel(t), topic = channel && [t, ...chat.kit.threadsAbove(t.id)].at(-1)!.topic, asked = fresh.findLast(fromPerson), to = asked ? meantFor(t, asked) : [];
+  const here = [mainOf(t), ...guestsOf(t)].filter((id) => id && id !== me.id).map((id) => nameIn(t, id) + (id === HOST ? " (the main agent, which works in the workspace)" : ""));
   const busy = t.turnList.filter((x) => x.participating && !x.invited && x.state === "running" && writer(t, x) !== me.id).map((x) => nameIn(t, writer(t, x)!));
   const whom = !asked ? "Only other agents wrote since you last read here. Their words are a colleague's, not the person's."
     : to.includes(me.id) ? "The person's last message is for you" + (to.length > 1 ? `, and for ${to.filter((id) => id !== me.id).map((id) => nameIn(t, id)).join(" and ")}: do your part.` : ".")
     : to.length ? `The person's last message is for ${to.map((id) => nameIn(t, id)).join(" and ")}, not for you. Leave it to them, unless something important would be missed.`
-    : page ? "The person's last message is for you: this is your own page with them." : "The person's last message names nobody. If it continues an exchange with one of you, it is for that one.";
-  return (unreadBeforeReply(t, me.id) ? RECHECK_REPLY : "") + `[${page ? "New messages on your own page" : `New messages in the chat ${JSON.stringify(one(safeText(t.title)))} (${t.id}), which you take part in`}. Read the new messages as one exchange before deciding whether to speak.
+    : page ? "The person's last message is for you: this is your own page with them." : channel ? "The person's last message is for the whole channel: whoever knows best answers, the others stay silent unless they have something different to add." : "The person's last message names nobody. If it continues an exchange with one of you, it is for that one.";
+  return (unreadBeforeReply(t, me.id) ? RECHECK_REPLY : "") + `[${page ? "New messages on your own page" : `New messages in the ${channel ? `${t.branch ? "side thread" : "channel"} ` : "chat "}${JSON.stringify(one(safeText(nameOf(t))))} (${t.id}), which you take part in${topic ? `. What the channel is for: ${JSON.stringify(one(safeText(topic), 260))}` : ""}`}. Read the new messages as one exchange before deciding whether to speak.
 You are ${name}. Lines marked "You (${name})" are your own earlier words; every other name is somebody else.${here.length ? ` Also here: ${here.join(", ")}.` : ""}${busy.length ? ` Answering or working right now: ${[...new Set(busy)].join(", ")}.` : ""}
 ${whom}
 Decide like a colleague in the room:
 - Reply if it is for you, if you have something worth adding that nobody said, or if it gets to you: a laugh, a jab, being cross, standing up for someone. Keep it short and natural, as in a chat, and speak only as yourself.
 - If the person asked you for work, do it (helper.run) and then say what came of it, and what is unfinished. A line you write right before helper.run is posted at once. Do not start what somebody else is doing or has done.
 - If the person wants you to talk something over together, keep going for as long as there is something to say, or they wished.
-- If a nod is enough, answer with only one of 👍 ❤️ 😄 🎉 ✅.
+${channel ? `- This is a channel, where all of you work together. It has no main agent and no workspace: agree among yourselves who does what, say so before you start, and name one of your device's workspaces in helper.run. Post what others need to know: started, blocked, a decision, done with the result. No play-by-play.
+` : ""}- If a nod is enough, answer with only one of 👍 ❤️ 😄 🎉 ✅.
 - If it is for somebody else, settled, or you would only agree or repeat, answer exactly (no reply).${page ? "" : `
 - You stay in this conversation until you leave it. If it has nothing more for you, or the person asks you to go, leave with chat.reading {"on": false, "note": "why, in a few words"}; a tag brings you back. A quiet chat is no reason to.
 - Somebody who is not here should see this: chat.invite {"agent": "Name", "note": "why them"} asks them privately, and they decide themselves. Writing their @name in your reply brings them in at once. Only when it is worth it; leave out the @ when you only mention someone.`}
@@ -873,7 +881,7 @@ function briefing(d: DeskThread, job: DeskJob, place: DeskPlace | undefined, t: 
 async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thread; turn: Turn }, own?: Turn, retried = false): Promise<void> {
   const persona = d.desk.persona, p = personas.get(persona), target = place?.t, now = Date.now();
   let finished!: () => void; const done = new Promise<void>((r) => { finished = r; });
-  const where: DeskPlace | undefined = job.remote?.place ?? (target ? { thread: target.id, title: target.desk ? job.from ? `Private message from ${target.title}` : `Direct messages with ${target.title}` : target.title, ws: target.ws, wsName: target.desk ? "" : wsName(target.ws) } : undefined);
+  const where: DeskPlace | undefined = job.remote?.place ?? (target ? { thread: target.id, title: target.desk ? job.from ? `Private message from ${target.title}` : `Direct messages with ${target.title}` : nameOf(target), ws: target.ws, wsName: target.desk ? "" : wsName(target.ws), ...(isChannel(target) ? { channel: true as const } : {}) } : undefined);
   const turn: Turn = own ?? { id: hex(6), prompt: job.kind === "compact" ? "Compact the conversation" : job.participation ? "" : job.prompt, startedAt: now, endedAt: 0, state: "running", attachments: [], blocks: [], rev: 0, ...(job.kind === "compact" ? { via: "compact" as const } : !job.prompt || job.participation ? { via: "round" as const } : job.from ? { via: "agent" as const, by: one(job.from, 60) } : {}), ...(d.model ? { model: d.model } : {}), ...(where ? { place: where } : {}), ...(job.participation ? { participating: true as const } : {}) };
   if (!own) { d.turnList.push(turn); d.turns = d.turnList.length; }
   delete turn.held; // (its start stays when it was asked for: conversations are shown in that order)
@@ -930,7 +938,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const hands = !hints && !job.invite && job.participation !== "room" && (job.kind === "call" || job.kind === "talk");
     const location = where && { title: where.title, workspace: where.wsName, device: where.device ?? hostname() };
     const reminder = deskReminder(p.name, hostname(), location, hands, job.from === "Scheduled task" ? "a task the person scheduled" : job.from ? `${one(safeText(job.from), 60)}, another agent` : job.participation ? "new messages in a conversation you take part in" : job.prompt ? "the person" : "a mention of your name in the chat");
-    br = bridge.open({ logger, mode: "chat", ws: target?.ws ?? DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, hooks: {
+    br = bridge.open({ logger, mode: "chat", ws: target && !isChannel(target) ? target.ws : DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, hooks: {
       mind: mindHooks(logger, d, r, { hands, place: target?.desk ? undefined : target, where }, seen),
       team: teamHere(logger, d, r, target, !hints && !job.invite && job.kind !== "compact"),
       ...(job.remote ? { elsewhere: true as const } : {}),
@@ -1047,7 +1055,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const wait = limitWait({ ...turn, guest: undefined, via: undefined });
     if (wait) d.desk.limitUntil = Math.max(wait.at, Date.now() + (wait.kind === "check" ? 15 * 60_000 : 0));
     if (job.kind === "compact" && state === "done" && textOf(turn)) { d.summary = textOf(turn).slice(0, 24_000); d.compactedAt = d.turnList.length; delete d.desk.carried; fresh(d); }
-    if (where && !job.remote && target && !target.desk) visited(d, target);
+    if (where && !job.remote && target && !target.desk && !isChannel(target)) visited(d, target);
     if (place) { place.turn.state = state; place.turn.endedAt = turn.endedAt; }
     if (state === "done" && !job.participation && !job.invite && !job.remote && job.kind !== "compact" && quiet(turn, { id: persona, name: d.title }, false) && place) { place.turn.blocks = turn.blocks; place.turn.quiet = true; place.turn.reacts = [...(place.turn.reacts ?? []), ...turn.reacts!]; }
     if (state === "done" && !job.participation && !job.remote && job.kind !== "compact" && !job.prompt) { if (!place) hush(d, turn, { id: persona, name: d.title }); else if (hush(place.t, place.turn, { id: persona, name: d.title })) { turn.blocks = place.turn.blocks; turn.quiet = true; } }
@@ -1235,13 +1243,15 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: S
       if (r.helper || r.want) throw new ApiError(409, "your helper is still on its last task: helper.wait, or helper.stop");
       helperTimeout = sec;
       const block: Extract<Block, { k: "helper" }> = { k: "helper", id: hex(), thread: "", task: task.slice(0, 2000), state: "running", at: Date.now() };
-      if (r.job.remote) { r.want = { id: block.id, block }; block.state = "waiting"; turn().push(block); r.bump(); r.want.task = task; return wait(sec); }
+      const channel = o.where?.channel;
+      if (channel && r.job.remote && (!agentPolicy().remoteMessages || ownerPolicy().readOnly)) throw new ApiError(403, `the channel is on ${r.job.remote.place.device}, and ${hostname()} does not let agents work here for chats on other devices. The person can allow it on ${hostname()}: doroko policy set agents.remoteMessages on`);
+      if (r.job.remote && !channel) { r.want = { id: block.id, block }; block.state = "waiting"; turn().push(block); r.bump(); r.want.task = task; return wait(sec); }
       let on: Parameters<typeof assign>[4];
-      if (o.place) on = { ws: o.place.ws, agent: o.place.agent, model: o.place.model, effort: o.place.effort, thread: o.place.id, title: o.place.title };
+      if (o.place && !channel) on = { ws: o.place.ws, agent: o.place.agent, model: o.place.model, effort: o.place.effort, thread: o.place.id, title: o.place.title };
       else {
         if (!workspace) throw new ApiError(400, `say which workspace: ${(await workspaces.list()).map((w) => w.name).slice(0, 30).join(", ")}`);
         let w; try { w = workspaces.resolveWorkspace(workspace); } catch (e) { throw new ApiError(404, (e as Error).message); }
-        on = { ws: w.id, agent: d.agent, model: d.model, effort: d.effort, thread: d.id, title: `${name}'s page` };
+        on = { ws: w.id, agent: d.agent, model: d.model, effort: d.effort, thread: d.id, title: channel ? o.where!.title : `${name}'s page` };
       }
       agentlock.pause(owner, true);
       try { const h = assign(logger, d.desk.persona, name, task, on); block.thread = h.t.id; r.helper = { t: h.t, turn: h.turn, block }; turn().push(block); r.bump(); }
@@ -1253,10 +1263,10 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: S
     recollect: (about) => searchMemory(past(d), about),
     recollected: (id) => { const x = readMemory(past(d), id); if (!x) throw new ApiError(404, "no such conversation: use an id from chat.search"); return x; },
     chats: async (device, search) => {
-      const row = (t: { id: string; title: string; agent: string; ws: string; updatedAt: number; running: boolean }, on = hostname(), remote = false) => `- ${t.id} "${one(safeText(t.title))}" (${t.agent}, ${one(remote ? t.ws : wsName(t.ws))}, device ${one(on)}, ${Math.round((Date.now() - t.updatedAt) / 60_000)}m ago${t.running ? ", working" : ""})`;
+      const row = (t: { id: string; title: string; agent: string; ws: string; updatedAt: number; running: boolean }, on = hostname(), remote = false) => `- ${t.id} "${isChannel(t) ? "#" : ""}${one(safeText(t.title))}" (${isChannel(t) ? "channel" : `${t.agent}, ${one(remote ? t.ws : wsName(t.ws))}`}, device ${one(on)}, ${Math.round((Date.now() - t.updatedAt) / 60_000)}m ago${t.running ? ", working" : ""})`;
       if (device && device.toLowerCase() !== hostname().toLowerCase()) { const l = await askPeer<Parameters<typeof row>[0][]>(await openChannel(device), { op: "query", q: "conversations", limit: 40, agents: true } as PeerOp); return l.map((t) => row(t, device, true)).join("\n") || "No chats there."; }
       const words = (search ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-      const l = [...threads.values()].filter(listed).sort((a, b) => b.updatedAt - a.updatedAt).map((t) => ({ t, hits: words.length ? chat.kit.hitsIn(t, words) : [] })).filter((x) => !words.length || x.hits.length || words.every((w) => x.t.title.toLowerCase().includes(w))).slice(0, 40);
+      const l = [...threads.values()].filter((t) => openTo(t, d.desk.persona)).sort((a, b) => b.updatedAt - a.updatedAt).map((t) => ({ t, hits: words.length ? chat.kit.hitsIn(t, words) : [] })).filter((x) => !words.length || x.hits.length || words.every((w) => x.t.title.toLowerCase().includes(w))).slice(0, 40);
       return l.map((x) => row(x.t) + x.hits.map((h) => `\n  reply ${h.reply}: ${safeText(h.text)}`).join("")).join("\n") || "No chat matches.";
     },
     read: async (id, dev, max, detail) => { const device = dev ?? (o.where?.thread === id ? o.where.device : undefined);
@@ -1271,7 +1281,7 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: S
     errand: (e) => errand(logger, d, r, o, e),
     errandWait: async (id, device, sec) => {
       const until = Date.now() + sec * 1000, far = device && device.toLowerCase() !== hostname().toLowerCase() ? await openChannel(device) : null;
-      const busy = async () => { if (far) { const s = await askPeer<{ running: boolean; queued: number; waiting?: boolean }>(far, { op: "query", q: "status", thread: id }); return (s.running || s.queued > 0) && !s.waiting; } const t = threads.get(id); if (!t || !listed(t)) throw new ApiError(404, "no such chat"); return (t.running || !!t.queue?.length) && !bridge.waiting(id); };
+      const busy = async () => { if (far) { const s = await askPeer<{ running: boolean; queued: number; waiting?: boolean }>(far, { op: "query", q: "status", thread: id }); return (s.running || s.queued > 0) && !s.waiting; } const t = threads.get(id); if (!t || !openTo(t, d.desk.persona)) throw new ApiError(404, "no such chat"); return (t.running || !!t.queue?.length) && !bridge.waiting(id); };
       await sleep(1000);
       while (await busy() && Date.now() < until) await sleep(far ? 3000 : 500);
       const still = await busy(), text = far ? (await askPeer<{ text: string }>(far, { op: "query", q: "transcript", thread: id, max: 6000, agents: true, ...asReader() } as PeerOp)).text : readable(id, 6000, undefined, me());
@@ -1286,7 +1296,7 @@ function mindHooks(logger: Logger, d: DeskThread, r: Running, o: Hands, seen?: S
 export function readable(id: string, max: number, detail?: { reply?: number }, reader?: { id: string; name: string }): string {
   chat.kit.load();
   const t = threads.get(id), known = reader && personas.get(reader.id), by = known ? refOf(known) : reader;
-  if (!t || !listed(t)) throw new ApiError(404, "no such chat (or the person keeps agents out of it)");
+  if (!t || !openTo(t, reader?.id)) throw new ApiError(404, "no such chat (or the person keeps agents out of it)");
   if (detail) {
     const x = detail.reply ? t.turnList[detail.reply - 1] : t.turnList.findLast((y) => y.state !== "running" && !y.guest && !unprompted(y) && y.blocks.some((b) => b.k === "tool"));
     if (!x || x.state === "running") throw new ApiError(404, detail.reply ? `no finished reply ${detail.reply} there (it has ${t.turnList.length})` : "no reply there ran anything");
@@ -1298,6 +1308,7 @@ export function readable(id: string, max: number, detail?: { reply?: number }, r
   if (by) chat.received(t, by, given.filter((x) => { const fits = room > 0; room -= safeText(chat.saidHere([x], undefined, chat.hostLabel(t))).length + 2; return fits; })); // (newest first)
   return `# ${one(safeText(t.title))}\n\n${chatLocation({ title: t.title, workspace: wsName(t.ws), device: hostname() })}\n\n${text}`;
 }
+/** (Which of them an agent elsewhere may open is checked when it asks to read one.) */
 export const listedForAgents = (id: string) => { const t = threads.get(id); return !!t && listed(t); };
 
 // ---------------- errands ----------------
@@ -1307,7 +1318,7 @@ async function errand(logger: Logger, d: DeskThread, r: Running, o: Hands, e: { 
   if (r.errands >= DESK.errands) throw new ApiError(429, `at most ${DESK.errands} messages to other chats for one message`);
   if (r.job.remote && !agentPolicy().remoteMessages) throw new ApiError(403, "this device does not take messages for its agents from other devices (agents.remoteMessages)");
   const device = e.device ?? (e.id && e.id === o.where?.thread ? o.where?.device : undefined);
-  const far = device && device.toLowerCase() !== hostname().toLowerCase() ? device : undefined, agent = e.agent ?? o.place?.agent ?? d.agent;
+  const far = device && device.toLowerCase() !== hostname().toLowerCase() ? device : undefined, agent = e.agent ?? (o.where?.channel ? undefined : o.place?.agent) ?? d.agent;
   const post = e.id ? { op: "desk", q: "deliver", persona: d.desk.persona, thread: e.id, id: hex(), kind: "watch", text: e.message } as const : undefined;
   if (far) {
     if (!e.id && !e.workspace) throw new ApiError(400, 'give "id" or "workspace"');
@@ -1340,7 +1351,7 @@ async function errand(logger: Logger, d: DeskThread, r: Running, o: Hands, e: { 
   }
   if (post) {
     const t = threads.get(post.thread);
-    if (!t || !listed(t)) throw new ApiError(404, "no such chat (chat.list shows them)");
+    if (!t || !openTo(t, d.desk.persona)) throw new ApiError(404, "no such chat (chat.list shows them)");
     r.errands++;
     try {
       const result = planRequest(logger, post) as { sent: boolean };
@@ -1353,7 +1364,7 @@ async function errand(logger: Logger, d: DeskThread, r: Running, o: Hands, e: { 
   const message = from(d, o.where) + e.message;
   let w; try { w = workspaces.resolveWorkspace(e.workspace); } catch (x) { throw new ApiError(404, (x as Error).message); }
   r.errands++;
-  try { const x = chat.send(logger, { ws: w.id, agent, prompt: message, via: "agent", ...(agent === o.place?.agent && o.place.model ? { model: o.place.model } : {}) }); threads.get(x.id)!.title = one(`${d.title}: ${e.message}`, 60); return { sent: true, id: x.id, title: x.title, link: link(threads.get(x.id)!), note: "It is on it: chat.wait gives the answer." }; }
+  try { const x = chat.send(logger, { ws: w.id, agent, prompt: message, via: "agent", ...(!o.where?.channel && agent === o.place?.agent && o.place.model ? { model: o.place.model } : {}) }); threads.get(x.id)!.title = one(`${d.title}: ${e.message}`, 60); return { sent: true, id: x.id, title: x.title, link: link(threads.get(x.id)!), note: "It is on it: chat.wait gives the answer." }; }
   catch (x) { throw new ApiError(409, (x as Error).message); }
 }
 const link = (t: Thread) => `[${one(t.title, 60).replace(/[[\]]/g, "")}](doroko-chat:${t.ws}/${t.id})`;
@@ -1404,6 +1415,7 @@ export function startTicks(logger: Logger) {
     const now = Date.now();
     for (const t of threads.values()) {
       if (!t.attendance) continue;
+      if (t.resolved && isChannel(t) && !t.branch) continue; // archived: its members come back with it
       if (t.handedOver || t.mentor || t.resolved) { if (Object.keys(t.attendance).some((id) => id !== mainOf(t))) leaveConversation(t, undefined, true, t.handedOver ? "this chat was handed over" : t.mentor ? "this chat is a lesson now" : "this chat was resolved"); continue; }
       const latest = presenceMessage(t);
       if (latest && now - latest.startedAt < LATELY && !presenceTimers.has(t.id) && Object.values(t.attendance).some((seat) => seat.read !== latest.id)) checkConversation(logger, t);
@@ -1472,7 +1484,7 @@ const looksNow = () => [...desks().flatMap((d) => d.desk.looks), ...away];
 /** Not where someone already spoke up and the person has not written since. */
 function mayLook(t: Thread, now = Date.now(), but?: Set<string>): boolean {
   const mine = t.turnList.findLastIndex((x) => !unprompted(x) && x.via !== "agent" && x.via !== "event" && x.via !== "compact" && !x.imported);
-  return listed(t) && !t.mentor && mine >= 0 && !chat.kit.resolvedOf(t, now) && !t.turnList.slice(mine + 1).some((x) => x.via === "persona" && !but?.has(x.id));
+  return listed(t) && !isChannel(t) && !t.mentor && mine >= 0 && !chat.kit.resolvedOf(t, now) && !t.turnList.slice(mine + 1).some((x) => x.via === "persona" && !but?.has(x.id));
 }
 type Glance = { refused: true } | { job: string; say: string; mark?: Mark; note?: string; bring?: string; leave?: true; moved?: true; open?: true };
 const clip = (v: string, n: number) => { const x = safeText(v).replace(/\s+/g, " ").trim(); return x.length > n ? `${x.slice(0, n * 0.6)} … ${x.slice(-n * 0.4)}` : x; };
@@ -1821,7 +1833,7 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
     const firstFresh = fresh.length ? open.findIndex((x) => fresh.includes(x)) : -1;
     const from = Math.max(0, Math.min(lastRead - 1, firstFresh < 0 ? open.length : firstFresh));
     const secret = !!t.desk && !!c.from, heard = secret ? "" : ((lastRead < 0 && (c.participation || c.invite) ? openedFrom(t) : "") + (lastRead < 0 && t.summary && !t.desk ? `Summary of the beginning:\n${t.summary.slice(0, 6000)}\n\n` : "") + saidTo(t, p.id, open.slice(from), 14_000, given)).slice(-20_000);
-    const op = { op: "desk", q: "call", persona: p.id, ...(c.from ? { delegated: true } : {}), ...(c.participation ? { participation: true } : {}), prompt: ((c.from && !c.delivery && c.prompt ? askedBy(c.from) : "") + (c.prompt ?? "")).slice(0, LIMITS.prompt), said: c.said.slice(0, LIMITS.prompt), heard, title: one(secret ? `Private message from ${t.title}` : t.desk ? `Direct messages with ${t.title}` : t.title), thread: t.id, wsName: one(t.desk ? "private" : wsName(t.ws)), ...(hints ? { hints: true } : {}), team: secret || c.participation ? "" : c.invite ? inviteNote(t, one(c.from ?? "Another agent", 60)) : company(t, p.id, c.next, c.left ?? ROUND - 1).slice(0, 6000) } as PeerOp;
+    const op = { op: "desk", q: "call", persona: p.id, ...(c.from ? { delegated: true } : {}), ...(c.participation ? { participation: true } : {}), prompt: ((c.from && !c.delivery && c.prompt ? askedBy(c.from) : "") + (c.prompt ?? "")).slice(0, LIMITS.prompt), said: c.said.slice(0, LIMITS.prompt), heard, title: one(secret ? `Private message from ${t.title}` : t.desk ? `Direct messages with ${t.title}` : nameOf(t)), thread: t.id, wsName: one(t.desk ? "private" : wsName(t.ws)), ...(isChannel(t) ? { channel: true } : {}), ...(hints ? { hints: true } : {}), team: secret || c.participation ? "" : c.invite ? inviteNote(t, one(c.from ?? "Another agent", 60)) : company(t, p.id, c.next, c.left ?? ROUND - 1).slice(0, 6000) } as PeerOp;
     const mates = team(logger, t, () => turn.id, { persona: p.id, name: p.name, left: c.participation || (c.left ?? ROUND - 1) > 0 ? 0 : -1, stopped: () => me.stopped }, 5000), did = new Set<string>();
     const reports = new Map<string, { id: string; state: string; report: string }>();
     const tell = (id: string, state: string, report: string) => { reports.set(id, { id, state, report: report.slice(0, 12_000) }); };
@@ -1860,6 +1872,7 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
       touchTurn(t, turn);
       for (const b of turn.blocks) if (b.k === "ask" && b.state === "waiting" && !told.has(b.id)) { told.add(b.id); sendNotice(askNotice(t.ws, t.id, b)); } else if (b.k === "ask" && b.state !== "waiting" && told.has(b.id)) settled();
       if (g.want && c.invite) tell(g.want.id, "error", "not now: only say whether you join");
+      else if (g.want && !g.want.team && isChannel(t)) tell(g.want.id, "error", "a channel has no workspace: work in one of your own device");
       else if (g.want?.team && !hints) {
         const { id, team: what } = g.want;
         if (!did.has(id)) { did.add(id); void (async () => { if (did.size > 24) throw new Error("too many requests in one reply"); return JSON.stringify(await asked(mates, what)); })().then((x) => tell(id, "done", x), (e) => tell(id, "error", (e as Error).message)); }
@@ -1941,7 +1954,7 @@ export function serve(logger: Logger, device: string, op: DeskOp): unknown {
   if (op.q === "call") {
     if (d.desk.jobs.length >= DESK.queue) throw new Error("too many messages are waiting for this agent");
     const id = hex();
-    d.desk.jobs.push({ id, kind: "call", thread: "", turn: "", at: Date.now(), prompt: op.prompt, said: op.said, left: 0, ...(op.participation ? { participation: "work" as const } : {}), remote: { ...(op.delegated ? { delegated: true as const } : {}), place: { thread: op.thread, title: op.title, ws: "", wsName: op.wsName, device }, heard: op.heard, ...(op.hints ? { hints: true as const } : {}), ...(op.team ? { team: op.team } : {}) } });
+    d.desk.jobs.push({ id, kind: "call", thread: "", turn: "", at: Date.now(), prompt: op.prompt, said: op.said, left: 0, ...(op.participation ? { participation: "work" as const } : {}), remote: { ...(op.delegated ? { delegated: true as const } : {}), place: { thread: op.thread, title: op.title, ws: "", wsName: op.wsName, device, ...(op.channel ? { channel: true as const } : {}) }, heard: op.heard, ...(op.hints ? { hints: true as const } : {}), ...(op.team ? { team: op.team } : {}) } });
     pump(logger, d); return { job: id };
   }
   const r = running.get(op.persona), now = r?.job.id === op.job ? r : undefined, waiting = d.desk.jobs.findIndex((j) => j.id === op.job);
@@ -2000,6 +2013,7 @@ function planRequest(logger: Logger, op: PlanRequest, device?: string) {
   if (!p || (device && p.home?.name.toLowerCase() !== device.toLowerCase())) throw new ApiError(403, "unknown agent or home device");
   if (t && closed(t)) throw new ApiError(403, "this chat keeps agents out: the person can change that in its menu");
   if (!t || !listed(t)) throw new ApiError(404, "that chat does not exist any more, or was handed over");
+  if (!openTo(t, p.id)) throw new ApiError(403, "only its members read and post in that channel: the person invites them");
   if (op.q === "observe" && op.follow && (!readsIn(t, p.id) || chat.kit.resolvedOf(t))) throw new ApiError(404, "that chat does not exist any more for one that only reads along");
   if (op.q === "observe") {
     const done = readableBy(t, p);

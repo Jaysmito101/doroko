@@ -237,6 +237,8 @@ export type ThreadSummary = {
   threads?: BranchView[];
   /** Put away: by the person, or (`auto`) after RESOLVE_AFTER_MS without activity. A new message, or reopening it, brings it back. */
   resolved?: Resolved;
+  /** What a channel is for (shared/channel.ts). */
+  topic?: string;
   /** The tree it is part of (the main conversation and every side thread below it), when it has side threads: how many of those. */
   family?: number;
 };

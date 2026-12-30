@@ -7,6 +7,7 @@ import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
+import { CHANNEL, CHANNEL_AGENT, CHANNEL_WS, channelName } from "./channel.ts";
 import { LIMITS } from "./agentchat.ts";
 import { isEmote } from "./follow.ts";
 import { isRule, parsePush, parseQuiet } from "./alerts.ts";
@@ -494,7 +495,8 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     // ---- agent chat (threads of turns): see daemon/agentchat.ts ----
     case "chat.send": {
       const w = ws();
-      if (!w || !["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string)) return null;
+      const channel = w === CHANNEL_WS; // only a message in one that exists: it has no agent of its own to start, queue for or steer
+      if (!w || (channel ? p.agent !== CHANNEL_AGENT || !p.thread || p.participate !== true || p.queue || p.steer || p.mentions !== undefined : !["claude-code", "codex", "opencode", "antigravity"].includes(p.agent as string))) return null;
       if (typeof p.prompt !== "string" || !p.prompt.trim() || p.prompt.length > 8000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.prompt)) return null;
       if (p.model !== undefined && (typeof p.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:/+\[\]-]{0,179}$/.test(p.model))) return null;
       if (p.effort !== undefined && (typeof p.effort !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.effort))) return null;
@@ -567,6 +569,13 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "chat.stopTurn": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) ? { thread: p.thread, turn: p.turn } : null;
     case "chat.react": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.turn === "string" && /^[0-9a-f]{12}$/.test(p.turn) && isEmote(p.mark) && (p.on === undefined || p.on === "ask") && typeof p.set === "boolean" ? { thread: p.thread, turn: p.turn, mark: p.mark, ...(p.on ? { on: p.on } : {}), set: p.set } : null;
     case "chat.agentReads": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.persona === "string" && HEX16.test(p.persona) && typeof p.on === "boolean" ? { thread: p.thread, persona: p.persona, on: p.on } : null;
+    case "channel.create": case "channel.set": {
+      const agents = p.agents === undefined ? [] : Array.isArray(p.agents) && p.agents.length <= CHANNEL.members && p.agents.every((x) => typeof x === "string" && HEX16.test(x)) ? [...new Set(p.agents as string[])] : null;
+      if (!agents || (p.topic !== undefined && (typeof p.topic !== "string" || p.topic.length > CHANNEL.topic || CTRL.test(p.topic)))) return null;
+      const more = { agents, ...(typeof p.topic === "string" ? { topic: p.topic.trim() } : {}) };
+      if (method === "channel.set") return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, ...more } : null;
+      return typeof p.name === "string" && p.name.length <= 80 && channelName(p.name) ? { name: channelName(p.name), ...more } : null;
+    }
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":
       if (typeof p.thread !== "string" || !HEX16.test(p.thread) || ![1, 0, -1].includes(p.vote as number)) return null;

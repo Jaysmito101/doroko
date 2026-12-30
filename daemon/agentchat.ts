@@ -14,6 +14,7 @@ import { handleOf, hostNames, refOf, taggedIn, HOST, ROUND, type PersonaRef } fr
 import { mentions as namesAgent } from "../shared/desk.ts";
 import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote, undecided } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
+import { CHANNEL_AGENT, CHANNEL_WS, channelName, isChannel } from "../shared/channel.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
 import { chatFile, removeFile } from "./chatfiles.ts";
@@ -177,7 +178,7 @@ export function messageAt(t: Thread): number {
   return Math.max(last ? last.quiet ? last.startedAt : last.endedAt || last.startedAt : t.createdAt, t.queue?.at(-1)?.at ?? 0);
 }
 const busyIn = (t: Thread) => { const at = sessionRunning(t); return at && at !== t ? { busyIn: { id: at.id, title: at.title } } : {}; };
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: !!sessionRunning(t), ...busyIn(t), ...(personas.enabled() ? { agents: true as const } : {}), ...agentRules(t), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.desk || familyThreads(t).some((x) => x.attendance) ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(sessionOwner(t).context ? { context: sessionOwner(t).context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: !!sessionRunning(t), ...busyIn(t), ...(personas.enabled() ? { agents: true as const } : {}), ...agentRules(t), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.topic ? { topic: t.topic } : {}), ...(t.desk || isChannel(t) || familyThreads(t).some((x) => x.attendance) ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(sessionOwner(t).context ? { context: sessionOwner(t).context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -236,6 +237,7 @@ const treeActiveAt = (t: Thread) => Math.max(activeAt(t), ...threadsBelow(t.id).
  */
 function resolvedOf(t: Thread, now = Date.now()): Resolved | undefined {
   if (t.resolved) return t.resolved;
+  if (isChannel(t) && !t.branch) return undefined; // a quiet channel stays; the person archives it
   if ([t, ...threadsBelow(t.id)].some(x => working(x) || unfinished(x))) return undefined;
   const quietSince = treeActiveAt(t);
   return now - quietSince >= RESOLVE_AFTER_MS ? { at: quietSince + RESOLVE_AFTER_MS, auto: true } : undefined;
@@ -535,7 +537,7 @@ export function setReads(id: string, persona: string, on: boolean, why = "you re
 
 // ---------------- rounds: several agents answering in one conversation ----------------
 /** What the main agent of a conversation is called there. Empty where it cannot be called: agents' own pages, helpers, lessons, handed-over chats. */
-export const hostIn = (t: Thread) => t.desk || t.helper || t.mentor || t.handedOver ? [] : hostNames(agentName(t.agent));
+export const hostIn = (t: Thread) => t.desk || isChannel(t) || t.helper || t.mentor || t.handedOver ? [] : hostNames(agentName(t.agent));
 /** The main agent answers what another agent wrote, or its turn in a round has come. Busy: once it is done, unless a message starts it before that. */
 export function hostTurn(logger: Logger, t: Thread, a: { by: string; said: string } & RoundArgs) {
   if (!hostIn(t).length || threads.get(t.id) !== t) return;
@@ -558,7 +560,7 @@ export const nods = (x: Turn, since = 0, but?: string) => {
   return l.length ? `(${l.map((s) => `${s.name} ${REACTIONS[s.mark!]}${"on" in s && s.on ? ` on "${x.prompt.replace(/\s+/g, " ").slice(0, 60)}"` : ""}${s.note ? ` ${s.note}` : ""}`).join("; ")})` : "";
 };
 /** What the main agent of a conversation is called where others read it: only "the agent" would be read by a named agent as itself. */
-export const hostLabel = (t: Thread) => t.desk ? t.title : `${agentName(t.agent)} (the main agent)`;
+export const hostLabel = (t: Thread) => t.desk ? t.title : isChannel(t) ? "Someone" : `${agentName(t.agent)} (the main agent)`;
 export function saidHere(turns: Turn[], max = 16_000, host = "The agent", /** Gets the ones that fitted. */ used?: Turn[], /** The agent that reads this: its own lines say so. */ me?: string): string {
   const speaker = (x: Turn) => me && x.persona?.id === me && (x.guest || x.via === "persona") ? `You (${x.persona.name})` : !x.persona ? host : x.guest || x.via === "persona" || host === "The agent" || host === x.persona.name ? x.persona.name : `${host}, in the voice of ${x.persona.name}`;
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s, out: string[] = [];
@@ -809,7 +811,7 @@ export function rename(id: string, title: string) {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  t.title = title; t.rev++; save(t); notify(t.ws, "chat");
+  t.title = isChannel(t) && !t.branch ? freeName(title, t.id) : title; t.rev++; save(t); notify(t.ws, "chat");
   return summary(t);
 }
 
@@ -1127,10 +1129,60 @@ function newConversation(a: SendArgs) {
   if (a.mentor) { t.mentor = true; t.learning = startMentor(); }
   if (a.autoContinue) t.autoContinue = true;
   // Keep a conversation and its side threads together when clearing old chats.
-  const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !x.desk && !x.helper && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
+  const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !x.desk && !x.helper && !isChannel(x) && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
     .sort((p, q) => treeActiveAt(q) - treeActiveAt(p) || threadsAbove(p.id).length - threadsAbove(q.id).length).slice(LIMITS.threads);
   for (const o of old) { releaseTopics(o); clearTimeout(timers.get(o.id)); timers.delete(o.id); threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
   return t;
+}
+
+// ---------------- channels (shared/channel.ts) ----------------
+function freeName(name: string, but?: string): string {
+  const n = channelName(name);
+  if (!n) throw new Error("a channel needs a name of letters or digits");
+  if ([...threads.values()].some((x) => x.id !== but && isChannel(x) && !x.branch && x.title === n)) throw new Error(`there is already a channel #${n} on this device`);
+  return n;
+}
+/** The person invites agents. One they removed before is welcome again. */
+function seatInvited(logger: Logger, t: Thread, ids: string[]) {
+  const team = hooks.desks;
+  if (!ids.length) return;
+  if (!team || !personas.enabled()) throw new Error("agents are turned off");
+  if (team.closed(t)) throw new Error("this channel keeps agents out (change that in its menu)");
+  const can = team.reachable(), people = ids.map((id) => can.find((p) => p.id === id));
+  if (people.some((p) => !p)) throw new Error("One of these agents has no session yet: start it on the Agents page");
+  for (const p of people) { setReads(t.id, p!.id, true); team.joinConversation(t, p!, "you invited them"); }
+  logger.info(`channel ${t.id}: ${ids.length} invited`);
+}
+export function createChannel(logger: Logger, a: { name: string; topic?: string; agents: string[] }): ThreadSummary {
+  load();
+  if (a.agents.length && !hooks.desks) throw new Error("agents are turned off");
+  const now = Date.now(), title = freeName(a.name), can = hooks.desks?.reachable() ?? [];
+  if (a.agents.some((id) => !can.some((p) => p.id === id))) throw new Error("One of these agents has no session yet: start it on the Agents page"); // before anything is made
+  const t: Thread = { id: randomBytes(8).toString("hex"), agent: CHANNEL_AGENT, ws: CHANNEL_WS, title, createdAt: now, updatedAt: now, turns: 0, running: false, rev: 1, turnList: [], attendance: {}, ...(a.topic ? { topic: a.topic } : {}) };
+  threads.set(t.id, t); save(t);
+  seatInvited(logger, t, a.agents);
+  notify(t.ws, "chat"); logger.info(`channel ${t.id} created`);
+  return summary(t);
+}
+/** Its topic, and more agents. Removing one is the same as in any chat (chat.agentReads). */
+export function setChannel(logger: Logger, a: { thread: string; topic?: string; agents: string[] }): ThreadSummary {
+  load();
+  const t = threads.get(a.thread);
+  if (!t || !isChannel(t) || t.branch) throw new Error("unknown channel");
+  seatInvited(logger, t, a.agents);
+  if (a.topic !== undefined) { if (a.topic) t.topic = a.topic; else delete t.topic; }
+  t.rev++; save(t); notify(t.ws, "chat");
+  return summary(t);
+}
+
+/** The coding agent of another chat posts an update in a channel (the person approved it). */
+export function postFrom(logger: Logger, from: string | undefined, channel: string, text: string): ThreadSummary {
+  const t = own(channel), by = from ? threads.get(from) : undefined, now = Date.now();
+  if (!isChannel(t) || !by) throw new Error("unknown channel");
+  const who = mainRef(by, t.id);
+  appendConversationTurn(t, { id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", guest: true, persona: who, blocks: [{ k: "text", text }], rev: 0 });
+  hooks.desks?.bringGuests(t); hooks.desks?.checkConversation(logger, t);
+  return summary(t);
 }
 
 /** Publish the message immediately, leaving each participant to decide what to do with it. */
@@ -1149,7 +1201,8 @@ export async function converse(logger: Logger, a: SendArgs): Promise<ThreadSumma
   const guests = a.tag ?? [], can = guests.length ? team.reachable() : [];
   if (t && guests.some((id) => id !== t!.desk?.persona) && team.closed(t)) throw new Error("this conversation keeps agents out (change that in its menu)");
   if (guests.some((id) => !can.some((p) => p.id === id))) throw new Error("One of the tagged agents has no session yet");
-  if (!t?.desk) {
+  const hosted = !t || !t.desk && !isChannel(t); // has a coding agent of its own
+  if (hosted) {
     const connector = CONNECTORS.find((c) => c.id === a.agent);
     if (!connector || !findBinary(connector)) throw new Error("agent not installed");
     const root = ws.get(a.ws).path;
@@ -1157,17 +1210,17 @@ export async function converse(logger: Logger, a: SendArgs): Promise<ThreadSumma
   }
   const attachments = attachedTo((a.images ?? []).map(uploaded), (a.files ?? []).map(chatFile));
   t ??= newConversation(a);
-  if (!t.desk && sessionRunning(t)) return enqueue(logger, { ...a, participate: true, thread: t.id });
-  if (!t.desk) { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
-  const main = t.desk?.persona ?? HOST;
+  if (hosted && sessionRunning(t)) return enqueue(logger, { ...a, participate: true, thread: t.id });
+  if (hosted) { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
+  const main = t.desk?.persona ?? (hosted ? HOST : "");
   const away = sentAway(a.prompt, team.reachable());
   for (const p of away) if (p.id !== main) setReads(t.id, p.id, false, SENT_AWAY);
   const invited = guests.filter((id) => !away.some((p) => p.id === id));
   const now = Date.now(), turn: Turn = { id: randomBytes(6).toString("hex"), startedAt: now, endedAt: now, state: "done", prompt: a.prompt, blocks: [], attachments, rev: 0, quiet: true,
-    message: { invited, ...(!t.desk && (namesAgent(agentName(t.agent), a.prompt) || /(?:^|\s)@main\b/i.test(a.prompt)) ? { host: true as const } : {}) }, ...(a.mentions?.length ? { mentions: a.mentions } : {}) };
+    message: { invited, ...(hosted && (namesAgent(agentName(t.agent), a.prompt) || /(?:^|\s)@main\b/i.test(a.prompt)) ? { host: true as const } : {}) }, ...(a.mentions?.length ? { mentions: a.mentions } : {}) };
   t.attendance ??= {};
-  t.attendance[main] ??= { until: 0 };
-  if (t.desk) appendConversationTurn(t, turn);
+  if (main) t.attendance[main] ??= { until: 0 };
+  if (!hosted) appendConversationTurn(t, turn);
   else send(logger, { ...a, thread: t.id, via: a.via ?? "round", participating: true, exchange: turn });
   team.bringGuests(t);
   for (const p of can) if (p.id !== main && invited.includes(p.id)) {
@@ -1452,6 +1505,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   }
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
   const desk = a.thread ? threads.get(a.thread) : undefined;
+  if (desk && isChannel(desk)) throw new Error("a channel has no agent of its own that could answer: post a message in it");
   if (desk?.desk) return hooks.desks!.talk(logger, desk as Thread & { desk: NonNullable<Thread["desk"]> }, a);
   const c = CONNECTORS.find((x) => x.id === a.agent);
   const bin = c && findBinary(c);
