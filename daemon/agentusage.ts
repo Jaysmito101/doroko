@@ -1,7 +1,15 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { constants, homedir, setPriority } from "node:os";
+import { join } from "node:path";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
-import type { AgentUsage, AgentUsageModel, AgentUsageWindow } from "../shared/agentusage.ts";
+import { type AgentAccount, type AgentUsage, type AgentUsageModel, type AgentUsageWindow, USAGE_EVERY } from "../shared/agentusage.ts";
+import * as agentlock from "./agentlock.ts";
+import { writeAtomic } from "./atomicfile.ts";
+import { resetTime } from "./chatlimits.ts";
+import { configDir } from "./paths.ts";
+import { agentPolicy } from "./policy.ts";
 
 const TIMEOUT_MS = 30_000; // from when the CLI starts
 const OUTPUT_CAP = 48 * 1024;
@@ -18,7 +26,8 @@ const ENV_KEEP = [
 type JsonRpcMessage = { id?: number; result?: unknown; error?: { message?: string } };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const safeText = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[account]").trim();
+const plainText = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
+const safeText = (s: string) => plainText(s).replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[account]").trim();
 
 function environment() {
   const env: Record<string, string> = {};
@@ -41,7 +50,7 @@ function command(bin: string, args: string[]) {
   return { argv: [shell, "/d", "/s", "/c", `""${bin}" ${args.join(" ")}"`], wrapped: true };
 }
 
-async function readCapped(stream: ReadableStream<Uint8Array>, cap: number) {
+async function readCapped(stream: ReadableStream<Uint8Array>, cap: number, clean = safeText) {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = "", overflow = false;
@@ -54,7 +63,7 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number) {
     }
     text += decoder.decode();
   } finally { reader.releaseLock(); }
-  return { text: safeText(text), overflow };
+  return { text: clean(text), overflow };
 }
 
 function kill(proc: Bun.Subprocess, wrapped: boolean) {
@@ -98,10 +107,10 @@ export async function withAgentCliLock<T>(bin: string, operation: () => Promise<
   finally { unlock(); if (cliLocks.get(bin) === tail) cliLocks.delete(bin); }
 }
 
-async function runCliUnlocked(bin: string, args: string[], outputCap = OUTPUT_CAP) {
+async function runCliUnlocked(bin: string, args: string[], outputCap = OUTPUT_CAP, clean = safeText) {
   const spec = command(bin, args);
   const proc = background(Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true }));
-  const stdoutTask = readCapped(proc.stdout as ReadableStream<Uint8Array>, outputCap);
+  const stdoutTask = readCapped(proc.stdout as ReadableStream<Uint8Array>, outputCap, clean);
   const stderrTask = readCapped(proc.stderr as ReadableStream<Uint8Array>, 4 * 1024);
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; kill(proc, spec.wrapped); }, TIMEOUT_MS);
@@ -110,17 +119,18 @@ async function runCliUnlocked(bin: string, args: string[], outputCap = OUTPUT_CA
   finally { clearTimeout(timer); }
   const [stdout, stderr] = await Promise.all([stdoutTask, stderrTask]);
   if (timedOut) throw new Error("CLI command timed out");
-  if (stdout.overflow || stderr.overflow) throw new Error("CLI command returned too much output");
+  if (stdout.overflow || (stderr.overflow && exit === 0)) throw new Error("CLI command returned too much output");
   if (exit !== 0) {
     const hint = stderr.text.split("\n").map((line) => line.trim()).find(Boolean);
+    if (hint && /^(?:Exception 0x|panic:|fatal error:|runtime:|Segmentation fault)/i.test(hint)) throw new Error("The CLI crashed when it was asked. Try running it in a terminal, or reinstall it.");
     throw new Error(hint ? hint.slice(0, 180) : `CLI command exited with code ${exit}`);
   }
   if (!stdout.text) throw new Error("CLI command returned no data");
   return stdout.text;
 }
 
-export function runCli(bin: string, args: string[], outputCap = OUTPUT_CAP) {
-  return withAgentCliLock(bin, () => runCliUnlocked(bin, args, outputCap));
+export function runCli(bin: string, args: string[], outputCap = OUTPUT_CAP, clean = safeText) {
+  return withAgentCliLock(bin, () => runCliUnlocked(bin, args, outputCap, clean));
 }
 
 function parseJson(text: string): unknown {
@@ -171,15 +181,16 @@ function collectWindows(value: unknown, out: AgentUsageWindow[] = [], depth = 0,
   return out;
 }
 
-function textWindows(text: string): AgentUsageWindow[] {
+export function textWindows(text: string): AgentUsageWindow[] {
   const found: AgentUsageWindow[] = [];
   let pendingHeader = "";
   let pendingReset = "";
   const add = (label: string, percent: number, direction: string, resetText = "", resetRaw = "") => {
     const usedPercent = Math.round(/used/i.test(direction) ? percent : 100 - percent);
     if (usedPercent < 0 || usedPercent > 100) return;
-    const normalized = label.replace(/[|•·\s:–-]+/g, " ").trim() || "Quota window";
-    const resetsAt = resetRaw ? Date.parse(resetRaw) : NaN;
+    // how far into the window it is ("3h 13m of 5h", "day 3 of 7") changes all the time and is no part of its name
+    const normalized = label.replace(/\b(?:\d+[dhm]\s*)+of\s+\d+\s*[dhm]\b|\bday\s+\d+\s+of\s+\d+\b/gi, " ").replace(/[|•·\s:–-]+/g, " ").trim() || "Quota window";
+    const resetsAt = (resetRaw ? Date.parse(resetRaw) : 0) || (resetText && resetTime(`resets ${resetText}`, Date.now())) || NaN;
     const window: AgentUsageWindow = { label: normalized, usedPercent,
       ...(Number.isFinite(resetsAt) ? { resetsAt } : {}),
       ...(resetText && !Number.isFinite(resetsAt) ? { resetText } : {}),
@@ -270,7 +281,7 @@ function reportText(value: unknown, depth = 0): string {
   return [...new Set(parts)].join("\n");
 }
 
-function make(c: typeof CONNECTORS[number], installed: boolean, kind: AgentUsage["kind"], summary: string, windows: AgentUsageWindow[] = [], extras: { models?: AgentUsageModel[]; note?: string } = {}): AgentUsage {
+function make(c: typeof CONNECTORS[number], installed: boolean, kind: AgentUsage["kind"], summary: string, windows: AgentUsageWindow[] = [], extras: Pick<AgentUsage, "models" | "note" | "account" | "version"> = {}): AgentUsage {
   return { id: c.id, name: c.name, installed, checkedAt: Date.now(), kind, summary, windows, ...extras };
 }
 
@@ -284,7 +295,7 @@ function rateLimitWindows(value: unknown): AgentUsageWindow[] {
       if (!isRecord(w) || typeof w.usedPercent !== "number") continue;
       const duration = typeof w.windowDurationMins === "number" ? w.windowDurationMins : undefined;
       const period = duration === undefined ? (slot === "primary" ? "Primary" : "Secondary") : duration >= 10_080 ? "Weekly" : duration >= 1440 ? "Daily" : duration >= 60 ? `${Math.round(duration / 60)} hours` : `${duration} minutes`;
-      windows.push({ label: `${prefix} · ${period}`, usedPercent: Math.round(Math.max(0, Math.min(100, w.usedPercent))), ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt * 1000 } : {}) });
+      windows.push({ label: [prefix, period].filter(Boolean).join(" · "), usedPercent: Math.round(Math.max(0, Math.min(100, w.usedPercent))), ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt * 1000 } : {}) });
     }
   };
   const models = value.rateLimitsByLimitId ?? snapshot.rateLimitsByLimitId;
@@ -292,7 +303,7 @@ function rateLimitWindows(value: unknown): AgentUsageWindow[] {
   if (isRecord(models)) {
     for (const [id, snapshot] of Object.entries(models)) {
       const label = isRecord(snapshot) ? (typeof snapshot.limitName === "string" ? snapshot.limitName : typeof snapshot.normalModelSlug === "string" ? snapshot.normalModelSlug : id) : id;
-      append(modelWindows, snapshot, label);
+      append(modelWindows, snapshot, label === "codex" ? "" : label);
     }
   }
   if (modelWindows.length) return modelWindows;
@@ -359,6 +370,31 @@ function codexChannel(stream: ReadableStream<Uint8Array>, maxBytes = OUTPUT_CAP)
   };
 }
 
+const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim().slice(0, 120) : undefined;
+const titled = (v: unknown) => text(v)?.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const accountKey = (agent: string, ...id: unknown[]) => id.some(Boolean) ? createHash("sha256").update(JSON.stringify([agent, ...id])).digest("hex").slice(0, 16) : undefined;
+const account = (a: AgentAccount): AgentAccount | undefined => { const kept = Object.fromEntries(Object.entries(a).filter(([, v]) => v)); return Object.keys(kept).length ? kept : undefined; };
+
+/** `claude auth status --json`: the CLI says itself who is signed in, so nothing here ever opens its credentials. */
+export function claudeAccount(v: unknown): AgentAccount | undefined {
+  if (!isRecord(v) || v.loggedIn !== true) return;
+  const plan = v.authMethod === "claude.ai";
+  return account({ key: accountKey("claude-code", v.email, v.orgId), name: text(v.email) ?? text(v.orgName), plan: plan ? titled(v.subscriptionType) : undefined,
+    method: plan ? undefined : v.apiProvider && v.apiProvider !== "firstParty" ? titled(v.apiProvider) : /api/i.test(String(v.authMethod)) ? "API key" : titled(v.authMethod) });
+}
+/** What Codex's app-server answers to `account/read`. */
+export function codexAccount(v: unknown): AgentAccount | undefined {
+  const a = isRecord(v) ? v.account : undefined;
+  if (!isRecord(a)) return;
+  const routing = isRecord(v) && isRecord(v.workspaceRouting) ? v.workspaceRouting.chatgptAccountId : undefined;
+  return a.type === "chatgpt" ? account({ key: accountKey("codex", a.email, routing), name: text(a.email), plan: titled(a.planType) }) : account({ method: /api/i.test(String(a.type)) ? "API key" : titled(a.type) });
+}
+/** `opencode auth list`: the providers it has a sign-in or key for. */
+export function openCodeAccount(report: string): AgentAccount | undefined {
+  const names = [...report.matchAll(/^\s*[●•]\s+(.+?)\s+(?:oauth|api|wellknown)\s*$/gim)].map((m) => m[1]!);
+  return account({ method: [...new Set(names)].join(", ").slice(0, 120) });
+}
+
 async function codexUsage(bin: string) {
   const spec = command(bin, ["app-server", "--listen", "stdio://"]);
   const proc = background(Bun.spawn(spec.argv, { cwd: HOME, env: environment(), stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }));
@@ -373,10 +409,11 @@ async function codexUsage(bin: string) {
     if (initialized.error) throw new Error(initialized.error.message || "Codex app-server initialization failed");
     send({ method: "initialized", params: {} });
     send({ id: 2, method: "account/rateLimits/read", params: {} });
-    const response = await channel.wait(2);
+    send({ id: 3, method: "account/read", params: { refreshToken: false } });
+    const [response, who] = await Promise.all([channel.wait(2), channel.wait(3).catch(() => undefined)]);
     if (response.error) throw new Error(response.error.message || "Codex did not return usage data");
     proc.stdin.end();
-    return isRecord(response.result) ? response.result : undefined;
+    return { limits: isRecord(response.result) ? response.result : undefined, account: codexAccount(who?.result) };
   } finally {
     clearTimeout(timer);
     try { proc.stdin.end(); } catch {}
@@ -480,24 +517,30 @@ async function readOne(c: typeof CONNECTORS[number], bin: string): Promise<Agent
     return make(c, true, "quota", windows.length ? "Model quota" : "Quota report", windows, windows.length ? {} : { note: "No quota windows were included in the CLI report." });
   }
   if (c.id === "claude-code") {
-    const raw = await runCli(bin, ["-p", "/usage", "--output-format", "json"]);
+    // no model is asked. Without these switches each look would leave a conversation behind and start the person's MCP servers
+    const ask = ["-p", "/usage", "--output-format", "json"], quiet = [...ask, "--no-session-persistence", "--strict-mcp-config"];
+    const raw = await runCli(bin, quiet).catch((e: Error) => { if (/unknown option/i.test(e.message)) return runCli(bin, ask); throw e; });
+    const who = await runCli(bin, ["auth", "status", "--json"], OUTPUT_CAP, plainText).then((t) => claudeAccount(parseJson(t)), () => undefined);
+    const version = await runCli(bin, ["--version"]).then((t) => /\d+\.\d+\.\d+/.exec(t)?.[0], () => undefined);
     const parsed = parseJson(raw);
     const report = responseValue(parsed ?? raw);
     const reportText = typeof report === "string" ? report : "";
     const windows = quotaWindows(report, reportText);
-    return make(c, true, "quota", windows.length ? "Plan usage" : "Plan and session usage", windows, { note: activityNote(reportText) });
+    return make(c, true, "quota", windows.length ? "Plan usage" : "Plan and session usage", windows, { note: activityNote(reportText), account: who, version });
   }
   if (c.id === "codex") {
-    const rateLimits = await withAgentCliLock(bin, () => codexUsage(bin));
+    const { limits: rateLimits, account: who } = await withAgentCliLock(bin, () => codexUsage(bin));
     const windows = rateLimitWindows(rateLimits);
     const credits = isRecord(rateLimits) && isRecord(rateLimits.credits) ? rateLimits.credits : undefined;
-    const note = credits?.unlimited === true ? "Unlimited credits" : credits?.hasCredits === true && typeof credits.balance === "number" ? `Additional credit balance · ${credits.balance}` : undefined;
-    return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, { note });
+    const note = credits?.unlimited === true ? "Unlimited credits" : credits?.hasCredits === true && Number(credits.balance) > 0 ? `Additional credit balance · ${credits.balance}` : undefined;
+    return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, { note, account: who });
   }
   if (c.id === "opencode") {
     const models = await readOpenCodeUsage(bin);
+    const who = await runCli(bin, ["auth", "list"]).then(openCodeAccount, () => undefined);
     return make(c, true, "usage", "Usage over the last 7 days", [], {
       models,
+      account: who,
       note: models.length ? "From local OpenCode history" : "No per-model usage totals were reported for the last 7 days.",
     });
   }
@@ -519,6 +562,7 @@ function getConnectorUsage(c: typeof CONNECTORS[number], refresh: boolean): Prom
     catch (e) { return make(c, true, "error", e instanceof Error ? e.message.slice(0, 180) : "Could not read usage"); }
   })().then((data) => {
     usageCache.set(c.id, data);
+    keep(data);
     return data;
   }).finally(() => { usageInFlight.delete(c.id); });
   usageInFlight.set(c.id, pending);
@@ -528,4 +572,68 @@ function getConnectorUsage(c: typeof CONNECTORS[number], refresh: boolean): Prom
 export function getAgentUsage(agent?: string, refresh = false): Promise<AgentUsage[]> {
   const connectors = agent === undefined ? CONNECTORS : CONNECTORS.filter((c) => c.id === agent);
   return Promise.all(connectors.map((c) => getConnectorUsage(c, refresh)));
+}
+
+// ---------- what the dashboard shows: the last known answer at once, kept fresh in the background ----------
+const keptFile = () => join(configDir(), "agent-usage.json");
+let kept: Map<string, AgentUsage> | undefined;
+const failures = new Map<string, number>();
+
+function keptNow() {
+  if (kept) return kept;
+  kept = new Map();
+  try {
+    const list: unknown = JSON.parse(readFileSync(keptFile(), "utf8"));
+    if (Array.isArray(list)) for (const u of list) if (isRecord(u) && CONNECTORS.some((c) => c.id === u.id) && typeof u.checkedAt === "number" && Array.isArray(u.windows)) kept.set(u.id as string, u as AgentUsage);
+  } catch { /* the first time */ }
+  return kept;
+}
+/** A check that went wrong does not wipe what is known: that stays, with when it was read and what went wrong since. */
+export const merged = (before: AgentUsage | undefined, now: AgentUsage): AgentUsage =>
+  now.kind === "error" && before?.installed && before.kind !== "error" ? { ...before, failed: { at: now.checkedAt, why: now.summary } } : now;
+function keep(now: AgentUsage) {
+  const all = keptNow();
+  failures.set(now.id, now.kind === "error" ? (failures.get(now.id) ?? 0) + 1 : 0);
+  all.set(now.id, merged(all.get(now.id), now));
+  try { if (existsSync(configDir())) writeAtomic(keptFile(), JSON.stringify([...all.values()])); } catch { /* kept in memory */ }
+}
+
+/** What is known about one agent right now, from memory: nothing is asked. */
+export const knownUsage = (agent: string): AgentUsage | undefined => keptNow().get(agent);
+/** Only for tests. */
+export const _know = (u: AgentUsage) => { keptNow().set(u.id, u); };
+
+/** Claude Code and Codex have limits that move by the minute. The others are slower to ask and tell less. */
+const EVERY: Record<string, number> = { "claude-code": USAGE_EVERY, codex: USAGE_EVERY };
+const RARELY = 30 * 60_000, IN_USE = 15 * 60_000, SLOWEST = 4 * 3600_000;
+let asked = 0;
+/** A browser is looking at this device. */
+export const inUse = () => { asked = Date.now(); };
+/** How long after the last look at this agent the next one is due: longer when nobody uses the device, and after each failure in a row. */
+export const lookAgainAfter = (id: string, busy: boolean, failed: number) => Math.min(SLOWEST, (busy ? EVERY[id] ?? RARELY : RARELY) * 2 ** Math.min(failed, 6));
+const lookedAt = (u: AgentUsage | undefined) => Math.max(u?.checkedAt ?? 0, u?.failed?.at ?? 0);
+function due(id: string) {
+  const age = Date.now() - lookedAt(keptNow().get(id));
+  return age < 0 || age >= lookAgainAfter(id, Date.now() - asked < IN_USE || agentlock.all().length > 0, failures.get(id) ?? 0);
+}
+
+/** For the dashboard. Without `refresh` it answers from what is kept, and looks again behind it when that is due. */
+export async function shownUsage(agent?: string, refresh = false): Promise<AgentUsage[]> {
+  const some = CONNECTORS.filter((c) => agent === undefined || c.id === agent), all = keptNow();
+  await Promise.all(some.map((c) => {
+    if (refresh || !all.has(c.id)) return getConnectorUsage(c, true);
+    if (due(c.id)) void getConnectorUsage(c, true);
+  }));
+  return some.flatMap((c) => all.get(c.id) ?? []);
+}
+
+/** Looks by itself every few minutes, one agent at a time, unless the owner switched agents off on this device. */
+export function keepUsageFresh() {
+  let looking = false;
+  setInterval(async () => {
+    if (looking || !agentPolicy().enabled) return;
+    looking = true;
+    try { for (const c of CONNECTORS) if (due(c.id)) await getConnectorUsage(c, true); }
+    finally { looking = false; }
+  }, 60_000).unref?.();
 }

@@ -6,6 +6,8 @@ import { configDir } from "../paths.ts";
 import { CAPABILITIES } from "./capabilities/index.ts";
 import * as docs from "./docs.ts";
 import { handle } from "./server.ts";
+import { knownUsage } from "../agentusage.ts";
+import { cmpVersion } from "../../shared/compareversion.ts";
 import type { BridgeHooks, BridgeMode, Session } from "./types.ts";
 
 /**
@@ -32,6 +34,7 @@ export { minds } from "./registry.ts";
 export { answer, waiting, deliverWidgetEvent, secretEntered, cancelWait } from "./capabilities/index.ts";
 
 const sessions = new Map<string, Session>(); // sha256(token) -> session
+const CLAUDE_HOOKS = "2.1.300"; // the first ones that call an address are older; this is where it was tried
 const MAX_SESSIONS = 16, SESSION_MAX_MS = 24 * 3600_000;
 let server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -47,13 +50,14 @@ function ensureServer() {
 export const url = () => `http://127.0.0.1:${ensureServer().port}`;
 
 /** Start a bridge session for one agent process. Call close() when the process ends. */
-export function open(o: { logger?: Logger; mode: BridgeMode; ws: string; cwd: string; agent: string; thread?: string; model?: string; effort?: string; hooks?: BridgeHooks }) {
+export function open(o: { logger?: Logger; mode: BridgeMode; ws: string; cwd: string; agent: string; thread?: string; model?: string; effort?: string; owner?: string; hooks?: BridgeHooks }) {
   const base = url();
   for (const s of sessions.values()) if (Date.now() - s.createdAt > SESSION_MAX_MS) closeSession(s);
   if (sessions.size >= MAX_SESSIONS) closeSession([...sessions.values()].sort((a, b) => a.createdAt - b.createdAt)[0]!);
   const token = randomBytes(32).toString("base64url");
   const env = { DOROKO_BRIDGE_URL: base, DOROKO_BRIDGE_TOKEN: token };
-  const s: Session = { id: randomBytes(6).toString("hex"), hash: sha(token), ...o, hooks: o.hooks ?? {}, env, createdAt: Date.now(), window: Date.now(), calls: 0, used: new Map() };
+  const id = randomBytes(6).toString("hex");
+  const s: Session = { id, hash: sha(token), ...o, owner: o.owner ?? id, hooks: o.hooks ?? {}, env, createdAt: Date.now(), window: Date.now(), calls: 0, used: new Map() };
   sessions.set(s.hash, s);
   return {
     token, url: base, session: s,
@@ -71,6 +75,11 @@ export function open(o: { logger?: Logger; mode: BridgeMode; ws: string; cwd: st
       try { chmodSync(s.mcpFile, 0o600); } catch {}
       return s.mcpFile;
     },
+    /**
+     * More for Claude Code's command line: before it uses a tool it asks the bridge whether there is something to tell it, so news reaches it in
+     * the middle of long work. The token stays in the environment. Only for versions that know such hooks; when it fails, the work goes on.
+     */
+    claudeNews: (): string[] => cmpVersion(knownUsage("claude-code")?.version ?? "0", CLAUDE_HOOKS) < 0 ? [] : ["--settings", JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "http", url: `${base}/news`, timeout: 2, headers: { Authorization: "Bearer $DOROKO_BRIDGE_TOKEN" }, allowedEnvVars: ["DOROKO_BRIDGE_TOKEN"] }] }] } })],
     /** The `mcp` section of an opencode config. */
     opencodeMcp: () => ({ doroko: { type: "remote", url: `${base}/mcp`, headers: { Authorization: `Bearer ${token}` }, enabled: true } }),
     close: () => closeSession(s),

@@ -54,12 +54,13 @@ export function allowedRoots(): string[] {
 }
 
 /** Agent sessions are OFF unless the device owner enables them (`doroko agents on`). */
-export function agentPolicy(): { enabled: boolean; max: number; remoteShell: boolean; remoteMessages: boolean; remoteFiles: boolean } {
+export function agentPolicy(): { enabled: boolean; max: number; /** An agent hears how its limits stand each time another this many percent are used; 0: never. */ usageEvery: number; remoteShell: boolean; remoteMessages: boolean; remoteFiles: boolean } {
   const a = policyFile().agents;
   const max = Number.isInteger(a?.max) && a.max >= 1 && a.max <= 8 ? a.max : 3; // agents running at once, in different workspaces
+  const usageEvery = Number.isInteger(a?.usageEvery) && a.usageEvery >= 0 && a.usageEvery <= 50 ? a.usageEvery : 10;
   // remoteShell / remoteMessages: agents on the owner's OTHER devices may run (approved) commands here / send (approved) messages to agents here, each over the end-to-end encrypted channel. Separate, both off by default.
   // remoteFiles: agents on the owner's OTHER devices may send (approved) files into a workspace here. Off by default.
-  return { enabled: a?.enabled === true, max, remoteShell: a?.remoteShell === true, remoteMessages: a?.remoteMessages === true, remoteFiles: a?.remoteFiles === true };
+  return { enabled: a?.enabled === true, max, usageEvery, remoteShell: a?.remoteShell === true, remoteMessages: a?.remoteMessages === true, remoteFiles: a?.remoteFiles === true };
 }
 
 /**

@@ -33,6 +33,7 @@ import { configDir } from "./paths.ts";
 import * as personas from "./persona.ts";
 import { browserHere } from "./presence.ts";
 import { ask as askLocked, binaryOf } from "./personaengine.ts";
+import { forgetUsage, usageNote } from "./usagenotes.ts";
 import { agentPolicy, ownerPolicy } from "./policy.ts";
 import * as rooms from "./rooms.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
@@ -949,7 +950,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const hands = !hints && !job.invite && job.participation !== "room" && (job.kind === "call" || job.kind === "talk");
     const location = where && { title: where.title, workspace: where.wsName, device: where.device ?? hostname() };
     const reminder = deskReminder(p.name, hostname(), location, hands, job.from === "Scheduled task" ? "a task the person scheduled" : job.from ? `${one(safeText(job.from), 60)}, another agent` : job.participation ? "new messages in a conversation you take part in" : job.prompt ? "the person" : "a mention of your name in the chat");
-    br = bridge.open({ logger, mode: "chat", ws: target && !isChannel(target) ? target.ws : DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, hooks: {
+    br = bridge.open({ logger, mode: "chat", ws: target && !isChannel(target) ? target.ws : DESK_WS, cwd: at, agent: d.agent, thread: place?.t.id ?? d.id, model: d.model, effort: d.effort, owner: d.id, hooks: {
       mind: mindHooks(logger, d, r, { hands, place: target?.desk ? undefined : target, where }, seen),
       team: teamHere(logger, d, r, target, !hints && !job.invite && job.kind !== "compact"),
       ...(job.remote ? { elsewhere: true as const } : {}),
@@ -964,16 +965,18 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const learns = personas.view().settings.grow, system = deskRole(p, hostname(), at, learns, ownSkills(at)) + (d.agent === "claude-code" ? "" : "\n\n" + br.preamble()), key = Bun.hash(system.replaceAll(br.url, "")).toString(36);
     const update = learns && !hints && !job.invite && job.kind !== "compact" ? newsFor(at) : "";
     const how = mindArgs(d.agent, { dir: at, keepNotes: !learns, model: d.model, effort: d.effort, session: resume, system, bridgeUrl: br.url, bridgeToken: br.token, ...(d.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig() } : {}) });
+    if (!resume) forgetUsage(d.id);
+    const note = job.kind === "compact" ? "" : usageNote(d.id, d.agent), budget = note && note + "\n\n";
     const before = !resume ? carryOf({ ...d, turnList: d.turnList.filter((x) => x !== turn) }) : "";
     const extra = [...(job.mentions ?? []).map((m) => `workspace file ${m}`), ...(job.files ?? []).map((f) => chat.kit.chatFile(f).path)];
     const text = (how.system || (resume && d.personaKey === key) ? "" : `[Who you are, from Doroko: ${system}]\n\n`) + (before ? `[From your earlier sessions:\n${before}]\n\n` : "") + (resume ? "" : roomNote(persona)) + update
       + (job.kind === "compact" ? COMPACT : mail(d, turn, mine) + news + briefing(d, job, where, target, !!resume, there) + watchNote(d, where) + thoughtNote(d, where)
         + (job.restarts ? "[The device restarted while you were answering this, and you start on it again. Find out what was already done before you have anything done twice.]\n\n" : "") + (personas.reminded({ lessons: rooms.hasRoom(persona) ? notes.allLessons(rooms.roomOf(persona)) : p.lessons }, (job.participation ? job.said : job.prompt) || job.said, known, notes.LESSONS)
-        + (learns && !job.invite ? notes.feelings(at) : "") + reminder + (job.from || !job.said || job.quietly ? "" : actionHint(job.said, p.name, learns))
+        + (learns && !job.invite ? notes.feelings(at) : "") + budget + reminder + (job.from || !job.said || job.quietly ? "" : actionHint(job.said, p.name, learns))
         + (hints ? "[This is a Mentor Mode chat, where the person is learning. The mentor allows hints only: guide them with a question or a pointer, never the answer or finished code. You have no helper now.]\n\n" : "")
         + (job.from && job.from !== "Scheduled task" ? askedBy(job.from) : "") + (job.prompt || (place || job.kind === "talk" ? "[Your turn. Answer what the last message to you asks, or else the person's message, taking in all that was said since. What you or others already said here stands: build on it instead of saying it again. Talk as in a chat: short, to the point someone just made, and say so when you are convinced. Once you all agree, one of you says the conclusion. With nothing new to add, write exactly (no reply).]" : ""))
         + (extra.length ? `\n\n[Attached; your helper can open them: ${extra.join(", ")}]` : "")));
-    const args = [...how.args]; let input = text;
+    const args = [...how.args, ...(d.agent === "claude-code" ? br.claudeNews() : [])]; let input = text;
     if (images.length && d.agent === "claude-code") { args.push("--input-format", "stream-json"); input = JSON.stringify({ type: "user", message: { role: "user", content: [...images.map((im) => ({ type: "image", source: { type: "base64", media_type: im.mime, data: readFileSync(im.file).toString("base64") } })), { type: "text", text }] } }) + "\n"; }
     else if (images.length) args.splice(d.agent === "codex" ? args.indexOf("--json") : 1, 0, ...images.flatMap((im) => [d.agent === "codex" ? "--image" : "-f", im.file]));
     const bin = binaryOf(d.agent);

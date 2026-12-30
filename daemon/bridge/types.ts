@@ -90,6 +90,8 @@ export type BridgeHooks = {
 export type Session = {
   id: string; hash: string; logger?: Logger; mode: BridgeMode; ws: string; cwd: string; agent: string; thread?: string; model?: string; effort?: string;
   hooks: BridgeHooks; env: Record<string, string>; createdAt: number;
+  /** Whose session it is, for what a conversation is told once (daemon/usagenotes.ts). */
+  owner: string;
   /** Rate limit window. */
   window: number; calls: number;
   /** Per-reply budgets used so far (see spend). */

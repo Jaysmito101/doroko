@@ -6,8 +6,8 @@ import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, setShared, toast, useLoad } from "./api.ts";
 import { validateSignedReleaseShape } from "../shared/release.ts";
-import type { AgentUsage as AgentUsageInfo } from "../shared/agentusage.ts";
 import { UsageDetails } from "./agentusage.tsx";
+import { useAgentUsage } from "./agentusagekept.ts";
 import { Icon } from "./icons.tsx";
 import { go, href, useRoute } from "./router.ts";
 import { metText } from "./meetui.tsx";
@@ -383,7 +383,7 @@ export function DevicePage({ id }: { id: string }) {
   usePageTitle(dev.data?.name);
   const protocol = dev.data?.protocol ?? 1;
   const agents = useLoad(() => (online ? rpc<Agent[]>(id, "agents.detect") : Promise.resolve([])), [id, online]);
-  const usage = useLoad(() => (online && protocol >= 4 ? rpc<AgentUsageInfo[]>(id, "agents.usage", { refresh: true }) : Promise.resolve([])), [id, online, protocol]);
+  const usages = useAgentUsage([{ id, online: online && protocol >= 4 }]), usage = usages.of(id);
   const wss = useLoad(() => (online ? rpc<Ws[]>(id, "ws.list") : Promise.resolve([])), [id, online], 6000, (e) => e.t === "online" && e.dev === id);
   // `doroko update` waiting in a terminal on the device, which says so on its own channel to this browser
   const asks = useLoad<{ id?: string; version?: string }>(() => (online || dev.data?.refused) && protocol >= 59 ? rpc(id, "daemon.updateRequest") : Promise.resolve({}), [id, online, protocol], 5000);
@@ -508,11 +508,11 @@ export function DevicePage({ id }: { id: string }) {
               {!d.online && <p class="faint small">Workspaces are listed when the device is online.</p>}
             </Section>
 
-            <Section title="Agents" action={online && protocol >= 4 && <Button sm disabled={usage.loading} onClick={() => usage.reload()}>Refresh usage</Button>}>
+            <Section title="Agents" action={online && protocol >= 4 && <Button sm disabled={usage.busy} onClick={() => void usages.refresh()}>{usage.busy ? "Checking…" : "Refresh usage"}</Button>}>
               {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
               {online && protocol < 4 && <Notice tone="warn">Update this daemon to protocol 4 to read CLI usage and run Antigravity sessions.</Notice>}
               {online && protocol >= 4 && protocol < 5 && <Notice tone="accent">Update this daemon to protocol 5 to load CLI model catalogs and choose a model or reasoning level in the Agent tab.</Notice>}
-              {usage.error && <ErrorBox msg={usage.error} retry={usage.reload} />}
+              {usage.error && <ErrorBox msg={usage.error} retry={() => void usages.refresh()} />}
               {agents.data && (
                 <div class="list">
                   {agents.data.map((a) => (
@@ -520,7 +520,7 @@ export function DevicePage({ id }: { id: string }) {
                       meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span>{a.installed && a.sessions === false && <Badge>Detection only</Badge>}<Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
                       {a.installed ? (
                         <div class="stack tight">
-                          {protocol >= 4 && <UsageDetails usage={usage.data?.find((u) => u.id === a.id)} loading={usage.loading} />}
+                          {protocol >= 4 && <UsageDetails usage={usage.list?.find((u) => u.id === a.id)} loading={usage.busy} />}
                           <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
                         </div>
                       ) : <p class="faint small">Not detected on this device (PATH and common install locations were searched).</p>}
@@ -528,7 +528,7 @@ export function DevicePage({ id }: { id: string }) {
                   ))}
                 </div>
               )}
-              <p class="faint xs">Usage is checked automatically when this page opens. Run full-access sessions from a workspace's Agent tab.</p>
+              <p class="faint xs">The device checks usage by itself every few minutes. <a href={href(["usage"])}>See all devices</a>. Run full-access sessions from a workspace's Agent tab.</p>
             </Section>
 
             {protocol >= 20 && <TunnelsSection id={id} online={d.online} />}

@@ -1,3 +1,4 @@
+import { keepUsageFresh } from "./agentusage.ts";
 import { rmSync } from "node:fs";
 import { refreshAgentEnv } from "./agentenv.ts";
 import { hostname, platform, arch } from "node:os";
@@ -145,6 +146,7 @@ function run() {
   sweepLeftovers(); // a browser left behind by an earlier crash
   const tunnels = new TunnelManager({ node: () => peerruntime.node(), logger });
   setManager(tunnels); // the dashboard lists and closes them through this
+  keepUsageFresh();
   tunnels.start(); // local ports that lead to other devices (doroko tunnel add ...)
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);

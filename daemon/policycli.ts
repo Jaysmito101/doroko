@@ -152,6 +152,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   "agents.remoteFiles": { type: "bool", help: "agents on your other devices may send files into a workspace here, each approved by you where the agent runs (default off; never on a read-only device; secrets, .git and paths outside the workspace are refused)" },
   "agents.remoteMessages": { type: "bool", help: "agents on your other devices may send messages to agents here, each approved by you where the agent runs (default off; also needs agent sessions on)" },
   "agents.max": { type: "int", help: "how many agents may run at once, each in its own workspace (1-8, default 3)" },
+  "agents.usageEvery": { type: "int", help: "agents are told how their plan's limits stand each time another this many percent are used (0-50, default 10; 0 = never)" },
   "browser.enabled": { type: "bool", help: "the dashboard may open a remote browser on this device: a headless browser here that can reach this device's own services and network (default off)" },
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
@@ -174,6 +175,7 @@ export function getKey(key: string): unknown {
     case "agents.enabled": return a.enabled;
     case "browser.enabled": return browserPolicy().enabled;
     case "agents.max": return a.max;
+    case "agents.usageEvery": return a.usageEvery;
     case "agents.remoteShell": return a.remoteShell;
     case "agents.remoteMessages": return a.remoteMessages;
     case "agents.remoteFiles": return a.remoteFiles;
@@ -190,7 +192,7 @@ export function getKey(key: string): unknown {
 export function setKey(key: string, value: string) {
   const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
   if (k.type === "paths") throw new Error(`${key} holds folders: use ${key === "allowedRoots" ? "doroko allow / disallow" : "doroko deny / undeny"}`);
-  const v = k.type === "int" ? parseCount(value, 1, 8) : parseBool(value);
+  const v = key === "agents.usageEvery" ? parseCount(value, 0, 50) : k.type === "int" ? parseCount(value, 1, 8) : parseBool(value);
   const p = readPolicy();
   const [a, b] = key.split(".");
   if (b) p[a!] = { ...(p[a!] && typeof p[a!] === "object" ? p[a!] : {}), [b]: v }; else p[a!] = v;
@@ -222,6 +224,7 @@ export function describePolicy(): string {
     `Other devices' agents: message agents here  ${a.remoteMessages ? (a.enabled && !o.readOnly ? "ALLOWED (each message approved where the agent runs)" : "on in config, but blocked by the agent sessions / read-only settings") : "off"}`,
     `Exposed ports     ${tunnelPolicy().ports.length ? tunnelPolicy().ports.map((x) => `127.0.0.1:${x}`).join(", ") + "  (your other devices can tunnel to these; change with: doroko expose / unexpose)" : "none (no service on this device can be reached through a tunnel)"}`,
     `Agents at once     up to ${a.max}, one per workspace (change with: doroko policy set agents.max <1-8>)`,
+    `Limits reminders   ${a.usageEvery ? `agents are told at every ${a.usageEvery}% used` : "off"} (change with: doroko policy set agents.usageEvery <0-50>)`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,
     `Remote updates     ${u.allowRemote ? "allowed" : "blocked"}`,

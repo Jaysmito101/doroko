@@ -7,6 +7,7 @@ import { uploadedImage } from "./agentchat.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
 import { CONNECTORS, findBinary } from "./agents.ts";
 import { getAgentUsage } from "./agentusage.ts";
+import { usageNote } from "./usagenotes.ts";
 import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
 import { agentEnv } from "./agentenv.ts";
 import { agentPolicy, DIFF_EXCLUDES, isInside, isSecretName } from "./policy.ts";
@@ -581,7 +582,9 @@ async function runAgent(task: ContinuousTask, worktree: string, prompt: string, 
   const args = argsFor(task.agent, { model: task.model, effort: task.effort, images, resume });
   // The Doroko bridge (notify, progress, schedules, the person's tools and skills); no questions: nobody follows a continuous run live.
   const br = bridge.open({ mode: "continuous", ws: task.ws, cwd: worktree, agent: task.agent, model: task.model, effort: task.effort });
-  prompt = `${prompt}\n\n[Doroko: ${br.preamble()}]`;
+  if (task.agent === "claude-code") args.push(...br.claudeNews());
+  const limits = usageNote(br.session.owner, task.agent);
+  prompt = `${prompt}\n\n[Doroko: ${br.preamble()}]` + (limits && "\n\n" + limits);
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: worktree, env: { ...envFor(task.agent, worktree), ...br.env }, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { br.close(); throw e; }

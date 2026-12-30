@@ -22,7 +22,7 @@ function useBranch() {
 
 const SECTION: Record<string, [IconName, string]> = {
   "": ["message", "Chats"], c: ["message", "Chats"], new: ["message", "Chats"], inbox: ["message", "Chats"], devices: ["monitor", "Devices"],
-  calendar: ["calendar", "Calendar"], learn: ["mentor", "Learning"], personalities: ["smile", "Agents"], terminal: ["terminal", "Remote shell"], browser: ["globe", "Browser"], desktop: ["desktop", "Remote desktop"],
+  calendar: ["calendar", "Calendar"], learn: ["mentor", "Learning"], personalities: ["smile", "Agents"], usage: ["gauge", "Usage"], terminal: ["terminal", "Remote shell"], browser: ["globe", "Browser"], desktop: ["desktop", "Remote desktop"],
   account: ["user", "Account"],
 };
 type Crumb = { icon: IconName; label: string; href?: string; menu?: boolean };

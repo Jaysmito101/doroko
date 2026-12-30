@@ -1,4 +1,4 @@
-import { getAgentUsage } from "../../agentusage.ts";
+import { shownUsage } from "../../agentusage.ts";
 import { ApiError, type Capability } from "../types.ts";
 
 /**
@@ -16,13 +16,13 @@ export const usage: Capability = {
   rules: [
     "Numbers are what your CLI reported; some agents report fewer (missing ones are left out). Cost is an estimate in USD.",
     `Past about ${CONTEXT_WARN / 1000}k tokens of context every message gets slow and expensive: read files in parts, avoid dumping large outputs, and suggest the person compacts the conversation (they can do it from the conversation's menu).`,
-    "Limits (\"windows\") come from your agent's CLI when it reports them (for example a 5-hour and a weekly window); fetching them can take a few seconds, so ask for them with limits: true only when it matters.",
+    "Limits (\"windows\") come from your agent's CLI when it reports them (for example a 5-hour and a weekly window); the device reads them every few minutes, and tells you by itself each time another step is used up. Ask with limits: true to see them now.",
   ],
   related: ["context"],
   actions: [{
     name: "self", method: "GET", path: "",
     summary: "Your context, tokens and cost so far, and optionally your plan's limits.",
-    input: [{ name: "limits", type: "boolean", in: "query", desc: "Also fetch your plan's usage windows from your CLI (slower)." }],
+    input: [{ name: "limits", type: "boolean", in: "query", desc: "Also your plan's usage windows, as last read on this device." }],
     answer: `{"agent", "model", "context", "contextWarnAt", "replies", "thisReply": {"input", "output", "cached"?, "cost"?, "seconds"}, "conversation": {...}, "limits"?: [{"label", "usedPercent", "resetsAt"?}], "advice"?}`,
     async run(s, i) {
       const u = s.hooks.usage?.();
@@ -30,7 +30,7 @@ export const usage: Capability = {
       const out: Record<string, unknown> = { agent: s.agent, ...(s.model ? { model: s.model } : {}), ...u, contextWarnAt: CONTEXT_WARN };
       if (i.limits) {
         try {
-          const r = await Promise.race([getAgentUsage(s.agent), new Promise<null>((res) => setTimeout(() => res(null), USAGE_TIMEOUT_MS))]);
+          const r = await Promise.race([shownUsage(s.agent), new Promise<null>((res) => setTimeout(() => res(null), USAGE_TIMEOUT_MS))]);
           const mine = r?.[0];
           if (mine && mine.windows.length) out.limits = mine.windows.map((w) => ({ label: w.label, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt } : {}) }));
           else out.limits = mine?.summary ? { note: mine.summary } : { note: r ? "your CLI does not report limits" : "your CLI did not answer in time" };

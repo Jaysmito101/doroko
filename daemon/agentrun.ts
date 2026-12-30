@@ -8,6 +8,7 @@ import * as ws from "./workspaces.ts";
 import * as agentlock from "./agentlock.ts";
 import { promptContext } from "./workspacenotes.ts";
 import * as bridge from "./bridge/index.ts";
+import { usageNote } from "./usagenotes.ts";
 
 /** Agent CLI sessions use full provider permissions and the same environment as a new terminal (see agentenv.ts).
  * Sessions remain opt-in per device, with fixed argv and a concurrency cap; output is never cut off (the newest 256 KB is kept for display). Prompts go on stdin, never on the command line. */
@@ -43,7 +44,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   const env = { ...agentEnv(agent === "opencode" ? { OPENCODE_CONFIG_CONTENT: OPENCODE_FULL_ACCESS } : {}, root), ...br.env };
   const id = randomBytes(8).toString("hex");
   const run: Run = { id, agent, ws: wsId, startedAt: Date.now(), endedAt: 0, exit: null, out: "", dropped: 0, proc: null, prompt };
-  const args = [...ARGV[agent]!];
+  const args = [...ARGV[agent]!, ...(agent === "claude-code" ? br.claudeNews() : [])], limits = usageNote(br.session.owner, agent);
   if (agent === "codex" && options.effort) args.unshift("-c", `model_reasoning_effort=${options.effort}`);
   const inputOption = args.lastIndexOf("-");
   const selected: string[] = [];
@@ -59,7 +60,7 @@ export function start(logger: Logger, wsId: string, agent: string, prompt: strin
   run.proc = proc;
   runs.set(id, run);
   logger.info(`agent run ${id} started: ${agent} in workspace ${wsId} (full access)`);
-  const body = prompt + promptContext(wsId) + `\n\n[Context for you, not the user: ${br.preamble()}]`;
+  const body = prompt + promptContext(wsId) + `\n\n[Context for you, not the user: ${br.preamble()}]` + (limits && "\n\n" + limits);
   const input = agent === "antigravity" ? JSON.stringify({ event: "user", message: { content: body } }) + "\n" : body;
   proc.stdin.write(input); proc.stdin.end();
 

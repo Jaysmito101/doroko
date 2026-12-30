@@ -14,7 +14,7 @@ import * as agentlock from "./agentlock.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS, validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
 import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
-import { getAgentUsage } from "./agentusage.ts";
+import { inUse as usageInUse, shownUsage } from "./agentusage.ts";
 import { getAgentModels } from "./agentmodels.ts";
 import * as fsx from "./fs.ts";
 import * as search from "./search.ts";
@@ -166,6 +166,7 @@ async function handle(logger: Logger, method: string, raw: unknown, via: Via, pa
     return { ok: false, error: "file editing is off on this device (enable it there with: doroko files write on)" };
   if (!own.gitNetwork && NETWORK.has(method))
     return { ok: false, error: "network git operations are switched off on this device (the owner can change that there: doroko network on)" };
+  usageInUse();
   const lane = waitLane(method, p);
   if (lane ? waiting[lane] >= WAIT_MAX[lane] : active >= MAX_ACTIVE) return { ok: false, error: "device busy" };
   if (lane) waiting[lane]++; else active++;
@@ -194,7 +195,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
   switch (m) {
     case "agents.detect": return detectAgents();
     case "net.speed": return p.dir === "down" ? { data: "0".repeat(p.bytes as number) } : { received: (p.data as string).length }; // measured by the tab, which times it
-    case "agents.usage": return getAgentUsage(p.agent as string | undefined, p.refresh === true);
+    case "agents.usage": return shownUsage(p.agent as string | undefined, p.refresh === true);
     case "terminal.shells": return terminal.listShells();
     case "logs.read": return logPage(configDir(), p);
     case "logs.clear": return clearLogFiles(configDir(), Number(p.days));

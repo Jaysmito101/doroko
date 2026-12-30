@@ -27,6 +27,7 @@ import { configDir } from "./paths.ts";
 import { IMAGE_CHUNK, MAX_IMAGE, MAX_IMAGE_TOTAL } from "./fs.ts";
 import { CHECK_INTERVAL, limitWait, nextCheck } from "./chatlimits.ts";
 import { getAgentUsage } from "./agentusage.ts";
+import { forgetUsage, usageNote } from "./usagenotes.ts";
 import { agentPolicy, ownerPolicy, resolveIn } from "./policy.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
@@ -1459,7 +1460,7 @@ async function drain(logger: Logger, thread: string) {
 }
 
 /** The command line for one turn. Full-access flags are fixed per agent; user options are inserted around them. */
-export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; system?: string; mentor?: boolean; bridgeUrl?: string }): string[] {
+export function buildArgs(agent: string, o: { model?: string; effort?: string; session?: string; imageFiles: string[]; claudeStreamInput: boolean; mcpConfig?: string; more?: string[]; system?: string; mentor?: boolean; bridgeUrl?: string }): string[] {
   const model = o.model ? (agent === "opencode" && o.effort ? `${o.model}#${o.effort}` : o.model) : "";
   switch (agent) {
     case "claude-code": return [
@@ -1467,7 +1468,7 @@ export function buildArgs(agent: string, o: { model?: string; effort?: string; s
       "--dangerously-skip-permissions",
       "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ...(o.claudeStreamInput ? ["--input-format", "stream-json"] : []),
-      ...(o.mcpConfig ? ["--mcp-config", o.mcpConfig] : []),
+      ...(o.mcpConfig ? ["--mcp-config", o.mcpConfig] : []), ...(o.more ?? []),
       "--append-system-prompt", (o.mentor ? MENTOR_ROLE : AGENT_PREAMBLE) + (o.system ? "\n\n" + o.system : ""),
     ];
     case "codex": return [
@@ -1674,6 +1675,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     if (away.length) brief += `[The person told ${away.map((p) => p.name).join(" and ")} to stop reading along here. That was not said to you: you go on reading and working as usual. Doroko has already done it, so only confirm it in a few words, and do the rest of the message if there is any. If they plainly meant something else, undo it with team.reading.]\n\n`;
     if (meant.length) brief += `[${meant.map((p) => p.name).join(" and ")}: the person's own agents, who read this chat themselves. What the message says to one of them is for that agent, not for you: do not answer in its place or apply it to yourself. Do what is left for you.]\n\n`;
   }
+  if (!resume && RESUMES.has(a.agent)) forgetUsage(mem.id);
+  const limits = via === "compact" ? "" : usageNote(mem.id, a.agent);
+  if (limits) brief += limits + "\n\n";
   // Last, right before the message: what counts now.
   if (recheck) brief += hooks.desks?.RECHECK_REPLY ?? "";
   if (a.exchange || a.participating && via === "round") brief += mainNote(t, a.exchange, mates);
@@ -1688,7 +1692,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   let bump = () => {};
   const blockOf = <K extends Block["k"]>(k: K, pred: (b: Extract<Block, { k: K }>) => boolean = () => true) => turn.blocks.find((b) => b.k === k && pred(b as Extract<Block, { k: K }>)) as Extract<Block, { k: K }> | undefined;
   const br = bridge.open({
-    logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort,
+    logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort, owner: mem.id,
     hooks: {
       mentor: mentor?.hooks,
       ...(team ? { team: team.teamOf(logger, t, () => turn.id, { name: agentName(a.agent), left: 2, owner: `chat:${t.id}`, stopped: () => turn.state !== "running" }) } : {}),
@@ -1746,7 +1750,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
   try {
-    args = buildArgs(a.agent, { mentor: t.mentor, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig(), ...(mayBeQuiet ? { system: QUIET } : {}) } : {}) });
+    args = buildArgs(a.agent, { mentor: t.mentor, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig(), more: br.claudeNews(), ...(mayBeQuiet ? { system: QUIET } : {}) } : {}) });
     const overrides: Record<string, string> = {};
     if (a.agent === "opencode") {
       const config = JSON.parse(OPENCODE_FULL_ACCESS);

@@ -500,6 +500,18 @@ Antigravity CLI sessions use its `--dangerously-skip-permissions` mode and disab
 folders (`~/.gemini`, `~/.antigravity`) remain protected from dashboard file access. The device page can refresh usage/quota from each installed
 CLI; Antigravity, Claude Code and Codex show model/account quota windows when available, while opencode reports local usage for the last seven days.
 
+**Usage** in the navigation shows all devices at once: each account once, also when several devices use it, with its plan, limits and when they reset.
+A device keeps its last answer (`agent-usage.json` in its private settings folder) and looks again by itself: Claude Code and Codex every 5 minutes while
+somebody or an agent uses the device, everything else and idle devices every 30 minutes, and less often while an agent's CLI fails. It never does while agents
+are switched off there. **Refresh all** makes every online device look now; one that is offline shows what it last said. Doroko asks the CLIs themselves
+(no model is used) and never opens their credentials. Account names go to your own browsers only, which keep them encrypted until you sign out.
+
+**Agents hear about their limits too.** Main agents, named agents, helpers, single and continuous runs are told how their own plan stands each time another 10% of
+one of its limits is used, and again at 95% and 100%: every limit, when it starts anew, and whether it runs out before that at the pace so far. From 80% they also
+hear what the other coding agents on that device have left, and they hear when a limit that was nearly used up starts anew. It comes from the last reading,
+without another check, once per step and conversation. It arrives with the next message; Claude Code also gets it before its next tool, and the others beside the
+answer of the next Doroko tool they use. Change the step on the device with `doroko policy set agents.usageEvery <0-50>` (0 = never).
+
 ## Log viewer
 
 Each device keeps its own daemon log; the server never gets it. The dashboard reads it from the device over their encrypted channel, so the

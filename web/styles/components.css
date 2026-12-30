@@ -287,3 +287,9 @@
 .pair-qr { image-rendering: pixelated; }
 .pair-camera { object-fit: cover; background: var(--surface-2); }
 .steps-list { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.usage-account { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-sm); color: var(--text-2); }
+.usage-accounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: var(--sp-3); align-items: start; }
+.usage-who { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 10px; }
+.usage-who h2 { margin: 0; font-size: var(--fs-md, 1rem); }
+.usage-devs { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: var(--fs-xs); }
+.usage-devs a { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
