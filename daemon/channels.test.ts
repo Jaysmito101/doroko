@@ -379,11 +379,11 @@ test("a picture the person attaches reaches an agent on another device, which pu
   // both devices are this one: what one asks goes through the same checks to the other
   const link = spyOn(peers, "node").mockReturnValue({ connect: async () => ({ call: async (raw: unknown) => {
     const op = validPeerOp(JSON.parse(JSON.stringify(raw))) as any; expect(op).not.toBeNull();
-    if (op.q === "call") { sent.push(op); return { job: "cd".repeat(8) }; }
+    if (op.q === "call") { if (op.thread !== t.id) throw new Error("not this test"); sent.push(op); return { job: "cd".repeat(8) }; }
     return op.q === "poll" || op.q === "stop" ? { state: op.q === "stop" ? "stopped" : "running", blocks: [] } : desks.serve(log, "elsewhere", op);
   } }) } as any);
   try {
-    const id = chat.upload("image/png", PNG.toString("base64")).id, name = `image-${id.slice(0, 6)}.png`;
+    const id = chat.upload("a1".repeat(8), 0, 1, PNG.toString("base64")).id!, name = `image-${id.slice(0, 6)}.png`;
     await chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread: t.id, prompt: "here you go", images: [id], participate: true });
     for (let i = 0; i < 200 && !sent.length; i++) await Bun.sleep(20);
     expect(sent[0].attached).toEqual([{ id, name, mime: "image/png", size: PNG.length, now: true }]); expect(sent[0].heard).toContain(`here you go (attached: ${name})`);
@@ -396,7 +396,7 @@ test("a picture the person attaches reaches an agent on another device, which pu
     expect(r.want.team.input).toMatchObject({ name }); expect(readFileSync(r.offers.get(r.want.team.input.file)).equals(PNG)).toBe(true); r.want.state = "done"; r.want.report = '"- #1"'; await adding;
 
     const ask = (over: object) => desks.serve(log, "elsewhere", { op: "desk", q: "asset", persona: ann.id, thread: t.id, job: "cd".repeat(8), id, offset: 0, ...over } as any);
-    expect(ask({})).toMatchObject({ size: PNG.length }); const other = chat.upload("image/png", PNG.toString("base64")).id;
+    expect(ask({})).toMatchObject({ size: PNG.length }); const other = chat.upload("a2".repeat(8), 0, 1, PNG.toString("base64")).id!;
     expect(() => ask({ id: other })).toThrow("on no card"); expect(() => ask({ job: "00".repeat(8) })).toThrow("no longer following"); expect(() => ask({ persona: ben.id })).toThrow("no longer following"); // only what it was told of, and only that reply
     rmSync(r.fetched.dir, { recursive: true, force: true });
   } finally { desks.stopIn(log, t.id); await Bun.sleep(1200); link.mockRestore(); chat.del(log, t.id); }
