@@ -20,9 +20,10 @@ self.addEventListener("fetch", event => {
   const path = url.pathname === base ? base + "index.html" : url.pathname;
   if (!assets.includes(path.slice(base.length)) || !path.startsWith(base)) return;
   event.respondWith((async () => {
-    // Online navigations must pick up the current build's hashed bundle URLs.
-    // Keep the precached HTML paired with its assets for offline startup.
-    if (path === base + "index.html" && request.mode === "navigate") {
+    // Opening the app starts from the installed page and its own assets, without waiting for the network. The browser looks for a newer
+    // worker on every opening; once that is installed the page takes it (web/main.tsx), at the latest the next time it opens.
+    // A reload the person asks for goes to the network first.
+    if (path === base + "index.html" && request.mode === "navigate" && (request.cache === "no-cache" || request.cache === "reload")) {
       try {
         const page = await fetch(request, { cache: "no-store", signal: AbortSignal.timeout(3500) });
         if (page.status < 500) return page; // a proxy answering for a server that is down is no page either

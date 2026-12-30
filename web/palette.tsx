@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, rpc } from "./api.ts";
 import type { Device } from "./devices.tsx";
+import { useBackCloses } from "./gestures.ts";
 import { Icon } from "./icons.tsx";
 import { type Route, href } from "./router.ts";
 import { type Target, pushRecent, rankTargets, readRecent } from "./palette.ts";
@@ -79,6 +80,7 @@ export function Palette({ route, onClose }: { route: Route; onClose: () => void 
     return () => { alive = false; clearTimeout(t); };
   }, [q, inWs, dev, ws]);
 
+  useBackCloses(onClose);
   const recent = q.trim() ? [] : readRecent();
   const items = q.trim() ? [...rankTargets(targets, q), ...files].slice(0, 40) : [...recent, ...targets.filter((t) => !recent.some((r) => r.id === t.id))].slice(0, 40);
   const open = (t: Target | undefined) => { if (!t) return; pushRecent(t); onClose(); location.hash = t.hash; };

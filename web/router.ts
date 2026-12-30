@@ -26,6 +26,14 @@ export function href(parts: string[], q?: Record<string, string | undefined>): s
 export const go = (parts: string[], q?: Record<string, string | undefined>) => { location.hash = href(parts, q); };
 export const back = () => history.length > 1 ? history.back() : go([]);
 
+/** A page's own back arrow: to the page above it. A step back when that is where you came from (so Back does not lead in again), else in its place. */
+export function up(parts: string[]) {
+  const to = new URL(href(parts), location.href).href;
+  const nav = (globalThis as { navigation?: { entries: () => { url: string | null }[]; currentEntry: { index: number } | null } }).navigation;
+  if (nav?.currentEntry && nav.entries()[nav.currentEntry.index - 1]?.url === to) history.back();
+  else location.replace(to);
+}
+
 /** The current address with one query value changed (or removed), whatever page it is. */
 function withQuery(key: string, value: string | null): string {
   const h = location.hash.replace(/^#\/?/, "");

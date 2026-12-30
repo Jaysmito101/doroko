@@ -171,6 +171,10 @@ function App() {
 }
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
+  // The app opens from its saved copy (web/sw.js). A newer one that arrives while nothing has been touched yet is taken at once; later, at the next opening.
+  let untouched = !!navigator.serviceWorker.controller;
+  for (const e of ["pointerdown", "keydown", "input"]) addEventListener(e, () => { untouched = false; }, { capture: true, once: true, passive: true });
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (untouched && performance.now() < 20_000) { untouched = false; location.reload(); } });
   void navigator.serviceWorker.register(BASE + "sw.js", { updateViaCache: "none" }).catch(e => console.warn("Offline dashboard unavailable", e));
 }
 

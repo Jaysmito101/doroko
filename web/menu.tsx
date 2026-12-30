@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { useBackCloses } from "./gestures.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { IconButton, Sheet } from "./ui.tsx";
 
@@ -25,6 +26,7 @@ export function Menu({ label, title, items, icon = "more", class: cls, face, not
     setOpen("pop");
   };
   const close = () => { setOpen(""); root.current?.querySelector("button")?.focus({ preventScroll: true }); };
+  useBackCloses(close, open === "pop");
   useEffect(() => {
     if (open !== "pop") return;
     const buttons = () => [...pop.current!.querySelectorAll<HTMLButtonElement>("button")];

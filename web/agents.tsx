@@ -6,7 +6,7 @@ import { DESK_WS, type DeskPlace, type DeskView, type Speak } from "../shared/de
 import { handleOf, refOf, taggedIn, type Persona, type PersonaState } from "../shared/persona.ts";
 import { rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
-import { Composer } from "./chat/composer.tsx";
+import { Composer, type Prefill, quoted } from "./chat/composer.tsx";
 import { sendMessage, Transcript, useThread } from "./chat/thread.tsx";
 import { useSeenThread } from "./inbox.tsx";
 import { Icon } from "./icons.tsx";
@@ -143,15 +143,15 @@ function DeskStrip({ desk, device, call, onFiles }: { desk: DeskOn; device: stri
 export function DeskChat({ desk, p, onChange, sourceLink }: { desk: DeskOn; p: Persona; onChange: () => void; sourceLink?: (place: DeskPlace) => string | undefined }) {
   const name = p.name;
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
-  const people = usePeople(desk.dev, !!meta?.agents);
+  const people = usePeople(desk.dev, !!meta?.agents), [prefill, setPrefill] = useState<Prefill>();
   useSeenThread(desk.dev, desk.thread);
   return <div class="chat desk-chat"><div class="chat-body">
     {meta && <ChatParticipants dev={desk.dev} meta={meta} onChanged={() => void refresh()} />}
     {error && <Notice tone="danger">{error}</Notice>}
     {meta ? !turns.length ? <Empty icon="message" title={`Message ${name}`}>You can also tag @{handleOf(name)} in another chat.</Empty> :
-      <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} reading={meta.reading} desk={{ sourceLink }} /> :
+      <Transcript turns={turns} at={{ devId: desk.dev, wsId: DESK_WS, threadId: desk.thread }} who={{ name, persona: refOf(p) }} reading={meta.reading} desk={{ sourceLink }} onQuote={(text) => setPrefill({ text: quoted(text), n: Date.now(), append: true })} /> :
       !error && <Spinner />}
-    <Composer people={people.filter((x) => x.id !== p.id).map((x) => ({ id: handleOf(x.name), label: x.name, hint: x.home ? `invited to this DM · on ${x.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))} dev={desk.dev} id={desk.thread} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const who = taggedIn(o.text, people); const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread, participate: true, ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) }); if (!t) return false; void refresh(); onChange(); return true; }} />
+    <Composer people={people.filter((x) => x.id !== p.id).map((x) => ({ id: handleOf(x.name), label: x.name, hint: x.home ? `invited to this DM · on ${x.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))} dev={desk.dev} id={desk.thread} prefill={prefill} floating placeholder={`Message ${name}`} disabled={!meta} onSend={async (o) => { const who = taggedIn(o.text, people); const t = await sendMessage(desk.dev, DESK_WS, o, { agent: desk.agent, thread: desk.thread, participate: true, ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) }); if (!t) return false; void refresh(); onChange(); return true; }} />
   </div></div>;
 }
 

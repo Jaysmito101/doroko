@@ -5,6 +5,7 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
   "background_color": "#0a0b0d",
   "theme_color": "#0a0b0d",
   "icons": [
@@ -12,5 +13,9 @@
     { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "./icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
     { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "New chat", "url": "./#/?new=1", "icons": [{ "src": "./icon-192.png", "sizes": "192x192" }] },
+    { "name": "Agents", "url": "./#/personalities", "icons": [{ "src": "./icon-192.png", "sizes": "192x192" }] }
   ]
 }

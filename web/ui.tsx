@@ -5,6 +5,7 @@ import { createPortal } from "preact/compat";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons.tsx";
 import { back } from "./router.ts";
+import { useBackCloses, usePullDown } from "./gestures.ts";
 import { matchOptions, matchRanges } from "./selectmatch.ts";
 
 export type Tone = "neutral" | "ok" | "warn" | "danger" | "accent";
@@ -200,9 +201,10 @@ export function Sheet({ title, onClose, children, large, big, scrollable, full }
     timer.current = window.setTimeout(() => {
       latest.current();
       // Some owners take a moment (they go Back a step). Still here well after that: its owner kept it open, so show it again.
-      timer.current = window.setTimeout(() => { timer.current = 0; setClosing(false); }, 500);
+      timer.current = window.setTimeout(() => { timer.current = 0; setClosing(false); if (box.current) box.current.style.transform = ""; }, 500);
     }, CLOSE_MS);
   };
+  useBackCloses(close); usePullDown(box, close);
   useEffect(() => () => clearTimeout(timer.current), []);
   useEffect(() => {
     const el = box.current!;
@@ -404,6 +406,7 @@ export function Select({ id, value, options, onChange, disabled, placeholder = "
     }
   };
 
+  useBackCloses(() => close(), open);
   const optId = (i: number) => `${base}-o${i}`;
   return (
     <div class={cx("sel", sm && "sel-sm", inline && "sel-inline", open && "sel-open", cls)} ref={root}>

@@ -29,7 +29,7 @@ for (const k of ["DOROKO_BRIDGE_URL", "DOROKO_BRIDGE_TOKEN", "DOROKO_ACCOUNT", "
 process.env.DOROKO_TASK = "DorokoStaticNoSuchTask"; process.env.DOROKO_ALLOW_UNSIGNED_DAEMONS = "1";
 /** Stands in for an Umami on another address, to see what the static version tells it. */
 const counted: { payload: Record<string, unknown>; cookie: string | null }[] = [], WEBSITE = "00000000-0000-4000-8000-000000000000";
-const umami = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) {
+const umami = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 120, async fetch(r) {
   const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST, OPTIONS" };
   if (r.method === "POST") counted.push({ payload: ((await r.json()) as any).payload, cookie: r.headers.get("cookie") });
   return Response.json({ cache: "x" }, { headers });

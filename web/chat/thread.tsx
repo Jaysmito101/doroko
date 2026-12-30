@@ -4,6 +4,7 @@ import type { DeskPlace } from "../../shared/desk.ts";
 import { rpc, toast } from "../api.ts";
 import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThread } from "../chats-cache.ts";
 import { dayKey, dayLabel } from "../calendar/model.ts";
+import { tick, useDrag } from "../gestures.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton } from "../ui.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
@@ -208,8 +209,8 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
 
 const NEAR = 60;
 /** Only the latest messages are drawn; earlier ones follow as you scroll up to them. Drawing a long conversation whole takes a phone seconds, and slows down every word after it. */
-const DRAWN = 24;
-export const drawnFrom = (total: number, ...need: (number | undefined)[]) => Math.max(0, Math.min(total - DRAWN, ...need.flatMap((n) => n === undefined || n < 0 ? [] : [n - 4])));
+const DRAWN = 24, FIRST = 8;
+export const drawnFrom = (total: number, ...need: (number | undefined)[]) => Math.max(0, Math.min(total - FIRST, ...need.flatMap((n) => n === undefined || n < 0 ? [] : [n - 4])));
 /**
  * The conversation. It follows new text while you are at the bottom, lets go the moment you scroll up (even a little, even mid-reply), and takes
  * hold again when you return or send something. Following is tied to the content's real size, so images, opened steps, a growing message box and
@@ -286,7 +287,7 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
   useEffect(() => { // a message you sent brings you back down; one from the calendar does not pull you away from what you are reading
     if (!follow.current && (lastTurn?.via && lastTurn.via !== "steer" && lastTurn.via !== "call" || held.current && lastTurn && lastTurn.startedAt <= openedAt)) { setFresh(true); return; }
     follow.current = true; setAway(false); setFresh(false); toEnd();
-    if (turns.length - drawn > DRAWN * 4 && !back.current && wanted?.thread !== at.threadId) setStart(drawnFrom(turns.length)); // open for long: what was drawn long ago goes
+    if (turns.length - drawn > DRAWN * 4 && !back.current && wanted?.thread !== at.threadId) setStart(turns.length - DRAWN); // open for long: what was drawn long ago goes
   }, [newest]);
   useEffect(() => { if (!follow.current) setFresh(true); }, [lastTurn?.rev]);
   const shownTurns = useRef(turns); shownTurns.current = turns;
@@ -302,11 +303,18 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
     setStart(Math.max(0, n));
   };
   const drawOlder = () => drawFrom(drawn - DRAWN);
+  // Opened with just the last few, so it is there at once; the rest of the usual number follows once those are on the screen.
+  useEffect(() => {
+    if (drawn <= 0 || turns.length - drawn >= DRAWN) return;
+    let t = 0;
+    const f = requestAnimationFrame(() => { t = window.setTimeout(() => drawFrom(drawn - FIRST)); });
+    return () => { cancelAnimationFrame(f); clearTimeout(t); };
+  }, [drawn]);
   useLayoutEffect(() => {
     const b = box.current, a = anchor.current; anchor.current = null;
     if (b && a?.el.isConnected) { const off = a.el.getBoundingClientRect().top - a.y; if (Math.abs(off) > 1) b.scrollTop += off; top.current = b.scrollTop; }
     else if (b && follow.current) toEnd();
-    if (b && drawn > 0 && b.scrollHeight < b.clientHeight * 2) drawOlder(); // too little to scroll in
+    if (b && drawn > 0 && b.scrollHeight < b.clientHeight * (turns.length - drawn < DRAWN ? 1 : 2)) drawFrom(drawn - FIRST); // too little to fill the screen, or to scroll in
     const f = then.current; then.current = null; f?.();
   }, [drawn]);
   useEffect(() => { // the browser's own search only finds what is drawn
@@ -345,10 +353,37 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
     setAway(gap >= NEAR && !follow.current);
     if (back.current) return; // not there yet
     if (drawn > 0 && b.scrollTop < b.clientHeight * 2) drawOlder();
+    clearTimeout(placing.current); placing.current = window.setTimeout(keepPlace, 120); // measuring every row: once the scrolling rests
+  };
+  const placing = useRef(0), keepPlace = () => {
+    const b = box.current;
+    placing.current = 0;
+    if (!b || back.current) return;
     if (follow.current) { places.delete(at.threadId); return; }
     const y = b.getBoundingClientRect().top, items = [...rows.current!.children], i = items.findIndex((r) => r.getBoundingClientRect().bottom > y);
     if (i >= 0) places.set(at.threadId, { reply: i + drawn, into: y - items[i]!.getBoundingClientRect().top });
   };
+  const keepNow = useRef(keepPlace); keepNow.current = keepPlace;
+  useLayoutEffect(() => () => { if (placing.current) { clearTimeout(placing.current); keepNow.current(); } }, []);
+  // Swipe a message to the left to quote it in the message box.
+  useDrag(box, "x", (from, sign) => {
+    const el = from.closest<HTMLElement>(".reply, .bubble"), row = el?.closest<HTMLElement>(".turn-wrap");
+    if (sign > 0 || !onQuote || !el || !row) return null;
+    let far = false;
+    row.classList.add("quoting"); el.style.transition = "none";
+    return {
+      move: (by) => {
+        el.style.transform = `translateX(${Math.max(-72, Math.min(0, by))}px)`;
+        if (far !== by < -56) { far = !far; row.classList.toggle("far", far); if (far) tick(); }
+      },
+      end: (by) => {
+        el.style.transition = "transform .16s ease-out"; el.style.transform = "translateX(0)";
+        setTimeout(() => { el.style.transition = el.style.transform = ""; row.classList.remove("quoting", "far"); }, 170);
+        const said = el.matches(".reply") ? [...el.querySelectorAll<HTMLElement>(".md")] : [el], text = said.map((x) => x.innerText).join("\n").trim().replace(/\n{2,}/g, "\n");
+        if (by !== null && by < -56 && text) onQuote(text.length > 300 ? text.slice(0, 300).trimEnd() + "…" : text);
+      },
+    };
+  }, !!onQuote);
   const jump = () => { const b = box.current!; setFresh(false); b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }); };
   return (
     <div class="transcript-wrap">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { fmtSize } from "../api.ts";
 import { loadRawImage } from "../rawimage.ts";
+import { useBackCloses, usePullDown } from "../gestures.ts";
 import { Icon } from "../icons.tsx";
 import { Spinner } from "../ui.tsx";
 
@@ -10,7 +11,8 @@ const remember = (k: string, v: Raw) => { cache.set(k, v); if (cache.size > 24) 
 
 /** Full-screen view of one image. Escape or a click outside closes it. */
 export function Lightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
-  const close = useRef<HTMLButtonElement>(null);
+  const close = useRef<HTMLButtonElement>(null), pic = useRef<HTMLDivElement>(null);
+  useBackCloses(onClose); usePullDown(pic, onClose);
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     close.current?.focus();
@@ -20,7 +22,7 @@ export function Lightbox({ src, alt, onClose }: { src: string; alt: string; onCl
     return () => { document.removeEventListener("keydown", key, true); document.body.style.overflow = overflow; prev?.focus(); };
   }, []);
   return (
-    <div class="lightbox" role="dialog" aria-modal="true" aria-label={alt || "Image"} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div class="lightbox" ref={pic} role="dialog" aria-modal="true" aria-label={alt || "Image"} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <button ref={close} type="button" class="btn btn-icon lightbox-x" aria-label="Close image" onClick={onClose}><Icon name="x" size={20} /></button>
       <img src={src} alt={alt} />
     </div>

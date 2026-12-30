@@ -1,7 +1,8 @@
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
 import { rpc, toast, useLoad } from "./api.ts";
-import { type Route, go, href } from "./router.ts";
+import { type Route, closeLayer, go, href, up } from "./router.ts";
+import { useSwipeBack } from "./gestures.ts";
 import { useFlag } from "./prefs.ts";
 import { type AgentInfo, useAgentChoice } from "./chat/picker.tsx";
 import { ImportSheet } from "./chat/nativeimport.tsx";
@@ -79,6 +80,8 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
   );
 
   const showMain = !!current || fresh || (threads.data?.length === 0);
+  const view = useRef<HTMLDivElement>(null);
+  useSwipeBack(view, showMain && !!installed.length && !!threads.data?.length, { page: () => up(agentPath), layer: () => closeLayer("side") });
   const selectedMode = mode === "chat" ? "chat" : "continuous development";
   const modes = <div class="agent-modebar">
     <Segmented value={mode} options={agentModes} onChange={changeMode} label="Agent mode" />
@@ -93,7 +96,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
       {mode === "continuous" ? reviewingPatch
         ? <ContinuousPatchPage devId={devId} wsId={wsId} base={agentPath} route={route} taskId={route.parts[7] ?? ""} proposalId={route.parts[8] ?? ""} />
         : <>{modes}<ContinuousPanel devId={devId} wsId={wsId} installed={installed} base={agentPath} /></> : (
-        <div class={"agentview" + (showMain ? " has-main" : "") + (side ? "" : " no-side")}>
+        <div ref={view} class={"agentview" + (showMain ? " has-main" : "") + (side ? "" : " no-side")}>
           <aside class="agent-side" aria-label="Conversations">
             {modes}
             <div class="agent-side-list">
@@ -112,7 +115,7 @@ export function AgentPanel({ devId, wsId, root, wsName, base, route }: { devId: 
               ? <ThreadPane key={current} {...{ devId, wsId, root, base: agentPath, threadId: current, installed, sideToggle, onChanged: threads.reload, onDelete: remove, onRename: rename }} />
               : <NewChat {...{ devId, wsId, wsName, base: agentPath, installed, choice, onSent: threads.reload }} head={<>
                 {!threads.data?.length && <div class="narrow-only">{modes}</div>}
-                <BarHeader class="chat-head bare">{!!threads.data?.length && <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(agentPath)} />}{sideToggle}<b class="bare-title">New chat</b></BarHeader>
+                <BarHeader class="chat-head bare">{!!threads.data?.length && <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => up(agentPath)} />}{sideToggle}<b class="bare-title">New chat</b></BarHeader>
               </>} />}
           </section>
         </div>

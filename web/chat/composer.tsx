@@ -13,6 +13,7 @@ export type Outgoing = { text: string; /** Pictures and files. */ images: Picked
 /** Words to put in the box from outside (a starter, "edit and send again"). A new `n` applies it, even with the same text. */
 /** Text put in the box from outside; `append` keeps what was already typed. */
 export type Prefill = { text: string; n: number; append?: boolean };
+export const quoted = (text: string) => text.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
 /** A "/name" command the box runs instead of sending ("/compact", "/fork"…). `arg`: what it takes after the name, if anything. */
 export type SlashCommand = { name: string; hint: string; icon?: Suggestion["icon"]; arg?: string; run: (arg: string) => void };
 

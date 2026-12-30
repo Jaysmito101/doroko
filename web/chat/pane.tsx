@@ -11,9 +11,9 @@ import { useAlerts } from "../alerts.ts";
 import { alertText, inQuiet, noticeHref } from "../../shared/alerts.ts";
 import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
-import { closeLayer, go, openLayer, useRoute } from "../router.ts";
+import { closeLayer, go, openLayer, up, useRoute } from "../router.ts";
 import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
-import { Composer, type Outgoing, type Prefill, type SlashCommand } from "./composer.tsx";
+import { Composer, type Outgoing, type Prefill, type SlashCommand, quoted } from "./composer.tsx";
 import { conversationMarkdown } from "./export.ts";
 import { fileSuggester } from "./file-suggester.ts";
 import { ContextSheet, GitChip, useGitStatus } from "./context.tsx";
@@ -357,7 +357,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         ]} />}
         <IconButton icon="x" label="Close the thread (Esc)" class="thread-close" onClick={() => { if (wide || !mainId) onClose(); else setSide(mainId); }} />
       </header> : <BarHeader class={"chat-head" + mentoring}>
-        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => go(base)} />
+        <IconButton icon="chevron-left" label="Back to conversations" class="chat-back" onClick={() => up(base)} />
         {sideToggle}
         {meta && <AgentMark agent={meta.agent} name={name} />}
         <div class="chat-title">
@@ -401,7 +401,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           origin={meta?.branchOrigin} onOrigin={meta?.branch ? () => visit(meta.branch!.parent, meta.branch!.n) : undefined}
           onSendBack={onSendBack ? sendReply : undefined}
           threads={meta?.threads} onThread={(turn, open, on) => void openThread(turn, open, on)}
-          onQuote={moved ? undefined : (text) => setPrefill({ text: text.split("\n").map((l) => "> " + l).join("\n") + "\n\n", n: Date.now(), append: true })} /></OpenThread.Provider>}
+          onQuote={moved ? undefined : (text) => setPrefill({ text: quoted(text), n: Date.now(), append: true })} /></OpenThread.Provider>}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
           notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
