@@ -20,6 +20,9 @@ export type Speak = 0 | 1 | 2 | 3;
 /** Where a reply on a desk was asked for. */
 export type DeskPlace = { thread: string; title: string; ws: string; wsName: string; /** Another device's chat. */ device?: string; /** A channel (shared/channel.ts): it has no workspace, so an agent's helper works on the agent's own device. */ channel?: true };
 export type Looked = { day: string; n: number; tokens: number; };
+/** Something the person attached in a conversation, as an agent there knows it. */
+export type Handed = { id: string; name: string; mime: string; size: number; file?: true; /** With the messages it is reading now. */ now?: true };
+export const HANDED = 40;
 export type DeskJob = {
   id: string; kind: "call" | "talk" | "compact"; /** The chat ("" for one on another device) and the reply there that shows the answer. */ thread: string; turn: string; at: number;
   prompt: string; /** What the person themselves wrote: only that can name an errand's destination. */ said: string;
@@ -27,7 +30,7 @@ export type DeskJob = {
   participation?: "work" | "room"; /** It reads what was said after this. */ after?: number; /** Nothing new from the person: only agents wrote. */ quietly?: true;
   images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Started again because the device restarted in the middle. */ restarts?: number; /** Another agent asked, not the person: its name. */ from?: string; /** It is only asked whether it wants to join that chat. */ invite?: true;
   /** A chat on another device: that device sent what was said there, and runs the helpers itself. */
-  remote?: { delegated?: true; place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string };
+  remote?: { delegated?: true; place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string; /** What is attached there: fetched from that device when it is needed. */ attached?: Handed[] };
 };
 export type DeskErrand = { id: string; device: string; to: string; at: number; op: Record<string, unknown>; thread: string };
 export type DeskTarget = { thread: string; device?: string };

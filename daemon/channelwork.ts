@@ -1,12 +1,12 @@
 import { type ChannelWorkspace, type WorkspaceInfo, repoMatch, workspaceInfo } from "../shared/channel.ts";
-import { active } from "./agentlock.ts";
+import { claimed } from "./agentlock.ts";
 import { look } from "./carry.ts";
 import { get } from "./workspaces.ts";
 import { ask, openChannel } from "./bridge/capabilities/peerutil.ts";
 
 export async function inspectWorkspace(ws: string) {
   const w = get(ws);
-  return { ...workspaceInfo(await look(w)), name: w.name, busy: !!active(ws) };
+  return { ...workspaceInfo(await look(w)), name: w.name, busy: claimed(ws) };
 }
 
 /** Inspect only the linked pairs. Do not let an offline device hide the others or expose Git ids to a model. */

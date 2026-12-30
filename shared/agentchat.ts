@@ -206,6 +206,8 @@ export type ThreadSummary = {
   notReading?: { id: string; name: string; /** It left by itself: another agent may ask it back. */ own?: true }[];
   /** An agent's own desk: whose. */
   deskOf?: string;
+  /** An agent's worker for a card: whose, and which card. */
+  worker?: { persona: string; card: string };
   /** The agents that are reading along right now. */
   reading?: PersonaRef[];
   /** Its agent is answering in another thread of this conversation: what is sent here waits for that. */
@@ -280,7 +282,7 @@ export type HandoverFrom = { agent: string; device: string; workspace: string; t
 export type Thread = ThreadSummary & {
   effort?: string; session?: string; rev: number; turnList: Turn[];
   /** This is an agent's desk, or a helper of one: never listed with the person's conversations. */
-  desk?: Desk; helper?: { persona: string; for: string };
+  desk?: Desk; helper?: { persona: string; for: string; /** Its worker for a card of a channel (daemon/channelrunner.ts): listed on the agent's own page, never given another task. */ card?: string };
   /** Taken over from another agent: where the full earlier transcript is (a private file on this device), and whether the agent was told. */
   handover?: { from: HandoverFrom; file: string; briefed: boolean };
   /** A side thread's starting context: the parent conversation up to the reply it was opened from (a private file on this device). */

@@ -172,7 +172,7 @@ export async function apply(w: Workspace, a: Incoming, after?: (result: CarryRes
   const dir = mkdtempSync(join(tmpdir(), "doroko-carry-"));
   const owner = "carry:" + dir;
   try {
-    claim(owner, "handover", w.id, true);
+    claim(owner, "handover", w.id, "all");
     applying.add(root);
     await repo(root);
     const op = operation(root);

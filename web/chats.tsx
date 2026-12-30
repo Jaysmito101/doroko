@@ -237,7 +237,7 @@ export function ChatsPage({ route }: { route: Route }) {
               </> : <strong>Direct messages</strong>}
             </BarHeader>
             {selected && profile === selected.p.id && <ProfileSheet p={selected.p} dir={people} onClose={() => setProfile("")} onDeleted={() => { setProfile(""); go([]); }} />}
-            {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} onChange={sessions.reload} sourceLink={deskLinks([...all.rows, ...talks], dir, selected.desk.dev)} /> :
+            {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} devices={people.able.map((id) => ({ id, name: people.nameOf(id) }))} onChange={sessions.reload} sourceLink={deskLinks([...all.rows, ...talks], dir, selected.desk.dev)} /> :
               loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
           </> : open
             ? (agents.length || !dir.loading || dir.devices.length // the saved copy shows before its device answers

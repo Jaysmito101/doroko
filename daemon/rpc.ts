@@ -358,7 +358,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "chat.queue.move": return chat.moveQueued(p.thread as string, p.id as string, p.to as number);
     case "chat.file": return chatfiles.receive(p.upload as string, p.name as string, p.seq as number, p.total as number, p.data as string);
     case "chat.upload": return chat.upload(p.upload as string, p.seq as number, p.total as number, p.data as string);
-    case "chat.threads": return chat.list(p.ws as string | undefined);
+    case "chat.threads": return typeof p.worker === "string" ? chat.workers(p.worker) : chat.list(p.ws as string | undefined);
     case "chat.learner": return chat.learnerRecords();
     case "chat.journal": return chat.journal(p);
     case "persona.list": { const v = personas.view(); return p.rev && p.rev === v.rev ? { same: true } : v; }

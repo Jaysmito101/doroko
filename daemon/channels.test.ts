@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -327,4 +327,89 @@ test("a poll: agents and the person ask, vote and close, and the result is poste
   const v = (p: object) => validateRpc("channel.poll" as any, { thread: t.id, ...p } as any) as any;
   expect(v({ id: "1", picks: [0] })).toEqual({ thread: t.id, id: "1", picks: [0] }); for (const p of [{ id: "1" }, { id: "1", picks: [0], close: true }, { id: "1", picks: [99] }, { question: "Q", options: ["A", "a"] }, { question: "Q\n", options: ["a", "b"] }]) expect(v(p)).toBeNull();
   const plain = { ...full, id: "cf".repeat(8), ws: "w1" }; chat.kit.threads.set(plain.id, plain as any); await expect(as(ann, plain as any).poll({})).rejects.toThrow("only a channel"); expect(() => personsPoll(log, plain.id, { id: "1", picks: [0] })).toThrow("unknown channel"); chat.kit.threads.delete(plain.id);
+});
+
+test("a card's worker is under its agent, not in the person's chat list, and is no helper to reuse", () => {
+  const id = "ee".repeat(8), now = Date.now();
+  chat.kit.threads.set(id, { id, agent: "codex", ws: "w1", title: "Channel task.", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 1, turnList: [] } as any);
+  expect(chat.list().some((t) => t.id === id)).toBe(true);
+  chat.markWorker(id, { id: ann.id, name: ann.name }, { id: "3", title: "Redesign the board" });
+  expect(chat.list().some((t) => t.id === id)).toBe(false);
+  expect(chat.workers(ben.id)).toEqual([]);
+  expect(chat.workers(ann.id)).toMatchObject([{ id, title: "#3 Redesign the board", worker: { persona: ann.id, card: "3" } }]);
+  desks.tick(log, now + 8 * 24 * 3600_000); // helpers of agents without a session here go; the work on a card stays
+  expect(chat.workers(ann.id)).toHaveLength(1);
+  chat.del(log, id);
+});
+
+test("a workspace job says whose worker it is, and an older one without that still counts", () => {
+  const job = { do: "start", run: "ab".repeat(8), ws: "app", coding: { agent: "codex" }, text: "Do it" }, by = { id: ann.id, name: ann.name }, card = { id: "3", title: "Maps" };
+  const op = (more: object) => validPeerOp({ op: "query", q: "workspaceJob", job: { ...job, ...more } });
+  expect(op({})).toMatchObject({ job });
+  expect(op({ by, card })).toMatchObject({ job: { by, card } });
+  expect(op({ by })).toBeNull();
+  expect(op({ by, card: { id: "../3", title: "Maps" } })).toBeNull();
+  expect(validateRpc("chat.threads", { worker: ann.id })).toEqual({ worker: ann.id });
+  expect(validateRpc("chat.threads", { worker: "nobody" })).toBeNull();
+});
+
+test("what an agent says on the way is posted in the thread, not only on its own page", () => {
+  const full = chat.kit.threads.get(chat.createChannel(log, { name: "on the way", agents: [ann.id, ben.id] }).id)!, who = { id: ann.id, name: ann.name } as any;
+  const turn = (blocks: any[]): any => ({ id: "ab".repeat(6), prompt: "", attachments: [], startedAt: 1, endedAt: 0, state: "running", blocks, rev: 0, participating: true });
+  const text = (t: string) => ({ k: "text", text: t }), tool = { k: "tool", id: "1", name: "doroko", input: "", status: "ok", output: "", at: 1 };
+  const said = () => full.turnList.filter((x) => x.persona?.id === ann.id && x.blocks.length).map((x) => [(x.blocks[0] as any).text, !!x.update]);
+  const go = (x: any) => desks.headsUp(full, x, who, x.blocks), open = (x: any, done: boolean) => desks.publicWork(x.blocks, done, false, x).map((b: any) => b.text);
+
+  const work = turn([text("Benno, the worker is done.")]); go(work); expect(said()).toEqual([]); // still a draft
+  work.blocks.push(tool); go(work); go(work); expect(said()).toEqual([["Benno, the worker is done.", true]]); // once
+  work.blocks.push(text("👍"), tool, text("Published revision 1.")); go(work); expect(said()).toHaveLength(1);
+  expect(open(work, false)).toEqual([]); expect(open(work, true)).toEqual(["Published revision 1."]);
+  desks.settleHeadsUp(full, work, ann.id, work.blocks); expect(said()).toEqual([["Benno, the worker is done.", true]]);
+
+  const ends = turn([text("Card 3 is ready."), tool]); go(ends); // its last words came before its last step: they are its reply, and stand there once
+  expect(open(ends, true)).toEqual([]); desks.settleHeadsUp(full, ends, ann.id, ends.blocks); expect(said().at(-1)).toEqual(["Card 3 is ready.", false]);
+
+  const secret = turn([text("DM: only for you"), tool, text("more of it"), tool]), before = said().length; go(secret);
+  expect(said()).toHaveLength(before); expect(open(turn([text("DM: only for you"), tool]), true)).toEqual([]); expect(open(secret, true)).toEqual([]);
+});
+
+test("a picture the person attaches reaches an agent on another device, which puts it on a card", async () => {
+  const peers = await import("./peerruntime.ts"), rooms = await import("./rooms.ts"), { readFileSync } = await import("node:fs");
+  const t = chat.createChannel(log, { name: "pictures", agents: [ann.id] }), full = chat.kit.threads.get(t.id)!, home = rooms.roomOf(ann.id), sent: any[] = []; mkdirSync(home, { recursive: true });
+  // both devices are this one: what one asks goes through the same checks to the other
+  const link = spyOn(peers, "node").mockReturnValue({ connect: async () => ({ call: async (raw: unknown) => {
+    const op = validPeerOp(JSON.parse(JSON.stringify(raw))) as any; expect(op).not.toBeNull();
+    if (op.q === "call") { sent.push(op); return { job: "cd".repeat(8) }; }
+    return op.q === "poll" || op.q === "stop" ? { state: op.q === "stop" ? "stopped" : "running", blocks: [] } : desks.serve(log, "elsewhere", op);
+  } }) } as any);
+  try {
+    const id = chat.upload("image/png", PNG.toString("base64")).id, name = `image-${id.slice(0, 6)}.png`;
+    await chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread: t.id, prompt: "here you go", images: [id], participate: true });
+    for (let i = 0; i < 200 && !sent.length; i++) await Bun.sleep(20);
+    expect(sent[0].attached).toEqual([{ id, name, mime: "image/png", size: PNG.length, now: true }]); expect(sent[0].heard).toContain(`here you go (attached: ${name})`);
+
+    const turn: any = { id: "aaaaaaaad010", blocks: [] }, d: any = { id: "ef".repeat(8), title: "Annika", ws: "", turnList: [turn], desk: { persona: ann.id, jobs: [] } };
+    const r: any = { turn, job: { id: "cd".repeat(8), kind: "call", thread: "", prompt: "", said: "", participation: "work", remote: { place: { thread: t.id, title: "#pictures", ws: "", wsName: "", device: "Far" }, heard: "", attached: sent[0].attached } }, stopped: false, errands: 0, bump() {} };
+    const seen = await desks.picturesFor(d, r); expect(seen.missing).toEqual([]); expect(seen.images.map((x) => readFileSync(x.file).equals(PNG))).toEqual([true]);
+    const adding = desks.teamHere(log, d, r, undefined, true).board({ title: "Broken board", file: name });
+    for (let i = 0; i < 100 && !r.want; i++) await Bun.sleep(5);
+    expect(r.want.team.input).toMatchObject({ name }); expect(readFileSync(r.offers.get(r.want.team.input.file)).equals(PNG)).toBe(true); r.want.state = "done"; r.want.report = '"- #1"'; await adding;
+
+    const ask = (over: object) => desks.serve(log, "elsewhere", { op: "desk", q: "asset", persona: ann.id, thread: t.id, job: "cd".repeat(8), id, offset: 0, ...over } as any);
+    expect(ask({})).toMatchObject({ size: PNG.length }); const other = chat.upload("image/png", PNG.toString("base64")).id;
+    expect(() => ask({ id: other })).toThrow("on no card"); expect(() => ask({ job: "00".repeat(8) })).toThrow("no longer following"); expect(() => ask({ persona: ben.id })).toThrow("no longer following"); // only what it was told of, and only that reply
+    rmSync(r.fetched.dir, { recursive: true, force: true });
+  } finally { desks.stopIn(log, t.id); await Bun.sleep(1200); link.mockRestore(); chat.del(log, t.id); }
+});
+
+test("an agent on this device finds earlier attachments by name, and a message of only a picture is not blank", async () => {
+  const t = chat.createChannel(log, { name: "earlier", agents: [ann.id] }), full = chat.kit.threads.get(t.id)!, id = "ab".repeat(8);
+  const said = (more: object): any => ({ id: Bun.hash(JSON.stringify(more)).toString(16).slice(0, 12), prompt: "", attachments: [], startedAt: 1, endedAt: 1, state: "done", blocks: [], rev: 0, quiet: true, message: { invited: [] }, ...more });
+  full.turnList.push(said({ attachments: [{ id, name: "image-1.png", mime: "image/png", size: 3 }] }), said({ prompt: "add it to the card" }));
+  expect(chat.saidHere(full.turnList.slice(-2))).toContain("The person: (attached: image-ababab.png)");
+  expect(desks.handedIn(full, [])).toEqual([{ id, name: "image-ababab.png", mime: "image/png", size: 3 }]);
+  const op = (attached: unknown) => (validPeerOp({ op: "desk", q: "call", persona: ann.id, prompt: "", said: "", heard: "", title: "x", thread: t.id, wsName: "", attached }) as any).attached;
+  const fine = { id, name: "a.png", mime: "image/png", size: 3 }; expect(op([fine])).toEqual([fine]);
+  expect(op([{ ...fine, name: "../a.png" }, { ...fine, mime: "image/svg+xml" }, { ...fine, id: "x" }, { ...fine, size: -1 }])).toBeUndefined();
+  chat.del(log, t.id);
 });

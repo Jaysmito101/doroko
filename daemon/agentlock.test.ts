@@ -23,16 +23,27 @@ test("agents share a workspace and run in others beside it", () => {
   lock.claim("a", "chat", "w1"); // the same run claiming again is not a conflict
 });
 
-test("a channel worker excludes other agents until its checkout is released", () => {
+test("a channel worker keeps out other channel work, and nobody else", () => {
   lock.claim("a", "chat", "frontend");
-  expect(() => lock.claim("b", "channel work", "frontend", true)).toThrow("workspace is busy");
-  lock.release("a");
-  lock.claim("b", "channel work", "frontend", true);
+  expect(lock.claimed("frontend")).toBe(false);
+  lock.claim("b", "channel work", "frontend", "channel"); // beside the person's own chat
+  expect(lock.claimed("frontend")).toBe(true);
   lock.pause("b", true);
-  expect(() => lock.claim("a", "chat", "frontend")).toThrow("workspace is busy");
-  lock.claim("a", "channel work", "backend", true);
+  expect(() => lock.claim("c", "channel work", "frontend", "channel")).toThrow("workspace is busy");
+  lock.release("a");
+  lock.claim("a", "chat", "frontend");
+  lock.claim("d", "channel work", "backend", "channel");
   lock.release("b");
-  lock.claim("c", "chat", "frontend");
+  lock.claim("c", "channel work", "frontend", "channel");
+});
+
+test("files being moved in keep everybody out for that moment", () => {
+  lock.claim("a", "chat", "frontend");
+  expect(() => lock.claim("b", "handover", "frontend", "all")).toThrow("workspace is busy");
+  lock.release("a");
+  lock.claim("b", "handover", "frontend", "all");
+  expect(() => lock.claim("a", "chat", "frontend")).toThrow("workspace is busy");
+  expect(() => lock.claim("c", "channel work", "frontend", "channel")).toThrow("workspace is busy");
 });
 
 test("releasing frees the workspace; the device limit (default 3) caps how many run at once", () => {

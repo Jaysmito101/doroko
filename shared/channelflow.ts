@@ -85,12 +85,18 @@ export function flowCoding(v: unknown): Coding | null {
 }
 
 export type WorkspaceJob =
-  | { do: "start"; run: string; ws: string; coding: Coding; text: string; verify?: string; previous?: string }
+  | { do: "start"; run: string; ws: string; coding: Coding; text: string; verify?: string; previous?: string; /** Whose worker it is, and for which card. */ by?: Actor; card?: { id: string; title: string } }
   | { do: "status" | "stop"; run: string }
   | { do: "patch"; run: string; offset: number }
   | { do: "apply"; run: string; ws: string; source: string; branch?: boolean }
   | { do: "offer"; run: string; keys: string[] }
   | { do: "drop"; run: string; branch: string };
+
+function workerOf(by: unknown, card: unknown): { by: Actor; card: { id: string; title: string } } | null {
+  if (!obj(by) || !obj(card) || !hex(by.id) || !text(by.name, 80) || !text(card.title, 140)) return null;
+  if (typeof card.id !== "string" || !/^[1-9]\d{0,8}$/.test(card.id)) return null;
+  return { by: { id: by.id, name: by.name }, card: { id: card.id, title: card.title } };
+}
 
 export function workspaceJob(v: unknown): WorkspaceJob | null {
   if (!obj(v) || !hex(v.run)) return null;
@@ -101,8 +107,8 @@ export function workspaceJob(v: unknown): WorkspaceJob | null {
   if (v.do === "offer" && Array.isArray(v.keys) && v.keys.length <= 50 && v.keys.every((k) => typeof k === "string" && /^[a-f0-9]{32}$/.test(k))) return { do: v.do, run, keys: v.keys };
   if (v.do === "drop" && typeof v.branch === "string" && /^doroko\/handover-[a-f0-9]{16}$/.test(v.branch)) return { do: v.do, run, branch: v.branch };
   if (v.do === "start" && id(ws, 32) && text(v.text, 4000)) {
-    const coding = flowCoding(v.coding);
-    if (coding && (v.verify === undefined || hex(v.verify)) && (v.previous === undefined || hex(v.previous))) return { do: v.do, run, ws, coding, text: v.text, ...(typeof v.verify === "string" ? { verify: v.verify } : {}), ...(typeof v.previous === "string" ? { previous: v.previous } : {}) };
+    const coding = flowCoding(v.coding), worker = v.by === undefined && v.card === undefined ? {} : workerOf(v.by, v.card);
+    if (coding && worker && (v.verify === undefined || hex(v.verify)) && (v.previous === undefined || hex(v.previous))) return { do: v.do, run, ws, coding, text: v.text, ...worker, ...(typeof v.verify === "string" ? { verify: v.verify } : {}), ...(typeof v.previous === "string" ? { previous: v.previous } : {}) };
   }
   return null;
 }

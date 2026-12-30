@@ -180,7 +180,7 @@ export function messageAt(t: Thread): number {
   const last = t.turnList.findLast((x) => !x.presence);
   return Math.max(last ? last.quiet ? last.startedAt : last.endedAt || last.startedAt : t.createdAt, t.queue?.at(-1)?.at ?? 0);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...agentRules(t), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.topic ? { topic: t.topic } : {}), ...(t.desk || isChannel(t) || familyThreads(t).some((x) => x.attendance) ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...agentRules(t), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.helper?.card ? { worker: { persona: t.helper.persona, card: t.helper.card } } : {}), ...(t.topic ? { topic: t.topic } : {}), ...(t.desk || isChannel(t) || familyThreads(t).some((x) => x.attendance) ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -563,14 +563,18 @@ export const nods = (x: Turn, since = 0, but?: string) => {
 };
 /** What the main agent of a conversation is called where others read it: only "the agent" would be read by a named agent as itself. */
 export const hostLabel = (t: Thread) => t.desk ? t.title : isChannel(t) ? "Someone" : `${agentName(t.agent)} (the main agent)`;
+/** What an agent calls something the person attached: the same wherever it reads of it. */
+export const attachedName = (a: Turn["attachments"][number]) => a.file ? a.name : `image-${a.id.slice(0, 6)}.${/\.(\w{1,5})$/.exec(a.name)?.[1] ?? "png"}`;
 export function saidHere(turns: Turn[], max = 16_000, host = "The agent", /** Gets the ones that fitted. */ used?: Turn[], /** The agent that reads this: its own lines say so. */ me?: string): string {
   const speaker = (x: Turn) => me && x.persona?.id === me && (x.guest || x.via === "persona") ? `You (${x.persona.name})` : !x.persona ? host : x.guest || x.via === "persona" || host === "The agent" || host === x.persona.name ? x.persona.name : `${host}, in the voice of ${x.persona.name}`;
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s, out: string[] = [];
   for (const x of [...turns].reverse()) {
     if (x.via === "compact" || x.presence) continue;
     const text = x.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
-    if (!text && (x.quiet && !x.prompt || x.participating)) continue;
-    const part = `${unprompted(x) || !x.prompt ? "" : `${x.via === "agent" ? "Another agent" : "The person"}: ${cut(x.prompt, 3000)}\n\n`}${x.message ? "" : x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
+    const files = unprompted(x) || !x.attachments?.length ? "" : `(attached: ${x.attachments.slice(0, 20).map(attachedName).join(", ")})`;
+    if (!text && (x.quiet && !x.prompt && !files || x.participating)) continue;
+    const asked = unprompted(x) ? "" : [cut(x.prompt, 3000), files].filter(Boolean).join(" ");
+    const part = `${asked && `${x.via === "agent" ? "Another agent" : "The person"}: ${asked}\n\n`}${x.message ? "" : x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
     if ((max -= part.length) < 0 && out.length) break;
     out.unshift(part); used?.push(x);
   }
@@ -735,6 +739,18 @@ function sharedNote(id: string, since: number): string {
 export function list(wsId?: string): ThreadSummary[] {
   load();
   return [...threads.values()].filter((t) => !t.desk && !t.helper && (!wsId || t.ws === wsId)).sort((a, b) => b.updatedAt - a.updatedAt).map(summary);
+}
+
+/** An agent's workers for cards on this device: not among the person's chats, but on that agent's page. */
+export function workers(persona: string): ThreadSummary[] {
+  load();
+  return [...threads.values()].filter((t) => t.helper?.card && t.helper.persona === persona).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50).map(summary);
+}
+export function markWorker(id: string, by: { id: string; name: string }, card: { id: string; title: string }) {
+  const t = own(id);
+  t.helper = { persona: by.id, for: id, card: card.id };
+  t.title = `#${card.id} ${card.title}`.slice(0, 80);
+  save(t); notify(t.ws, "chat");
 }
 
 /** The main agent reads every message, also those for somebody else: its reply shows once it does or says something. One that is surely for it shows at once. */
@@ -1120,7 +1136,7 @@ type SendArgs = RoundArgs & {
   participate?: true; tag?: string[]; only?: boolean;
   /** The person's standalone message in the same exchange as this worker. */
   exchange?: Turn;
-  /** via "round": who called it, and the person's message this began with. */ by?: string; said?: string;
+  /** via "agent": the name of the one that asked. via "round": who called it, and the person's message this began with. */ by?: string; said?: string;
   ws: string; agent: string; prompt: string; thread?: string; model?: string; effort?: string; images?: string[]; files?: string[]; mentions?: string[]; mentor?: boolean; queue?: boolean; autoContinue?: boolean; via?: "resume" | "steer" | "widget" | "compact" | "agent" | "event" | "answer" | "round";
   /** Delivered from the server's agent queue: report this job when the reply ends. */
   job?: string; origin?: "queue" | "handover";
@@ -1130,7 +1146,7 @@ type SendArgs = RoundArgs & {
   interrupted?: string;
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
   context?: string; contextTitle?: string;
-  /** Channel work reserves the workspace before taking its Git snapshot. */
+  /** Channel work claims the workspace from other channel work before taking its Git snapshot. */
   workspaceJob?: { id: string; finish(thread: Thread, turn: Turn): Promise<void> };
 };
 
@@ -1141,7 +1157,7 @@ function newConversation(a: SendArgs) {
   if (a.mentor) { t.mentor = true; t.learning = startMentor(); }
   if (a.autoContinue) t.autoContinue = true;
   // Keep a conversation and its side threads together when clearing old chats.
-  const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !x.desk && !x.helper && !isChannel(x) && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
+  const old = [...threads.values()].filter((x) => !x.running && !x.limitWait && !x.desk && (!x.helper || x.helper.card) && !isChannel(x) && !threadsBelow(x.id).some((c) => c.running || c.limitWait))
     .sort((p, q) => treeActiveAt(q) - treeActiveAt(p) || threadsAbove(p.id).length - threadsAbove(q.id).length).slice(LIMITS.threads);
   for (const o of old) { releaseTopics(o); clearTimeout(timers.get(o.id)); timers.delete(o.id); threads.delete(o.id); rmSync(join(dir(), o.id + ".json"), { force: true }); removeFiles(o); }
   return t;
@@ -1598,7 +1614,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } else { if (a.model) t.model = a.model; if (a.effort) t.effort = a.effort; }
 
   const turn: Turn = {
-    id: a.turnId ?? randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(a.exchange ? { via: "round" as const } : via ? { via } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
+    id: a.turnId ?? randomBytes(6).toString("hex"), prompt: a.prompt, startedAt: now, endedAt: 0, state: "running", blocks: [], rev: ++t.rev, ...(a.exchange ? { via: "round" as const } : via ? { via } : {}), ...(via === "agent" && a.by ? { by: a.by } : {}), ...(a.job ? { job: a.job } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}),
     ...(a.mentions?.length ? { mentions: a.mentions } : {}), ...(a.participating ? { participating: true as const } : {}),
     attachments: a.exchange ? [] : attachedTo(allImages, files),
   };
@@ -1758,7 +1774,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } catch (e) { br.close(); if (created) threads.delete(thread0.id); throw e; }
 
   const owner = a.workspaceJob?.id ?? `chat:${t.id}`;
-  try { agentlock.claim(owner, "chat", a.ws, !!a.workspaceJob); } catch (e) { br.close(); if (created) threads.delete(t.id); throw e; }
+  try { agentlock.claim(owner, "chat", a.ws, a.workspaceJob && "channel"); } catch (e) { br.close(); if (created) threads.delete(t.id); throw e; }
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }

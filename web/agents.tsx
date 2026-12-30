@@ -1,10 +1,10 @@
 import { MARKS } from "../shared/follow.ts";
 import { createPortal } from "preact/compat";
 import { useEffect, useState } from "preact/hooks";
-import type { Block, Turn } from "../shared/agentchat.ts";
+import type { Block, ThreadSummary, Turn } from "../shared/agentchat.ts";
 import { DESK_WS, type DeskPlace, type DeskView, type Speak } from "../shared/desk.ts";
 import { handleOf, refOf, taggedIn, type Persona, type PersonaState } from "../shared/persona.ts";
-import { rpc, toast, useLoad } from "./api.ts";
+import { ago, rpc, toast, useLoad } from "./api.ts";
 import { type AgentInfo, AgentPicker, useAgentChoice } from "./chat/picker.tsx";
 import { Composer, type Prefill, quoted } from "./chat/composer.tsx";
 import { sendMessage, Transcript, useThread } from "./chat/thread.tsx";
@@ -112,7 +112,7 @@ export function AgentPage({ p, desk, devices, nameOf, onChange, onProfile }: Ses
       {desk && <SessionOptions key={desk.thread} p={p} desk={desk} devices={devices} nameOf={nameOf} onChange={onChange} />}
     </header>
     {desk && call && <DeskStrip desk={desk} device={nameOf(desk.dev)} call={call} onFiles={onProfile} />}
-    {desk ? <DeskChat key={desk.thread} desk={desk} p={p} onChange={onChange} />
+    {desk ? <DeskChat key={desk.thread} desk={desk} p={p} devices={devices} onChange={onChange} />
       : <Empty icon="smile" title={home ? `Its session is on ${home}` : "Not started"}>{home ? "Bring that device online to see it or hand it over." : "Start its session to call it into your chats with @. It has one memory for all of them, and works through helpers: it never touches your files itself."}
         {devices.length > 0 && <Button primary onClick={() => setStarting(true)}>{home ? "Start a new session here" : "Start session"}</Button>}</Empty>}
     {starting && <EngineSheet title={`Start ${p.name}`} action="Start" devices={devices} hint="Fixed until you change it. Helpers use the agent and model of the chat they work for." onClose={() => setStarting(false)} onGo={async (dev, e) => { await rpc(dev, "persona.put", { persona: p }); await rpc(dev, "desk.start", { persona: p.id, ...e }); onChange(); }} />}
@@ -140,12 +140,28 @@ function DeskStrip({ desk, device, call, onFiles }: { desk: DeskOn; device: stri
     {desk.errands.map((e) => <span class="desk-pill" key={e.id}><Icon name="share" size={12} />Waiting for {e.device}<IconButton icon="x" label="Cancel this errand" onClick={() => void call("desk.cancel", { id: e.id })} /></span>)}
   </section>;
 }
-export function DeskChat({ desk, p, onChange, sourceLink }: { desk: DeskOn; p: Persona; onChange: () => void; sourceLink?: (place: DeskPlace) => string | undefined }) {
+/** Its workers for the cards of channels, on every online device: they are not among the person's own chats. */
+function Workers({ persona, name, devices }: { persona: string; name: string; devices: { id: string; name: string }[] }) {
+  const [open, setOpen] = useState(false), key = devices.map((d) => d.id).join(",");
+  const found = useLoad(async () => (await Promise.all(devices.map((d) => rpc<ThreadSummary[]>(d.id, "chat.threads", { worker: persona }).then(
+    (l) => l.filter((t) => t.worker?.persona === persona).map((t) => ({ ...t, dev: d.id, device: d.name })), // an older daemon answers with every chat
+    () => [])))).flat().sort((a, b) => b.updatedAt - a.updatedAt), [persona, key], 5000);
+  const list = found.data ?? [], running = list.filter((t) => t.running).length;
+  if (!list.length) return null;
+  return <div class="chat-presence">
+    <Button sm ghost icon="agent" onClick={() => setOpen(true)}>Workers · {running ? `${running} running` : list.length}</Button>
+    {open && createPortal(<Sheet title={`Workers of ${name}`} onClose={() => setOpen(false)} scrollable><div class="menu-list">{list.map((t) =>
+      <a class="menu-item" key={t.dev + t.id} href={href(["c", t.dev, t.ws, t.id])}><Icon name="agent" size={16} />
+        <span>{t.title}<small class="faint">{t.running ? "Running" : ago(t.updatedAt)} · {t.device}</small></span></a>)}</div></Sheet>, document.body)}
+  </div>;
+}
+export function DeskChat({ desk, p, devices, onChange, sourceLink }: { desk: DeskOn; devices: { id: string; name: string }[]; p: Persona; onChange: () => void; sourceLink?: (place: DeskPlace) => string | undefined }) {
   const name = p.name;
   const { turns, meta, error, refresh } = useThread(desk.dev, DESK_WS, desk.thread);
   const people = usePeople(desk.dev, !!meta?.agents), [prefill, setPrefill] = useState<Prefill>();
   useSeenThread(desk.dev, desk.thread);
   return <div class="chat desk-chat"><div class="chat-body">
+    <Workers persona={p.id} name={name} devices={devices} />
     {meta && <ChatParticipants dev={desk.dev} meta={meta} onChanged={() => void refresh()} />}
     {error && <Notice tone="danger">{error}</Notice>}
     {meta ? !turns.length ? <Empty icon="message" title={`Message ${name}`}>You can also tag @{handleOf(name)} in another chat.</Empty> :

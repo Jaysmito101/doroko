@@ -3,9 +3,12 @@ import { get } from "./workspaces.ts";
 import { agentPolicy } from "./policy.ts";
 
 /**
- * Track running agents and exclusive channel work. An exclusive claim bars other agents in the workspace.
+ * Track running agents and claims on a workspace. A "channel" claim only bars other channel work: the person's own agents run beside it.
+ * An "all" claim (files being moved in, for a moment) bars everything.
  */
-const holders = new Map<string, { mode: string; ws: string; root?: string; exclusive?: boolean; /** Only waiting for a helper, which counts instead. */ paused?: boolean }>();
+export type Scope = "channel" | "all";
+type Holder = { mode: string; ws: string; root?: string; scope?: Scope; /** Only waiting for a helper, which counts instead. */ paused?: boolean };
+const holders = new Map<string, Holder>();
 
 export const MAX_AGENTS = 8;
 const working = () => [...holders.values()].filter((h) => !h.paused);
@@ -18,19 +21,27 @@ function rootOf(ws: string) {
   } catch { return undefined; }
 }
 
-export function claim(owner: string, mode: string, ws: string, exclusive = false) {
+const overlaps = (h: Holder, ws: string, root?: string) =>
+  h.ws === ws || !!root && !!h.root && (root === h.root || root.startsWith(h.root + sep) || h.root.startsWith(root + sep));
+
+export function claim(owner: string, mode: string, ws: string, scope?: Scope) {
   const root = rootOf(ws);
   for (const [id, held] of holders) {
-    if (id === owner || !(exclusive || held.exclusive)) continue;
-    const overlaps = root && held.root && (root === held.root || root.startsWith(held.root + sep) || held.root.startsWith(root + sep));
-    if (held.ws === ws || overlaps) throw new Error("workspace is busy with another agent");
+    const bars = scope === "all" || held.scope === "all" || scope === "channel" && held.scope === "channel";
+    if (id !== owner && bars && overlaps(held, ws, root)) throw new Error("workspace is busy with another agent");
   }
   if (!holders.has(owner) && full()) throw new Error(`too many agent runs in progress (this device runs at most ${agentPolicy().max} at once)`);
-  holders.set(owner, { mode, ws, root, exclusive });
+  holders.set(owner, { mode, ws, root, scope });
 }
 
 export function release(owner: string) { holders.delete(owner); }
 export function pause(owner: string, on: boolean) { const h = holders.get(owner); if (h) h.paused = on; }
+
+/** Does channel work have to wait for this workspace? */
+export function claimed(ws: string) {
+  const root = rootOf(ws);
+  return [...holders.values()].some((h) => !!h.scope && overlaps(h, ws, root));
+}
 
 /** What is running in this workspace, or (no workspace given) the first thing running anywhere: the shape the dashboard has always read. */
 export function active(ws?: string) {

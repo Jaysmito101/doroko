@@ -632,7 +632,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.ws !== undefined && (!Array.isArray(p.ws) || p.ws.length > 100 || !p.ws.every((x) => typeof x === "string" && x.length > 0 && x.length <= 100 && !CTRL.test(x)))) return null;
       return { from, limit, ...(p.thread ? { thread: p.thread } : {}), ...(p.kind ? { kind: p.kind } : {}), ...(p.find ? { find: p.find } : {}), ...(p.ws ? { ws: p.ws } : {}) };
     }
-    case "chat.threads": { if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
+    case "chat.threads": { if (p.worker !== undefined) return typeof p.worker === "string" && HEX16.test(p.worker) ? { worker: p.worker } : null; if (p.ws === undefined) return {}; const w = ws(); return w ? { ws: w } : null; }
     case "chat.thread": {
       const rev = int(p.rev, 0, 1e9, 0);
       return typeof p.thread === "string" && HEX16.test(p.thread) && rev !== null ? { thread: p.thread, rev } : null;

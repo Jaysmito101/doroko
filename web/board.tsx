@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
-import { CARD, CARD_STATES, PRIORITIES, eventText, inColumn, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
+import { CARD, CARD_STATES, PRIORITIES, eventText, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
 import { YOU } from "../shared/follow.ts";
 import { ago, fmtSize, rpc, toast } from "./api.ts";
 import { MediaCard, MediaThumb } from "./chat/bridgeblocks.tsx";
@@ -17,6 +17,8 @@ type Option = { value: string; label: string };
 const STATES = Object.keys(CARD_STATES) as CardState[];
 const LEVELS: Option[] = [{ value: "", label: "No priority" }, ...Object.entries(PRIORITIES).map(([value, label]) => ({ value, label }))];
 const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", qa: "Nothing to test", done: "Nothing finished yet" };
+const BOARD_BATCH = 40;
+const newBoardPages = () => Object.fromEntries(STATES.map((s) => [s, BOARD_BATCH])) as Record<CardState, number>;
 
 const filesOf = (l?: DataTransfer | null) => Array.from(l?.files ?? []);
 /** Files to send, checked before anything is uploaded: null when they cannot go (said why). */
@@ -100,9 +102,33 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   const [detail, setDetail] = useState<CardDetail>(), [revision, setRevision] = useState<number>(), [editing, setEditing] = useState(false), [worker, setWorker] = useState<{ state: string; note?: string; thread?: string }>();
   const [summary, setSummary] = useState("");
   const [mine, setMine] = useState<Card[]>(), [open, setOpen] = useState(""), [adding, setAdding] = useState<CardState | "">(""), [over, setOver] = useState("");
+  const [search, setSearch] = useState(""), [pages, setPages] = useState<Record<CardState, number>>(newBoardPages);
   useEffect(() => setMine(undefined), [meta.board]); // what the device says wins over what the last change returned
   const cards = mine ?? meta.board ?? [], members = meta.participants ?? [];
-  const selected = cards.find((c) => c.id === open);
+  const index = useMemo(() => {
+    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], qa: [], done: [] }, byId = new Map<string, Card>(), text = new Map<string, string>();
+    const priorityOrder = Object.keys(PRIORITIES);
+    for (const card of cards) {
+      columns[card.state].push(card);
+      byId.set(card.id, card);
+      text.set(card.id, [card.id, `#${card.id}`, card.title, card.note, card.who?.name, card.priority ? PRIORITIES[card.priority] : "", CARD_STATES[card.state]].filter(Boolean).join(" ").toLocaleLowerCase());
+    }
+    for (const state of STATES) columns[state].sort((a, b) => state === "done"
+      ? b.at - a.at
+      : (a.priority ? priorityOrder.indexOf(a.priority) : priorityOrder.length) - (b.priority ? priorityOrder.indexOf(b.priority) : priorityOrder.length));
+    return { columns, byId, text };
+  }, [cards]);
+  const memberById = useMemo(() => new Map(members.map((p) => [p.id, p] as const)), [members]);
+  const selected = index.byId.get(open);
+  const query = search.trim().toLocaleLowerCase();
+  const filtered = useMemo(() => {
+    if (!query) return index.columns;
+    const terms = query.split(/\s+/).filter(Boolean);
+    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], qa: [], done: [] };
+    for (const state of STATES) columns[state] = index.columns[state].filter((card) => terms.every((term) => index.text.get(card.id)?.includes(term)));
+    return columns;
+  }, [index, query]);
+  const matchCount = query ? STATES.reduce((total, state) => total + filtered[state].length, 0) : cards.length;
   const workerThread = selected?.flow?.active?.thread ?? worker?.thread;
   const call = cardFlow(dev, meta.id);
   const closeCard = () => { setOpen(""); setDetail(undefined); setRevision(undefined); setEditing(false); setWorker(undefined); setSummary(""); };
@@ -121,18 +147,25 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
     try { setMine((await rpc<{ board: Card[] }>(dev, "channel.card", { thread: meta.id, ...c })).board); onChanged(); return true; }
     catch (e) { toast((e as Error).message, true); onChanged(); return false; }
   };
-  const face = (who: { id: string }) => { const p = members.find((x) => x.id === who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
+  const face = (who: { id: string }) => { const p = memberById.get(who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
   return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big>
-    <div class="board">{STATES.map((s, i) => {
-      const list = inColumn(cards, s), next = STATES[i + 1];
+    <div class="board-shell">
+      <div class="board-toolbar">
+        <label class="board-search"><Icon name="search" size={16} /><span class="sr-only">Find cards by ID, title, note, assignee or priority</span>
+          <input type="search" aria-label="Find cards by ID, title, note, assignee or priority" placeholder="Find a card…" value={search} onInput={(e) => { setSearch(e.currentTarget.value); setPages(newBoardPages()); }} />
+        </label>
+        <span class="board-total" aria-live="polite">{query ? `${matchCount} matches` : `${cards.length} cards`}</span>
+      </div>
+      <div class="board">{STATES.map((s, i) => {
+      const list = filtered[s], visible = list.slice(0, pages[s]), next = STATES[i + 1];
       return <section key={s} class={`board-col ${s}${over === s ? " over" : ""}`} aria-label={CARD_STATES[s]} onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(""); }}
         onDrop={(e) => { e.preventDefault(); setOver(""); const c = cards.find((x) => x.id === e.dataTransfer?.getData("text/plain")); if (c && c.state !== s) void put({ id: c.id, state: s }); }}>
         <header><h3>{CARD_STATES[s]}</h3><span class="board-count">{list.length}</span><IconButton icon="plus" label={`Add a card to ${CARD_STATES[s]}`} onClick={() => { setOpen(""); setAdding(s); }} /></header>
         <div class="board-list">
           {adding === s && <CardForm key="new" dev={dev} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
-          {!list.length && adding !== s && <p class="board-none">{EMPTY[s]}</p>}
-          {list.map((c) => {
-            const live = s === "doing" && members.find((x) => x.id === c.who?.id)?.status === "working";
+          {!list.length && adding !== s && <p class="board-none">{query ? "No matching cards" : EMPTY[s]}</p>}
+          {visible.map((c) => {
+            const live = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
             return <div key={c.id} class={"board-card" + (live ? " live" : "")} draggable onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
               <button type="button" class="board-open" onClick={() => { setAdding(""); setOpen(c.id); }}>
                 <span class="board-id">#{c.id}</span><b>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
@@ -145,9 +178,11 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
               {next && <IconButton icon={next === "done" ? "check" : "arrow-right"} label={`Move to ${CARD_STATES[next]}`} onClick={() => void put({ id: c.id, state: next })} />}
             </div>;
           })}
+          {visible.length < list.length && <div class="board-more"><span class="faint small">Showing {visible.length} of {list.length}</span><Button sm ghost onClick={() => setPages((now) => ({ ...now, [s]: now[s] + BOARD_BATCH }))}>Show {Math.min(BOARD_BATCH, list.length - visible.length)} more</Button></div>}
         </div>
       </section>;
-    })}</div>
+      })}</div>
+    </div>
   </Sheet>}
   {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable>
     {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :

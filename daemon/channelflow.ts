@@ -84,7 +84,7 @@ async function start(logger: Logger, t: Thread, card: Card, a: Extract<FlowInput
   try {
     const result = work.thread
       ? await workspaceCall<JobStatus>(logger, dev, { do: "status", run })
-      : await workspaceCall<JobStatus>(logger, dev, { do: "start", run, ws, coding, ...(a.qa && latest ? { verify: latest.run } : latest && latest.dev === dev && latest.ws === ws ? { previous: latest.run } : {}), text: (a.qa ? "Test channel revision " + a.qa + ". Report commands, outcomes and any failures. Leave project files unchanged.\n" : "Channel task. Report changes and tests when done.\n") + ("Card #" + card.id + ": " + card.title + "\n" + (card.note ?? "") + "\n\n" + a.text) });
+      : await workspaceCall<JobStatus>(logger, dev, { do: "start", run, ws, coding, by, card: { id: card.id, title: card.title }, ...(a.qa && latest ? { verify: latest.run } : latest && latest.dev === dev && latest.ws === ws ? { previous: latest.run } : {}), text: (a.qa ? "Test channel revision " + a.qa + ". Report commands, outcomes and any failures. Leave project files unchanged.\n" : "Channel task. Report changes and tests when done.\n") + ("Card #" + card.id + ": " + card.title + "\n" + (card.note ?? "") + "\n\n" + a.text) });
     if (result.thread && work.thread !== result.thread) {
       work.thread = result.thread;
       change(t, card, by, "started work in " + name + " on " + device);

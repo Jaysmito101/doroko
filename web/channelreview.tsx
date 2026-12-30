@@ -4,6 +4,7 @@ import type { FlowInput, Rules } from "../shared/channelflow.ts";
 import { rpc, toast } from "./api.ts";
 import { FileList, PatchDiff } from "./patchchanges.tsx";
 import { splitDiff } from "./patchmodel.ts";
+import { href } from "./router.ts";
 import { Button, Empty, Field, Notice, Select, Sheet, Spinner } from "./ui.tsx";
 
 export type CardDetail = { card: Card; rules: Rules; blockers: string[] };
@@ -59,7 +60,7 @@ export function ChannelReview({ detail, revision, workspaces, call, onChange, on
   return <Sheet title={"Revision " + revision + " · #" + card.id} onClose={onClose} large big scrollable>
     <div class="stack">
       <p>{record.summary}</p>
-      <p class="faint small">{record.by.name} · {record.name} · {record.device}</p>
+      <p class="faint small">{record.by.name} · {record.name} · {record.device}{record.thread && <> · <a href={href(["c", record.dev, record.ws, record.thread])}>Open worker chat</a></>}</p>
       {error && <Notice tone="warn">{error}</Notice>}
       {patch === undefined && !error && <Spinner />}
       {patch !== undefined && (selected ? <div class="channel-diff">

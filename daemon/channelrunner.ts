@@ -76,7 +76,7 @@ function status(run: string): JobStatus {
   const pending = queued.get(run);
   const { patch: _, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
   if (record.state === "running" && !started.has(run) && !record.thread) return { ...record, state: "error", note: "The device restarted before the worker opened." };
-  if (record.state === "running" && record.thread && !chat.list().some((t) => t.id === record.thread && t.running)) {
+  if (record.state === "running" && record.thread && !chat.kit.threads.get(record.thread)?.running) {
     return { ...record, state: "error", note: "The worker ended without saving its result." };
   }
   return record;
@@ -86,7 +86,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
   if (read(job.run)) return status(job.run);
   if (ownerPolicy().readOnly || !agentPolicy().enabled) throw new Error("Agent work is disabled on this device");
   const w = get(job.ws), owner = "channel:" + job.run;
-  try { lock.claim(owner, "channel work", w.id, true); }
+  try { lock.claim(owner, "channel work", w.id, "channel"); }
   catch (e) { return { state: "waiting", note: (e as Error).message }; }
   let launched = false;
   try {
@@ -111,7 +111,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     const cleanBase = !!origin && (await runGit(w.path, ["rev-parse", origin.head + "^{tree}"])).trim() === origin.tree;
     save(job.run, { state: "running" });
     const result = chat.send(logger, {
-      ...job.coding, ws: w.id, prompt: job.text, via: "agent",
+      ...job.coding, ws: w.id, prompt: job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
       workspaceJob: { id: owner, finish: async (thread, turn) => {
         const note = turn.blocks.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").slice(-4000);
         const end: Stored = { state: turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread: thread.id, note: snapshotError ? note + "\nNo Git baseline: " + snapshotError : note };
@@ -129,6 +129,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
       } },
     });
     launched = true;
+    if (job.by && job.card) chat.markWorker(result.id, job.by, job.card);
     save(job.run, { state: "running", thread: result.id });
     return { state: "running", thread: result.id };
   } catch (e) {

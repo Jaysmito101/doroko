@@ -7,12 +7,26 @@ import { ASK_LIMITS } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
 import { relPath, validNotesQuery, validateRpc } from "./rpc.ts";
 import { validDataChannelSdp } from "./protocol.ts";
+import { HANDED, type Handed } from "./desk.ts";
 import { validWidgetEvent } from "./widget.ts";
 import { validIceServers, type RtcIceServer } from "./rtcrpc.ts";
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 const HEX16 = /^[0-9a-f]{16}$/;
 const CTRL_NOT_TEXT = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/; // a script may hold newlines and tabs; nothing else odd
+
+/** What another device says is attached in a chat of its own. Anything odd is left out. */
+export function validHanded(v: unknown): Handed[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(-HANDED).flatMap((x): Handed[] => {
+    if (!x || typeof x !== "object") return [];
+    const { id, name, mime, size, file, now } = x as Record<string, unknown>;
+    if (typeof id !== "string" || !HEX16.test(id) || typeof name !== "string" || !name || name.length > 200 || /[\x00-\x1f\x7f/\\]/.test(name)) return [];
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) return [];
+    if (file !== true && !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime as string)) return [];
+    return [{ id, name, size, mime: file === true ? "application/octet-stream" : mime as string, ...(file === true ? { file } : {}), ...(now === true ? { now } : {}) }];
+  });
+}
 
 export const PEER_LIMITS = { command: 1200, message: 4000, timeoutMax: 120, timeoutDefault: 30 } as const;
 
@@ -58,7 +72,7 @@ export type FetchOp = { op: "fetch"; ws: string; path: string; fromWs: string; f
 export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "observe"; thread: string; cursor?: string; /** Of its own accord, not because the person asked for a watch. */ follow?: true }
   | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
-  | { q: "call"; delegated?: true; participation?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string; /** That chat is a channel. */ channel?: true }
+  | { q: "call"; delegated?: true; participation?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string; /** That chat is a channel. */ channel?: true; attached?: Handed[] }
   | { q: "updates"; thread: string; job: string; after: number }
   /** A piece of a file on a card of the channel, kept on the receiving device, that this agent is answering in. */
   | { q: "asset"; thread: string; job: string; id: string; offset: number }
@@ -165,7 +179,7 @@ export function validPeerOp(v: unknown): PeerOp | null {
     if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;
     const prompt = text(v.prompt, 8000), said = text(v.said, 8000), heard = text(v.heard, 20_000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread);
-    return prompt !== null && said !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "call", persona, prompt, said, heard, title, thread, wsName, ...(v.delegated === true ? { delegated: true as const } : {}), ...(v.participation === true ? { participation: true as const } : {}), ...(v.hints === true ? { hints: true as const } : {}), ...(typeof v.team === "string" && text(v.team, 6000) ? { team: v.team } : {}), ...(v.channel === true ? { channel: true as const } : {}) } : null;
+    return prompt !== null && said !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "call", persona, prompt, said, heard, title, thread, wsName, ...(v.delegated === true ? { delegated: true as const } : {}), ...(v.participation === true ? { participation: true as const } : {}), ...(v.hints === true ? { hints: true as const } : {}), ...(typeof v.team === "string" && text(v.team, 6000) ? { team: v.team } : {}), ...(v.channel === true ? { channel: true as const } : {}), ...(validHanded(v.attached).length ? { attached: validHanded(v.attached) } : {}) } : null;
   }
   if (v.op === "fetch") {
     const ws = typeof v.ws === "string" && ID.test(v.ws) ? v.ws : null;
