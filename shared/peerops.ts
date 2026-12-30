@@ -57,6 +57,10 @@ export type DeskOp = { op: "desk"; persona: string; dry?: boolean } & (
   | { q: "deliver"; thread: string; id: string; kind: "watch" | "later"; text: string }
   | { q: "call"; delegated?: true; participation?: true; prompt: string; said: string; heard: string; title: string; thread: string; wsName: string; hints?: true; team?: string; /** That chat is a channel. */ channel?: true }
   | { q: "updates"; thread: string; job: string; after: number }
+  /** A piece of a file on a card of the channel, kept on the receiving device, that this agent is answering in. */
+  | { q: "asset"; thread: string; job: string; id: string; offset: number }
+  /** A piece of a file the agent is putting on a card just now: only what it offered with that request. */
+  | { q: "piece"; job: string; id: string; offset: number }
   | { q: "poll"; job: string; /** The widget pages it has. */ have?: string[] }
   | { q: "stop"; job: string }
   /** What the person did in a widget of the reply it follows. */
@@ -145,6 +149,11 @@ export function validPeerOp(v: unknown): PeerOp | null {
     if (v.q === "look") { const prompt = text(v.prompt, 1000, false), heard = text(v.heard, v.opened === true ? 10_000 : 4000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread); return prompt !== null && heard !== null && title !== null && wsName !== null && thread ? { op: "desk", q: "look", persona, prompt, heard, title, thread, wsName, ...(v.named === true ? { named: true as const } : {}), ...(v.random === true ? { random: true as const } : {}), ...(v.opened === true ? { opened: true as const } : {}), ...(typeof v.brought === "string" && text(v.brought, 60) ? { brought: v.brought } : {}) } : null; }
     if (v.q === "forget") { const l = Array.isArray(v.threads) && v.threads.length <= 200 ? v.threads.map(id) : []; return l.length && l.every(Boolean) ? { op: "desk", q: "forget", persona, threads: l as string[] } : null; }
     if (v.q === "updates") { const thread = id(v.thread); return job && thread && typeof v.after === "number" && Number.isSafeInteger(v.after) && v.after >= 0 ? { op: "desk", q: "updates", persona, thread, job, after: v.after } : null; }
+    if (v.q === "asset" || v.q === "piece") {
+      const thread = id(v.thread), file = id(v.id), offset = typeof v.offset === "number" && Number.isSafeInteger(v.offset) && v.offset >= 0 ? v.offset : null;
+      if (!job || !file || offset === null) return null;
+      return v.q === "piece" ? { op: "desk", q: "piece", persona, job, id: file, offset } : thread ? { op: "desk", q: "asset", persona, thread, job, id: file, offset } : null;
+    }
     if (v.q === "posted") { const said = text(v.text, 600, false); return job && said !== null ? { op: "desk", q: "posted", persona, job, text: said } : null; }
     if (v.q !== "call") return null;
     const prompt = text(v.prompt, 8000), said = text(v.said, 8000), heard = text(v.heard, 20_000), title = text(v.title, 100), wsName = text(v.wsName, 100), thread = id(v.thread);

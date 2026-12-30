@@ -79,6 +79,11 @@ export function roomKeep(root: string, source: string, raw: string) {
   mkdirSync(dirname(full), { recursive: true }); copyFileSync(source, full);
   return { path, size };
 }
+/** The same, where a copy that is there already will do. */
+export function roomKeepOnce(root: string, source: string, raw: string) {
+  const path = roomPath(raw), full = resolveWriteTarget(root, path), size = statSync(source).size;
+  return existsSync(full) && statSync(full).size === size ? { path, size } : roomKeep(root, source, path);
+}
 export const roomFile = (root: string, raw: string) => { const f = fileIn(root, raw); return { ...f, name: basename(f.path), mime: IMAGE_MIME[extname(f.path).slice(1).toLowerCase()] }; };
 
 export const roomText = (root: string, raw: string) => textIn(root, raw).text;

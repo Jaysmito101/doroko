@@ -1,3 +1,4 @@
+import { isChannel } from "../../shared/channel.ts";
 import { Preview } from "../local.tsx";
 import type { ComponentChildren } from "preact";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -292,7 +293,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
   const usage = turn.via === "persona" ? "" : usageLine(turn), ended = turn.via === "persona" ? turn.startedAt : turn.endedAt, speaker: Speaker | undefined = turn.persona ? { name: turn.persona.name, persona: turn.persona } : at.who, failed = steps.filter((s) => s.status === "error").length;
   return (
     <div class={"msg reply" + (running ? " is-live" : watched.current && latest && turn.state === "done" ? " landed" : "")}>
-      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" ? "out of the blue" : asker && <To dev={at.devId} name={asker} p={askedBy} />} time={turn.state === "running" ? 0 : ended}>
+      {speaker && <Head face={speaker.persona ? <RefAvatar dev={at.devId} p={speaker.persona} size={22} /> : <AgentMark agent={speaker.agent ?? ""} name={speaker.name} />} name={speaker.name} onWho={speaker.persona && (() => setProfile(true))} more={turn.via === "persona" ? !isChannel({ ws: at.wsId }) && "out of the blue" : asker && <To dev={at.devId} name={asker} p={askedBy} />} time={turn.state === "running" ? 0 : ended}>
         {scheduledTask !== undefined && <button type="button" class="desk-meta-toggle desk-scheduled" aria-expanded={showTask} onClick={() => setShowTask(!showTask)}>
           <Icon name="calendar" size={12} /> Scheduled
         </button>}

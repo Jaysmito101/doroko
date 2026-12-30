@@ -10,7 +10,7 @@ test("an agent shares chat, triggers and the ways to show and ask with a normal 
   expect(ids({ mind: {} }).sort()).toEqual(["agents", "ask", "chat", "code", "devices", "helper", "notify", "plan", "progress", "room", "triggers", "visual", "widget"]);
   for (const id of ["shell", "process", "remote", "secret", "tunnel", "tools", "checkpoint", "media", "review"]) expect(available(capability(id)!, mind)).toBe(false);
   for (const id of ["helper", "room"]) expect(ids({})).not.toContain(id);
-  expect(names({ mind: {} }, "chat")).toEqual(["people", "list", "search", "read", "send", "wait", "invite", "reading", "post", "react"]);
+  expect(names({ mind: {} }, "chat")).toEqual(["people", "list", "search", "read", "send", "wait", "invite", "reading", "post", "react", "board", "asset"]);
 });
 
 test("a chat's own agent can reach the person's agents only when there are some, and a mentor can neither message nor schedule", () => {

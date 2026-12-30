@@ -14,7 +14,7 @@ import { handleOf, hostNames, refOf, taggedIn, HOST, ROUND, type PersonaRef } fr
 import { mentions as namesAgent } from "../shared/desk.ts";
 import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote, undecided } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
-import { CHANNEL_AGENT, CHANNEL_WS, channelName, isChannel } from "../shared/channel.ts";
+import { CHANNEL_AGENT, CHANNEL_WS, CARD, boardView, changeBoard, channelName, isChannel, type Card, type CardChange, type CardEvent, type CardFile } from "../shared/channel.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
 import { chatFile, removeFile } from "./chatfiles.ts";
@@ -397,7 +397,7 @@ export async function widgetEvent(logger: Logger, id: string, widget: string, da
 function branchesOf(id: string): { threads?: ThreadSummary["threads"] } {
   const out: NonNullable<ThreadSummary["threads"]> = [];
   for (const c of threads.values()) if (c.branch?.parent === id) { const tree = [c, ...threadsBelow(c.id)]; out.push({
-    id: c.id, at: messageAt(c), ...(tree.length > 1 ? { below: tree.slice(1).filter((x) => x.turnList.length).map((x) => ({ id: x.id, at: messageAt(x) })) } : {}), turn: c.branch.turn, ...(c.branch.on ? { on: c.branch.on } : {}), title: c.title, turns: c.turnList.length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
+    id: c.id, at: messageAt(c), ...(tree.length > 1 ? { below: tree.slice(1).filter((x) => x.turnList.length).map((x) => ({ id: x.id, at: messageAt(x) })) } : {}), turn: c.branch.turn, ...(c.branch.on ? { on: c.branch.on } : {}), title: c.title, turns: c.turnList.filter((x) => !x.presence && !(x.participating && x.quiet && x.state !== "running" && !x.blocks.length)).length, running: tree.some((x) => x.running), updatedAt: c.updatedAt,
     ...(tree.some((x) => x.running && bridge.waiting(x.id)) ? { waiting: true } : {}), ...(c.turnList.length ? { last: (lastReplied(c.turnList) ?? c.turnList[0]!).state, preview: turnPreview(c.turnList.at(-1)) } : {}), resolved: resolvedOf(c),
   }); }
   return out.length ? { threads: out.sort((a, b) => b.updatedAt - a.updatedAt) } : {};
@@ -429,10 +429,10 @@ export function branch(logger: Logger, parentId: string, turnId: string, by?: { 
   if (onMessage && (!target.prompt.trim() && !target.attachments.length || target.via === "agent")) throw new Error("there is no message from you on this turn");
   if (!onMessage && !by && target.state === "running") throw new Error("wait for that reply to finish before opening a thread on it");
   // one thread per reply (agents open their own): asking again opens the one it already has
-  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && (target.message || (c.branch.on === "ask") === onMessage) && !c.branchCtx?.called && !c.branchCtx?.by);
-  if (existing && !by) return summary(existing);
+  const existing = [...threads.values()].find((c) => c.branch?.parent === parentId && c.branch.turn === turnId && (target.message || (c.branch.on === "ask") === onMessage) && !c.branchCtx?.called && (!c.branchCtx?.by || isChannel(p))); // in a channel one message has one thread, whoever opened it
+  if (existing && (!by || isChannel(p))) return summary(existing);
   if (p.desk || p.helper) throw new Error("side threads start from your own conversations");
-  if ([...threads.values()].filter((c) => c.branch?.parent === parentId).length >= 50) throw new Error("this conversation already has 50 threads");
+  if ([...threads.values()].filter((c) => c.branch?.parent === parentId).length >= (isChannel(p) ? 500 : 50)) throw new Error("this conversation already has as many threads as it can hold");
   const from = Math.min(p.compactedAt ?? 0, idx);
   const meta = { title: p.title, agent: agentName(p.agent), device: hostname(), workspace: wsLabel(p.ws) };
   const earlier = p.summary && from > 0 ? `## Earlier in that conversation (summarised when it was compacted)\n\n${p.summary}\n\n` : "";
@@ -758,7 +758,7 @@ export function poll(id: string, rev: number): ThreadPoll {
   const turns = t.turnList.filter((x) => x.rev > rev).map((turn) => turn.participating && turn.state === "running" && !turn.place ?
     { ...turn, prompt: "", blocks: turn.blocks.filter((b) => b.k !== "text"), ...(onlyReading(t, turn) ? { quiet: true as const } : {}) } : turn);
   const origin = branchOrigin(t);
-  return { thread: { ...summary(t), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
+  return { thread: { ...summary(t), ...(isChannel(t) && !t.branch ? { board: boardView(t.board ?? []) } : {}), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
 }
 
 function branchOrigin(t: Thread): ThreadSummary["branchOrigin"] {
@@ -773,8 +773,17 @@ function branchOrigin(t: Thread): ThreadSummary["branchOrigin"] {
 
 /** Stored pictures and videos a block shows. */
 const mediaIds = (b: Block): string[] => b.k === "media" ? [b.id] : b.k === "tool" ? (b.images ?? []).map((x) => x.id) : [];
+const boardFiles = (t: Thread) => (t.board ?? []).flatMap((c) => (c.files ?? []).map((f) => f.id));
+/** Whether a stored file is still part of a conversation: of a message, a reply or a card. Only those are served. */
+const inUse = (id: string) => [...threads.values()].some((t) => boardFiles(t).includes(id) || t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => mediaIds(b).includes(id))));
+/** Delete those that nothing shows any more. */
+function dropFiles(ids: string[]) {
+  const gone = ids.filter((id) => HEX.test(id) && !inUse(id));
+  if (gone.length) try { for (const f of readdirSync(updir())) if (gone.includes(f.slice(0, 16)) && f[16] === ".") rmSync(join(updir(), f), { force: true }); } catch { /* no folder */ }
+}
 function removeFiles(t: Thread) {
-  const shared = new Set([...threads.values()].filter((x) => x.id !== t.id).flatMap((x) => x.turnList.flatMap((y) => [...y.attachments.map((z) => z.id), ...y.blocks.flatMap(mediaIds)]))); // a message that also went to a side thread
+  threads.delete(t.id); dropFiles(boardFiles(t));
+  const shared = new Set([...threads.values()].filter((x) => x.id !== t.id).flatMap((x) => [...boardFiles(x), ...x.turnList.flatMap((y) => [...y.attachments.map((z) => z.id), ...y.blocks.flatMap(mediaIds)])])); // a message that also went to a side thread
   for (const turn of t.turnList) {
     const ids = [
       ...turn.attachments.map((a) => a.id).filter((id) => !shared.has(id)),
@@ -993,6 +1002,7 @@ export function pruneUploads(now = Date.now()): number {
         for (const b of x.blocks) for (const id of mediaIds(b)) used.add(id);
       }
       for (const q of t.queue ?? []) for (const id of q.images ?? []) used.add(id);
+      for (const id of boardFiles(t)) used.add(id);
     }
     for (const f of readdirSync(updir())) {
       const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp|mp4|webm|document)$/.exec(f);
@@ -1069,23 +1079,26 @@ export function saveMedia(buf: Buffer, name: string, caption?: string): { id: st
 export function image(id: string): { mime: string; size: number; data: string } {
   load();
   if (!HEX.test(id)) throw new Error("bad image id");
-  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => mediaIds(b).includes(id))))) throw new Error("unknown image");
+  if (!inUse(id)) throw new Error("unknown image");
   const { file, mime } = uploadPath(id);
   const buf = readFileSync(file);
   return { mime, size: buf.length, data: buf.toString("base64") };
+}
+
+export function mediaPath(id: string): { file: string; mime: string } {
+  if (HEX.test(id)) for (const [mime, ext] of [...MEDIA_MAGIC, documentType]) {
+    const file = join(updir(), `${id}.${ext}`);
+    if (existsSync(file)) return { file, mime };
+  }
+  throw new Error("media file is no longer on this device");
 }
 
 /** Fetch a media block saved to a chat thread, in chunks when larger than MAX_IMAGE. */
 export function media(id: string, offset?: number): { kind: "image" | "video" | "document"; mime: string; size: number; tooLarge: boolean; data: string } {
   load();
   if (!HEX.test(id)) throw new Error("bad media id");
-  if (![...threads.values()].some((t) => t.turnList.some((x) => x.attachments.some((a) => a.id === id) || x.blocks.some((b) => mediaIds(b).includes(id))))) throw new Error("unknown media");
-  let found: { file: string; mime: string } | null = null;
-  for (const [mime, ext] of [...MEDIA_MAGIC, documentType]) {
-    const file = join(updir(), `${id}.${ext}`);
-    if (existsSync(file)) { found = { file, mime }; break; }
-  }
-  if (!found) throw new Error("media file is no longer on this device");
+  if (!inUse(id)) throw new Error("unknown media");
+  const found = mediaPath(id);
   const st = statSync(found.file);
   const kind = mediaKind(found.mime);
   if (offset !== undefined) {
@@ -1173,6 +1186,45 @@ export function setChannel(logger: Logger, a: { thread: string; topic?: string; 
   if (a.topic !== undefined) { if (a.topic) t.topic = a.topic; else delete t.topic; }
   t.rev++; save(t); notify(t.ws, "chat");
   return summary(t);
+}
+
+/** A file becomes one a card can hold: checked and copied like the media of a reply. */
+export function cardFile(path: string, name: string): CardFile {
+  if (statSync(path).size > CARD.fileBytes) throw new Error(`${name} is larger than ${CARD.fileBytes / 1048576} MB`);
+  const { ext: _ext, caption: _caption, ...file } = saveMedia(readFileSync(path), name);
+  return file;
+}
+/** Add, change or (the person) delete a card on a channel's board. */
+export function setCard(t: Thread, c: CardChange, by: CardEvent["by"]): Card[] {
+  if (!isChannel(t) || t.branch) throw new Error("only a channel has a board");
+  const before = boardFiles(t);
+  try { t.board = changeBoard(t.board ?? [], c, by, Date.now(), String((t.cardCount ?? 0) + 1)); if (!c.id) t.cardCount = (t.cardCount ?? 0) + 1; } catch (e) { dropFiles((c.add ?? []).map((f) => f.id)); throw e; }
+  dropFiles(before); // those it no longer has
+  t.rev++; save(t); notify(t.ws, "chat");
+  return t.board;
+}
+/** Who did what to one card. */
+export function cardHistory(thread: string, id: string): { log: CardEvent[] } {
+  load();
+  const t = threads.get(thread), card = t && isChannel(t) ? t.board?.find((c) => c.id === id) : undefined;
+  if (!card) throw new Error("that card is not on the board (any more)");
+  return { log: card.log ?? [] };
+}
+/** The person's change. An agent that is given a card hears of it as a message of theirs in the channel; anything else starts nobody. */
+export async function personsCard(logger: Logger, { thread, who, add = [], ...c }: Omit<CardChange, "who" | "add"> & { thread: string; who?: string; /** Uploads (chat.file). */ add?: string[] }): Promise<{ board: Card[] }> {
+  load();
+  const t = threads.get(thread);
+  if (!t || !isChannel(t) || t.branch) throw new Error("unknown channel");
+  const to = who && who !== YOU ? hooks.desks?.presenceOf(t).find((p) => p.id === who) : undefined, had = t.board?.find((x) => x.id === c.id);
+  if (who && who !== YOU && !to) throw new Error("that agent is not in this channel: add it first");
+  const files: CardFile[] = [];
+  try { for (const id of add) files.push(cardFile(chatFile(id).path, chatFile(id).name)); }
+  catch (e) { dropFiles(files.map((f) => f.id)); throw e; } finally { add.forEach(removeFile); }
+  const before = new Set(t.board?.map((x) => x.id)), board = setCard(t, { ...c, ...(files.length ? { add: files } : {}), ...(who === undefined ? {} : { who: to ?? (who ? { id: YOU, name: "You" } : null) }) }, { id: YOU, name: "You" });
+  const card = board.find((x) => c.id ? x.id === c.id : !before.has(x.id));
+  if (to && card && card.state !== "done" && had?.who?.id !== to.id)
+    await converse(logger, { ws: t.ws, agent: t.agent, thread: t.id, participate: true, tag: [to.id], images: (card.files ?? []).filter((f) => f.kind === "image" && f.size <= LIMITS.imageBytes).slice(0, LIMITS.inlineImages).map((f) => f.id), prompt: `@${handleOf(to.name)} card #${card.id} on the board is yours: "${card.title}"${card.note ? `\n\n${card.note}` : ""}${card.files?.length ? `\n\nFiles on the card: ${card.files.map((f) => f.name).join(", ")}` : ""}` });
+  return { board: boardView(board) };
 }
 
 /** The coding agent of another chat posts an update in a channel (the person approved it). */

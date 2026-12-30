@@ -1,4 +1,5 @@
 import { EMOTES, REACTIONS } from "../../../shared/follow.ts";
+import { CARD, CARD_STATES, PRIORITIES, type CardState, type Priority } from "../../../shared/channel.ts";
 import { ApiError, spend, type Action, type Field, type Session, type TeamHooks } from "../types.ts";
 
 /** The person's agents, for whoever answers in a chat: its own coding agent, or one of them (daemon/team.ts). Part of the chat capability of both. */
@@ -22,8 +23,20 @@ export const react: Action = {
   input: [{ name: "mark", type: "enum", values: [...EMOTES], required: true, desc: EMOTES.map((e) => `${e} ${REACTIONS[e]}`).join(", ") }, { name: "to", type: "string", max: 61, desc: '"message": the one you answer (default). "answer": the coding agent\'s last reply. "@name": that agent\'s last reply.' }, { name: "note", type: "string", max: 90, desc: "Why, in a few words." }],
   run: (s, i) => { spend(s, "react", 6, "reactions"); return teamOf(s).react({ mark: i.mark, to: i.to, note: i.note }); },
 };
+export const board: Action = {
+  name: "board", method: "POST", path: "/board", summary: "The board of the channel you are answering in: who does what. With no input it shows the cards, with only an \"id\" that card and who did what to it. With \"id\" and anything else it changes that card, with a \"title\" and no id it adds one.", markdown: true,
+  input: [{ name: "id", type: "string", max: 10, desc: "The card to change: its number." }, { name: "title", type: "string", max: CARD.title, desc: "What is to be done, in one line." }, { name: "note", type: "text", max: CARD.note, desc: "Details, or the result when it is done. Replaces the old note." },
+    { name: "state", type: "enum", values: Object.keys(CARD_STATES), desc: "todo (default), doing or done. A card nobody has becomes yours with doing." }, { name: "priority", type: "enum", values: Object.keys(PRIORITIES), desc: "Only when it matters what comes first." }, { name: "file", type: "string", max: 200, desc: "One file to add, as evidence or material: the name of a picture, video or document on your reply (your helper puts it there with media.send), or a path in your home. At most 24 MB." }, { name: "who", type: "string", max: 60, desc: 'Whose it is: a member\'s name, "me", "person" or "nobody". They are not called by this: write their @name in your reply.' }],
+  run: (s, i) => { spend(s, "board", 20, "uses of the board"); return teamOf(s).board({ ...(i.id ? { id: i.id.replace(/^#/, "") } : {}), ...(i.priority ? { priority: i.priority as Priority } : {}), ...(i.title ? { title: i.title } : {}), ...(i.note === undefined ? {} : { note: i.note }), ...(i.state ? { state: i.state as CardState } : {}), ...(i.who ? { who: i.who } : {}), ...(i.file ? { file: i.file } : {}) }); },
+};
+export const asset: Action = {
+  name: "asset", method: "POST", path: "/asset", summary: "Save a file of a card (a screenshot, a video, a document) to your home, to look at it.",
+  input: [{ name: "id", type: "string", max: 10, required: true, desc: "The card's number." }, { name: "file", type: "string", max: 200, required: true, desc: "The file's name, as chat.board shows it." }],
+  answer: '{"path", "size", "note"}', run: (s, i) => { spend(s, "asset", 10, "files of cards"); return teamOf(s).asset({ id: i.id.replace(/^#/, ""), file: i.file }); },
+};
 export const post: Action = {
-  name: "post", method: "POST", path: "/post", summary: "Say something yourself in a side thread or the main conversation, without starting anyone, when the person wants it there and not here.",
-  input: [{ name: "message", type: "text", max: 12_000, required: true, desc: "Markdown. Then only say here, in a few words, that it is there." }, { name: "where", type: "string", max: 16, required: true, desc: '"thread": a new side thread of this chat, "main": the main conversation, or the id of one of its threads.' }],
-  answer: '{"thread", "link"}', run: (s, i) => { spend(s, "post", 4, "posts"); return teamOf(s).post({ message: i.message.trim(), where: i.where }); },
+  name: "post", method: "POST", path: "/post", summary: "Say something yourself in a side thread or the main conversation. In a channel, open threads of your own accord to keep details out of it; elsewhere when the person wants it there and not here.",
+  input: [{ name: "message", type: "text", max: 12_000, required: true, desc: "Markdown. Then only say here, in a few words, that it is there." }, { name: "where", type: "string", max: 16, required: true, desc: '"thread": a side thread of this chat, "main": the main conversation, or the id of one of its threads.' },
+    { name: "under", type: "string", max: 61, desc: 'With "thread": whose last message it goes under: "@Name", "person" or "me". In a channel, left out: the last message you read. A message that has a thread already gets no second one.' }],
+  answer: '{"thread", "link"}', run: (s, i) => { spend(s, "post", 4, "posts"); return teamOf(s).post({ message: i.message.trim(), where: i.where, ...(i.under ? { under: i.under } : {}) }); },
 };

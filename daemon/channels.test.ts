@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CHANNEL_AGENT, CHANNEL_WS, channelName } from "../shared/channel.ts";
+import { CHANNEL_AGENT, CHANNEL_WS, changeBoard, channelName, eventText, inColumn } from "../shared/channel.ts";
 import { validateRpc } from "../shared/rpc.ts";
 import { validPeerOp } from "../shared/peerops.ts";
 
@@ -23,6 +23,7 @@ beforeAll(() => {
   P.setSettings({ enabled: true, updatedAt: Date.now() });
   [ann, ben] = ["Annika", "Benno"].map((name) => { const p = P.create({ name, voice: "calm", work: ["maps"], field: "maps" }, "you"); P.setHome(p.id, "elsewhere"); return P.get(p.id)!; });
 });
+const YOU_REF = { id: "you", name: "You" };
 const members = (t: { id: string }) => chat.poll(t.id, 0).thread.participants?.map((p) => p.name).sort();
 
 test("a channel's name is short, lower-case and without spaces", () => {
@@ -68,4 +69,110 @@ test("requests are checked", () => {
   expect(v("chat.send", send)).toMatchObject({ thread: id }); for (const bad of [{ thread: undefined }, { participate: undefined }, { agent: "codex" }, { queue: true }, { mentions: ["a.ts"] }]) expect(v("chat.send", { ...send, ...bad })).toBeNull();
   expect(v("chat.send", { ...send, ws: "w1" })).toBeNull();
   const call = { op: "desk", q: "call", persona: id, prompt: "p", said: "", heard: "", title: "#a", thread: id, wsName: "" }; expect(validPeerOp({ ...call, channel: true })).toMatchObject({ channel: true }); expect(validPeerOp({ ...call, channel: "x" })).not.toHaveProperty("channel");
+});
+
+test("the board: the person and the members add, take and move cards", async () => {
+  const { team, asked } = await import("./team.ts"), t = chat.createChannel(log, { name: "board", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!, as = (p: any, at = full) => team(log, at, () => "x", { persona: p.id, name: p.name, left: 0 });
+  expect(chat.poll(t.id, 0).thread.board).toEqual([]); expect(await as(ann).board({})).toBe("The board is empty.");
+  expect(await as(ann).board({ title: "Build the tiles", who: "me" })).toMatch(/^- #1 \[todo\] Annika: Build the tiles$/); const id = full.board![0]!.id;
+  await asked(as(ann), { do: "board", input: { id, state: "doing", note: "half way" } }); expect(full.board![0]).toMatchObject({ state: "doing", note: "half way", who: { id: ann.id } });
+  await expect(as(ben).board({ id, who: "me" })).rejects.toThrow("Annika is working on that card"); await expect(as(ben).board({ id: "999", state: "done" })).rejects.toThrow("not on the board"); await expect(as(ben).board({ title: "x", who: "Carla" })).rejects.toThrow("member of this channel"); await expect(as(ben).board({ state: "done" })).rejects.toThrow("needs a title");
+  await expect(asked(as(ann), { do: "board", input: { id, state: "gone" } })).rejects.toThrow("invalid"); await expect(asked(as(ann), { do: "board", input: { title: "a".repeat(200) } })).rejects.toThrow("invalid");
+
+  const before = full.turnList.length; await chat.personsCard(log, { thread: t.id, title: "Check the logs" }); expect(full.turnList).toHaveLength(before);
+  const logs = full.board![1]!.id; await as(ben).board({ id: logs, state: "doing" }); expect(full.board![1]!.who!.name).toBe("Benno"); // nobody's: whoever starts has it
+  await chat.personsCard(log, { thread: t.id, title: "Write the notes", who: ben.id }); expect(full.turnList.at(-1)!.prompt).toContain('@Benno card #3 on the board is yours: "Write the notes"');
+  await expect(chat.personsCard(log, { thread: t.id, title: "x", who: "00".repeat(8) })).rejects.toThrow("not in this channel");
+  const note = desks.readingNote(full, ann, []); expect(note).toContain(`- #${logs} [doing] Benno: Check the logs`); expect(note).not.toContain("half way");
+
+  const side = chat.branch(log, t.id, full.turnList.at(-1)!.id, undefined, "ask"), inside = chat.kit.threads.get(side.id)!; await as(ann, inside).board({ id, state: "done", note: "412 tiles" });
+  expect(full.board![0]).toMatchObject({ state: "done", note: "412 tiles" }); expect(inside.board).toBeUndefined(); expect(chat.poll(side.id, 0).thread.board).toBeUndefined(); expect(desks.readingNote(full, ann, [])).not.toContain("Build the tiles");
+  await chat.personsCard(log, { thread: t.id, id, remove: true }); expect(full.board).toHaveLength(2);
+  const other = chat.createChannel(log, { name: "elsewhere", agents: [ann.id] }); expect(chat.kit.threads.get(other.id)!.board).toBeUndefined();
+  const plain = { ...full, id: "cd".repeat(8), ws: "w1", board: undefined }; chat.kit.threads.set(plain.id, plain as any); await expect(as(ann, plain as any).board({})).rejects.toThrow("only a channel"); chat.kit.threads.delete(plain.id);
+});
+
+test("a full board lets go of what was finished first, never of open work", () => {
+  const card = (n: number, state: "todo" | "done") => ({ id: String(n).padStart(6, "0"), title: `c${n}`, state, at: 1000 - n }), full = Array.from({ length: 100 }, (_, n) => card(n, n < 98 ? "todo" : "done"));
+  const next = changeBoard(full, { title: "new" }, YOU_REF, 5000, "7"); expect(next).toHaveLength(100); expect(next.some((c) => c.title === "c99")).toBe(false); expect(next.some((c) => c.title === "c98")).toBe(true);
+  expect(() => changeBoard(full.map((c) => ({ ...c, state: "todo" as const })), { title: "new" }, YOU_REF, 5000, "7")).toThrow("full");
+  const two = changeBoard(changeBoard([], { title: "later" }, YOU_REF, 1, "1"), { title: "now", priority: "urgent" }, YOU_REF, 2, "2"); expect(inColumn(two, "todo").map((c) => c.title)).toEqual(["now", "later"]); expect(changeBoard(two, { id: "2", priority: null }, YOU_REF, 3, "3")[1]!.priority).toBeUndefined();
+  const v = (p: object) => validateRpc("channel.card" as any, { thread: "ab".repeat(8), ...p } as any) as any;
+  expect(v({ title: "x", who: "you" })).toMatchObject({ title: "x", who: "you" }); expect(v({ id: "7", who: "", note: "a\nb" })).toMatchObject({ who: "", note: "a\nb" });
+  for (const bad of [{}, { title: " " }, { title: "a\nb" }, { id: "0x" }, { remove: true }, { title: "x", state: "constructor" }, { title: "x", priority: "toString" }, { title: "x", who: "Annika" }, { id: "7", note: "n".repeat(1001) }]) expect(v(bad)).toBeNull();
+});
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"), MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom"), Buffer.alloc(300_000, 7)]);
+test("cards carry screenshots, videos and documents, which go with them", async () => {
+  const { receive, removeFile } = await import("./chatfiles.ts"), up = Array.from({ length: 5 }, () => crypto.randomUUID().replace(/-/g, "").slice(0, 16)), { team, asked } = await import("./team.ts"), rooms = await import("./rooms.ts"), { existsSync, readFileSync } = await import("node:fs");
+  const send = (n: number, name: string, buf: Buffer) => { const id = up[n]!, size = 144 * 1024, total = Math.ceil(buf.length / size); for (let i = 0; i < total; i++) receive(id, name, i, total, buf.subarray(i * size, (i + 1) * size).toString("base64")); return id; };
+  const t = chat.createChannel(log, { name: "files", agents: [ann.id] }), full = chat.kit.threads.get(t.id)!;
+  await chat.personsCard(log, { thread: t.id, title: "Fix the header", who: ann.id, add: [send(1, "shot.png", PNG), send(2, "bug.mp4", MP4)] });
+  const card = full.board![0]!, [shot, clip] = card.files!; expect(card.files!.map((f) => [f.kind, f.name])).toEqual([["image", "shot.png"], ["video", "bug.mp4"]]);
+  expect(full.turnList.at(-1)!).toMatchObject({ attachments: [{ id: shot!.id, mime: "image/png" }] }); expect(full.turnList.at(-1)!.prompt).toContain("Files on the card: shot.png, bug.mp4"); expect(desks.readingNote(full, ann, [])).toContain("[files: shot.png, bug.mp4]");
+  expect(chat.media(clip!.id).size).toBe(MP4.length); const stray = chat.saveMedia(PNG, "stray.png").id; expect(() => chat.media(stray)).toThrow("unknown media"); expect(() => chat.image(stray)).toThrow("unknown image"); chat.pruneUploads(Date.now() + 9e9); expect(chat.media(clip!.id).kind).toBe("video");
+  await expect(chat.personsCard(log, { thread: t.id, id: card.id, add: [send(3, "run.exe", Buffer.from("MZ\0\0"))] })).rejects.toThrow("unsupported"); expect(() => receive(up[3]!, "x", 0, 1, "aGk=")).not.toThrow(); removeFile(up[3]!); // the upload had been cleaned away
+
+  // an agent: what is on its reply or in its home, and looking at what is there
+  const file = (f: string) => { if (f !== "after.png") throw new Error("no such file"); const { ext: _e, ...x } = chat.saveMedia(PNG, f); return x; };
+  const me = team(log, full, () => "x", { persona: ann.id, name: "Annika", left: 0, file }); expect(await me.board({ id: card.id, state: "done", file: "after.png" })).toContain("[files: shot.png, bug.mp4, after.png]");
+  await expect(me.board({ id: "999", file: "after.png" })).rejects.toThrow("which card"); await expect(me.board({ id: card.id, file: "no.png" })).rejects.toThrow("no such file"); await expect(me.asset({ id: card.id, file: "nope" })).rejects.toThrow("shot.png, bug.mp4"); expect(await asked(me, { do: "asset", input: { id: card.id, file: "BUG.mp4" } })).toMatchObject({ id: clip!.id });
+  const got = await desks.pulled(async (offset) => { const b = MP4.subarray(offset, offset + 100_000); return { size: MP4.length, data: b.toString("base64") }; }); expect(got.equals(MP4)).toBe(true);
+  for (const bad of [{ size: 1e9, data: "aGk=" }, { size: 5, data: "" }, { size: 1, data: "aGVsbG8=" }, {}]) await expect(desks.pulled(async () => bad)).rejects.toThrow("whole");
+  for (const q of ["asset", "piece"]) expect(() => desks.serve(log, "elsewhere", { op: "desk", q, persona: ann.id, thread: t.id, job: "ab".repeat(8), id: clip!.id, offset: 0 } as any)).toThrow(); // it is answering nowhere
+  mkdirSync(rooms.roomOf(ann.id), { recursive: true }); const saved = rooms.roomKeepOnce(rooms.roomOf(ann.id), chat.mediaPath(clip!.id).file, "board/x-bug.mp4"); expect(rooms.roomKeepOnce(rooms.roomOf(ann.id), chat.mediaPath(clip!.id).file, saved.path)).toEqual(saved); expect(readFileSync(join(rooms.roomOf(ann.id), saved.path)).equals(MP4)).toBe(true);
+
+  // gone from the card: gone from the device, unless a message still shows it
+  const path = (id: string) => { try { return existsSync(chat.mediaPath(id).file); } catch { return false; } }, after = full.board![0]!.files![2]!.id;
+  await chat.personsCard(log, { thread: t.id, id: card.id, drop: [clip!.id] }); expect(path(clip!.id)).toBe(false); await chat.personsCard(log, { thread: t.id, id: card.id, remove: true }); expect(path(after)).toBe(false); expect(path(shot!.id)).toBe(true);
+  await chat.personsCard(log, { thread: t.id, title: "Next", add: [send(4, "last.png", PNG)] }); const last = full.board![0]!.files![0]!.id; chat.del(log, t.id); expect(path(last)).toBe(false); expect(path(shot!.id)).toBe(false);
+
+  const v = (p: object) => validateRpc("channel.card" as any, { thread: "ab".repeat(8), ...p } as any) as any, id = "cd".repeat(8);
+  expect(v({ id: "7", add: [id], drop: [id] })).toMatchObject({ add: [id], drop: [id] }); expect(v({ id: "7", add: ["../x"] })).toBeNull(); expect(v({ id: "7", add: Array(11).fill(id) })).toBeNull();
+  const op = { op: "desk", persona: id, job: id, id, offset: 0 }; expect(validPeerOp({ ...op, q: "piece" })).toEqual({ ...op, q: "piece" } as any); expect(validPeerOp({ ...op, q: "asset" })).toBeNull(); expect(validPeerOp({ ...op, q: "piece", offset: -1 })).toBeNull();
+  const small = { id, kind: "image" as const, name: "a.png", mime: "image/png", size: 1 }; expect(() => changeBoard([], { title: "x", add: Array.from({ length: 11 }, (_, n) => ({ ...small, id: String(n) })) }, YOU_REF, 1, "7")).toThrow("at most 10"); expect(() => changeBoard([], { title: "x", add: [{ ...small, size: 6e8 }] }, YOU_REF, 1, "7")).toThrow("500 MB");
+});
+
+test("an agent puts what is on its reply or in its home on a card, here and from another device", async () => {
+  const rooms = await import("./rooms.ts"), { existsSync } = await import("node:fs"), t = chat.createChannel(log, { name: "proof", agents: [ann.id] }), full = chat.kit.threads.get(t.id)!;
+  const home = rooms.roomOf(ann.id), { ext: _e, ...shot } = chat.saveMedia(PNG, "shot.png"); mkdirSync(home, { recursive: true }); writeFileSync(join(home, "clip.mp4"), MP4);
+  const turn: any = { id: "aaaaaaaad009", prompt: "", attachments: [], startedAt: 1, endedAt: 0, state: "running", rev: 0, blocks: [{ k: "media", ...shot }] }, d: any = { id: "ef".repeat(8), title: "Annika", ws: "", turnList: [turn], desk: { persona: ann.id, jobs: [] } };
+  const r = (job: object): any => ({ turn, job: { id: "cd".repeat(8), kind: "call", thread: t.id, turn: "x", at: 1, prompt: "", said: "", participation: "work", ...job }, place: { t: full, turn }, stopped: false, errands: 0, done: Promise.resolve(), bump() {} });
+  const here = desks.teamHere(log, d, r({}), full, true); await here.board({ title: "Proof", file: "shot.png" }); expect(await here.board({ id: "1", file: "clip.mp4" })).toContain("[files: shot.png, clip.mp4]"); expect(full.board![0]!.files![0]!.id).toBe(shot.id);
+  await expect(here.board({ id: "1", file: "../policy.json" })).rejects.toThrow("nothing by that name"); const got = await here.asset({ id: "1", file: "clip.mp4" }) as any; expect(got.path).toBe("board/1-clip.mp4"); expect(existsSync(join(home, got.path))).toBe(true);
+
+  const away = r({ remote: { place: { thread: t.id, title: "#proof", ws: "", wsName: "", device: "Far" }, heard: "" } }), there = desks.teamHere(log, d, away, undefined, true), sent = there.board({ id: "1", file: "clip.mp4" });
+  for (let i = 0; i < 50 && !away.want; i++) await Bun.sleep(5);
+  const { file, name } = away.want.team.input; expect(away.want.team.do).toBe("board"); expect(name).toBe("clip.mp4"); expect([...away.offers.keys()]).toEqual([file]); // that and nothing else can be fetched
+  away.want.state = "done"; away.want.report = JSON.stringify("- #1"); expect(await sent).toBe("- #1"); expect(away.offers.size).toBe(0);
+  chat.del(log, t.id);
+});
+
+test("a card remembers who did what", async () => {
+  const { team } = await import("./team.ts"), t = chat.createChannel(log, { name: "history", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!, as = (p: any) => team(log, full, () => "x", { persona: p.id, name: p.name, left: 0 });
+  await chat.personsCard(log, { thread: t.id, title: "Tiles", priority: "high" }); await as(ann).board({ id: "1", state: "doing" }); await as(ben).board({ id: "1", note: "I can help" }); await as(ann).board({ id: "1", state: "done", note: "412 rebuilt" });
+  const said = () => chat.cardHistory(t.id, "1").log.map((e) => `${e.by.name} ${eventText(e)}${e.text ? `: ${e.text}` : ""}`), before = full.board![0]!.at;
+  expect(said()).toEqual(["You added it to To do: Tiles", "You set the priority to High", "Annika moved it from To do to Doing", "Annika took it", "Benno wrote a note: I can help", "Annika moved it from Doing to Done", "Annika changed the note: 412 rebuilt"]);
+  const look = await as(ben).board({ id: "1" }); expect(look).toContain("The person added it to To do: Tiles"); expect(look).toContain("Annika took it"); expect(full.board![0]!.at).toBe(before); expect(said()).toHaveLength(7); // looking changes nothing
+  await chat.personsCard(log, { thread: t.id, id: "1", state: "done" }); expect(said()).toHaveLength(7);
+  expect(chat.poll(t.id, 0).thread.board![0]).not.toHaveProperty("log"); expect(() => chat.cardHistory(t.id, "9")).toThrow("not on the board");
+  for (let i = 0; i < 80; i++) await as(ben).board({ id: "1", note: `n${i}` }); expect(said()).toHaveLength(60); expect(said()[0]).toContain("You added it"); expect(said().at(-1)).toContain("n79");
+});
+
+test("members open threads themselves, under what they are about, and only those in one read it", async () => {
+  const { team, asked } = await import("./team.ts"), [carla] = ["Carla"].map((name) => { const p = P.create({ name, voice: "calm", work: ["maps"], field: "maps" }, "you"); P.setHome(p.id, "elsewhere"); return P.get(p.id)!; }) as any[];
+  const t = chat.createChannel(log, { name: "threads", agents: [ann.id, ben.id, carla.id] }), full = chat.kit.threads.get(t.id)!, seats = (x: any) => Object.keys(x.attendance ?? {}).sort();
+  const say = (p: any, id: string, text: string) => full.turnList.push({ id, prompt: "", attachments: [], startedAt: Date.now(), endedAt: Date.now(), state: "done", via: "round", guest: true, persona: { id: p.id, name: p.name }, blocks: [{ k: "text", text }], rev: ++full.rev } as any);
+  const page = { id: "da".repeat(8), title: "own page", ws: "", turnList: [], desk: { persona: ann.id, jobs: [] } } as any, as = (p: any, at = full) => team(log, at, () => "aaaaaaaaae99", { persona: p.id, name: p.name, left: 0, desk: page }), of = (r: any) => chat.kit.threads.get(r.thread)!;
+  const mine = (await chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread: t.id, prompt: "Get the maps ready", participate: true })).turn!; say(ben, "aaaaaaaaae01", "I take the tiles."); full.turnList.push({ id: "aaaaaaaaae99", prompt: "", attachments: [], startedAt: Date.now(), endedAt: 0, state: "running", participating: true, guest: true, persona: { id: ann.id, name: "Annika" }, blocks: [], rev: ++full.rev } as any);
+
+  const one = of(await as(ann).post({ where: "thread", message: "Which zoom levels?" })); expect(one.branch).toMatchObject({ parent: t.id, turn: "aaaaaaaaae01" }); expect(seats(one)).toEqual([ann.id, ben.id].sort()); expect(one.turnList.at(-1)!.blocks[0]).toMatchObject({ text: "Which zoom levels?" });
+  desks.bringGuests(one); expect(seats(one)).not.toContain(carla.id); expect(of(await as(ben).post({ where: "thread", under: "me", message: "All of them" })).id).toBe(one.id); // the same thread
+  expect(chat.branch(log, t.id, "aaaaaaaaae01").id).toBe(one.id); // the person's click opens that one too
+  await as(ben, one).post({ where: "main", message: "Tiles: all levels, done by noon." }); expect(page.turnList).toEqual([]); expect(full.turnList.at(-1)!.blocks[0]).toMatchObject({ text: "Tiles: all levels, done by noon." }); await expect(as(ben, one).post({ where: "thread", message: "x" })).rejects.toThrow("thread already");
+  desks.callNamed(one, "@Carla can you check?", ben.id); expect(seats(one)).toContain(carla.id); expect(full.turnList.filter((x) => x.presence)).toHaveLength(3); // she was a member: nothing to announce
+
+  const two = of(await asked(as(ann), { do: "post", input: { where: "thread", under: "person", message: "@Carla, a detail" } })); expect(two.branch!.turn).toBe(mine); expect(seats(two)).toEqual([ann.id, carla.id].sort()); await expect(as(ann).post({ where: "thread", under: "@Nobody", message: "x" })).rejects.toThrow('"under"');
+  const note = desks.readingNote(full, ann, []), inside = desks.readingNote(one, ann, []); expect(note).toContain("Use threads of your own accord"); expect(inside).toContain("one of its threads"); expect(inside).not.toContain("of your own accord");
+  chat.del(log, t.id);
 });

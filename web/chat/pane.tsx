@@ -1,6 +1,7 @@
 import { handleOf, taggedIn } from "../../shared/persona.ts";
 import { ChatParticipants, usePeople } from "../persona.tsx";
 import { ChannelMark, ChannelSheet } from "../channel.tsx";
+import { BoardSheet } from "../board.tsx";
 import { isChannel } from "../../shared/channel.ts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -104,9 +105,10 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const { turns, meta, error, refresh } = useThread(devId, wsId, threadId);
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const channel = isChannel({ ws: meta?.ws ?? wsId }); // no main agent, no workspace: only the conversation
+  const openCards = (meta?.board ?? []).filter((c) => c.state !== "done").length;
   const info = installed.find((a) => a.id === meta?.agent), name = channel ? "Channel" : info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
-  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts" | "channel">("");
+  const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts" | "channel" | "board">("");
   const [prefill, setPrefill] = useState<Prefill | undefined>(startWith), [compacting, setCompacting] = useState(false);
   const model = useModelPicker(choice, installed, meta?.model);
   const at = useMemo(() => ({ devId, wsId, threadId, root }), [devId, wsId, threadId, root]);
@@ -375,6 +377,9 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {!channel && <GitChip g={git} at={at} />}
         {mentorChip}
         {mapButton}
+        {meta?.board && <button type="button" class="ctx-btn" onClick={() => setSheet("board")} aria-label={`Board, ${openCards} open`} title="Who does what in this channel">
+          <Icon name="board" size={16} /><span>Board</span>{openCards > 0 && <span class="git-n">{openCards}</span>}
+        </button>}
         {meta && !channel && <button type="button" class="ctx-btn" onClick={() => setSheet("context")} title="What this conversation is working with: context size, files, pins">
           <Icon name="outline" size={16} /><span class="desk-only">Context</span>{!!meta.pins?.length && <span class="git-n">{meta.pins.length}</span>}
         </button>}
@@ -451,6 +456,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         </div>;
       })}</div>}
       {model.sheet}
+      {meta?.board && sheet === "board" && <BoardSheet dev={devId} meta={meta} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {meta && sheet === "channel" && <ChannelSheet dev={devId} meta={meta} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {sheet === "alerts" && <ChatAlerts chat={mainId ?? threadId} onClose={() => setSheet("")} />}

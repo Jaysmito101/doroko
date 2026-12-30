@@ -7,9 +7,9 @@ import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
-import { CHANNEL, CHANNEL_AGENT, CHANNEL_WS, channelName } from "./channel.ts";
+import { CARD, CHANNEL, CHANNEL_AGENT, CHANNEL_WS, channelName, isCardState, isPriority } from "./channel.ts";
 import { LIMITS } from "./agentchat.ts";
-import { isEmote } from "./follow.ts";
+import { YOU, isEmote } from "./follow.ts";
 import { isRule, parsePush, parseQuiet } from "./alerts.ts";
 import { isMeetMode, parseMeet, relayList } from "./meet.ts";
 import { parseRelay } from "./turn.ts";
@@ -575,6 +575,19 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const more = { agents, ...(typeof p.topic === "string" ? { topic: p.topic.trim() } : {}) };
       if (method === "channel.set") return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, ...more } : null;
       return typeof p.name === "string" && p.name.length <= 80 && channelName(p.name) ? { name: channelName(p.name), ...more } : null;
+    }
+    case "channel.history": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && /^[1-9]\d{0,8}$/.test(p.id) ? { thread: p.thread, id: p.id } : null;
+    case "channel.card": {
+      const card = p.id === undefined ? "" : typeof p.id === "string" && /^[1-9]\d{0,8}$/.test(p.id) ? p.id : null;
+      if (typeof p.thread !== "string" || !HEX16.test(p.thread) || card === null) return null;
+      if (p.remove !== undefined) return p.remove === true && card ? { thread: p.thread, id: card, remove: true } : null;
+      const ids = (x: unknown) => x === undefined ? [] : Array.isArray(x) && x.length <= CARD.files && x.every((y) => typeof y === "string" && HEX16.test(y)) ? [...new Set(x as string[])] : null, add = ids(p.add), drop = ids(p.drop);
+      if (!add || !drop) return null; // add: files sent with chat.file; drop: files of the card
+      if (p.title === undefined ? !card : typeof p.title !== "string" || !p.title.trim() || p.title.length > CARD.title || CTRL.test(p.title)) return null;
+      if (p.note !== undefined && (typeof p.note !== "string" || p.note.length > CARD.note || /[\x00-\x08\x0b-\x1f\x7f]/.test(p.note))) return null;
+      if (p.state !== undefined && !isCardState(p.state) || p.priority !== undefined && p.priority !== null && !isPriority(p.priority)) return null;
+      if (p.who !== undefined && p.who !== "" && p.who !== YOU && !(typeof p.who === "string" && HEX16.test(p.who))) return null;
+      return { thread: p.thread, ...(card ? { id: card } : {}), ...(p.title === undefined ? {} : { title: p.title }), ...(p.note === undefined ? {} : { note: p.note }), ...(p.state === undefined ? {} : { state: p.state }), ...(p.priority === undefined ? {} : { priority: p.priority }), ...(p.who === undefined ? {} : { who: p.who }), ...(add.length ? { add } : {}), ...(drop.length ? { drop } : {}) };
     }
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":

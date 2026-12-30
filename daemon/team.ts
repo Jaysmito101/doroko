@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import type { Block, Thread, Turn } from "../shared/agentchat.ts";
-import { EMOTES, FOLLOW, REACTIONS, isEmote, reacted } from "../shared/follow.ts";
+import { CARD, type CardChange, type CardFile, type Priority, boardText, eventText, isCardState, isChannel, isPriority } from "../shared/channel.ts";
+import { EMOTES, FOLLOW, REACTIONS, YOU, isEmote, reacted } from "../shared/follow.ts";
 import { line } from "../shared/lessons.ts";
 import { handleOf, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
@@ -23,6 +24,7 @@ export type Who = {
   /** How many more replies its question may lead to. Below 0: it may not ask at all. */ left: number;
   /** Its own page: private messages and their answers are kept there. */ desk?: Thread;
   /** Its place among the running agents, given up while it waits. */ owner?: string; stopped?: () => boolean;
+  /** Finds and stores what it wants to put on a card. */ file?: (file: string, name?: string) => CardFile | Promise<CardFile>;
 };
 const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s;
 const linkTo = (t: Thread) => `[${t.title.replace(/[[\]]/g, "")}](doroko-chat:${t.ws}/${t.id})`;
@@ -31,11 +33,25 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
   const others = () => desks.reachable().filter((p) => p.id !== who.persona);
   const open = () => { if (!threads.has(t.id)) throw new ApiError(410, "this chat was deleted"); if (desks.closed(t)) throw new ApiError(403, "the person keeps agents out of this chat"); };
   const family = () => [t, ...(who.desk && who.desk !== t ? [who.desk] : []), ...[...threads.values()].filter((x) => chat.sameFamily(t.id, x.id))];
-  const place = (where: string | undefined, title: string): Thread => {
+  /** The message a thread is about: the last one it read, or the last of somebody. Outside a channel its own reply, unless it says so. */
+  const about = (whose?: string): string => {
+    const q = whose?.trim().replace(/^@/, "").toLowerCase(), i = t.turnList.findIndex((x) => x.id === turnId()), before = (i < 0 ? t.turnList : t.turnList.slice(0, i)).filter(desks.exchangeMessage);
+    if (!q && !isChannel(t)) return turnId();
+    const of = (id: string | undefined) => before.findLast((x) => desks.writer(t, x) === id && !desks.fromPerson(x)), me = who.persona ? personas.get(who.persona)?.name.toLowerCase() : undefined;
+    const hit = !q || q === "message" ? before.findLast((x) => desks.fromPerson(x) || desks.writer(t, x) !== who.persona) : q === "person" ? before.findLast(desks.fromPerson) : q === "me" || q === me ? of(who.persona) : of(known(q)?.id ?? "?");
+    if (q && !hit) throw new ApiError(404, '"under" is whose last message here the thread goes under: "@Name", "person", "me", or leave it out for the last one you read');
+    return hit?.id ?? turnId();
+  };
+  const place = (where: string | undefined, title: string, whose?: string): Thread => {
     if (!where || where === "here") return t;
     if (where === "private") { if (!who.desk) throw new ApiError(400, "only the person's agents can write each other privately: ask here or in a thread"); return who.desk; }
-    if (where === "main") return family().find((x) => !x.branch) ?? t;
-    if (where === "thread") return threads.get(chat.branch(logger, t.id, turnId(), { name: who.name, title }).id)!;
+    if (where === "main") return [t, ...chat.kit.threadsAbove(t.id)].at(-1)!; // never the page of whoever asks
+    if (where === "thread") {
+      if (isChannel(t) && t.branch) throw new ApiError(400, 'this is a thread already: just reply, or use "main" for the channel');
+      const on = about(whose), at = threads.get(chat.branch(logger, t.id, on, { name: who.name, title }).id)!, over = t.turnList.find((x) => x.id === on);
+      at.attendance ??= {}; desks.seatIn(at, [who.persona, over && !desks.fromPerson(over) ? desks.writer(t, over) : undefined]);
+      return at;
+    }
     const at = family().find((x) => x.id === where);
     if (!at) throw new ApiError(404, 'that is not a thread of this chat: use "here", "thread", "main" or the id of one of its threads');
     return at;
@@ -53,6 +69,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     const calls = at.desk || who.left <= 0 ? [] : chat.nextSeats(said, [], turn.persona?.id, undefined, others()).map((id) => personas.get(id)?.name).filter(Boolean);
     return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use chat.wait with the name if you need what they say.` } : {}) };
   };
+  const channelOf = () => { const root = [t, ...chat.kit.threadsAbove(t.id)].at(-1)!; if (!isChannel(root) || !who.persona || !personas.get(who.persona)) throw new ApiError(400, "only a channel has a board: use this while you answer in one"); return root; };
   /** Its latest reply here since the one that is asking began. */
   const lately = (persona: string) => { const from = t.turnList.find((x) => x.id === turnId())?.startedAt ?? 0; return t.turnList.findLast((x) => x.guest && !x.invited && x.persona?.id === persona && x.startedAt >= from); };
   const known = (name: string) => { const q = name.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q); return all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined); };
@@ -73,7 +90,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (where !== "private" && at.desk && at.attendance && !at.attendance[p.id]) throw new ApiError(403, "the person has not invited that agent into this DM");
       if (!at.desk && desks.removed(at, p.id)) throw new ApiError(403, `the person removed ${p.name} from this chat: only they can let it back in`);
       if (at === t && !t.desk && (lately(p.id)?.state === "running" || desks.awaited(t, p.id))) return { status: "already", note: `${p.name} was called on here already and is about to answer. Nothing was sent. Use chat.wait with its name, and ask only if something is still open then.` };
-      if (!at.desk && !desks.mayNotBring(at, p.id)) { desks.bringIn(at, p, who.name, `called by ${who.name}`); desks.seatRead(at, p.id); } // it stays, and has this question to answer, not what came before
+      if (!at.desk && !desks.mayNotBring(at, p.id)) { desks.bringIn(at, p, who.name, `called by ${who.name}`); desks.seatRead(at, p.id); } else desks.seatIn(at, [p.id]); // it stays, and has this question to answer, not what came before
       try { return await answer(at, desks.call(logger, at, p.id, { prompt: message, from: who.name, said: "", left: who.left }), sec); }
       catch (e) { throw e instanceof ApiError ? e : new ApiError(409, (e as Error).message); }
     },
@@ -135,15 +152,45 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       turn.rev = ++t.rev; chat.kit.save(t); notify(t.ws, "chat");
       return { ok: true, reaction: REACTIONS[mark] };
     },
-    post: async ({ message, where }) => {
+    asset: async ({ id, file }) => {
+      open();
+      const card = channelOf().board?.find((x) => x.id === id), q = file.trim().toLowerCase(), hit = card?.files?.find((f) => f.id === q || f.name.toLowerCase() === q);
+      if (!hit) throw new ApiError(404, card ? `that card has ${card.files?.length ? `these files: ${card.files.map((f) => f.name).join(", ")}` : "no files"}` : "that card is not on the board (any more)");
+      return { id: hit.id, name: hit.name, size: hit.size };
+    },
+    board: async ({ who: whose, file, name, ...input }) => {
+      open();
+      const root = channelOf(), me = personas.get(who.persona!)!, c: CardChange = input;
+      if (file !== undefined) {
+        if (c.id ? !root.board?.some((x) => x.id === c.id) : !c.title) throw new ApiError(404, "say which card the file goes on: its id, or a title for a new one");
+        if (!who.file) throw new ApiError(409, "files cannot be added from here");
+        try { c.add = [await who.file(file, name)]; } catch (e) { throw e instanceof ApiError ? e : new ApiError(400, (e as Error).message); }
+        open();
+      }
+      if (c.id && whose === undefined && Object.entries(c).every(([k, x]) => k === "id" || x === undefined)) { // only looking at one
+        const one = root.board?.find((x) => x.id === c.id); if (!one) throw new ApiError(404, "that card is not on the board (any more)");
+        const said = (n: { id: string; name: string }) => n.id === YOU ? "The person" : n.name;
+        return `${boardText([one], { done: 1, note: CARD.note, max: 9000 })}\n\nWhat happened to it:\n${(one.log ?? []).slice(-25).map((e) => `- ${new Date(e.at).toISOString().slice(0, 16).replace("T", " ")} ${said(e.by)} ${eventText(e).replace("gave it to You", "took it")}${e.text ? `: ${line(e.text, 200)}` : ""}`).join("\n")}`;
+      }
+      if (whose !== undefined || Object.values(c).some((x) => x !== undefined)) {
+        const had = root.board?.find((x) => x.id === c.id), q = whose?.trim().replace(/^@/, "").toLowerCase(), here = desks.presenceOf(root);
+        const named = () => { const p = q === me.name.toLowerCase() ? me : known(q!), x = here.find((y) => y.id === p?.id); if (!x) throw new ApiError(404, `"who" is a member of this channel (${here.map((y) => y.name).join(", ")}), "me", "person" or "nobody"`); return x; };
+        const to = q === undefined ? c.state === "doing" && !had?.who ? me : undefined : q === "me" ? me : q === "nobody" ? null : q === "person" ? { id: YOU, name: "You" } : named();
+        if (to?.id === me.id && had?.state === "doing" && had.who && had.who.id !== me.id) throw new ApiError(409, `${had.who.id === YOU ? "the person" : had.who.name} is working on that card already: agree with them first`);
+        try { chat.setCard(root, { ...c, ...(to === undefined ? {} : { who: to }) }, { id: me.id, name: me.name }); } catch (e) { throw new ApiError(409, (e as Error).message); }
+      }
+      return boardText((root.board ?? []).map((x) => x.who?.id === YOU ? { ...x, who: { id: YOU, name: "the person" } } : x), { done: 10, note: 300, max: 9000 }) || "The board is empty.";
+    },
+    post: async ({ message, where, under }) => {
       open();
       if (where === "here") throw new ApiError(400, "your reply is shown here anyway");
       if (where === "private") throw new ApiError(400, 'use chat.send with to: "@name" and where: "private" to write to another agent');
-      const at = place(where, message), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
+      const at = place(where, message, under), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
       if (at === t) throw new ApiError(400, "that is this conversation: just reply");
       at.turnList.push({ id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: ++at.rev, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
       at.turns = at.turnList.length; at.updatedAt = now; chat.kit.save(at); notify(at.ws, "chat");
       if (where === "thread") desks.bringGuests(at);
+      if (isChannel(at)) { desks.seatIn(at, [p?.id]); if (p) desks.callNamed(at, message, p.id); }
       if (at.attendance) desks.checkConversation(logger, at);
       return { thread: at.id, link: linkTo(at) };
     },
@@ -161,6 +208,11 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   if (v.do === "ask") return h.ask({ agent: text(i.agent, 60), message: text(i.message, 6000), where, sec });
   if (v.do === "invite") return h.invite({ agent: text(i.agent, 60), note: text(i.note, 600), sec });
   if (v.do === "wait") return h.wait(text(i.id, 60), sec);
-  if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread" });
+  if (v.do === "board") {
+    if (i.state !== undefined && !isCardState(i.state) || i.priority !== undefined && !isPriority(i.priority)) throw new Error("invalid request");
+    return h.board({ ...(i.id === undefined ? {} : { id: text(i.id, 10) }), ...(i.priority === undefined ? {} : { priority: i.priority as Priority }), ...(i.title === undefined ? {} : { title: text(i.title, CARD.title) }), ...(i.note === undefined ? {} : { note: i.note === "" ? "" : text(i.note, CARD.note) }), ...(i.state === undefined ? {} : { state: i.state }), ...(i.who === undefined ? {} : { who: text(i.who, 60) }), ...(i.file === undefined ? {} : { file: text(i.file, 16), name: text(i.name, 200) }) });
+  }
+  if (v.do === "asset") return h.asset({ id: text(i.id, 10), file: text(i.file, 200) });
+  if (v.do === "post") return h.post({ message: text(i.message, 12_000), where: where ?? "thread", ...(i.under === undefined ? {} : { under: text(i.under, 61) }) });
   throw new Error(`${hostname()} does not know that request`);
 }

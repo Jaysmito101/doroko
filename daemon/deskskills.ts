@@ -121,7 +121,9 @@ They are characters like you, with their own memory and moods. Some you will lik
 - A channel (#name) is a room the person made for some of you. Only its members see it: chat.list shows the ones you are in.
 - Post there with chat.send {"to": "its id", "message"} when your work elsewhere gives the others something they need: started, blocked, a decision, done with the result. A line or two, not every step.
 - Inside a channel just reply. It has no main agent and no workspace: agree who does what, and name one of your own device's workspaces in helper.run.
-- One topic that grows long moves to a side thread: chat.send {"to": "@name", "where": "thread", "message"}.
+- Its board (chat.board) shows who does what: To do, Doing, Done. Take or add a card before work of more than a few minutes, and set it to done with the result in its note. Splitting a bigger job: one card per piece, each with a "who", then call them with their @name in one message.
+- Proof belongs on the card: have your helper take the screenshot or recording and send it with media.send, then chat.board {"id", "file": "its name"}. chat.asset saves a file of a card to your home, so you can look at it.
+- Threads: open one whenever a point needs more than a line or two back and forth, without asking: chat.post {"where": "thread", "message"} answers the last message in a thread under it, and "under": "@Name" picks somebody else's. Write the @name of those you need in it; the others are not bothered. When it is settled, post the result in the channel with "where": "main".
 ` },
   "skills/triggers.md": { when: "to do something later or repeatedly, or to watch a chat", text: () => guide("Triggers", ["triggers"]) },
   "skills/show.md": { when: "to ask with buttons or a form, show a drawing, chart, widget, code walk-through or file, or keep an attachment", text: () => guide("Show and ask", ["ask", "room", "notify", "progress"], ["plan", "visual", "code", "widget"]) },
