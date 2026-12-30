@@ -3,11 +3,7 @@ import { BASE, RELEASES } from "./build.ts";
 import { COUNTED, happened, sawWelcome } from "./usage.ts";
 import { Icon, Logo } from "./icons.tsx";
 import { getTheme } from "./theme.ts";
-
-/** Where the page leads (web/main.tsx shows the sign-in there). */
-export const LOGIN = "#login";
-/** Whether an address asks for the sign-in itself: that page, or a link that restores or pairs. */
-export const wantsLogin = (hash: string) => hash === LOGIN || hash === "#recover" || new URLSearchParams(hash.slice(1)).has("pair");
+import { LOGIN } from "./welcome.ts";
 
 /**
  * What somebody who is not signed in sees first: the app itself, at work on made-up devices (web/demo), under one line that says what it is.

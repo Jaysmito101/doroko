@@ -1,13 +1,13 @@
 import { useEffect, useState } from "preact/hooks";
 import type { Target } from "../../shared/calendar.ts";
-import { api, rpc, useLoad } from "../api.ts";
+import { api, rpc, savedDevices, useLoad } from "../api.ts";
 import { type AgentChoice, type AgentInfo, AgentPicker } from "../chat/picker.tsx";
 import { Disclosure, Field, Notice, Select } from "../ui.tsx";
 
 export type Device = { id: string; name: string; online: boolean; protocol: number };
 type Ws = { id: string; name: string };
 export type Directory = {
-  devices: Device[]; loading: boolean; /** Whether an online device has answered with its workspaces and agents (an empty answer counts). */ ready: (d: string) => boolean;
+  devices: Device[]; /** Until the list arrives, `devices` are those of last time, as offline. */ loading: boolean; /** Whether an online device has answered with its workspaces and agents (an empty answer counts). */ ready: (d: string) => boolean;
   ws: (dev: string) => Ws[]; agents: (dev: string) => AgentInfo[];
   /** Ask a device for its workspaces again. */ reload: (dev: string) => Promise<void>;
 };
@@ -21,6 +21,8 @@ const canPlan = (d: Device) => d.protocol >= 19;
 export function useDirectory(): Directory {
   const devices = useLoad(async () => { const r = await api<Device[]>("/api/devices"); if (!r.ok) throw new Error("failed to load devices"); return r.data; }, [], 0, (e) => e.t === "online");
   const [ws, setWs] = useState<Record<string, Ws[]>>({}), [agents, setAgents] = useState<Record<string, AgentInfo[]>>({});
+  const [saved, setSaved] = useState<Device[]>([]);
+  useEffect(() => { let alive = true; void savedDevices().then((l) => { if (alive) setSaved(l.map((d) => ({ ...d, protocol: d.protocol ?? 0 }))); }, () => {}); return () => { alive = false; }; }, []);
   const online = (devices.data ?? []).filter((d) => d.online).map((d) => d.id).join(",");
   useEffect(() => {
     let alive = true;
@@ -30,7 +32,7 @@ export function useDirectory(): Directory {
     }
     return () => { alive = false; };
   }, [online]);
-  return { devices: devices.data ?? [], loading: devices.loading && !devices.data, ready: (d) => d in ws && d in agents, ws: (d) => ws[d] ?? [], agents: (d) => agents[d] ?? [], reload: async (d) => { const l = await workspacesOf(d); setWs((p) => ({ ...p, [d]: l })); } };
+  return { devices: devices.data ?? saved, loading: devices.loading && !devices.data, ready: (d) => d in ws && d in agents, ws: (d) => ws[d] ?? [], agents: (d) => agents[d] ?? [], reload: async (d) => { const l = await workspacesOf(d); setWs((p) => ({ ...p, [d]: l })); } };
 }
 
 export const workspaceName = (dir: Directory, t: Pick<Target, "dev" | "ws">) => dir.ws(t.dev).find((w) => w.id === t.ws)?.name;

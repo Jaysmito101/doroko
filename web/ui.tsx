@@ -185,6 +185,7 @@ export function Tabs({ items, current }: { items: { id: string; label: string; h
 }
 
 const CLOSE_MS = 150; // as long as fx-gone in styles/effects.css
+let dialogs = 0;
 /** Bottom sheet on phones, centered dialog on desktop. Closes on Escape / backdrop tap. */
 export function Sheet({ title, onClose, children, large, big, scrollable, full }: { title: string; onClose: () => void; children: ComponentChildren; large?: boolean; /** Most of the window. */ big?: boolean; scrollable?: boolean; full?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
@@ -221,9 +222,12 @@ export function Sheet({ title, onClose, children, large, big, scrollable, full }
     document.addEventListener("keydown", key);
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";      // the page behind must not scroll (phones)
+    // Styles that depend on it use this class. Never `:has(.backdrop)` on the page: that makes every change anywhere restyle the whole app.
+    document.documentElement.classList.toggle("dialog-open", ++dialogs > 0);
     return () => {
       document.removeEventListener("keydown", key);
       document.body.style.overflow = overflow;
+      document.documentElement.classList.toggle("dialog-open", --dialogs > 0);
       if (opener?.isConnected) opener.focus({ preventScroll: true }); // hand focus back to whatever opened the dialog
     };
   }, []);

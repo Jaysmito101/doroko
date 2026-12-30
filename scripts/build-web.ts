@@ -32,6 +32,9 @@ const define = { DOROKO_RTC_WORKER: (alone ? "./" : "/") + workerFile, ...(alone
 const p = Bun.spawnSync([process.execPath, "build", "web/index.html", "--outdir", outDir, "--minify", "--splitting", ...Object.entries({ ...define, ...(umami ? { DOROKO_UMAMI: umami } : {}) }) // not in the sample, which reaches nothing
   .flatMap(([k, v]) => ["--define", `${k}=${JSON.stringify(v)}`])], { stdout: "inherit", stderr: "inherit" });
 if (p.exitCode !== 0) process.exit(p.exitCode ?? 1);
+startWith("doroko-identity");
+for (const f of readdirSync(outDir).filter((f) => f.endsWith(".js"))) try { new Bun.Transpiler({ loader: "js" }).scan(readFileSync(join(outDir, f), "utf8")); } // one a browser would refuse only shows when that part is opened
+catch (e) { console.error(`${f} is not a valid script:`, e); process.exit(1); }
 await sample();
 // stable paths for the files manifest.webmanifest points at (the bundler does not rewrite addresses inside a manifest)
 for (const f of ["icon.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png"]) copyFileSync("web/" + f, join(outDir, f));
@@ -41,6 +44,18 @@ const worker = readFileSync("web/sw.js", "utf8");
 const hash = new Bun.CryptoHasher("sha256").update(worker);
 for (const file of files) hash.update(file).update(readFileSync(join(outDir, file)));
 writeFileSync(join(outDir, "sw.js"), `const version = "doroko-shell-${hash.digest("hex")}";\nconst assets = ${JSON.stringify(files)};\n${worker}`);
+
+/**
+ * The page starts web/main.tsx: with this many chunks Bun (1.3.0) can name another one there, which leaves the page empty. So the right one is looked up
+ * by words only main.tsx has. It names the others it needs only once it has arrived itself; named in the page, they all come at once.
+ */
+function startWith(words: string) {
+  const index = join(outDir, "index.html"), html = readFileSync(index, "utf8"), script = /(<script type="module"[^>]*src="\.\/)([^"]+\.js)"/, all = new Set<string>();
+  const text = (f: string) => readFileSync(join(outDir, f), "utf8"), mains = readdirSync(outDir).filter((f) => /^index-[a-z0-9]+\.js$/.test(f) && text(f).includes(words)), main = mains[0];
+  if (mains.length !== 1 || !main || !script.test(html)) { console.error("cannot tell which script starts the app:", mains); process.exit(1); }
+  for (const todo = [main]; todo.length;) for (const m of text(todo.pop()!).matchAll(/(?:from|import)\s*"\.\/([^"]+\.js)"/g)) if (m[1] !== main && !all.has(m[1]!)) { all.add(m[1]!); todo.push(m[1]!); }
+  writeFileSync(index, html.replace(script, (_, before) => `${before}${main}"`).replace("</head>", () => [...all].map((f) => `<link rel="modulepreload" crossorigin href="./${f}">`).join("") + "</head>"));
+}
 
 /**
  * The sample of the app on the first page: the same components, where only what talks to devices and to this browser's keys is swapped for made-up

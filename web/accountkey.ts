@@ -380,6 +380,16 @@ export async function localState(): Promise<LocalState> {
   return { supported, trusted, hasRoot, clientPk: s.clientPk, pq, pqPending: Object.keys(s.pq?.pending ?? {}) };
 }
 
+/**
+ * Whether what this browser itself keeps says it is trusted, checked like above but without asking anyone. Enough to show the copies it holds while
+ * the server's answer (a removal, say) is on its way; everything else is asked of the devices, which check for themselves.
+ */
+export async function trustedAsKept(): Promise<boolean> {
+  if (!await ed25519Supported()) return false;
+  const s = await me(), kept = await savedRecord(); if (!kept || !s.cred) return false;
+  const k = view(kept); return !!k.rootPk && credValid(s.cred, k.rootPk, "client", k.revoked, pqRootFor(s, k, k.rootPk));
+}
+
 /** Create the account key. Returns the recovery code: shown once, never stored or sent anywhere. */
 // ---------- the inbox key: notices are sealed to it on the devices (daemon/uplink.ts) ----------
 /** A new inbox key for the account: its public half signed by the root, its secret encrypted with the recovery code (for other browsers). */

@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { localState, serverKey } from "./accountkey.ts";
+import { localState, serverKey, trustedAsKept } from "./accountkey.ts";
 import { useLiveConnection, useLiveEvents } from "./live.ts";
 import { AccountKeySection } from "./accountkeyui.tsx";
 import { Logo } from "./icons.tsx";
@@ -25,7 +25,10 @@ export function KeyGate({ children, onLogout }: { children: ComponentChildren; o
       setState(l.supported && k.rootPk && l.trusted ? "ok" : "setup");
     } catch (e) { setWhy(e instanceof Error ? e.message : String(e)); setState("error"); }
   };
-  useEffect(() => { void check(); }, []);
+  useEffect(() => {
+    void check();
+    void trustedAsKept().then((ok) => { if (ok) setState((s) => s === "loading" ? "ok" : s); }, () => {}); // the answer above still decides
+  }, []);
   useEffect(() => { if (connected && state !== "loading") void check(); }, [connected]); // the server is back: its word again
   if (state === "ok") return <>{children}</>;
   // Checking: the same plain loader the app shows next, so a refresh never flashes the setup screen

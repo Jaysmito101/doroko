@@ -5,7 +5,7 @@ import { ConflictResolver } from "./conflicts.tsx";
 import { DiffView } from "./diff.tsx";
 import { FileViewer, ReadOnlySheet } from "./files.tsx";
 import { ImageDiff } from "./imagediff.tsx";
-import { saveWorkspaceFile } from "./lang.ts";
+import { saveWorkspaceFile } from "./savefile.ts";
 import { go, type Route } from "./router.ts";
 import { type Run, type Status, dirOf, isImage } from "./wstypes.ts";
 import { Button, ErrorBox, Header, Notice, Segmented, Spinner } from "./ui.tsx";

@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { VISUAL_MARKER } from "../../shared/widget.ts";
 import { readGuide, guideLocation } from "./guide.ts";
-import { diffRows, fenceFile, syntax } from "./syntax.ts";
+import { LanguageSupport } from "@codemirror/language";
+import { classHighlighter, highlightCode } from "@lezer/highlight";
+import { languageForFile } from "../lang.ts";
+import { diffRows, fenceFile, loadGrammar, syntax } from "./syntax.ts";
+
+await Promise.all(["a.ts", "a.glsl"].map(loadGrammar));
 
 const page = (spec: object) => VISUAL_MARKER + "Update the Doroko dashboard to view this visual.</div><script>dorokoCode(JSON.parse(" +
   JSON.stringify(JSON.stringify(spec).replaceAll("<", "\\u003c")) + "))</script>";
@@ -49,4 +54,17 @@ test("before and after parse separately without losing intra-line highlights", (
   expect(rows[1]!.hl).toEqual([6,7]);
   expect(rows[1]!.tokens[0]!.cls).toBe("tok-keyword");
   expect(rows[2]!.tokens[0]!.cls).toBe("tok-keyword");
+});
+
+test("chat code is read by the same grammars as the editor, though it does not load the editor", async () => {
+  const code: Record<string, string> = { "a.ts": "const a: string = `x${1}`;", "a.tsx": "const b = <A x={1 as number}>t</A>;", "a.js": "let x = 1; // c", "a.jsx": "const c = <b>t</b>;", "a.json": '{"a": [1, true]}', "a.css": "a:hover { color: #fff; }",
+    "a.py": "def f(x: int):\n    return 'a'", "a.rs": "fn main() { let x = 1u8; }", "a.cpp": "int main() { return 0; }", "a.yml": "a:\n  - b: 1", "a.xml": "<a b=\"c\">d</a>", "a.java": "class A { int x = 1; }", "a.go": "func f() int { return 1 }",
+    "a.html": "<p class=a>x</p><script>let a = 1</script>", "a.md": "# T\n\n**b** `c`", "a.sql": "SELECT a FROM b WHERE c = 'd';", "a.php": "<?php function f() { return 1; }" };
+  for (const [file, text] of Object.entries(code)) {
+    expect(syntax(text, "never-loaded.none").map((r) => r.map((t) => t.text).join("")).join("\n")).toBe(text);
+    await loadGrammar(file);
+    const { extension } = languageForFile(file), want: string[] = []; if (!(extension instanceof LanguageSupport)) throw new Error(file);
+    highlightCode(text, extension.language.parser.parse(text), classHighlighter, (v, cls) => { want.push(v + "|" + cls); }, () => {});
+    expect([file, ...syntax(text, file).flat().map((t) => t.text + "|" + t.cls.replace("tok-call", "tok-variableName"))]).toEqual([file, ...want]);
+  }
 });

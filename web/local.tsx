@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { rpc, toast } from "./api.ts";
-import { saveWorkspaceFile } from "./lang.ts";
+import { saveWorkspaceFile } from "./savefile.ts";
 import { Menu } from "./menu.tsx";
 import { href } from "./router.ts";
 import { matchesProof } from "./local-proof.ts";

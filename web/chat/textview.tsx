@@ -3,14 +3,14 @@ import { toast } from "../api.ts";
 import { Button, Segmented, Sheet } from "../ui.tsx";
 import { renderTokens } from "./highlight.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { syntax } from "./syntax.ts";
+import { syntax, useGrammar } from "./syntax.ts";
 
 export const MAX_LINES = 5000;
 const MD_MAX = 500_000;
 
 /** Lines of a file with their numbers and colours: at most MAX_LINES. */
 export function CodeLines({ lines, name, line }: { lines: string[]; name: string; line?: number }) {
-  const rows = useMemo(() => syntax(lines.slice(0, MAX_LINES).join("\n"), name), [lines, name]);
+  const ready = useGrammar(name), rows = useMemo(() => syntax(lines.slice(0, MAX_LINES).join("\n"), name), [lines, name, ready]);
   return <pre class="peek-code">{rows.map((row, i) => (
     <div key={i} data-n={i + 1} class={"pk-l" + (line === i + 1 ? " hit" : "")}><span class="pk-n" aria-hidden="true">{i + 1}</span><span>{renderTokens(row)}</span></div>
   ))}</pre>;

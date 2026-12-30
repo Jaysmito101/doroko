@@ -25,6 +25,8 @@ export function Frame({ route, user, unread, online, connected, everConnected, a
   const onLearn = a === "learn", onPersonas = a === "personalities";
   const [more, setMore] = useState(false);
   useEffect(() => setMore(false), [route]);
+  const [slow, setSlow] = useState(false); // connecting usually takes less than anyone would read
+  useEffect(() => { const t = setTimeout(() => setSlow(true), 1500); return () => clearTimeout(t); }, []);
   const relayed = useRelayed();
   const [wide, setWide] = useFlag("nav-wide", false); // desktop: icons only (default) or icons with names
   const tip = (t: string) => (wide ? {} : { title: t });
@@ -45,7 +47,7 @@ export function Frame({ route, user, unread, online, connected, everConnected, a
         <button type="button" class="nav-link nav-more" aria-haspopup="dialog" aria-current={onDesktop || onBrowser || onAccount || onLearn || onPersonas ? "page" : undefined} onClick={() => setMore(true)}><Icon name="more" size={20} /><span>More</span></button>
         <a class="nav-foot" href={href(["account"])} aria-current={onAccount ? "page" : undefined} {...tip("Account and settings")}><span class="nav-avatar" aria-hidden="true">{(user[0] ?? "?").toUpperCase()}</span><span class="truncate">{user.slice(0, 12)}</span></a>
       </nav>
-      <main class="main"><TopBar route={route} connected={connected} away={away} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && !STATIC && !connected && (everConnected || away) && <div class="offline" role="status"><Icon name="alert" size={16} /> {away ? "Server unreachable · working with your devices and saved data" : "Reconnecting…"}</div>}{online && connected && relayed && <a class="offline" href={href(relayed.ids.length === 1 ? ["d", relayed.ids[0]!] : ["devices"])} title={relayed.title}><Icon name="globe" size={16} /> {relayed.label}</a>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{children}</ErrorBoundary></main>
+      <main class="main"><TopBar route={route} connected={connected} away={away} online={online} wide={wide} onToggleNav={() => setWide(!wide)} />{online && !STATIC && !connected && (everConnected || away || slow) && <div class="offline" role="status"><Icon name="alert" size={16} /> {away ? "Server unreachable · working with your devices and saved data" : everConnected ? "Reconnecting…" : "Connecting… Showing what is saved in this browser."}</div>}{online && connected && relayed && <a class="offline" href={href(relayed.ids.length === 1 ? ["d", relayed.ids[0]!] : ["devices"])} title={relayed.title}><Icon name="globe" size={16} /> {relayed.label}</a>}{!online && <div class="offline" role="status"><Icon name="alert" size={16} /> Offline · showing saved data</div>}<ErrorBoundary reset={route.parts.join("/")}>{children}</ErrorBoundary></main>
       {more && <Sheet title="More" onClose={() => setMore(false)}>
         <div class="menu-list">
           <a class="menu-item" href={href(["learn"])}><Icon name="mentor" size={18} /><span>Learning</span></a>

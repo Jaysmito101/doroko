@@ -48,6 +48,9 @@ export async function api<T = any>(path: string, method = "GET", body?: unknown)
   return { ok: res.ok, status: res.status, data: data as T };
 }
 
+/** The list as it was last time, to show the saved chats by while this one is asked for. None of them counts as online. */
+const LAST = "@devices";
+export const savedDevices = async (): Promise<Listed[]> => { const v = (await readCachedSchedule<Listed[]>(LAST))?.value; return Array.isArray(v) ? v.map((d) => ({ ...d, online: false })) : []; };
 /** The devices (web/devicelist.ts). While the server is away: which of them this tab reaches without it. */
 const HERE = "@here";
 /** Without a server, the release this app was published with says what is newest (scripts/build-web.ts). Looked up again now and then. */
@@ -78,6 +81,7 @@ async function devices(): Promise<ApiResult<AnyDevice[]>> {
   if (live) void writeCachedSchedule(HERE, { latest: r.data.latest, protocol: r.data.protocol });
   if (live || STATIC) sendApprovals(list);
   noteDeviceNames(list); // so a first-contact question can name the device
+  if (list.length || live) void writeCachedSchedule(LAST, list);
   return { ok: true, status: 200, data: list };
 }
 /** What the devices last said about each other (web/devicelist.ts), kept encrypted in this browser. */

@@ -5,13 +5,8 @@ import { forgetApprovals } from "./approvals.ts";
 import { closeAllChannels } from "./rtcrpc.ts";
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { AccountPage } from "./account.tsx";
 import { restoreAccount } from "./api.ts";
-import { DevicePage, DevicesPage } from "./devices.tsx";
-import { Logo } from "./icons.tsx";
-import { Login } from "./login.tsx";
 import { finishLocalCheck } from "./local-proof.ts";
-import { LogsPage } from "./logs.tsx";
 import { Frame, Toasts } from "./frame.tsx";
 import { KeyGate } from "./keygate.tsx";
 import { useBrowserApprovals } from "./browserpairui.tsx";
@@ -22,17 +17,28 @@ import { chordTarget, isTyping } from "./shortcuts.ts";
 import { applyTheme } from "./theme.ts";
 import { useLiveConnection } from "./live.ts";
 import { BASE, STATIC } from "./build.ts";
-import { Landing, LOGIN, wantsLogin } from "./landing.tsx";
-import { WorkspacePage } from "./workspace.tsx";
-import { CalendarPage } from "./calendar/page.tsx";
+import { LOGIN, wantsLogin } from "./welcome.ts";
 import { ChatsPage } from "./chats.tsx";
 import { useInboxFeed } from "./inbox.tsx";
 import { disablePush } from "./alerts.ts";
 import { startTour } from "./tour.ts";
-import { LearnPage } from "./learn.tsx";
 import { PersonalitiesPage, usePersonaSync } from "./persona.tsx";
-import { ToolsPage } from "./tools/page.tsx";
-import type { ComponentType } from "preact";
+import { lazy } from "./lazy.tsx";
+
+// Only the chats are here from the start; everything else comes when it is opened.
+const AccountPage = lazy(() => import("./account.tsx").then((m) => m.AccountPage));
+const LogsPage = lazy(() => import("./logs.tsx").then((m) => m.LogsPage));
+const WorkspacePage = lazy(() => import("./workspace.tsx").then((m) => m.WorkspacePage));
+const CalendarPage = lazy(() => import("./calendar/page.tsx").then((m) => m.CalendarPage));
+const LearnPage = lazy(() => import("./learn.tsx").then((m) => m.LearnPage));
+const ToolsPage = lazy(() => import("./tools/page.tsx").then((m) => m.ToolsPage));
+const DevicePage = lazy(() => import("./devices.tsx").then((m) => m.DevicePage));
+const DevicesPage = lazy(() => import("./devices.tsx").then((m) => m.DevicesPage));
+const RemoteShellPage = lazy(() => import("./terminal.tsx").then((m) => m.RemoteShellPage));
+const RemoteDesktopPage = lazy(() => import("./remote-desktop.tsx").then((m) => m.RemoteDesktopPage));
+const BrowserPage = lazy(() => import("./browser.tsx").then((m) => m.BrowserPage));
+const Login = lazy(() => import("./login.tsx").then((m) => m.Login));
+const Landing = lazy(() => import("./landing.tsx").then((m) => m.Landing));
 
 applyTheme();
 
@@ -47,51 +53,16 @@ function useOnline() {
   return on;
 }
 
-/** Covers the app until the dashboard socket first connects: nothing live works before it, so nothing is shown half-loaded. */
-function Connecting() {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => { const t = setTimeout(() => setSlow(true), 6000); return () => clearTimeout(t); }, []);
-  return (
-    <div class="connecting" role="status" aria-live="polite">
-      <Logo size={40} />
-      <span class="connecting-spin" aria-hidden="true" />
-      <p>{slow ? "Still connecting to Doroko…" : "Connecting…"}</p>
-      {slow && <button type="button" class="btn btn-sm" onClick={() => location.reload()}>Reload</button>}
-    </div>
-  );
-}
-
 function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   const route = useRoute();
   const [a, b, c, d] = route.parts;
   useEffect(() => sawPage(route), [route]);
-  const [RemoteShellPage, setRemoteShellPage] = useState<ComponentType | null>(null);
-  const [RemoteDesktopPage, setRemoteDesktopPage] = useState<ComponentType | null>(null);
-  const [BrowserPage, setBrowserPage] = useState<ComponentType | null>(null);
-  useEffect(() => {
-    if (a !== "terminal" || RemoteShellPage) return;
-    let alive = true;
-    void import("./terminal.tsx").then((module) => { if (alive) setRemoteShellPage(() => module.RemoteShellPage); });
-    return () => { alive = false; };
-  }, [a, RemoteShellPage]);
-  useEffect(() => {
-    if (a !== "desktop" || RemoteDesktopPage) return;
-    let alive = true;
-    void import("./remote-desktop.tsx").then((module) => { if (alive) setRemoteDesktopPage(() => module.RemoteDesktopPage); });
-    return () => { alive = false; };
-  }, [a, RemoteDesktopPage]);
-  useEffect(() => {
-    if (a !== "browser" || BrowserPage) return;
-    let alive = true;
-    void import("./browser.tsx").then((module) => { if (alive) setBrowserPage(() => module.BrowserPage); });
-    return () => { alive = false; };
-  }, [a, BrowserPage]);
   const browserRequests = useBrowserApprovals();
   let page;
   if (a === "account") page = <AccountPage onLogout={onLogout} browserRequests={browserRequests} />;
-  else if (a === "terminal") page = RemoteShellPage ? <RemoteShellPage /> : <p class="loading">Loading terminal…</p>;
-  else if (a === "browser") page = BrowserPage ? <BrowserPage /> : <p class="loading">Loading browser…</p>;
-  else if (a === "desktop") page = RemoteDesktopPage ? <RemoteDesktopPage /> : <p class="loading">Loading remote desktop…</p>;
+  else if (a === "terminal") page = <RemoteShellPage />;
+  else if (a === "browser") page = <BrowserPage />;
+  else if (a === "desktop") page = <RemoteDesktopPage />;
   else if (a === "d" && b && c === "w" && d) page = <WorkspacePage key={b + d} devId={b} wsId={d} tab={route.parts[4] ?? "files"} route={route} />;
   else if (a === "c" || a === "new") page = <ChatsPage route={route} />;
   else if (a === "devices") page = <DevicesPage />;
@@ -131,7 +102,6 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
     <>
       <Frame route={route} user={user} unread={unread} online={online} connected={connected} everConnected={everConnected} away={away} onSearch={() => setSearching(true)}>{page}</Frame>
       {searching && <Palette route={route} onClose={() => setSearching(false)} />}
-      {!everConnected && !away && <Connecting />}
       <Toasts />
     </>
   );

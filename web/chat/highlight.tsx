@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useMemo } from "preact/hooks";
 import { tokenize } from "../tokenize.ts";
-import { syntax, type Token } from "./syntax.ts";
+import { syntax, useGrammar, type Token } from "./syntax.ts";
 export { isDiff } from "./isdiff.ts";
 
 /** Syntax colour for what shows in a step: a shell command (with heredocs and the code inside them), code in an edit, JSON, and diffs. Text only; nothing is ever HTML. */
@@ -55,7 +55,7 @@ export function Shell({ text }: { text: string }) {
 export const renderTokens = (row: Token[]) => row.map(({ text, cls }, i) => cls ? <span class={cls} key={i}>{text}</span> : text);
 
 export function Code({ text, file, change }: { text: string; file: string; change?: "add" | "del" }) {
-  const rows = useMemo(() => syntax(text, file), [text, file]);
+  const ready = useGrammar(file), rows = useMemo(() => syntax(text, file), [text, file, ready]);
   return <>{rows.map((row, i) => <span key={i} class={change}>{!change && i > 0 && "\n"}{renderTokens(row)}{change && "\n"}</span>)}</>;
 }
 

@@ -4,7 +4,7 @@ import { toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { Button, IconButton, Segmented, Sheet } from "../ui.tsx";
 import { guideLocation, type Guide } from "./guide.ts";
-import { diffRows, syntax, type Mode, type SourceRow, type Token } from "./syntax.ts";
+import { diffRows, syntax, useGrammar, type Mode, type SourceRow, type Token } from "./syntax.ts";
 import type { FileLink } from "./steps.tsx";
 
 type Props = { guide: Guide; title: string; root?: string; link?: FileLink };
@@ -168,12 +168,13 @@ export function GuideCard({ guide, title, root, link }: Props) {
     setIndex(i);
   };
   useLayoutEffect(() => reveal(fields.current, "[aria-current]"), [index, large]);
+  const ready = useGrammar(patch?.file ?? file ?? ref);
   const rows = useMemo(() => {
     if (patch) return diffRows(patch.lines, patch.file, mode);
     if (guide.kind !== "function") return [];
     const parts = syntax(guide.lines.join("\n"), file ?? ref);
     return guide.lines.map((text, j): SourceRow => ({ kind: "ctx", text, n: guide.startLine + j, tokens: parts[j]! }));
-  }, [guide, patch, mode, file, ref]);
+  }, [guide, patch, mode, file, ref, ready]);
   const targets = useMemo(() => {
     const map = new Map<number, number>();
     if (guide.kind === "function") guide.items.forEach((s, i) => {

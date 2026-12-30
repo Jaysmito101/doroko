@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { fmtSize, rpc, toast, useLoad } from "./api.ts";
 import { CodeView, type FileContent } from "./code.tsx";
 import { Icon, type IconName } from "./icons.tsx";
-import { languageForFile, saveWorkspaceFile } from "./lang.ts";
+import { languageForFile } from "./lang.ts";
+import { saveWorkspaceFile } from "./savefile.ts";
 import { Menu } from "./menu.tsx";
 import { useFlag } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";

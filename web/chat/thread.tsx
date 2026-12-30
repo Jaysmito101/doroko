@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { unprompted, type BranchOrigin, type BranchView, type HandoverFrom, type ThreadPoll, type ThreadSummary, type Turn } from "../../shared/agentchat.ts";
 import type { DeskPlace } from "../../shared/desk.ts";
 import { rpc, toast } from "../api.ts";
@@ -207,6 +207,9 @@ function TurnView({ turn, at, latest, canRetry, onRetry, onEdit, threads, onThre
 }
 
 const NEAR = 60;
+/** Only the latest messages are drawn; earlier ones follow as you scroll up to them. Drawing a long conversation whole takes a phone seconds, and slows down every word after it. */
+const DRAWN = 24;
+export const drawnFrom = (total: number, ...need: (number | undefined)[]) => Math.max(0, Math.min(total - DRAWN, ...need.flatMap((n) => n === undefined || n < 0 ? [] : [n - 4])));
 /**
  * The conversation. It follows new text while you are at the bottom, lets go the moment you scroll up (even a little, even mid-reply), and takes
  * hold again when you return or send something. Following is tied to the content's real size, so images, opened steps, a growing message box and
@@ -283,24 +286,52 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
   useEffect(() => { // a message you sent brings you back down; one from the calendar does not pull you away from what you are reading
     if (!follow.current && (lastTurn?.via && lastTurn.via !== "steer" && lastTurn.via !== "call" || held.current && lastTurn && lastTurn.startedAt <= openedAt)) { setFresh(true); return; }
     follow.current = true; setAway(false); setFresh(false); toEnd();
+    if (turns.length - drawn > DRAWN * 4 && !back.current && wanted?.thread !== at.threadId) setStart(drawnFrom(turns.length)); // open for long: what was drawn long ago goes
   }, [newest]);
   useEffect(() => { if (!follow.current) setFresh(true); }, [lastTurn?.rev]);
   const shownTurns = useRef(turns); shownTurns.current = turns;
+  // The first message that is drawn. What was at the top stays under your eyes when earlier ones are added above it.
+  const begin = () => drawnFrom(turns.length, back.current?.reply, wanted?.thread !== at.threadId ? undefined : wanted.turn ? turns.findIndex((t) => t.id === wanted!.turn) : wanted.reply - 1);
+  const [start, setStart] = useState(begin), had = useRef(turns.length), anchor = useRef<{ el: Element; y: number } | null>(null), then = useRef<(() => void) | null>(null);
+  if (!had.current && turns.length) { had.current = turns.length; const n = begin(); if (n !== start) setStart(n); }
+  const drawn = Math.min(start, Math.max(0, turns.length - 1));
+  const drawFrom = (n: number) => {
+    if (n >= drawn) return;
+    const b = box.current, y = b?.getBoundingClientRect().top ?? 0, el = [...rows.current?.children ?? []].find((x) => x.getBoundingClientRect().bottom > y);
+    anchor.current = el && !follow.current ? { el, y: el.getBoundingClientRect().top } : null;
+    setStart(Math.max(0, n));
+  };
+  const drawOlder = () => drawFrom(drawn - DRAWN);
+  useLayoutEffect(() => {
+    const b = box.current, a = anchor.current; anchor.current = null;
+    if (b && a?.el.isConnected) { const off = a.el.getBoundingClientRect().top - a.y; if (Math.abs(off) > 1) b.scrollTop += off; top.current = b.scrollTop; }
+    else if (b && follow.current) toEnd();
+    if (b && drawn > 0 && b.scrollHeight < b.clientHeight * 2) drawOlder(); // too little to scroll in
+    const f = then.current; then.current = null; f?.();
+  }, [drawn]);
+  useEffect(() => { // the browser's own search only finds what is drawn
+    const key = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") drawFrom(0); };
+    addEventListener("keydown", key); return () => removeEventListener("keydown", key);
+  }, [drawn]);
   const seek = () => {
     if (wanted?.thread !== at.threadId) return;
-    const n = wanted.turn ? shownTurns.current.findIndex((t) => t.id === wanted!.turn) + 1 : wanted.reply, reply = rows.current?.children[n - 1];
+    const n = wanted.turn ? shownTurns.current.findIndex((t) => t.id === wanted!.turn) + 1 : wanted.reply;
+    if (n > 0 && n - 1 < drawn) return drawFrom(n - 5); // drawn first, then found
+    const reply = rows.current?.children[n - 1 - drawn];
     const el = wanted.turn && reply?.querySelector(".ask-open") || reply; // a question: its card, not the start of a long reply
     if (!el) { if (wanted.turn && shownTurns.current.length) wanted = null; return; }
     wanted = null; back.current = undefined; held.current = true; follow.current = false; setAway(true);
     el.scrollIntoView({ block: el === reply ? "start" : "center" }); el.classList.remove("found"); void (el as HTMLElement).offsetWidth; el.classList.add("found");
   };
   const goBack = () => {
-    const p = back.current, el = p && rows.current?.children[p.reply] as HTMLElement | undefined, b = box.current;
+    const p = back.current;
+    if (p && p.reply < drawn) return drawFrom(p.reply - 4);
+    const el = p && rows.current?.children[p.reply - drawn] as HTMLElement | undefined, b = box.current;
     if (!p || !el || !b) return;
     back.current = undefined; held.current = true; follow.current = false; setAway(true);
     b.scrollTop += el.getBoundingClientRect().top - b.getBoundingClientRect().top + p.into; top.current = b.scrollTop;
   };
-  useEffect(() => { seek(); goBack(); wantSubs.add(seek); return () => { wantSubs.delete(seek); }; }, [at.threadId, turns.length]);
+  useEffect(() => { seek(); goBack(); wantSubs.add(seek); return () => { wantSubs.delete(seek); }; }, [at.threadId, turns.length, drawn]);
   useEffect(() => {
     const ro = new ResizeObserver(() => { if (follow.current) toEnd(); });
     ro.observe(box.current!); ro.observe(inner.current!);
@@ -313,19 +344,21 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
     top.current = b.scrollTop;
     setAway(gap >= NEAR && !follow.current);
     if (back.current) return; // not there yet
+    if (drawn > 0 && b.scrollTop < b.clientHeight * 2) drawOlder();
     if (follow.current) { places.delete(at.threadId); return; }
     const y = b.getBoundingClientRect().top, items = [...rows.current!.children], i = items.findIndex((r) => r.getBoundingClientRect().bottom > y);
-    if (i >= 0) places.set(at.threadId, { reply: i, into: y - items[i]!.getBoundingClientRect().top });
+    if (i >= 0) places.set(at.threadId, { reply: i + drawn, into: y - items[i]!.getBoundingClientRect().top });
   };
   const jump = () => { const b = box.current!; setFresh(false); b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }); };
   return (
     <div class="transcript-wrap">
       <div class="transcript" ref={box} onScroll={onScroll} role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
         <div class="transcript-in" ref={inner}>
-          {origin && <ThreadOpeningMessage message={origin} at={at} onOpen={onOrigin} />}
+          {origin && drawn === 0 && <ThreadOpeningMessage message={origin} at={at} onOpen={onOrigin} />}
+          {drawn > 0 && <button type="button" class="btn btn-ghost btn-sm older" onClick={() => { follow.current = false; drawOlder(); }}>Earlier messages</button>}
           <div class="transcript-turns" ref={rows}>
-          {turns.map((t, i) => {
-            const prev = turns[i - 1], hidden = t.participating && t.quiet && !t.blocks.length;
+          {turns.slice(drawn).map((t, k) => {
+            const i = k + drawn, prev = turns[i - 1], hidden = t.participating && t.quiet && !t.blocks.length;
             return (
               <div class={"turn-wrap" + (t === lastTurn && !known.has(t.id) ? " entering" : "")} key={t.id} hidden={hidden}>
                 {(!prev || dayKey(shownAt(prev)) !== dayKey(shownAt(t))) && <div class="divider day">{dayLabel(shownAt(t))}</div>}
@@ -343,7 +376,7 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
       {away && <button type="button" class="jump" onClick={jump} aria-label="Go to the latest message"><Icon name="arrow-down" size={16} />{fresh && <span>New</span>}</button>}
       {newCount > 0 && newShown && !(lastTurn && lastTurn.startedAt > openedAt) && <div class="since-pill" role="status">
         <span>{newCount} new {newCount === 1 ? "reply" : "replies"} since you left</span>
-        <button type="button" class="btn btn-ghost btn-sm" onClick={() => { newMark.current?.scrollIntoView({ behavior: "smooth", block: "start" }); setNewShown(false); }}>Show</button>
+        <button type="button" class="btn btn-ghost btn-sm" onClick={() => { const show = () => newMark.current?.scrollIntoView({ behavior: "smooth", block: "start" }); if (firstNew < drawn) { then.current = show; follow.current = false; drawFrom(firstNew - 2); } else show(); setNewShown(false); }}>Show</button>
         <IconButton icon="x" label="Dismiss" onClick={() => setNewShown(false)} />
       </div>}
       {quote && onQuote && <button type="button" class="quote-btn" style={{ left: quote.x + "px", top: quote.y + "px" }}

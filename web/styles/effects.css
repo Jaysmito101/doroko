@@ -67,7 +67,7 @@
   .fx .sheet { animation: fx-sheet-up .38s cubic-bezier(.2, 1.1, .3, 1); }
   .fx .backdrop.closing { pointer-events: none; animation: fx-gone .15s ease-in forwards; }
   .fx .backdrop.closing .sheet { animation: fx-sheet-down .15s ease-in forwards; }
-  .fx:has(.backdrop) .composer.running .composer-box { animation-play-state: paused; } /* or the blur over it is redrawn every frame */
+  .fx.dialog-open .composer.running .composer-box { animation-play-state: paused; } /* or the blur over it is redrawn every frame */
   .fx .palette { animation: fx-drop .28s cubic-bezier(.2, 1.2, .3, 1); }
   .fx :is(.menu-pop, .sel-pop) { animation: fx-menu .2s cubic-bezier(.2, 1.3, .4, 1); }
   .fx .suggest.above { transform-origin: 50% 100%; animation: fx-menu .2s cubic-bezier(.2, 1.3, .4, 1); }

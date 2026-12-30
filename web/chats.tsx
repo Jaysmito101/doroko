@@ -18,7 +18,7 @@ import { Avatar, ProfileSheet, useAgentDirectory } from "./persona.tsx";
 import { Notifications, useInboxCount } from "./inbox.tsx";
 import { useLiveEvents } from "./live.ts";
 import { chatIsNew, isNew, useUnread } from "./unread.ts";
-import { readCachedChats, takeCarriedChats, writeCachedChats } from "./chats-cache.ts";
+import { readCachedChats, readCachedSchedule, takeCarriedChats, writeCachedChats, writeCachedSchedule } from "./chats-cache.ts";
 import { SideResizer } from "./chat/sideresize.tsx";
 import { useFlag, useFocusView, usePageTitle } from "./prefs.ts";
 import { type Route, go, href } from "./router.ts";
@@ -67,15 +67,15 @@ function useAllChats(dir: Directory) {
   const [live, setLive] = useState<Record<string, ThreadSummary[]>>({}), [mute, setMute] = useState<Record<string, true>>({}); // the last list of each device; which did not answer the last time
   const asks = useRef(new Map<string, { again: boolean }>());
   const [pending, setPending] = useState(true);
+  const unknown = dir.loading && !dir.devices.length; // not even from last time
   const allDeviceKey = dir.devices.map((d) => d.id).sort().join(",");
   useEffect(() => {
-    if (dir.loading) return;
+    if (unknown) return;
     let alive = true;
-    setSaved(null);
     void Promise.all(dir.devices.map(async (d) => ({ dev: d.id, items: await readCachedChats(d.id) })))
       .then((lists) => { if (alive) setSaved(lists.flatMap(({ dev, items }) => (items ?? []).map((t) => ({ ...t, dev })))); });
     return () => { alive = false; };
-  }, [allDeviceKey, dir.loading]);
+  }, [allDeviceKey, unknown]);
   const key = dir.devices.filter((d) => d.online).map((d) => d.id).join(",");
   // One question at a time per device, so that an older list never replaces a newer one. A device that misses one keeps the list it gave.
   const ask = async (id: string): Promise<void> => {
@@ -132,6 +132,15 @@ function useAllChats(dir: Directory) {
   return { rows, failed, stale, ready: saved !== null || answered.size > 0, settled: !pending && !dir.loading && saved !== null };
 }
 
+type Talks = { desks: DeskOn[]; people: Persona[] };
+/** The direct messages: as saved in this browser until the devices have answered. */
+function useTalks(now: Talks, loading: boolean): Talks {
+  const [saved, setSaved] = useState<Talks | null>(null), text = loading ? "" : JSON.stringify(now);
+  useEffect(() => { let alive = true; void readCachedSchedule<Talks>("@talks").then((c) => { if (alive && Array.isArray(c?.value?.desks) && Array.isArray(c.value.people)) setSaved({ desks: c.value.desks.map((d) => ({ ...d, state: "idle", now: undefined })), people: c.value.people }); }, () => {}); return () => { alive = false; }; }, []);
+  useEffect(() => { if (!text) return; const t = setTimeout(() => void writeCachedSchedule("@talks", JSON.parse(text)), 2000); return () => clearTimeout(t); }, [text]);
+  return loading && saved ? saved : now;
+}
+
 /**
  * Chats (#/): every conversation on every device and with every agent, in one window. The list is on the left; the open conversation, or a
  * new chat, on the right (on a phone, one at a time). It uses the same conversation view as a workspace's Agent tab; that tab stays where
@@ -151,9 +160,10 @@ export function ChatsPage({ route }: { route: Route }) {
   const people = useAgentDirectory(dir);
   const sessions = useDesks(people.able, dm ? 4000 : 10_000);
   const all = useAllChats(dir), since = useUnread();
-  const loading = people.loading || !sessions.ready;
-  const contacts = people.settings?.enabled ? sessions.desks.flatMap((desk) => {
-    const p = people.everyone.find((x) => x.id === desk.id);
+  const loading = people.loading || !sessions.ready || !people.able.length && dir.loading;
+  const talking = useTalks(people.settings?.enabled ? { desks: sessions.desks, people: people.everyone } : { desks: [], people: [] }, loading);
+  const contacts = talking.desks.length ? talking.desks.flatMap((desk) => {
+    const p = talking.people.find((x) => x.id === desk.id);
     return p ? [{ desk, p, status: stateOf(desk), device: people.nameOf(desk.dev), at: desk.updatedAt ?? desk.startedAt }] : [];
   }).sort((a, b) => b.at - a.at || a.p.name.localeCompare(b.p.name)) : [];
   // A direct message with an agent is a conversation like any other. It counts as working only while it answers there, not when it is busy in another chat.
@@ -215,7 +225,7 @@ export function ChatsPage({ route }: { route: Route }) {
             {selected ? <DeskChat key={dm} desk={selected.desk} p={selected.p} onChange={sessions.reload} sourceLink={deskLinks([...all.rows, ...talks], dir, selected.desk.dev)} /> :
               loading ? <Spinner /> : <Empty icon="message" title="Agent unavailable">Check the device connection or <a href={href(["personalities"])}>open Agents</a>.</Empty>}
           </> : open
-            ? (agents.length || !dir.loading
+            ? (agents.length || !dir.loading || dir.devices.length // the saved copy shows before its device answers
               ? <ThreadPane key={dev + thread} devId={dev} wsId={ws} base={[]} threadId={thread} installed={agents} sideToggle={sideToggle} onChanged={() => {}} onDelete={remove} onRename={rename} />
               : <Spinner />)
             : <NewChatPane dir={dir} sideToggle={sideToggle} onOpen={goChat} />}
