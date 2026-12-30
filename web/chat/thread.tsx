@@ -63,10 +63,22 @@ function remember(devId: string, c: CachedThread) {
   seen.delete(k); seen.set(k, c); // newest last
   while (seen.size > SEEN_MAX) seen.delete(seen.keys().next().value!);
 }
+const reading = new Map<string, Promise<CachedThread | null>>();
+function readSaved(devId: string, threadId: string): Promise<CachedThread | null> {
+  const k = seenKey(devId, threadId);
+  let p = reading.get(k);
+  if (!p) {
+    reading.set(k, p = readCachedThread(devId, threadId));
+    void p.then((c) => { if (reading.get(k) !== p) return; reading.delete(k); if (c && !seen.has(k)) remember(devId, c); }, () => { if (reading.get(k) === p) reading.delete(k); });
+  }
+  return p;
+}
+/** About to be opened (a finger landed on it in the list): its saved copy is read and decrypted by the time the tap is one. */
+export function warmThread(devId: string, threadId: string) { if (!seen.has(seenKey(devId, threadId))) void readSaved(devId, threadId).catch(() => {}); }
 /** A deleted conversation leaves both caches. */
-export function forgetConversation(devId: string, threadId: string) { seen.delete(seenKey(devId, threadId)); void removeCachedThread(devId, threadId); }
+export function forgetConversation(devId: string, threadId: string) { reading.delete(seenKey(devId, threadId)); seen.delete(seenKey(devId, threadId)); void removeCachedThread(devId, threadId); }
 /** Sign-out: drop this tab's copies (the browser cache is cleared separately). */
-export function forgetConversations() { seen.clear(); }
+export function forgetConversations() { reading.clear(); seen.clear(); }
 
 const shownAt = (turn: Turn) => turn.postedAt ?? turn.startedAt;
 const byStart = (a: Turn, b: Turn) => shownAt(a) - shownAt(b);
@@ -150,7 +162,7 @@ export function useThread(devId: string, wsId: string, threadId: string) {
     if (hit) { load(hit); void poll(); }
     else {
       setTurns([]); setMeta(null);
-      void readCachedThread(devId, threadId).then((c) => { // a few milliseconds: then only the changes are asked for
+      void readSaved(devId, threadId).then((c) => { // a few milliseconds: then only the changes are asked for
         if (!alive.current) return;
         if (c && !rev.current && !busy.current) { load(c); remember(devId, c); }
         void poll();

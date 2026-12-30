@@ -4,10 +4,12 @@ import { ASK_LIMITS, parseFormAnswer, planSections, type FormField, type FormVal
 import type { PatchReviewComment } from "../../shared/continuous.ts";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
-import { PatchDiff } from "../patchchanges.tsx";
+import { lazy } from "../lazy.tsx";
 import { splitDiff } from "../patchmodel.ts";
 import { Badge, Button } from "../ui.tsx";
 import { Markdown } from "./Markdown.tsx";
+
+const PatchDiff = lazy(() => import("../patchchanges.tsx").then((m) => m.PatchDiff));
 
 /**
  * The structured cards an agent can show through the bridge (shared/asks.ts): a form, a plan to sign off (comments on any part), a review of

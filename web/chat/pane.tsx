@@ -3,7 +3,7 @@ import { ChatParticipants, usePeople } from "../persona.tsx";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
-import { UsageSheet } from "../agentusage.tsx";
+import { lazy } from "../lazy.tsx";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { ChatAlerts, useSeenThread } from "../inbox.tsx";
@@ -18,11 +18,10 @@ import { conversationMarkdown } from "./export.ts";
 import { fileSuggester } from "./file-suggester.ts";
 import { ContextSheet, GitChip, useGitStatus } from "./context.tsx";
 import { FilePeek, peekTarget } from "./peek.tsx";
-import { FollowUpSheet, HandedOverNotice, HandoverSheet } from "./handover.tsx";
+import { HandedOverNotice } from "./movedto.tsx";
 import { type AgentChoice, type AgentInfo, AgentPicker, useAgentChoice } from "./picker.tsx";
 import { Transcript, jumpPending, jumpTo, sendMessage, setResolved, useThread } from "./thread.tsx";
 import { AgentMark } from "./threadlist.tsx";
-import { ThreadMap } from "./threadmap.tsx";
 import { closed, dragged, fitColumns, keep, type Kept, MAIN_MIN, opened, parsePath, pathText, placed } from "./columns.ts";
 import { NestMark, OpenThread, levelClass } from "./nest.tsx";
 import { lastOpenSide, rememberOpenSide } from "./threads.ts";
@@ -30,6 +29,12 @@ import { LocalMenu } from "../local.tsx";
 import { MentorChip, openCheck, useMentorDefault } from "./mentor.tsx";
 import { WorkspaceChip } from "./wschip.tsx";
 import { toolSummary } from "../../shared/transcript.ts";
+
+// Sheets: fetched when one is first opened
+const UsageSheet = lazy(() => import("../agentusage.tsx").then((m) => m.UsageSheet));
+const ThreadMap = lazy(() => import("./threadmap.tsx").then((m) => m.ThreadMap));
+const FollowUpSheet = lazy(() => import("./handover.tsx").then((m) => m.FollowUpSheet));
+const HandoverSheet = lazy(() => import("./handover.tsx").then((m) => m.HandoverSheet));
 
 /** Past this much active context, every message gets expensive: the header says so in warning colour. */
 const CONTEXT_WARN = 150_000;

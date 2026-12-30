@@ -2,7 +2,7 @@ import { identityText } from "../shared/identity.ts";
 import { accountCode, browserApprovalText, clientProofText, clientSdpText, credPqText, credId, credText, credValid, deviceSaysText, inboxText, inboxValid, isAccountCred, pqRootText, pqRootValid, revocationsText, revocationsValid, verifySig, type AccountCred, type ClientProof, type InboxRecord, type PqRoot, type PqRootKey, type Revocations } from "../shared/account.ts";
 import { isPqPublic, isPqSeed, newPqSeed, pqSigner, verifyPq, type PqSigner } from "../shared/pqsig.ts";
 import { generateInboxKey, isInboxPublic, open as openSealed, seal, type InboxPublic, type InboxSecret } from "../shared/sealbox.ts";
-import { browserContext, deviceContext, newPairCode, respondPair, startPair } from "../shared/pairing.ts";
+const pairingCode = () => import("../shared/pairing.ts"); // only while something is being paired
 import type { PqOffer } from "../shared/pqc.ts";
 import { forgetText, handoverKeys, RECOVERY_LABEL, RECOVERY_METHOD, isWrapped, newerRecovery, openHandover, parseRecoveryFile, recoveryFile, recoveryText, recoveryValid, type Handover, type RecoveryCopy, type Wrapped } from "../shared/recovery.ts";
 
@@ -748,6 +748,7 @@ export async function pairDevice(deviceId: string, name: string, meet?: MeetSett
   return {
     step: "confirm",
     finish: async (code) => {
+      const { startPair, deviceContext } = await pairingCode();
       const check = startPair(code, deviceContext(rootPk, deviceId, idpk));
       const { result } = await pairRpc<{ proof?: string }>(deviceId, "account.status", { challenge: check.challenge }, idpk);
       if (!check.verify(result.proof)) throw new Error("Could not verify this device. Update Doroko and run doroko account for a fresh code.");
@@ -848,6 +849,7 @@ export async function requestApproval(signal: AbortSignal, invitedRoot?: string)
   const label = browserLabel().slice(0, 64);
   const r = await pair<{ id?: string; error?: string }>("/api/account/pair/request", "POST", { pk: client.pk, pqpk, box: box.pub, label });
   if (!r.ok || !r.data.id || !/^[0-9a-f]{32}$/.test(r.data.id)) throw new Error(r.data?.error ?? "Could not ask for approval.");
+  const { newPairCode, respondPair, browserContext } = await pairingCode();
   const id = r.data.id, code = newPairCode();
   let responded = false;
   const done = (async () => {
@@ -930,6 +932,7 @@ export async function approveBrowser(req: ApprovalRequest, code: string, signal:
     }
     inbox = { secret, record };
   }
+  const { startPair, browserContext } = await pairingCode();
   const check = startPair(code, browserContext(rootPk, req.id, req.pk, req.pqpk, req.box, req.label));
   for (const until = Date.now() + 30000; ; ) {
     signal.throwIfAborted();

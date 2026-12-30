@@ -1,5 +1,4 @@
 import type { Parser } from "@lezer/common";
-import { classHighlighter, highlightCode } from "@lezer/highlight";
 import { useEffect, useState } from "preact/hooks";
 import { tokenize } from "../tokenize.ts";
 import type { Line } from "../../shared/diffparse.ts";
@@ -31,13 +30,14 @@ const GRAMMARS: [RegExp, () => Promise<Parser>][] = [
 ];
 const SHADER = /\.(glsl|vert|frag|comp|geom|tesc|tese|hlsl|hlsli)$/i;
 const grammarOf = (file: string) => { const name = SHADER.test(file) ? "shader.cpp" : (file.split("/").pop() ?? file).toLowerCase(); return GRAMMARS.findIndex(([r]) => r.test(name)); };
+let paint: typeof import("./grammars/highlight.ts") | undefined; // fetched along with the first grammar
 const parsers = new Map<number, Parser | null>(), loading = new Map<number, Promise<void>>();
 /** Resolves when code in this file's language can be coloured properly. One that cannot be fetched stays with the simple colours. */
 export function loadGrammar(file: string): Promise<void> {
   const i = grammarOf(file);
   if (i < 0 || parsers.has(i)) return Promise.resolve();
   let p = loading.get(i);
-  if (!p) loading.set(i, p = GRAMMARS[i]![1]().then((g) => { parsers.set(i, g); }, () => { parsers.set(i, null); }));
+  if (!p) loading.set(i, p = Promise.all([GRAMMARS[i]![1](), import("./grammars/highlight.ts")]).then(([g, h]) => { paint = h; parsers.set(i, g); }, () => { parsers.set(i, null); }));
   return p;
 }
 /** For a component that shows code: fetches the grammar and draws again once it is there. The answer belongs in the list of what `syntax` depends on. */
@@ -57,10 +57,10 @@ export function syntax(text: string, file: string): Token[][] {
   // File peeks can contain megabytes of generated code. Avoid blocking chat on a full parse.
   if (text.length > 100_000) return text.split("\n").map(text => [{ text, cls: "" }]);
   const shader = SHADER.test(file), parser = parsers.get(grammarOf(file));
-  if (parser) {
+  if (parser && paint) {
     const rows: Token[][] = [[]];
     let offset = 0;
-    highlightCode(text, parser.parse(text), classHighlighter, (value, cls) => {
+    paint.highlightCode(text, parser.parse(text), paint.classHighlighter, (value, cls) => {
       offset += value.length;
       if (cls === "tok-variableName" && text[offset] === "(") cls = "tok-call";
       if (shader && /^(uniform|varying|attribute|in|out|inout|layout|precision|highp|lowp|mediump|readonly|writeonly|shared|buffer)$/.test(value)) cls = "tok-keyword";

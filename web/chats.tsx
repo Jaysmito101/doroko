@@ -7,7 +7,7 @@ import { openNotice } from "./accountkey.ts";
 import { type Directory, useDirectory, workspaceName } from "./calendar/directory.tsx";
 import { ThreadMark } from "./chat/threadlist.tsx";
 import { NewChat, ThreadPane } from "./chat/pane.tsx";
-import { forgetConversation, setResolved, takeJump, useFreshThreads } from "./chat/thread.tsx";
+import { forgetConversation, setResolved, takeJump, useFreshThreads, warmThread } from "./chat/thread.tsx";
 import { useAgentChoice } from "./chat/picker.tsx";
 import { RESOLVED, asking, busy, groupThreads, movedAt, orderThreads, shortWhen } from "./chat/threads.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -185,7 +185,7 @@ export function ChatsPage({ route }: { route: Route }) {
   const goChat = (t: { dev: string; ws: string; id: string }) => go(["c", t.dev, t.ws, t.id]);
   const sideToggle = <IconButton icon="sidebar" class="side-toggle" label={side ? "Hide chats" : "Show chats"} aria-pressed={side} onClick={() => setSide(!side)} />;
   const agents = dir.agents(dev);
-  const view = useRef<HTMLDivElement>(null);
+  const view = useRef<HTMLDivElement>(null), list = useRef<{ node?: ComponentChildren; at: number; settled: boolean }>({ at: 0, settled: false });
   useSwipeBack(view, !!(open || fresh || dm), { page: () => up([]), layer: () => closeLayer("side") });
   const remove = async (t: ThreadSummary, on = dev) => {
     if (!confirm(`Delete “${t.title}”? The conversation is removed from its device and cannot be recovered.`)) return;
@@ -196,6 +196,10 @@ export function ChatsPage({ route }: { route: Route }) {
     if (!title || title === t.title) return;
     try { await rpc(on, "chat.rename", { thread: t.id, title: title.slice(0, 80) }); } catch (e) { toast((e as Error).message, true); }
   };
+  // On a phone the open chat covers the list: it is then drawn again every few seconds (it shows when you swipe back), not for every word that arrives.
+  const covered = !!(open || fresh || dm) && !matchMedia("(min-width: 900px)").matches;
+  if (!list.current.node || !covered || !list.current.settled || Date.now() - list.current.at > 5000) list.current = { at: Date.now(), settled: all.settled,
+    node: <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : selected?.desk.thread ?? ""} fresh={fresh} onHold={setHeld} /> };
   return (
     <div class={"chatsplit"}>
       {held && <Sheet title={held.title} onClose={() => setHeld(null)}><div class="menu-list">{([
@@ -207,7 +211,7 @@ export function ChatsPage({ route }: { route: Route }) {
         <aside class="agent-side" aria-label="Chats">
           <div class="chats-tabs"><Segmented value={notes ? "notifications" : "chats"} label="Conversation lists" onChange={showList}
             options={[["chats", "Chats", rows.filter(newChat).length], ["notifications", "Notifications", unread]]} /></div>
-          <div class="agent-side-list">{notes ? <Notifications /> : <AllChats dir={dir} all={all} rows={rows} isNew={newChat} place={place} current={open ? thread : selected?.desk.thread ?? ""} fresh={fresh} onHold={setHeld} />}</div>
+          <div class="agent-side-list">{notes ? <Notifications /> : list.current.node}</div>
           <SideResizer />
         </aside>
         <section class="agent-main">
@@ -307,9 +311,9 @@ const AGENT_LABEL: Record<string, string> = { "claude-code": "Claude Code", code
 const NewDot = () => <i class="new-dot" role="img" aria-label="New messages" title="New messages" />;
 
 /** One conversation in two lines: what it is and when, then where it is and how it stands. */
-function ChatLine({ onHold, to, face, title, at, where, tip, sub, count = 0, sel, fresh }: { onHold?: () => void; to: string; face: ComponentChildren; title: string; at: number; where: string; tip: string; sub: ComponentChildren; count?: number; sel: boolean; fresh: boolean }) {
+function ChatLine({ warm, onHold, to, face, title, at, where, tip, sub, count = 0, sel, fresh }: { warm: () => void; onHold?: () => void; to: string; face: ComponentChildren; title: string; at: number; where: string; tip: string; sub: ComponentChildren; count?: number; sel: boolean; fresh: boolean }) {
   return <li class={"thread" + (sel ? " sel" : fresh ? " is-new" : "")}>
-    <a class="thread-link" href={to} onContextMenu={(e) => { if (touchFirst()) { e.preventDefault(); onHold?.(); } }} aria-current={sel ? "true" : undefined} title={`${title}\n${tip}`}>
+    <a class="thread-link" href={to} onPointerDown={warm} onContextMenu={(e) => { if (touchFirst()) { e.preventDefault(); onHold?.(); } }} aria-current={sel ? "true" : undefined} title={`${title}\n${tip}`}>
       {face}
       <span class="thread-main">
         <span class="thread-top"><span class="thread-title truncate">{title}</span><time class="thread-when" dateTime={new Date(at).toISOString()}>{shortWhen(at)}</time></span>
@@ -323,7 +327,7 @@ function ChatLine({ onHold, to, face, title, at, where, tip, sub, count = 0, sel
 /** A direct message: the agent's own face instead of a coding agent's mark. */
 function DmRow({ t, dm: { desk, p }, dir, sel, fresh }: { t: Row; dm: NonNullable<Row["dm"]>; dir: Directory; sel: boolean; fresh: boolean }) {
   const status = stateOf(desk), on = isBusy(desk);
-  return <ChatLine to={href([], { dm: t.id })} sel={sel} fresh={fresh} title={p.name} at={movedAt(t)} where="DM" tip={`Direct message · ${dir.devices.find((d) => d.id === t.dev)?.name ?? ""} · ${status.text}`}
+  return <ChatLine warm={() => warmThread(t.dev, t.id)} to={href([], { dm: t.id })} sel={sel} fresh={fresh} title={p.name} at={movedAt(t)} where="DM" tip={`Direct message · ${dir.devices.find((d) => d.id === t.dev)?.name ?? ""} · ${status.text}`}
     face={<span class="thread-mark"><Avatar p={p} svg={p.avatar} size={30} />{on && <i class="live" />}</span>}
     sub={t.running ? <b class="live-text">Working…</b> : desk.state === "limit" ? <b class="warn-text">{status.text}</b> : t.preview || "No messages yet"} />;
 }
@@ -332,7 +336,7 @@ function ChatRow({ t, dir, sel, fresh, twice, onHold }: { onHold: (t: Row) => vo
   const ws = workspaceName(dir, { dev: t.dev, ws: t.ws }) ?? "", device = dir.devices.find((d) => d.id === t.dev)?.name ?? "", name = AGENT_LABEL[t.agent] ?? t.agent;
   const sub = t.waiting || t.threads?.some((k) => k.waiting) ? <b class="warn-text">{t.waiting ? "Needs your answer" : "A thread needs your answer"}</b> : t.running ? <b class="live-text">Working…</b> : t.threads?.some((k) => k.running) ? <b class="live-text">A thread is working…</b>
     : t.handedOver ? `Moved to ${t.handedOver.device}` : t.limitWait ? <b class="live-text">{t.limitWait.kind === "busy" ? "Waiting for an agent slot" : "Waiting for usage reset"}</b> : t.last === "error" ? <span class="err-text">Ended with an error</span> : t.preview || name;
-  return <ChatLine onHold={() => onHold(t)} to={href(["c", t.dev, t.ws, t.id])} sel={sel} fresh={fresh} title={t.title} at={movedAt(t)} where={twice.has(ws) ? `${ws} · ${device}` : ws || device} tip={[name, ws, device, t.cached && "saved copy, its device is offline"].filter(Boolean).join(" · ")}
+  return <ChatLine warm={() => warmThread(t.dev, t.id)} onHold={() => onHold(t)} to={href(["c", t.dev, t.ws, t.id])} sel={sel} fresh={fresh} title={t.title} at={movedAt(t)} where={twice.has(ws) ? `${ws} · ${device}` : ws || device} tip={[name, ws, device, t.cached && "saved copy, its device is offline"].filter(Boolean).join(" · ")}
     face={<ThreadMark t={t} name={name} />} sub={sub} count={t.threads?.filter((k) => k.turns > 0 || k.running).length} />;
 }
 

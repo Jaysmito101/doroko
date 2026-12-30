@@ -1,6 +1,6 @@
 import { PairCodeField } from "./paircodefield.tsx";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { validPairCode } from "../shared/pairing.ts";
+import { validPairCode } from "./paircode.ts";
 import { toast } from "./api.ts";
 import { type PairStep, pairDevice } from "./accountkey.ts";
 import { rememberDeviceKey } from "./devicekeys.ts";

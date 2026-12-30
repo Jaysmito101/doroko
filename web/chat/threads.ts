@@ -44,9 +44,10 @@ export const lastOpenSide = (main: string): string | null => { const v = openSid
 export const rememberOpenSide = (main: string, side: string | null) => { try { localStorage.setItem(OPEN_SIDE, JSON.stringify(withOpenSide(openSides(), main, side))); } catch { /* private mode: not remembered */ } };
 
 /** When a conversation last moved, as short as it can be said: "now", "14:05", "Tue", "9 Mar". */
+const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }), weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" }), date = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }); // making one is slow
 export function shortWhen(t: number, now = Date.now()): string {
   if (now - t < 60_000) return "now";
-  if (t >= startOfDay(now)) return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (t >= addDays(startOfDay(now), -6)) return new Date(t).toLocaleDateString([], { weekday: "short" });
-  return new Date(t).toLocaleDateString([], { day: "numeric", month: "short" });
+  if (t >= startOfDay(now)) return clock.format(t);
+  if (t >= addDays(startOfDay(now), -6)) return weekday.format(t);
+  return date.format(t);
 }

@@ -104,6 +104,11 @@
   .fx :is(.thread-panel, .peek) { animation-duration: .18s; }
   .backdrop, .top { -webkit-backdrop-filter: none; backdrop-filter: none; } .top { background: var(--bg); }
 
+  /* while an agent works: only what the phone's graphics chip moves by itself. The rest was painted anew for every frame, for as long as it worked */
+  .fx .composer.running .composer-box { animation: none; }
+  .fx .working .spark { animation: none; } .fx .streaming .md *::after { box-shadow: none !important; }
+  .fx .working .shimmer, .shimmer { animation: breathe 1.8s ease-in-out infinite; background: none; color: var(--text-2); }
+
   /* gestures (gestures.ts): the browser keeps scrolling up and down, sideways is ours. What scrolls sideways itself still does */
   .agentview.has-main .agent-main, .agentview.has-main .transcript { touch-action: pan-y pinch-zoom; }
   .thread-link, .nav-link { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

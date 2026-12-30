@@ -7,10 +7,9 @@ import { EventEditor, newDraft } from "../calendar/editor.tsx";
 import { go, href } from "../router.ts";
 import { Button, Field, Notice, Segmented, Sheet } from "../ui.tsx";
 import { CarryFiles, useCarry } from "./carryfiles.tsx";
+import { chatRoute } from "./movedto.tsx";
 import { useAgentChoice } from "./picker.tsx";
 
-/** Where a conversation lives: the global Chats page when that is where the user is, else the workspace's Agent tab. */
-const chatRoute = (global: boolean, dev: string, ws: string, thread: string) => global ? { path: ["c", dev, ws, thread], q: undefined } : { path: ["d", dev, "w", ws, "agent", "chat"], q: { t: thread } };
 
 type Moved = { thread: string; dev: string; ws: string; sourceMarked: boolean; fork?: boolean; error?: string };
 
@@ -65,14 +64,4 @@ export function HandoverSheet({ devId, wsId, meta, mode: initial = "move", globa
 export function FollowUpSheet({ devId, wsId, meta, onClose }: { devId: string; wsId: string; meta: ThreadSummary; onClose: () => void }) {
   const dir = useDirectory();
   return <EventEditor dir={dir} draft={newDraft({ place: { dev: devId, ws: wsId, agent: meta.agent }, thread: meta.id, model: meta.model })} onClose={onClose} onSaved={() => {}} />;
-}
-
-/** Shown in place of the composer once a conversation has moved. */
-export function HandedOverNotice({ to, global = false }: { to: NonNullable<ThreadSummary["handedOver"]>; global?: boolean }) {
-  const at = chatRoute(global, to.dev, to.ws, to.thread);
-  return (
-    <div class="pad"><Notice tone="accent" action={<a class="btn btn-sm" href={href(at.path, at.q)}>Open</a>}>
-      Handed over to <b>{AGENT_NAME[to.agent] ?? to.agent}</b> on {to.device}. It continues there.
-    </Notice></div>
-  );
 }

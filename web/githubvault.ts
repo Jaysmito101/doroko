@@ -1,5 +1,5 @@
 import { githubKey } from "./accountkey.ts";
-import { handleGithub, type Vault } from "./githubclient.ts";
+import type { Vault } from "./githubclient.ts";
 import type { api, rpc } from "./api.ts";
 
 const enc = new TextEncoder();
@@ -74,6 +74,7 @@ export async function applyGithub(key: CryptoKey, namespace: string, local: Copi
     else vault.repos[name.slice(2)] = JSON.parse(value);
   }
   const before = records(vault);
+  const { handleGithub } = await import("./githubclient.ts");
   const result = await handleGithub(new Request(new URL(path, origin), {
     method, body: body === undefined ? undefined : JSON.stringify(body),
   }), vault);

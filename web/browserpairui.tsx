@@ -1,6 +1,6 @@
 import { PairCodeField } from "./paircodefield.tsx";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { validPairCode } from "../shared/pairing.ts";
+import { validPairCode } from "./paircode.ts";
 import { approveBrowser, pendingApprovals, requestApproval, type ApprovalRequest } from "./accountkey.ts";
 import { toast } from "./api.ts";
 import { Button, Notice, Sheet, Spinner } from "./ui.tsx";

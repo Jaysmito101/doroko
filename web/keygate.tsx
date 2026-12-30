@@ -2,10 +2,12 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { localState, serverKey, trustedAsKept } from "./accountkey.ts";
 import { useLiveConnection, useLiveEvents } from "./live.ts";
-import { AccountKeySection } from "./accountkeyui.tsx";
+import { lazy } from "./lazy.tsx";
 import { Logo } from "./icons.tsx";
 import { STATIC } from "./build.ts";
 import { Button } from "./ui.tsx";
+
+const AccountKeySection = lazy<{ onReady: () => void }>(() => import("./accountkeyui.tsx").then((m) => m.AccountKeySection)); // only a browser that is not trusted yet needs it
 
 /**
  * The account key is required: until the account has one and this browser is trusted for it, the dashboard shows only how to get there

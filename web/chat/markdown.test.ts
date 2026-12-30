@@ -1,3 +1,4 @@
+import { keepSame } from "./Markdown.tsx";
 import { describe, expect, test } from "bun:test";
 import { filePath, imagePath, localizeImages, localizeLinks, parseInline, parseMarkdown, safeHref, toMarkdown } from "./markdown.ts";
 
@@ -122,4 +123,15 @@ test("what is copied from a table or a quote reads the same again", () => {
     const once = parseMarkdown(s); expect(parseMarkdown(toMarkdown(once))).toEqual(once);
   }
   expect(toMarkdown(parseMarkdown("| A | B |\n|---|---|\n| 1 | a\\|b |"))).toBe("| A | B |\n| --- | --- |\n| 1 | a\\|b |");
+});
+
+test("while a reply is written, what is already there stays the very same, so it is not drawn again", () => {
+  const text = "# Title\n\nFirst paragraph.\n\n- one\n- two **bold**\n- thr", was = parseMarkdown(text);
+  const next = parseMarkdown(text + "ee and more\n\nLast"), now = keepSame(was, next);
+  expect(now).toEqual(next);
+  expect(now[0]).toBe(was[0]!); expect(now[1]).toBe(was[1]!);
+  const a = was[2]!, b = now[2]!;
+  if (a.t !== "list" || b.t !== "list") throw new Error("a list was expected");
+  expect(b.items[0]![0]).toBe(a.items[0]![0]!); expect(b.items[1]![0]).toBe(a.items[1]![0]!); expect(b.items[2]![0]).not.toBe(a.items[2]![0]!);
+  expect(keepSame(was, parseMarkdown("Something else"))).toEqual(parseMarkdown("Something else"));
 });

@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useMemo } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { tokenize } from "../tokenize.ts";
 import { syntax, useGrammar, type Token } from "./syntax.ts";
 export { isDiff } from "./isdiff.ts";
@@ -54,9 +54,14 @@ export function Shell({ text }: { text: string }) {
 
 export const renderTokens = (row: Token[]) => row.map(({ text, cls }, i) => cls ? <span class={cls} key={i}>{text}</span> : text);
 
-export function Code({ text, file, change }: { text: string; file: string; change?: "add" | "del" }) {
-  const ready = useGrammar(file), rows = useMemo(() => syntax(text, file), [text, file, ready]);
-  return <>{rows.map((row, i) => <span key={i} class={change}>{!change && i > 0 && "\n"}{renderTokens(row)}{change && "\n"}</span>)}</>;
+const RECOLOUR_MS = 300;
+export function Code({ text, file, change, open }: { text: string; file: string; change?: "add" | "del"; /** Still being written: what was just added stays plain for a moment, rather than reading all of it again for every few letters. */ open?: boolean }) {
+  const ready = useGrammar(file), did = useRef({ text: "", at: 0 }), [, tick] = useState(0);
+  if (!open || !did.current.text || !text.startsWith(did.current.text) || Date.now() - did.current.at >= RECOLOUR_MS) did.current = { text, at: did.current.text === text ? did.current.at : Date.now() };
+  const done = did.current.text, rest = text.slice(done.length);
+  useEffect(() => { if (!rest) return; const t = setTimeout(() => tick((n) => n + 1), RECOLOUR_MS); return () => clearTimeout(t); }, [rest]);
+  const rows = useMemo(() => syntax(done, file).map((row, i) => <span key={i} class={change}>{!change && i > 0 && "\n"}{renderTokens(row)}{change && "\n"}</span>), [done, file, ready, change]);
+  return <>{rows}{rest}</>;
 }
 
 /** JSON as the tools send it (keys, strings, numbers, literals). */

@@ -1,4 +1,4 @@
-import { useRef, useState } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { toast } from "../api.ts";
 import { Code } from "./highlight.tsx";
@@ -26,7 +26,7 @@ export function CodeBlock({ lang, text, open }: { lang?: string; text: string; o
         <span class="faint xs">{lang || "text"}</span>
         <button type="button" class="md-copy" onClick={copy} aria-label="Copy code"><Icon name={copied ? "check" : "copy"} size={14} />{copied ? "Copied" : "Copy"}</button>
       </div>
-      <pre tabIndex={0}><code>{plain ? text : <Code text={text} file={fenceFile(lang ?? "")} />}{open ? "▍" : ""}</code></pre>
+      <pre tabIndex={0}><code>{plain ? text : <Code text={text} file={fenceFile(lang ?? "")} open={open} />}{open ? "▍" : ""}</code></pre>
     </div>
   );
 }
@@ -61,7 +61,9 @@ function Inl({ nodes, img, fh }: { nodes: Inline[]; img?: ImageRenderer; fh?: Fi
   })}</>;
 }
 
-function Blk({ b, img, fh }: { b: Block; img?: ImageRenderer; fh?: FileHref }) {
+/** Drawn again only when it changed: a reply being written adds to its last paragraph, and the ones above it cost nothing. */
+function Blk({ b, img, fh }: { b: Block; img?: ImageRenderer; fh?: FileHref }) { return useMemo(() => drawBlock(b, img, fh), [b, img, fh]); }
+function drawBlock(b: Block, img?: ImageRenderer, fh?: FileHref) {
   switch (b.t) {
     case "p": return <p><Inl nodes={b.c} img={img} fh={fh} /></p>;
     case "h": { const H = (`h${b.n + 2}`) as "h3"; return <H class="md-h"><Inl nodes={b.c} img={img} fh={fh} /></H>; }
@@ -81,6 +83,15 @@ function Blk({ b, img, fh }: { b: Block; img?: ImageRenderer; fh?: FileHref }) {
   }
 }
 
+/** The blocks of the new text, with those that say the same as before being the very same objects. */
+export const keepSame = (old: Block[], next: Block[]): Block[] => next.map((b, i) => {
+  const a = old[i];
+  if (!a || a.t !== b.t) return b;
+  if (JSON.stringify(a) === JSON.stringify(b)) return a;
+  return a.t === "list" && b.t === "list" ? { ...b, items: b.items.map((it, k) => a.items[k] ? keepSame(a.items[k]!, it) : it) } : b;
+});
+
 export function Markdown({ text, img, fileHref }: { text: string; img?: ImageRenderer; fileHref?: FileHref }) {
-  return <div class="md">{parseMarkdown(text).map((b, i) => <Blk key={i} b={b} img={img} fh={fileHref} />)}</div>;
+  const was = useRef<Block[]>([]), blocks = useMemo(() => was.current = keepSame(was.current, parseMarkdown(text)), [text]);
+  return <div class="md">{blocks.map((b, i) => <Blk key={i} b={b} img={img} fh={fileHref} />)}</div>;
 }

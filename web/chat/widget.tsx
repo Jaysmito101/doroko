@@ -6,9 +6,11 @@ import { rpc, toast } from "../api.ts";
 import { Icon } from "../icons.tsx";
 import { IconButton, Sheet } from "../ui.tsx";
 import { CodeBlock } from "./Markdown.tsx";
-import { GuideCard } from "./CodeGuide.tsx";
+import { lazy } from "../lazy.tsx";
 import { readGuide } from "./guide.ts";
 import type { FileLink } from "./steps.tsx";
+
+const GuideCard = lazy(() => import("./CodeGuide.tsx").then((m) => m.GuideCard));
 
 type W = Extract<Block, { k: "widget" }>;
 const THEME = ["--bg", "--surface", "--surface-2", "--text", "--text-2", "--text-3", "--border", "--border-strong", "--accent", "--accent-fg", "--ok", "--warn", "--danger", "--mark-1", "--mark-2", "--mark-3", "--mark-4"];

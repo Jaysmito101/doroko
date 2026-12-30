@@ -1,6 +1,6 @@
 import { Preview } from "../local.tsx";
 import type { ComponentChildren } from "preact";
-import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Block, BranchOrigin, BranchView, Turn } from "../../shared/agentchat.ts";
 import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -136,7 +136,8 @@ function Doing({ what, writing, from }: { what?: string; writing: boolean; from:
 /** A link an agent gives to another chat on the same device. */
 const chatLinks = (text: string, dev: string) => text.replace(/\(doroko-chat:([\w-]{1,32})\/([0-9a-f]{16})\)/g, (_m, ws: string, id: string) => `(${location.origin}${location.pathname}${href(["c", dev, ws, id])})`);
 function Text({ text, live, at }: { text: string; live: boolean; at: Place }) {
-  return <div class={"said" + (live ? " streaming" : "")}><Markdown text={chatLinks(useSmoothText(text, live), at.devId)} img={(path, alt) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />} fileHref={(p) => fileHref(at, p)} /></div>;
+  const [img, link] = useMemo(() => [(path: string, alt: string) => <WorkspaceImage devId={at.devId} wsId={at.wsId} path={path} alt={alt} />, (p: string) => fileHref(at, p)] as const, [at.devId, at.wsId, at.threadId, at.root]);
+  return <div class={"said" + (live ? " streaming" : "")}><Markdown text={chatLinks(useSmoothText(text, live), at.devId)} img={img} fileHref={link} /></div>;
 }
 
 /**
