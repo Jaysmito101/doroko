@@ -664,11 +664,34 @@ h3.md-h { font-size: 1.15rem; } h4.md-h { font-size: 1.03rem; }
 .tmap-list, .tmap-notes { list-style: none; margin: 0; padding: 0; }
 .tmap-list li { position: relative; padding-left: calc(var(--d) * 18px); }
 .tmap-in::before { content: ""; position: absolute; top: 0; left: calc(var(--d) * 18px - 6px); width: 10px; height: 20px; border: solid var(--border-strong); border-width: 0 0 1px 1px; }
+.tmap-tools { position: sticky; top: calc(-1 * var(--sp-4)); z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: calc(-1 * var(--sp-4)) calc(-1 * var(--sp-4)) 0; padding: var(--sp-4) var(--sp-4) 8px; background: var(--surface); }
+.tmap-tools .thread-search { flex: 1 0 100%; }
+.tmap-shows { display: flex; flex: 1 1 auto; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tmap-show { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--r-2); background: none; color: var(--text-2); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.tmap-show b { font-weight: 600; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.tmap-show.is-ask b { color: var(--warn); } .tmap-show.is-new b, .tmap-show.is-run b { color: var(--accent); }
+.tmap-show[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.tmap-by { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .tmap-row, .tmap-hit { display: flex; width: 100%; min-width: 0; border: 0; border-radius: var(--r-2); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.tmap-row { align-items: flex-start; gap: 8px; min-height: 44px; padding: 7px 8px; }
-.tmap-row:hover, .tmap-hit:hover { background: var(--surface-2); }
-.tmap-row.sel { background: var(--accent-soft); }
-.tmap-row.put-away .tmap-title { color: var(--text-3); font-weight: 400; }
+.tmap-line { display: flex; align-items: flex-start; border-radius: var(--r-2); }
+.tmap-row { flex: 1; align-items: flex-start; gap: 8px; min-height: 44px; padding: 7px 8px; }
+.tmap-row:disabled { opacity: .5; cursor: default; }
+.tmap-line:hover, .tmap-hit:hover { background: var(--surface-2); }
+.tmap-line.sel { background: var(--accent-soft); }
+.tmap-line.put-away .tmap-title { color: var(--text-3); font-weight: 400; }
+.tmap-line.on-way .tmap-main { opacity: .6; }
+.tmap-line.is-new .tmap-title { font-weight: 700; }
+.tmap-fold { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 2px; min-width: 32px; min-height: 36px; border: 0; background: none; color: var(--text-3); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.tmap-fold:hover { color: var(--text); }
+.tmap-check { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; margin: 2px -4px 0; border: 1px solid var(--border-strong); border-radius: var(--r-1); }
+.tmap-check.on { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); }
+.tmap-meta { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tmap-people { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--text-3); }
+.tmap-people .mark { width: 16px; height: 16px; font-size: 7px; }
+.tmap-says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.tmap-sub b { font-weight: 600; } .say-ask { color: var(--warn); } .say-run { color: var(--accent); } .say-err { color: var(--danger); }
+.tmap-new { flex: none; font-size: 10.5px; font-weight: 600; color: var(--accent); }
+.tmap-bar { position: sticky; bottom: calc(-1 * var(--sp-4)); margin: 0 0 calc(-1 * var(--sp-4)); z-index: 3; display: flex; align-items: center; gap: 6px; padding: 8px 0; border-top: 1px solid var(--border); background: var(--surface); }
 .tmap-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--border-strong); }
 .tmap-dot.is-run { background: var(--accent); animation: breathe 1.6s ease-in-out infinite; }
 .tmap-dot.is-ask { background: var(--warn); } .tmap-dot.is-err { background: var(--danger); } .tmap-dot.is-done { background: var(--ok); }

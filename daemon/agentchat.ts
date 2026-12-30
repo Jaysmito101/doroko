@@ -415,6 +415,14 @@ function threadsNote(kids: NonNullable<ThreadSummary["threads"]>, since: string 
   return `\n\n[${kids.length} side thread${kids.length === 1 ? "" : "s"} of this conversation${fresh && since ? ` (${fresh} with new activity)` : ""}: list with chat.threads, read one with chat.read, only if the task needs it.]`;
 }
 
+/** A thread's name from the words it starts with: no markdown, and never cut inside a word. */
+export function threadTitle(words: string, max = 76): string {
+  const s = words.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*]+/g, "").replace(/\s+/g, " ").trim() || words.replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max), at = cut.lastIndexOf(" ");
+  return (at > max / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:.–—-]+$/, "") + "…";
+}
+
 /**
  * Open a side thread from one reply of a conversation, which may be a side thread itself (any depth). It starts with that conversation's history up to and including the reply (its
  * compaction summary first, if it has one) as a private file the agent can read. The thread has a session of its own, so it can work at the same
@@ -451,7 +459,7 @@ export function branch(logger: Logger, parentId: string, turnId: string, by?: { 
   const asked = target.prompt.trim() || (target.via === "round" ? p.turnList.slice(0, idx).findLast((x) => x.prompt.trim() && !x.guest && (x.message || !x.via || x.via === "queue" || x.via === "steer"))?.prompt ?? "" : "");
   const excerpt = `${target.via === "persona" ? "The agent wrote first." : asked ? `You asked: ${line(asked, 300)}` : onMessage ? "The person sent an attachment." : "Answering the message before, after the others."}${!onMessage && said(target) ? `\n${target.guest && target.persona ? target.persona.name : "The agent"} ${target.via === "persona" ? "said" : "answered"}: ${line(said(target), 1500)}` : ""}`;
   const t: Thread = {
-    id, agent: p.agent, ws: p.ws, title: ("↳ " + (by?.title.replace(/\s+/g, " ").trim() || asked.replace(/\s+/g, " ").trim() || p.title)).slice(0, 60), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
+    id, agent: p.agent, ws: p.ws, title: "↳ " + threadTitle(by?.title.trim() || asked || p.title), createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [],
     ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}),
     ...(p.mentor ? { mentor: true } : {}),
     branch: { parent: p.id, turn: target.id, n: idx + 1, title: p.title, at: now, ...(onMessage ? { on: "ask" as const } : {}) }, branchCtx: { file, briefed: false, excerpt, ...(by ? { by: by.name } : {}) },
@@ -668,6 +676,16 @@ function hitsIn(t: Thread, words: string[]): { reply: number; text: string }[] {
   }
   return out;
 }
+/** The agents that wrote in a conversation, the latest first. */
+function writersIn(t: Thread): PersonaRef[] {
+  const out = new Map<string, PersonaRef>();
+  for (const x of t.turnList.toReversed()) {
+    if (x.presence || x.message || !x.blocks.some((b) => b.k === "text" && b.text.trim())) continue;
+    const { id, name, emoji, hue, v, agent } = (x.guest || x.via === "persona" || isChannel(t) ? x.persona : undefined) ?? mainRef(t);
+    if (!isChannel(t) || id !== HOST) if (!out.has(id)) out.set(id, { id, name, emoji, hue, v, ...(agent ? { agent } : {}) });
+  }
+  return [...out.values()].slice(0, 12);
+}
 /** The main conversation of `id` and every side thread below it, each followed by its own threads in the order of the replies they came from. */
 export function tree(id: string, q = ""): ThreadTree {
   load();
@@ -675,9 +693,9 @@ export function tree(id: string, q = ""): ThreadTree {
   const root = threads.get(rootOf(id))!, words = q.toLowerCase().split(/\s+/).filter(Boolean), nodes: TreeNode[] = [];
   const all = [root, ...threadsBelow(root.id)];
   const add = (t: Thread, depth: number) => {
-    const hits = words.length ? hitsIn(t, words) : [];
-    const named = words.length > 0 && words.every((w) => t.title.toLowerCase().includes(w));
-    nodes.push({ id: t.id, depth, title: t.title, turns: t.turnList.length, running: t.running, updatedAt: t.updatedAt, ...(t.branch && t !== root ? { parent: t.branch.parent, n: t.branch.n } : {}),
+    const hits = words.length ? hitsIn(t, words) : [], people = writersIn(t), about = [t.title, ...people.map((x) => x.name)].join(" ").toLowerCase();
+    const named = words.length > 0 && words.every((w) => about.includes(w));
+    nodes.push({ id: t.id, depth, title: t.title, turns: t.turnList.length, running: t.running, updatedAt: t.updatedAt, at: messageAt(t), ...(people.length ? { people } : {}), ...(t.branch && t !== root ? { parent: t.branch.parent, n: t.branch.n } : {}),
       ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { last: (lastReplied(t.turnList) ?? t.turnList[0]!).state, preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))) } : {}), resolved: resolvedOf(t),
       ...(named || hits.length ? { match: true as const } : {}), ...(hits.length ? { hits } : {}) });
     for (const c of all.filter((x) => x !== root && x.branch!.parent === t.id).sort((a, b) => a.branch!.n - b.branch!.n || a.createdAt - b.createdAt)) add(c, depth + 1);

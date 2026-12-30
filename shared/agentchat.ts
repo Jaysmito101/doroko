@@ -260,6 +260,7 @@ export type ThreadSummary = {
 export type Resolved = { at: number; auto?: true };
 /** One conversation in a thread tree. `n`: the reply of its parent it was opened from. With a search: whether it matched, and where. */
 export type TreeNode = { id: string; parent?: string; n?: number; depth: number; title: string; turns: number; running: boolean; waiting?: boolean; last?: Turn["state"]; updatedAt: number; preview?: string; resolved?: Resolved;
+  /** When its last message was. */ at?: number; /** Which agents wrote in it, the latest first. */ people?: PersonaRef[];
   match?: true; hits?: { reply: number; text: string }[] };
 /** Something an agent shared with every conversation of its tree. */
 export type SharedNote = { id: string; from: string; title: string; text: string; at: number; /** In a channel: the agent that last wrote it. */ by?: { id: string; name: string } };

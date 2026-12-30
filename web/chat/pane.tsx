@@ -463,7 +463,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       {meta && sheet === "channel" && <ChannelSheet dev={devId} meta={meta} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "context" && <ContextSheet meta={meta} turns={turns} at={at} git={git} warn={CONTEXT_WARN} onCompact={!moved && !running && turns.length > 0 ? () => { setSheet(""); void compact(); } : undefined} onClose={() => setSheet("")} onChanged={() => void refresh()} />}
       {sheet === "alerts" && <ChatAlerts chat={mainId ?? threadId} onClose={() => setSheet("")} />}
-      {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} />}
+      {meta && sheet === "threads" && <ThreadMap devId={devId} threadId={threadId} current={path.at(-1) ?? threadId} onPick={visit} onClose={() => setSheet("")} onChanged={() => { void refresh(); onChanged(); }} />}
       {meta && sheet === "usage" && <UsageSheet key={`${devId}:${meta.agent}`} devId={devId} agent={meta.agent} name={name} onClose={() => setSheet("")} />}
       {meta && sheet === "followup" && <FollowUpSheet devId={devId} wsId={wsId} meta={meta} onClose={() => setSheet("")} />}
       {meta && (sheet === "handover" || sheet === "fork") && <HandoverSheet global={toWorkspace} devId={devId} wsId={wsId} meta={meta} mode={sheet === "fork" ? "fork" : "move"} onClose={() => setSheet("")} onDone={() => { void refresh(); onChanged(); }} />}

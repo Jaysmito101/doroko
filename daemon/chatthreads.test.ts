@@ -204,6 +204,8 @@ describe("side threads", () => {
     const tree = chat.tree(deep.id);
     expect(tree).toEqual(chat.tree(top));
     expect(tree.nodes.map((n) => [n.id, n.depth, n.parent])).toEqual([[top, 0, undefined], [mid, 1, top], [low, 2, mid], [deep.id, 3, low]]);
+    expect(tree.nodes[1]).toMatchObject({ at: expect.any(Number), people: [{ id: "agent" }] }); // who wrote in it
+    expect(chat.threadTitle("Update: `projs` is empty, so the **network** triage had no target. I kept [#2](x) for the paused trace")).toBe("Update: projs is empty, so the network triage had no target. I kept #2 for…"); expect(chat.threadTitle("Tiles")).toBe("Tiles");
     expect(get(low).family).toBe(3);
     expect(chat.tree(top, "HELLO").nodes.map((n) => n.hits?.map((h) => h.reply))).toEqual([[1], [1], [1], undefined]);
     expect(chat.tree(top, "level 1").nodes.filter((n) => n.match).map((n) => n.id)).toEqual([mid]);
