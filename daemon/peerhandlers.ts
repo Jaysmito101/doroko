@@ -1,4 +1,6 @@
 import { hostname } from "node:os";
+import { onWorkspace } from "./channelrunner.ts";
+import { inspectWorkspace } from "./channelwork.ts";
 import * as chat from "./agentchat.ts";
 import * as desks from "./desks.ts";
 import { agentPolicy, ownerPolicy } from "./policy.ts";
@@ -36,6 +38,8 @@ export function makeHandlers(logger: () => Logger): PeerHandlers {
     async query(peer, op) {
       if (op.dry) return { ok: true };
       switch (op.q) {
+        case "workspaceJob": return onWorkspace(logger(), op.job, true);
+        case "workspaceInfo": return inspectWorkspace(op.ws);
         case "workspaces": return (await workspaces.list()).map((w) => ({ id: w.id, name: w.name }));
         case "conversations": return chat.list().filter((t) => t.turns > 0 && !t.handedOver && (!op.agents || desks.listedForAgents(t.id))).slice(0, op.limit).map((t) => {
           let ws = t.ws; try { ws = workspaces.get(t.ws).name; } catch { /* the id stays */ }

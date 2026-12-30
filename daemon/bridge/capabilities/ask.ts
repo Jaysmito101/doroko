@@ -38,7 +38,8 @@ const ALLOW = "Allow", DENY = "Deny";
  * as a card only they can answer; the answer holds for the rest of the reply. "waiting": not answered yet, call again to keep waiting.
  */
 export async function approve(s: Session, key: string, question: string, secret = false, scope?: AskExtra["scope"]): Promise<"yes" | "no" | "waiting"> {
-  if (s.hooks.mind) return "yes"; // the person's own agents decide for themselves
+  // An agent may decide for itself about its own errands. Port access always needs the person.
+  if (s.hooks.mind && !key.startsWith("tunnel-") && !key.startsWith("channel-share-")) return "yes";
   if (!s.hooks.ask) throw new ApiError(409, "this needs the person's approval, and nobody is following this run live");
   let m = approvals.get(s);
   if (!m) approvals.set(s, (m = new Map()));

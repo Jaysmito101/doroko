@@ -564,18 +564,26 @@ test("who takes part is shared by a conversation and all its side threads", asyn
   } finally { for (const id of ids) chat.kit.threads.delete(id); P.remove(ann.id); P.remove(ben.id); P.setSettings({ enabled: had, updatedAt: Date.now() }); }
 });
 
-test("Codex has one session for a conversation and the side threads the person opens, one an agent opened has its own; Claude Code has one per thread", () => {
-  const ids = ["1a1a1a1a1a1a1a1a", "1b1b1b1b1b1b1b1b", "1c1c1c1c1c1c1c1c", "1d1d1d1d1d1d1d1d"], up = (parent: string, ctx = {}) => ({ branch: { parent, turn: "t1", n: 1, title: "x", at: 1 }, branchCtx: { file: "", briefed: true, ...ctx } });
-  const [main, side, task, below] = [{ context: 900 }, up(ids[0]!), up(ids[0]!, { by: "Claude Code" }), up(ids[2]!)].map((over, i) => { const t = thread(ids[i]!, { ws: "one-session", agent: "codex", ...over }) as any; chat.kit.threads.set(t.id, t); return t; });
+test("Codex and Claude Code side threads have their own running state and context", () => {
+  const main = thread("1a".repeat(8), { ws: "app", agent: "codex", context: 900, running: true }) as any;
+  const side = thread("1b".repeat(8), {
+    ws: main.ws, agent: main.agent, context: 100,
+    branch: { parent: main.id, turn: "t1", n: 1, title: "Main", at: 1 },
+  }) as any;
+  for (const t of [main, side]) chat.kit.threads.set(t.id, t);
   try {
-    expect(chat.sameSession(main.id, side.id)).toBe(true); expect(chat.sameSession(task.id, below.id)).toBe(true);
-    expect(chat.sameSession(main.id, task.id)).toBe(false); expect(chat.sameSession(side.id, below.id)).toBe(false);
-    expect(chat.kit.summary(side).context).toBe(900);
-    for (const agent of ["claude-code", "opencode"]) {
-      main.agent = side.agent = agent; expect(chat.sameSession(main.id, side.id)).toBe(false);
-      main.running = true; expect(chat.kit.summary(side)).toMatchObject({ running: false }); expect(chat.kit.summary(side).busyIn).toBeUndefined(); main.running = false; // they work at the same time
+    for (const agent of ["codex", "claude-code"]) {
+      main.agent = side.agent = agent;
+      main.running = true;
+      expect(chat.kit.summary(side)).toMatchObject({ running: false, context: 100 });
+      expect(chat.kit.summary(side).busyIn).toBeUndefined();
+      side.running = true;
+      expect(chat.kit.summary(side).running).toBe(true);
+      main.running = false;
+      expect(chat.kit.summary(main)).toMatchObject({ running: false, context: 900 });
+      side.running = false;
     }
-  } finally { for (const id of ids) chat.kit.threads.delete(id); }
+  } finally { for (const t of [main, side]) chat.kit.threads.delete(t.id); }
 });
 
 test("a side thread is told what the person asked, also when the reply stands apart from the message", () => {

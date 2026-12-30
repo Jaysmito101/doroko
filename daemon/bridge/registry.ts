@@ -29,11 +29,12 @@ const reading = (c: Capability): Capability => ({
 const coaching = [chat, waitsOnly, mentor, ...CAPABILITIES.filter(c => c !== chat && c !== triggers)].filter(c => ["mentor", "chat", "code", "visual", "progress", "usage", "ask", "plan", "review", "tools", "skills", "notes", "process", "checkpoint", "triggers", "media", "context"].includes(c.id)).map(c => c.id === "chat" ? reading(c) : c);
 /** All an agent has (daemon/desks.ts): the same chat, triggers and ways to show and ask as any chat, and a helper for work in a workspace. Never the person's secrets, shell or files. */
 export const minds = [...MIND, ...CAPABILITIES.filter((c) => ["ask", "plan", "notify", "progress", "visual", "code", "widget", "devices", "agents"].includes(c.id))];
+const channelMinds = [...minds, ...CAPABILITIES.filter((c) => c.id === "tunnel")];
 const withAgents = CAPABILITIES.map((c) => c === chat ? chatWithAgents : c);
 /** Every version of every capability; the first one with an id speaks for it where a session has none. */
 const all = [...new Set([...withAgents, ...CAPABILITIES, mentor, ...MIND, ...coaching])];
 const byId = new Map([...all].reverse().map((c) => [c.id, c]));
-export const capabilities = (s: Session) => s.hooks.mind ? minds : s.hooks.mentor ? coaching : s.hooks.team ? withAgents : CAPABILITIES;
+export const capabilities = (s: Session) => s.hooks.mind ? (s.hooks.channelWork ? channelMinds : minds) : s.hooks.mentor ? coaching : s.hooks.team ? withAgents : CAPABILITIES;
 export const capability = (id: string) => byId.get(id);
 /** A capability as this session sees it. */
 export const seenBy = (id: string, s: Session) => capabilities(s).find((c) => c.id === id);

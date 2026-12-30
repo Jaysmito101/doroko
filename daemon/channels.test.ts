@@ -71,6 +71,88 @@ test("requests are checked", () => {
   const call = { op: "desk", q: "call", persona: id, prompt: "p", said: "", heard: "", title: "#a", thread: id, wsName: "" }; expect(validPeerOp({ ...call, channel: true })).toMatchObject({ channel: true }); expect(validPeerOp({ ...call, channel: "x" })).not.toHaveProperty("channel");
 });
 
+test("linked workspaces are scoped to members, inherited in threads and cleared explicitly", async () => {
+  const { team, asked } = await import("./team.ts");
+  const links = [{ dev: "desk", ws: "app", device: "PC", name: "App", role: "Frontend" }, { dev: "lap", ws: "app", device: "Laptop", name: "App" }];
+  const input = { name: "parallel", agents: [ann.id], workspaces: links };
+  expect(validateRpc("channel.create", input)).toEqual(input);
+  for (const workspaces of [[...links, links[0]], [{ ...links[0], ws: "../app" }], [{ ...links[0], role: "a\nb" }], [null]]) {
+    expect(validateRpc("channel.create", { ...input, workspaces })).toBeNull();
+  }
+  const t = chat.createChannel(log, input);
+  const at = (id: string, p: typeof ann) => team(log, chat.kit.threads.get(id)!, () => "x", { persona: p.id, name: p.name, left: 0 });
+  expect(chat.poll(t.id, 0).thread.channelWorkspaces).toEqual(links);
+  await expect(at(t.id, ben).workspaces()).rejects.toThrow("only channel members");
+  const msg = await chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread: t.id, prompt: "Split the work", participate: true });
+  const side = chat.branch(log, t.id, msg.turn!, undefined, "ask");
+  chat.setChannel(log, { thread: t.id, agents: [], topic: "Updated" });
+  expect(await asked(at(side.id, ann), { do: "workspaces" })).toEqual(links);
+  chat.setChannel(log, { thread: t.id, agents: [], workspaces: [] });
+  expect(await at(side.id, ann).workspaces()).toEqual([]);
+});
+
+test("workspace matches use Git evidence across devices and tolerate unavailable copies", async () => {
+  const { channelStatus } = await import("./channelwork.ts");
+  const links = ["here", "copy", "fork", "api", "away"].map((dev) => ({ dev, ws: "app", name: "App", device: dev }));
+  const rows = await channelStatus(links, "here", async ({ dev }) => {
+    if (dev === "away") throw new Error("offline");
+    return { repo: true, name: "App", branch: "main", keys: [dev === "copy" ? "here" : dev], commits: [dev === "fork" ? "here" : dev], changes: 0, busy: dev === "copy" };
+  });
+  expect(rows[0]).toMatchObject({ local: true, matches: [{ dev: "copy", ws: "app", evidence: "shared remote" }, { dev: "fork", ws: "app", evidence: "shared history" }] });
+  expect(rows[1]).toMatchObject({ local: false, busy: true });
+  expect(rows[3]).toMatchObject({ matches: [] });
+  expect(rows[4]).toMatchObject({ unavailable: true });
+  expect(rows[0]).not.toHaveProperty("keys");
+  expect(rows[0]).not.toHaveProperty("commits");
+  expect(validPeerOp({ op: "query", q: "workspaceInfo", ws: "app" })).toMatchObject({ ws: "app" });
+  expect(validPeerOp({ op: "query", q: "workspaceInfo", ws: "../app" })).toBeNull();
+});
+
+test("Done requires configured roles to approve the current revision", async () => {
+  const { channelFlow } = await import("./channelflow.ts");
+  const rules = { reviews: 1, qa: 1, owner: true, reviewers: [ben.id], testers: [] };
+  const linked = { name: "App", device: "Desk", dev: "desk", ws: "app" };
+  const a = chat.createChannel(log, { name: "reviewed", workspaces: [linked], agents: [ann.id, ben.id], rules });
+  const t = chat.kit.threads.get(a.id)!;
+  const author = { id: ann.id, name: ann.name }, reviewer = { id: ben.id, name: ben.name };
+  chat.setCard(t, { title: "Improve the maps" }, author);
+  const card = t.board![0]!;
+  const rev = { ...linked, no: 1, run: "aa".repeat(8), by: author, at: Date.now(), files: ["map.ts"], summary: "Update maps", base: "a".repeat(40), head: "b".repeat(40), bytes: 10 };
+  card.flow = { revisions: [rev], active: rev };
+  const input = { card: card.id, revision: 1 };
+  expect(() => chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)).toThrow("Release");
+  expect(() => chat.setChannel(log, { thread: t.id, agents: [], workspaces: [] })).toThrow("Release");
+  delete card.flow.active;
+  await expect(channelFlow(log, t, { action: "review", ...input, pass: true, text: "Looks good" }, author)).rejects.toThrow("someone else");
+  await channelFlow(log, t, { action: "comment", ...input, file: "map.ts", line: 1, side: "after", text: "Could this cover rivers?" }, reviewer);
+  const comment = card.flow.reviews![1]!.comments[0]!;
+  await channelFlow(log, t, { action: "comment", ...input, parent: comment.id, text: "Covered in the new fixture." }, author);
+  await channelFlow(log, t, { action: "resolve", ...input, comment: comment.id, resolved: true }, reviewer);
+  expect(comment.resolved).toBe(true);
+  expect(card.flow.reviews![1]!.comments).toHaveLength(2);
+  await channelFlow(log, t, { action: "review", ...input, pass: true, text: "Looks good" }, reviewer);
+  await expect(channelFlow(log, t, { action: "qa", ...input, pass: true, text: "Pass" }, reviewer)).rejects.toThrow("Run QA");
+  card.flow.qaRuns = [{ revision: 1, by: reviewer.id, at: Date.now() }];
+  await channelFlow(log, t, { action: "qa", ...input, pass: true, text: "Fixtures pass" }, reviewer);
+  expect(() => chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)).toThrow("your approval");
+  await channelFlow(log, t, { action: "review", ...input, pass: true, text: "Approved" }, YOU_REF);
+  expect(chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)[0]!.state).toBe("done");
+  chat.setCard(t, { id: card.id, state: "review" }, YOU_REF);
+  t.board![0]!.flow!.revisions!.push({ ...rev, no: 2 });
+  expect(() => chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)).toThrow("review approval");
+});
+
+test("tunnels are available to channel workers and still require the person", async () => {
+  const { seenBy } = await import("./bridge/registry.ts");
+  const { approve } = await import("./bridge/capabilities/ask.ts");
+  const s = { hooks: { mind: {}, channelWork: true } } as any;
+  expect(seenBy("tunnel", s)).toBeDefined();
+  for (const action of ["open", "expose", "close", "unexpose"]) {
+    await expect(approve(s, "tunnel-" + action + ":3000", "Allow?")).rejects.toThrow("approval");
+  }
+  expect(seenBy("tunnel", { hooks: { mind: {} } } as any)).toBeUndefined();
+});
+
 test("the board: the person and the members add, take and move cards", async () => {
   const { team, asked } = await import("./team.ts"), t = chat.createChannel(log, { name: "board", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!, as = (p: any, at = full) => team(log, at, () => "x", { persona: p.id, name: p.name, left: 0 });
   expect(chat.poll(t.id, 0).thread.board).toEqual([]); expect(await as(ann).board({})).toBe("The board is empty.");

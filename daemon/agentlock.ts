@@ -1,18 +1,32 @@
+import { sep } from "node:path";
+import { get } from "./workspaces.ts";
 import { agentPolicy } from "./policy.ts";
 
 /**
- * Who is running an agent on this device, and where. Any number of agents may work in the same workspace at once (chats, single runs and
- * continuous development alike); the only cap is the device owner's limit on how many run at once (`doroko policy set agents.max N`, default 3).
+ * Track running agents and exclusive channel work. An exclusive claim bars other agents in the workspace.
  */
-const holders = new Map<string, { mode: string; ws: string; /** Only waiting for a helper, which counts instead. */ paused?: boolean }>();
+const holders = new Map<string, { mode: string; ws: string; root?: string; exclusive?: boolean; /** Only waiting for a helper, which counts instead. */ paused?: boolean }>();
 
 export const MAX_AGENTS = 8;
 const working = () => [...holders.values()].filter((h) => !h.paused);
 export const full = () => working().length >= agentPolicy().max;
 
-export function claim(owner: string, mode: string, ws: string) {
+function rootOf(ws: string) {
+  try {
+    const { path } = get(ws);
+    return process.platform === "win32" ? path.toLowerCase() : path;
+  } catch { return undefined; }
+}
+
+export function claim(owner: string, mode: string, ws: string, exclusive = false) {
+  const root = rootOf(ws);
+  for (const [id, held] of holders) {
+    if (id === owner || !(exclusive || held.exclusive)) continue;
+    const overlaps = root && held.root && (root === held.root || root.startsWith(held.root + sep) || held.root.startsWith(root + sep));
+    if (held.ws === ws || overlaps) throw new Error("workspace is busy with another agent");
+  }
   if (!holders.has(owner) && full()) throw new Error(`too many agent runs in progress (this device runs at most ${agentPolicy().max} at once)`);
-  holders.set(owner, { mode, ws });
+  holders.set(owner, { mode, ws, root, exclusive });
 }
 
 export function release(owner: string) { holders.delete(owner); }

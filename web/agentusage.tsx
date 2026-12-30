@@ -17,17 +17,17 @@ export function AccountLine({ account }: { account: NonNullable<AgentUsage["acco
   return <div class="usage-account">{account.plan && <Badge tone="accent">{account.plan}</Badge>}{account.name && <span class="truncate" title={account.name}>{account.name}</span>}{account.method && <span class="faint">{account.method}</span>}</div>;
 }
 
+/** One line per limit: what it is, how full, and when it starts anew. */
 export function UsageWindows({ usage }: { usage: AgentUsage }) {
   if (!usage.windows.length) return null;
-  return <div class="usage-windows">{usage.windows.map((w) => {
+  return <div class="limits">{usage.windows.map((w) => {
     const anew = startedAnew(w, usage.checkedAt), used = anew ? 0 : w.usedPercent;
-    return <article class={`usage-card ${used >= 90 ? "usage-meter-high" : used >= 70 ? "usage-meter-mid" : ""}`} key={w.label}>
-      <div class="usage-card-heading"><span class="usage-label">{w.label}</span><span class="usage-number">{anew ? <span>started anew</span> : <><b>{used}%</b><span>{Math.max(0, 100 - used)}% left</span></>}</span></div>
-      <progress class="usage-meter" max={100} value={used} aria-label={`${w.label} quota used`} />
-      {anew ? <span class="usage-reset">Reset {ago(w.resetsAt!)}, not read since</span>
-        : w.resetsAt !== undefined ? <span class="usage-reset" title={new Date(w.resetsAt).toLocaleString()}>Resets {resetIn(w.resetsAt)}</span>
-        : w.resetText && <span class="usage-reset">Resets {w.resetText}</span>}
-    </article>;
+    return <div class={`limit ${used >= 90 ? "high" : used >= 70 ? "mid" : ""}`} key={w.label}>
+      <span class="limit-name truncate" title={w.label}>{w.label.replace(/^Current (\w)/, (_, c: string) => c.toUpperCase()).replace(" (all models)", "")}</span>
+      <progress max={100} value={used} aria-label={`${w.label} quota used`} />
+      <b>{anew ? "–" : `${used}%`}</b>
+      <span class="limit-reset" title={w.resetsAt ? new Date(w.resetsAt).toLocaleString() : undefined}>{anew ? `reset ${ago(w.resetsAt!)}` : w.resetsAt !== undefined ? `resets ${resetIn(w.resetsAt)}` : w.resetText ? `resets ${w.resetText}` : ""}</span>
+    </div>;
   })}</div>;
 }
 

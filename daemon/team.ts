@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import type { Block, Thread, Turn } from "../shared/agentchat.ts";
+import { flowCoding, flowInput } from "../shared/channelflow.ts";
+import { channelFlow } from "./channelflow.ts";
 import { CARD, type CardChange, type CardFile, type Priority, boardText, eventText, isCardState, isChannel, isPriority } from "../shared/channel.ts";
 import { EMOTES, FOLLOW, REACTIONS, YOU, isEmote, reacted } from "../shared/follow.ts";
 import { line } from "../shared/lessons.ts";
@@ -69,11 +71,24 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     const calls = at.desk || who.left <= 0 ? [] : chat.nextSeats(said, [], turn.persona?.id, undefined, others()).map((id) => personas.get(id)?.name).filter(Boolean);
     return { status: turn.state, ...base, reply: clip(said, max) || "(no text reply)", ...(calls.length ? { note: `It called on ${calls.join(" and ")}, who answer in this chat by themselves. Do not ask them the same: finish your reply, or use chat.wait with the name if you need what they say.` } : {}) };
   };
-  const channelOf = () => { const root = [t, ...chat.kit.threadsAbove(t.id)].at(-1)!; if (!isChannel(root) || !who.persona || !personas.get(who.persona)) throw new ApiError(400, "only a channel has a board: use this while you answer in one"); return root; };
+  const channelOf = () => { const root = [t, ...chat.kit.threadsAbove(t.id)].at(-1)!; if (!isChannel(root) || !who.persona || !personas.get(who.persona)) throw new ApiError(400, "only a channel has a board and linked workspaces"); return root; };
   /** Its latest reply here since the one that is asking began. */
   const lately = (persona: string) => { const from = t.turnList.find((x) => x.id === turnId())?.startedAt ?? 0; return t.turnList.findLast((x) => x.guest && !x.invited && x.persona?.id === persona && x.startedAt >= from); };
   const known = (name: string) => { const q = name.trim().replace(/^@/, "").toLowerCase(), all = others(), first = all.filter((p) => handleOf(p.name).toLowerCase().split("-")[0] === q); return all.find((x) => x.name.toLowerCase() === q || handleOf(x.name).toLowerCase() === q) ?? (first.length === 1 ? first[0] : undefined); };
   return {
+    work: async (q, coding) => {
+      open();
+      const root = channelOf(), me = personas.get(who.persona!)!;
+      if (!desks.presenceOf(root).some((p) => p.id === me.id)) throw new ApiError(403, "only channel members can work here");
+      const settings = who.desk && { agent: who.desk.agent, model: who.desk.model, effort: who.desk.effort };
+      return channelFlow(logger, root, q, refOf(me), settings ?? coding);
+    },
+    workspaces: async () => {
+      open();
+      const root = channelOf();
+      if (!desks.presenceOf(root).some((p) => p.id === who.persona)) throw new ApiError(403, "only channel members can see its workspaces");
+      return root.channelWorkspaces ?? [];
+    },
     list: async () => {
       open(); const here = desks.view(), present = t.attendance ? desks.presenceOf(t) : [];
       return others().map((p) => {
@@ -202,6 +217,12 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   const i = (v.input && typeof v.input === "object" ? v.input : {}) as Record<string, unknown>;
   const text = (x: unknown, max: number) => { if (typeof x !== "string" || !x.trim() || x.length > max) throw new Error("invalid request"); return x; };
   const sec = typeof i.sec === "number" && i.sec >= 0 ? Math.min(100, i.sec) : 0, where = i.where === undefined ? undefined : text(i.where, 16);
+  if (v.do === "work") {
+    const q = flowInput(i.input), coding = i.coding === undefined ? undefined : flowCoding(i.coding);
+    if (!q || coding === null) throw new Error("Invalid channel work request");
+    return h.work(q, coding);
+  }
+  if (v.do === "workspaces") return h.workspaces();
   if (v.do === "list") return h.list();
   if (v.do === "reading" && typeof i.on === "boolean") return h.reading({ on: i.on, ...(i.agent === undefined ? {} : { agent: text(i.agent, 60) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });
   if (v.do === "react") return h.react({ mark: text(i.mark, 16), ...(i.to === undefined ? {} : { to: text(i.to, 61) }), ...(i.note === undefined ? {} : { note: text(i.note, 200) }) });

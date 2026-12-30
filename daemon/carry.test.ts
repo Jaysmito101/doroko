@@ -126,3 +126,22 @@ test("the requests take only what they should", () => {
   expect(validateRpc("git.carry.apply", { ws: "w1", from: "desk", branch: "-f", upload: "1".repeat(16), base: oid })).toBeNull();
   expect(validateRpc("git.carry.apply", { ws: "w1", from: "desk", remote: "origin", temp, commit: oid })).toEqual({ ws: "w1", from: "desk", remote: "origin", temp, commit: oid });
 });
+
+test("sharing a saved revision via a temporary branch preserves its commits and excludes later edits", async () => {
+  reset();
+  put(a, "c.txt", "committed\n");
+  git(a, "add", "c.txt");
+  git(a, "commit", "-qm", "channel commit");
+  put(a, "f.txt", "saved revision\n");
+  const { head, tree } = await carry.snapshot(a);
+  put(a, "f.txt", "later edit\n");
+  const { branch, commit } = await carry.pushSnapshot(a, "origin", head, tree);
+  try {
+    const result = await carry.apply(B, { remote: "origin", temp: branch, commit, from: "channel revision" });
+    expect(result.conflicts).toEqual([]);
+    expect(result.commits).toBe(1);
+    expect(git(b, "rev-parse", "HEAD")).toBe(head);
+    expect(read(b, "f.txt")).toBe("saved revision\n");
+    expect(read(a, "f.txt")).toBe("later edit\n");
+  } finally { await carry.drop(a, branch); }
+}, 60_000);

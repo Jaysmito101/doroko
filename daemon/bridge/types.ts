@@ -1,5 +1,6 @@
+import type { Coding, FlowInput } from "../../shared/channelflow.ts";
 import type { AskExtra, Block } from "../../shared/agentchat.ts";
-import type { CardState, Priority } from "../../shared/channel.ts";
+import type { CardState, ChannelWorkspace, Priority } from "../../shared/channel.ts";
 import type { NoticeLevel } from "../../shared/bridge.ts";
 import type { Logger } from "../log.ts";
 
@@ -40,7 +41,7 @@ export type MindHooks = {
   /** Its own folder (daemon/rooms.ts). */ room: RoomHooks;
   /** Its own earlier conversations. */ recollect(about: string): string; recollected(id: string): string;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number, detail?: { reply?: number }): Promise<string>;
-  errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number): Promise<string>;
+  errand(e: { message: string; id?: string; workspace?: string; agent?: string; device?: string }): Promise<unknown>; errandWait(id: string, device: string | undefined, sec: number, dev?: string): Promise<string>;
 };
 /** The person's agents, as whoever answers in a chat can reach them (daemon/team.ts). */
 export type TeamHooks = {
@@ -49,6 +50,8 @@ export type TeamHooks = {
   /** Whether one reads along in this chat. Without a name: the one that asks. */ reading(q: { agent?: string; on: boolean; note?: string }): Promise<unknown>;
   /** Asks one privately whether it wants to join this chat. */ invite(q: { agent: string; note: string; sec: number }): Promise<unknown>;
   /** `to`: "message", "answer" or "@name". */ react(q: { mark: string; to?: string; note?: string }): Promise<unknown>;
+  work(q: FlowInput, coding?: Coding): Promise<unknown>;
+  workspaces(): Promise<ChannelWorkspace[]>;
   /** The board of the channel they are in, after a change if one is given. `who`: a member's name, "me", "person" or "nobody". */ board(q: BoardInput): Promise<string>;
   /** A file of a card, brought to where this agent can open it. */ asset(q: { id: string; file: string }): Promise<unknown>;
 };
@@ -59,6 +62,8 @@ export type BridgeHooks = {
   mind?: MindHooks;
   /** Set while there are agents to call into this conversation. */
   team?: TeamHooks;
+  /** A channel member allowed to work on this turn. */
+  channelWork?: true;
   mentor?: { status(): unknown; record(input: Record<string, unknown>): unknown };
   ask?(a: AskBlock): void;
   /** The chat is on another device, which tells the person about questions itself. */

@@ -1,0 +1,233 @@
+import { gunzipSync, gzipSync } from "node:zlib";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+import type { CarryResult } from "../shared/carry.ts";
+import type { WorkspaceJob } from "../shared/channelflow.ts";
+import { FLOW } from "../shared/channelflow.ts";
+import * as chat from "./agentchat.ts";
+import * as lock from "./agentlock.ts";
+import * as carry from "./carry.ts";
+import { isRepoRoot, runGit } from "./git.ts";
+import type { Logger } from "./log.ts";
+import { writeAtomic } from "./atomicfile.ts";
+import { loadConfig } from "./config.ts";
+import { configDir } from "./paths.ts";
+import { agentPolicy, ownerPolicy } from "./policy.ts";
+import { get } from "./workspaces.ts";
+import { ask, openChannel } from "./bridge/capabilities/peerutil.ts";
+
+export type JobStatus = {
+  state: "waiting" | "running" | "done" | "stopped" | "error";
+  thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[];
+};
+type Stored = JobStatus & { patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
+const started = new Map<string, Promise<JobStatus>>();
+type Start = Extract<WorkspaceJob, { do: "start" }>;
+const queued = new Map<string, { job: Start; logger: Logger; at: number; remote: boolean; note?: string }>();
+let clock: ReturnType<typeof setInterval> | undefined;
+let processing = false;
+
+function tick() {
+  if (processing) return;
+  processing = true;
+  void (async () => {
+    const seen = new Set<string>();
+    for (const [run, item] of queued) {
+      if (Date.now() - item.at > 30 * 60_000) {
+        queued.delete(run);
+        save(run, { state: "error", note: "Workspace wait expired after 30 minutes." });
+        continue;
+      }
+      if (seen.has(item.job.ws)) continue;
+      seen.add(item.job.ws);
+      try {
+        if (item.remote && !agentPolicy().remoteMessages) throw new Error("The device stopped accepting remote agent work");
+        const result = await dispatch(item.logger, item.job);
+        if (result.state !== "waiting") queued.delete(run);
+        else item.note = result.note;
+      } catch (e) {
+        queued.delete(run);
+        if (!read(run)) save(run, { state: "error", note: (e as Error).message });
+      }
+    }
+  })().catch(() => {}).finally(() => {
+    processing = false;
+    if (!queued.size && clock) { clearInterval(clock); clock = undefined; }
+  });
+}
+const home = () => join(configDir(), "channel-work");
+const file = (run: string) => join(home(), run + ".json");
+function read(run: string): Stored | undefined {
+  try { return JSON.parse(readFileSync(file(run), "utf8")) as Stored; }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+}
+function save(run: string, data: Stored) {
+  mkdirSync(home(), { recursive: true, mode: 0o700 });
+  writeAtomic(file(run), JSON.stringify(data));
+}
+const stamp = (ws: string, run: string) => join(home(), ws + "-" + run + ".tree");
+const markApplied = (ws: string, path: string, run: string) => async (r: CarryResult) => {
+  if (r.conflicts.length) return;
+  mkdirSync(home(), { recursive: true, mode: 0o700 });
+  writeAtomic(stamp(ws, run), (await carry.snapshot(path)).tree);
+};
+function status(run: string): JobStatus {
+  const pending = queued.get(run);
+  const { patch: _, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
+  if (record.state === "running" && !started.has(run) && !record.thread) return { ...record, state: "error", note: "The device restarted before the worker opened." };
+  if (record.state === "running" && record.thread && !chat.list().some((t) => t.id === record.thread && t.running)) {
+    return { ...record, state: "error", note: "The worker ended without saving its result." };
+  }
+  return record;
+}
+
+async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>): Promise<JobStatus> {
+  if (read(job.run)) return status(job.run);
+  if (ownerPolicy().readOnly || !agentPolicy().enabled) throw new Error("Agent work is disabled on this device");
+  const w = get(job.ws), owner = "channel:" + job.run;
+  try { lock.claim(owner, "channel work", w.id, true); }
+  catch (e) { return { state: "waiting", note: (e as Error).message }; }
+  let launched = false;
+  try {
+    let base: Awaited<ReturnType<typeof carry.snapshot>> | undefined;
+    let snapshotError = "";
+    if (await isRepoRoot(w.path)) {
+      try { base = await carry.snapshot(w.path); }
+      catch (e) { snapshotError = (e as Error).message; }
+    }
+    if (job.verify) {
+      const source = read(job.verify);
+      let expected = source?.ws === w.id ? source.tree : undefined;
+      if (!expected) {
+        try { expected = readFileSync(stamp(w.id, job.verify), "utf8"); } catch {}
+      }
+      if (!expected || base?.tree !== expected) throw new Error("The workspace does not match this revision. Share the revision into it before starting QA.");
+    }
+    const prior = job.previous && read(job.previous);
+    const previous = prior && prior.ws === w.id && prior.base && prior.baseTree ? { head: prior.base, tree: prior.baseTree } : undefined;
+    if (job.previous && !previous) throw new Error("Previous revision baseline is unavailable");
+    const origin = previous ?? base;
+    const cleanBase = !!origin && (await runGit(w.path, ["rev-parse", origin.head + "^{tree}"])).trim() === origin.tree;
+    save(job.run, { state: "running" });
+    const result = chat.send(logger, {
+      ...job.coding, ws: w.id, prompt: job.text, via: "agent",
+      workspaceJob: { id: owner, finish: async (thread, turn) => {
+        const note = turn.blocks.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").slice(-4000);
+        const end: Stored = { state: turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread: thread.id, note: snapshotError ? note + "\nNo Git baseline: " + snapshotError : note };
+        if (base && origin) {
+          try {
+            const now = await carry.snapshot(w.path);
+            if (job.verify && base.tree !== now.tree) { end.state = "error"; end.note += "\nQA changed the checkout. Its result is not for the original revision."; }
+            const patch = await carry.patchOf(w.path, origin.tree, now.tree);
+            if (patch.length > FLOW.patch) throw new Error("The patch is larger than " + FLOW.patch / 1024 + " KiB");
+            const names = (await runGit(w.path, ["diff", "--name-only", "-z", "--no-renames", origin.tree, now.tree])).split("\0").filter(Boolean);
+            Object.assign(end, { base: origin.head, baseTree: origin.tree, head: now.head, ws: w.id, tree: now.tree, cleanBase, bytes: patch.length, files: names.slice(0, 500), patch: gzipSync(patch).toString("base64") });
+          } catch (e) { end.note += "\nCould not capture the patch: " + (e as Error).message; }
+        }
+        save(job.run, end);
+      } },
+    });
+    launched = true;
+    save(job.run, { state: "running", thread: result.id });
+    return { state: "running", thread: result.id };
+  } catch (e) {
+    if (!launched) save(job.run, { state: "error", note: (e as Error).message });
+    throw e;
+  } finally { if (!launched) lock.release(owner); }
+}
+export type PatchChunk = { data: string; next: number | null; base: string };
+export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = false): Promise<unknown> {
+  if (job.do === "status") return status(job.run);
+  if (job.do === "patch") {
+    const record = read(job.run);
+    if (!record?.patch || !record.base) throw new Error("This run has no saved patch");
+    const raw = gunzipSync(Buffer.from(record.patch, "base64"), { maxOutputLength: FLOW.patch });
+    const end = Math.min(raw.length, job.offset + FLOW.chunk);
+    if (job.offset > end) throw new Error("Patch offset is out of range");
+    return { base: record.base, data: raw.subarray(job.offset, end).toString("base64"), next: end < raw.length ? end : null } satisfies PatchChunk;
+  }
+  if (remote && (!agentPolicy().remoteMessages || ownerPolicy().readOnly)) throw new Error("This device blocks remote agent work (agents.remoteMessages or read-only policy)");
+  if (job.do === "stop") {
+    queued.delete(job.run);
+    const launching = started.get(job.run);
+    if (launching) await launching.catch(() => {});
+    const record = status(job.run);
+    if (record.thread && record.state === "running") chat.stop(logger, record.thread);
+    if (record.state === "waiting") save(job.run, { state: "stopped", note: "The workspace request was cancelled." });
+    return status(job.run);
+  }
+  if (job.do === "drop" || job.do === "offer") {
+    const record = read(job.run);
+    if (!record?.ws || !record.head || !record.tree || !record.cleanBase) throw new Error("This revision can be transferred as a patch. Commit transfer needs a clean starting checkout.");
+    const w = get(record.ws);
+    if (job.do === "drop") return carry.drop(w.path, job.branch);
+    if (!ownerPolicy().gitNetwork) throw new Error("Network Git operations are disabled on the source device");
+    const look = await carry.look(w);
+    const remote = look.remotes.find((r) => job.keys.includes(r.key));
+    if (!remote) throw new Error("The two workspaces have no shared Git remote");
+    return { ...await carry.pushSnapshot(w.path, remote.name, record.head, record.tree), key: remote.key };
+  }
+  if (job.do === "apply") {
+    if (ownerPolicy().readOnly || remote && !agentPolicy().remoteFiles) throw new Error("This device blocks remote file changes (agents.remoteFiles or read-only policy)");
+    if (job.branch) {
+      const dest = get(job.ws), { remotes } = await carry.look(dest);
+      if (!ownerPolicy().gitNetwork) throw new Error("Network Git operations are disabled on the target device");
+      if (lock.active(job.ws)) throw new Error("This workspace is busy");
+      const offer = await workspaceCall<{ branch: string; commit: string; key: string }>(logger, job.source, { do: "offer", run: job.run, keys: remotes.map((r) => r.key).slice(0, 50) });
+      let result: CarryResult | undefined, left: string | undefined, failure: unknown;
+      try {
+        const remote = remotes.find((r) => r.key === offer.key);
+        if (!remote) throw new Error("The shared remote changed");
+        result = await carry.apply(dest, { remote: remote.name, temp: offer.branch, commit: offer.commit, from: "channel revision" }, markApplied(dest.id, dest.path, job.run));
+      } catch (e) { failure = e; }
+      try { await workspaceCall(logger, job.source, { do: "drop", run: job.run, branch: offer.branch }); }
+      catch { left = offer.branch; }
+      if (!result) throw new Error((failure as Error)?.message + (left ? ". Temporary branch remains: " + left : ""));
+      return { ...result, ...(left ? { left } : {}) };
+    }
+    const chunks: Buffer[] = [];
+    let offset = 0, base = "";
+    for (;;) {
+      const part = await workspaceCall<PatchChunk>(logger, job.source, { do: "patch", run: job.run, offset });
+      const piece = Buffer.from(part.data, "base64");
+      if (piece.length > FLOW.chunk || offset + piece.length > FLOW.patch || (base && base !== part.base)) throw new Error("Invalid patch transfer");
+      chunks.push(piece);
+      base = part.base;
+      if (part.next === null) break;
+      if (!piece.length || part.next !== offset + piece.length) throw new Error("Invalid patch offset");
+      offset = part.next;
+    }
+    const dest = get(job.ws);
+    return carry.apply(dest, { patch: Buffer.concat(chunks), base, from: "channel revision" }, markApplied(dest.id, dest.path, job.run));
+  }
+  if (job.do !== "start") throw new Error("Unknown workspace job");
+  if (queued.has(job.run)) return status(job.run);
+  if (read(job.run)) return status(job.run);
+  if (queued.size >= 100) throw new Error("This device's workspace queue is full");
+  const wait = { job, logger, remote, at: Date.now(), note: "Waiting for the workspace" };
+  if ([...queued.values()].some((x) => x.job.ws === job.ws)) {
+    queued.set(job.run, wait);
+    clock ??= setInterval(tick, 2000); clock.unref?.();
+    return status(job.run);
+  }
+  const result = await dispatch(logger, job);
+  if (result.state === "waiting" && !read(job.run)) {
+    queued.set(job.run, { ...wait, note: result.note ?? wait.note });
+    clock ??= setInterval(tick, 2000); clock.unref?.();
+  }
+  return result;
+}
+
+async function dispatch(logger: Logger, job: Start): Promise<JobStatus> {
+  const pending = started.get(job.run);
+  if (pending) return pending;
+  const task = start(logger, job);
+  started.set(job.run, task);
+  try { return await task; } finally { started.delete(job.run); }
+}
+
+export async function workspaceCall<T>(logger: Logger, dev: string, job: WorkspaceJob): Promise<T> {
+  if (dev === loadConfig().deviceId) return await onWorkspace(logger, job) as T;
+  return ask<T>(await openChannel({ id: dev }), { op: "query", q: "workspaceJob", job });
+}

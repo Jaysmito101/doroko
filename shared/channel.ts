@@ -1,3 +1,5 @@
+import type { CardFlow } from "./channelflow.ts";
+import type { CarryLook } from "./carry.ts";
 import { YOU } from "./follow.ts";
 
 /**
@@ -7,7 +9,21 @@ import { YOU } from "./follow.ts";
 export const CHANNEL_WS = "doroko-channels";
 /** What stands in its `agent` field: no connector has this id, so nothing can be started for it. */
 export const CHANNEL_AGENT = "channel";
-export const CHANNEL = { name: 40, topic: 250, members: 30 } as const;
+export const CHANNEL = { name: 40, topic: 250, members: 30, workspaces: 12, role: 60 } as const;
+
+/** Only ids select a workspace. The labels also let a person recognise it while its device is offline. */
+export type ChannelWorkspace = { dev: string; ws: string; device: string; name: string; role?: string };
+export type WorkspaceInfo = { repo: boolean; keys: string[]; commits: string[]; branch: string; changes: number; busy: boolean };
+/** Never send remote URLs, paths or credentials to the other device. */
+export const workspaceInfo = ({ repo, remotes, commits, branch, changes, busy }: CarryLook): WorkspaceInfo =>
+  ({ repo, keys: remotes.map((r) => r.key), commits, branch, changes, busy });
+/** Pairwise evidence only. A fork can share history without sharing a remote. */
+export function repoMatch(a?: WorkspaceInfo, b?: WorkspaceInfo) {
+  if (!a?.repo || !b?.repo) return;
+  if (a.keys.some((key) => b.keys.includes(key))) return "shared remote";
+  const commits = new Set(a.commits);
+  if (b.commits.some((id) => commits.has(id))) return "shared history";
+}
 
 export const isChannel = (t: { ws: string }) => t.ws === CHANNEL_WS;
 /** "Release  Plans!" -> "release-plans". Empty when nothing usable is left. */
@@ -18,13 +34,13 @@ export const channelName = (s: string): string =>
  * Its board: cards in three columns, kept with the channel (never with a side thread). The person and every member add, take and move
  * them; only the person deletes one.
  */
-export const CARD_STATES = { todo: "To do", doing: "Doing", done: "Done" } as const;
+export const CARD_STATES = { todo: "To do", doing: "Doing", review: "Review", qa: "QA", done: "Done" } as const;
 export type CardState = keyof typeof CARD_STATES;
 export const PRIORITIES = { urgent: "Urgent", high: "High", medium: "Medium", low: "Low" } as const;
 export type Priority = keyof typeof PRIORITIES;
 /** A picture, video or document on a card, kept on the channel's device like the media of a reply (chat.media serves it). */
 export type CardFile = { id: string; kind: "image" | "video" | "document"; name: string; mime: string; size: number };
-export type Card = { /** A number, counted up in its channel. */ id: string; title: string; priority?: Priority; note?: string; files?: CardFile[]; state: CardState; /** Whose it is: an agent, or the person (YOU). */ who?: { id: string; name: string }; /** When it last changed. */ at: number; /** Who did what, oldest first. Kept on the device; read with channel.history. */ log?: CardEvent[] };
+export type Card = { flow?: CardFlow; /** A number, counted up in its channel. */ id: string; title: string; priority?: Priority; note?: string; files?: CardFile[]; state: CardState; /** Whose it is: an agent, or the person (YOU). */ who?: { id: string; name: string }; /** When it last changed. */ at: number; /** Who did what, oldest first. Kept on the device; read with channel.history. */ log?: CardEvent[] };
 /** `text`: the title or note as it was written then, shortened. */
 export type CardEvent = { at: number; by: { id: string; name: string }; what: string; text?: string };
 export type CardChange = { /** Leave out for a new card. */ id?: string; title?: string; /** Empty: none. */ note?: string; state?: CardState; /** null: none. */ priority?: Priority | null; /** null: nobody. */ who?: { id: string; name: string } | null; add?: CardFile[]; /** Files to take off it, by id. */ drop?: string[]; remove?: true };
@@ -57,7 +73,7 @@ function eventsOf(was: Card | undefined, now: Card): { what: string; text?: stri
 /** An event as a line: "Annika took it", when somebody gave it to themselves. */
 export const eventText = (e: CardEvent) => e.what === `gave it to ${e.by.name}` ? "took it" : e.by.id !== YOU && e.what === "gave it to You" ? "gave it to you" : e.what;
 /** The board as it is sent around: without what is only read card by card. */
-export const boardView = (board: Card[]): Card[] => board.map(({ log: _log, ...c }) => c);
+export const boardView = (board: Card[]): Card[] => board.map(({ log: _log, flow, ...c }) => ({ ...c, ...(flow ? { flow: { active: flow.active, revisions: flow.revisions?.slice(-1) } } : {}) }));
 /** The board after one change. On a full one, the card finished longest ago makes room for a new one. */
 export function changeBoard(board: Card[], c: CardChange, by: CardEvent["by"], at: number, newId: string): Card[] {
   const had = c.id ? board.find((x) => x.id === c.id) : undefined, title = c.title?.replace(/\s+/g, " ").trim(), note = c.note?.trim();
@@ -82,7 +98,7 @@ export function changeBoard(board: Card[], c: CardChange, by: CardEvent["by"], a
 /** The board as agents read it: open cards first, then what was finished last. */
 export function boardText(board: Card[], o: { done: number; note: number; max: number }): string {
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s;
-  const cards = [...inColumn(board, "doing"), ...inColumn(board, "todo"), ...inColumn(board, "done").slice(0, o.done)], lines: string[] = [];
+  const cards = [...inColumn(board, "doing"), ...inColumn(board, "review"), ...inColumn(board, "qa"), ...inColumn(board, "todo"), ...inColumn(board, "done").slice(0, o.done)], lines: string[] = [];
   let size = 0;
   for (const c of cards) {
     const l = `- #${c.id} [${c.state}${c.priority ? `, ${c.priority}` : ""}] ${c.who ? c.who.name : "nobody"}: ${c.title}${c.note && o.note ? ` (${cut(c.note.replace(/\s+/g, " "), o.note)})` : ""}${c.files?.length ? ` [files: ${c.files.map((f) => cut(f.name, 60)).join(", ")}]` : ""}`;

@@ -1,4 +1,5 @@
-import type { Card } from "./channel.ts";
+import type { Rules } from "./channelflow.ts";
+import type { Card, ChannelWorkspace } from "./channel.ts";
 import type { AskKind, FormField } from "./asks.ts";
 import type { PersonaPick, PersonaRef } from "./persona.ts";
 import type { Desk, DeskPlace } from "./desk.ts";
@@ -240,6 +241,8 @@ export type ThreadSummary = {
   resolved?: Resolved;
   /** What a channel is for (shared/channel.ts). */
   topic?: string;
+  channelWorkspaces?: ChannelWorkspace[];
+  channelRules?: Rules;
   /** A channel's board: only when that channel itself is read (chat.thread). */
   board?: Card[]; /** How many cards it ever had: the next one gets the number after. */ cardCount?: number;
   /** The tree it is part of (the main conversation and every side thread below it), when it has side threads: how many of those. */
@@ -295,7 +298,7 @@ export type Thread = ThreadSummary & {
   /** The last reply each agent that watches this chat had read when it last came by. */
   watched?: Record<string, string>;
   attendance?: Record<string, { /** No longer used: nobody is timed out. */ until: number; read?: string; /** What brought it here. */ why?: string; /** The agent that brought it in, when it was not the person. */ brought?: string }>;
-  /** When the agent session it owns began, and (on each thread that shares one) the beginning of the session that knows what was said here. */
+  /** Legacy markers from when Codex shared a session across side threads. Cleared on the next reply. */
   sessionAt?: number; sessionKnows?: number;
   /** Messages waiting for the running reply to finish (see QueuedMessage). */
   queue?: QueuedMessage[];

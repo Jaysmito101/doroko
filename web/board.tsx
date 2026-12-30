@@ -7,14 +7,16 @@ import { ago, fmtSize, rpc, toast } from "./api.ts";
 import { MediaCard, MediaThumb } from "./chat/bridgeblocks.tsx";
 import { uploadFile } from "./chat/images.ts";
 import { Icon } from "./icons.tsx";
+import { href } from "./router.ts";
 import { RefAvatar } from "./persona.tsx";
-import { Button, IconButton, Select, Sheet } from "./ui.tsx";
+import { ChannelReview, cardFlow, type CardDetail } from "./channelreview.tsx";
+import { Button, IconButton, Notice, Select, Sheet } from "./ui.tsx";
 
 type Change = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority | null; who?: string; add?: string[]; drop?: string[]; remove?: true };
 type Option = { value: string; label: string };
 const STATES = Object.keys(CARD_STATES) as CardState[];
 const LEVELS: Option[] = [{ value: "", label: "No priority" }, ...Object.entries(PRIORITIES).map(([value, label]) => ({ value, label }))];
-const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", done: "Nothing finished yet" };
+const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", qa: "Nothing to test", done: "Nothing finished yet" };
 
 const filesOf = (l?: DataTransfer | null) => Array.from(l?.files ?? []);
 /** Files to send, checked before anything is uploaded: null when they cannot go (said why). */
@@ -95,16 +97,32 @@ function CardForm({ dev, card, state: column, people, onSave, onClose, children 
 
 /** The board of a channel: three columns, side by side where there is room and swiped where not. Cards are dragged with a mouse, or moved on with their button. */
 export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; meta: ThreadSummary; onClose: () => void; onChanged: () => void }) {
+  const [detail, setDetail] = useState<CardDetail>(), [revision, setRevision] = useState<number>(), [editing, setEditing] = useState(false), [worker, setWorker] = useState<{ state: string; note?: string; thread?: string }>();
+  const [summary, setSummary] = useState("");
   const [mine, setMine] = useState<Card[]>(), [open, setOpen] = useState(""), [adding, setAdding] = useState<CardState | "">(""), [over, setOver] = useState("");
   useEffect(() => setMine(undefined), [meta.board]); // what the device says wins over what the last change returned
   const cards = mine ?? meta.board ?? [], members = meta.participants ?? [];
+  const selected = cards.find((c) => c.id === open);
+  const workerThread = selected?.flow?.active?.thread ?? worker?.thread;
+  const call = cardFlow(dev, meta.id);
+  const closeCard = () => { setOpen(""); setDetail(undefined); setRevision(undefined); setEditing(false); setWorker(undefined); setSummary(""); };
+  useEffect(() => {
+    if (!open || !meta.channelRules) return;
+    let alive = true;
+    call({ action: "detail", card: open }).then((r) => { if (alive) setDetail(r); }, (e) => { if (alive) toast(e.message, true); });
+    const refresh = () => void call<{ state: string; note?: string; thread?: string }>({ action: "status", card: open }).then((r) => { if (alive) setWorker(r); }, (e) => { if (alive) setWorker({ state: "Unavailable", note: e.message }); });
+    if (selected?.flow?.active) refresh();
+    const timer = selected?.flow?.active ? window.setInterval(refresh, 4000) : undefined;
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [dev, meta.id, open, selected?.at, meta.channelRules]);
+  const update = (r: CardDetail) => { setDetail(r); onChanged(); };
   const people = [{ value: "", label: "Nobody yet" }, { value: YOU, label: "You" }, ...members.map((p) => ({ value: p.id, label: p.name }))];
   const put = async (c: Change) => {
     try { setMine((await rpc<{ board: Card[] }>(dev, "channel.card", { thread: meta.id, ...c })).board); onChanged(); return true; }
     catch (e) { toast((e as Error).message, true); onChanged(); return false; }
   };
   const face = (who: { id: string }) => { const p = members.find((x) => x.id === who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
-  return <Sheet title={`#${meta.title} board`} onClose={onClose} large big>
+  return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big>
     <div class="board">{STATES.map((s, i) => {
       const list = inColumn(cards, s), next = STATES[i + 1];
       return <section key={s} class={`board-col ${s}${over === s ? " over" : ""}`} aria-label={CARD_STATES[s]} onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(""); }}
@@ -114,7 +132,6 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
           {adding === s && <CardForm key="new" dev={dev} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
           {!list.length && adding !== s && <p class="board-none">{EMPTY[s]}</p>}
           {list.map((c) => {
-            if (open === c.id) return <CardForm key={c.id} dev={dev} card={c} state={c.state} people={people} onSave={put} onClose={() => setOpen("")}><History dev={dev} thread={meta.id} card={c} face={face} /></CardForm>;
             const live = s === "doing" && members.find((x) => x.id === c.who?.id)?.status === "working";
             return <div key={c.id} class={"board-card" + (live ? " live" : "")} draggable onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
               <button type="button" class="board-open" onClick={() => { setAdding(""); setOpen(c.id); }}>
@@ -131,5 +148,39 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
         </div>
       </section>;
     })}</div>
-  </Sheet>;
+  </Sheet>}
+  {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable>
+    {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :
+      <div class="stack">
+        <div class="board-acts"><b>{CARD_STATES[selected.state]}</b><span>{selected.who?.name ?? "Unassigned"}</span><Button sm ghost onClick={() => setEditing(true)}>Edit task</Button>{selected.state !== "done" && <Button sm disabled={!!selected.flow?.active || !detail || !!detail.blockers.length} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button>}</div>
+        {selected.note && <p class="channel-task-note">{selected.note}</p>}
+        {selected.flow?.active && <section class="channel-comment">
+          <h3>Workspace claim</h3><p>{selected.flow.active.by.name} · {selected.flow.active.name} · {selected.flow.active.device}</p>
+          {workerThread && <a class="small" href={href(["c", selected.flow.active.dev, selected.flow.active.ws, workerThread])}>Open worker chat</a>}
+          <p class="small faint">{worker?.state ?? "Checking…"}{selected.flow.active.qa ? " · QA for revision " + selected.flow.active.qa : ""}</p>
+          {worker?.note && <p class="channel-task-note small">{worker.note}</p>}
+          {worker?.state === "done" && !selected.flow.active.qa && <form class="stack" onSubmit={(e) => {
+            e.preventDefault();
+            if (summary.trim()) void call({ action: "publish", card: selected.id, text: summary }).then((r) => { update(r); setSummary(""); }, (e) => toast(e.message, true));
+          }}>
+            <input aria-label="Revision summary" placeholder="Revision summary" value={summary} maxLength={2000} onInput={(e) => setSummary(e.currentTarget.value)} />
+            <Button sm primary type="submit" disabled={!summary.trim()}>Publish for review</Button>
+          </form>}
+          <div class="board-acts">
+            <Button sm onClick={() => void call<{ state: string; note?: string }>({ action: "status", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Refresh status</Button>
+            {worker?.state === "running" && <Button sm danger onClick={() => void call<{ state: string; note?: string }>({ action: "stop", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Stop worker</Button>}
+            <Button sm disabled={!worker || worker.state === "running"} onClick={() => void call({ action: "release", card: selected.id }).then(update, (e) => toast(e.message, true))}>Release</Button>
+          </div>
+        </section>}
+        <section class="stack"><h3>Revisions</h3>
+          {(detail?.card.flow?.revisions ?? []).slice().reverse().map((r) => <Button key={r.no} onClick={() => setRevision(r.no)}>Revision {r.no} · {r.files.length} files · {r.by.name}</Button>)}
+          {!detail?.card.flow?.revisions?.length && <span class="small faint">No revisions published yet.</span>}
+        </section>
+        {!!detail?.blockers.length && selected.state !== "done" && <Notice tone="warn">{detail.blockers.join(" · ")}</Notice>}
+        {!!selected.files?.length && <div class="board-assets">{selected.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void put({ id: selected.id, drop: [f.id] })} />)}</div>}
+        <History dev={dev} thread={meta.id} card={selected} face={face} />
+      </div>}
+  </Sheet>}
+  {detail && revision !== undefined && <ChannelReview key={revision} detail={detail} revision={revision} call={call} workspaces={meta.channelWorkspaces ?? []} onChange={update} onClose={() => setRevision(undefined)} />}
+  </>;
 }

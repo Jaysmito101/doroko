@@ -23,6 +23,18 @@ test("agents share a workspace and run in others beside it", () => {
   lock.claim("a", "chat", "w1"); // the same run claiming again is not a conflict
 });
 
+test("a channel worker excludes other agents until its checkout is released", () => {
+  lock.claim("a", "chat", "frontend");
+  expect(() => lock.claim("b", "channel work", "frontend", true)).toThrow("workspace is busy");
+  lock.release("a");
+  lock.claim("b", "channel work", "frontend", true);
+  lock.pause("b", true);
+  expect(() => lock.claim("a", "chat", "frontend")).toThrow("workspace is busy");
+  lock.claim("a", "channel work", "backend", true);
+  lock.release("b");
+  lock.claim("c", "chat", "frontend");
+});
+
 test("releasing frees the workspace; the device limit (default 3) caps how many run at once", () => {
   lock.claim("a", "chat", "w1"); lock.claim("b", "chat", "w2"); lock.claim("c", "chat", "w3");
   expect(() => lock.claim("d", "chat", "w4")).toThrow(/too many agent runs in progress \(this device runs at most 3/);

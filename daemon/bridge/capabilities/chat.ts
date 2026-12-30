@@ -354,7 +354,7 @@ export const chat: Capability = {
         const chat = await import("../../agentchat.ts");
         const target = chat.list().find((t) => t.id === i.id);
         if (!target) throw new ApiError(404, "unknown conversation on this device (chat.list shows the ids)");
-        if (!target.running || s.thread && chat.sameSession(s.thread, i.id)) return { id: target.id, title: target.title, status: target.busyIn ? "idle" : standing(target) };
+        if (!target.running) return { id: target.id, title: target.title, status: standing(target) };
         if (!(s.thread && chat.sameFamily(s.thread, i.id))) await control(s, `stop:${target.id}`, `Let this ${s.agent} agent stop the reply running in your conversation "${one(target.title)}" (${target.agent})?`, "The person did not allow stopping it. Continue without.");
         spend(s, "stop", 20, "stops");
         try { chat.stop(s.logger ?? quiet, target.id); } catch (e) { throw new ApiError(409, (e as Error).message); }
@@ -378,7 +378,6 @@ export const chat: Capability = {
         if (i.id === s.thread) throw new ApiError(400, "that is this conversation");
         if (i.device && !here(i.device)) return waitOnDevice(s, i.device, i.id, i.timeoutSec ?? 90, i.max ?? 4000);
         const chat = await import("../../agentchat.ts");
-        if (s.thread && chat.sameSession(s.thread, i.id)) throw new ApiError(409, "you answer in that thread yourself, once this reply is done: do not wait for it, finish here");
         if (!(s.thread && chat.sameFamily(s.thread, i.id))) await allow(s, undefined);
         const find = () => chat.list().find((t) => t.id === i.id);
         if (!find()) throw new ApiError(404, "unknown conversation on this device (chat.list shows the ids)");

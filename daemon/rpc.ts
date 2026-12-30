@@ -11,6 +11,8 @@ import * as chatfiles from "./chatfiles.ts";
 import * as continuous from "./continuous.ts";
 import * as workspaceNotes from "./workspacenotes.ts";
 import * as agentlock from "./agentlock.ts";
+import { channelFlow } from "./channelflow.ts";
+import type { FlowInput } from "../shared/channelflow.ts";
 import { RPC_DEFAULT_TIMEOUT_MS, RPC_TIMEOUT_MS, validateRpc, type RpcParams, type RpcResponse } from "../shared/rpc.ts";
 import * as agentrun from "./agentrun.ts";
 import { detectAgents } from "./agents.ts";
@@ -77,7 +79,7 @@ const FILES_WRITE = new Set(["fs.write.upload", "fs.write", "fs.mkdir", "fs.rena
 /** Operations that talk to a remote. Blocked by `doroko network off`. */
 const NETWORK = new Set(["git.carry.push", "git.carry.drop", "git.fetch", "git.pull", "git.push", "git.submodule.init", "git.submodule.update", "git.submodule.add", "continuous.publish", "ws.clone"]);
 const READONLY = new Set(["channel.history", "git.carry.look", "git.carry.find", "daemon.updateRequest", "chat.lists", "persona.list", "desk.list", "desk.room", "desk.room.read", "desk.carry", "local.probe", "net.speed", "inbox.list", "inbox.update", "alerts.get", "alerts.set", "turn.get", "turn.set", "meet.get", "meet.set", "activity.list", "chat.seen", "logs.read", "vault.read", "mesh.list", "network.status", "schedule.list", "account.status", "account.record", "tunnel.status", "agents.detect", "agents.usage", "terminal.shells", "desktop.monitors", "agent.models", "agent.status", "chat.threads", "chat.learner", "chat.journal", "chat.thread", "chat.image", "chat.media", "chat.rename", "chat.resolve", "chat.tree", "chat.unshare", "chat.pins", "chat.stop", "chat.queue.remove", "chat.queue.move", "chat.delete", "chat.process.logs", "chat.wait.cancel", "workspace.notes.list", "workspace.storage", "continuous.list", "continuous.patch", "continuous.patch.file", "continuous.attachment", "ws.list", "ws.browse", "git.status", "git.log", "git.branches", "git.remotes", "git.submodule.list", "git.diff", "git.grep", "git.show", "git.blob", "git.tag.list", "git.conflicts", "fs.tree", "fs.clipboard", "fs.read", "fs.raw", "fs.find", "fs.grep", "fs.caps", "remote.fs", "remote.p2p", "e2e.open", "e2e.rpc", "agent.poll", "agent.list", "agent.run", "tools.list", "chat.transcript", "chat.export", "chat.native.list"]); // agent.run logs itself (without the prompt)
-const PRIVATE_CONTENT = new Set(["channel.history", "channel.create", "channel.set", "channel.card", "alerts.set", "turn.set", "meet.set", "desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
+const PRIVATE_CONTENT = new Set(["channel.flow", "channel.history", "channel.create", "channel.set", "channel.card", "alerts.set", "turn.set", "meet.set", "desk.room", "desk.room.read", "desk.room.put", "desk.room.delete", "persona.put", "persona.scout", "desk.list", "desk.start", "desk.carry", "chat.mentorProfile", "chat.learner", "chat.journal", "local.action", "chat.tree", "chat.secret", "vault.write", "schedule.save", "schedule.enqueue", "peer.open", "peer.rpc", "notes.query", "tools.save", "tools.run", "chat.answer", "chat.queue.edit", "chat.widget", "chat.import.chunk", "chat.import", "agent.run", "chat.send", "chat.upload", "chat.file", "continuous.upload", "continuous.rework", "continuous.review.comment", "continuous.review.attach", "continuous.edit.upload", "fs.write.upload", "fs.write", "workspace.notes.save", "git.remote.add", "git.remote.set-url", "git.submodule.init", "git.submodule.update", "git.submodule.sync", "git.submodule.add", "git.submodule.remove"]);
 
 /**
  * Where a request came from: the server itself ("server"), the server relaying a dashboard tab's encrypted session ("e2e": only the setup
@@ -384,6 +386,14 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "channel.create": return chat.createChannel(logger, p as any);
     case "channel.set": return chat.setChannel(logger, p as any);
     case "channel.card": return chat.personsCard(logger, p as any);
+    case "channel.flow": {
+      const input = p.input as FlowInput;
+      if (ownerPolicy().readOnly && !["skill", "detail", "status", "diff"].includes(input.action)) throw new Error("This device is read-only");
+      chat.kit.load();
+      const t = chat.kit.threads.get(p.thread as string);
+      if (!t) throw new Error("Channel not found");
+      return channelFlow(logger, t, input, { id: "you", name: "You" });
+    }
     case "channel.history": return chat.cardHistory(p.thread as string, p.id as string);
     case "chat.agentsOut": return chat.setAgentsOut(p.thread as string, p.out as boolean);
     case "chat.agentReads": return chat.setReads(p.thread as string, p.persona as string, p.on as boolean);

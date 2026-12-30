@@ -13,8 +13,8 @@ function failure(e: unknown): never {
   throw new ApiError(e instanceof PeerError || /no such device|more than one device|no such|invalid/i.test(m) ? 400 : 502, m);
 }
 
-export async function openChannel(device: string): Promise<Channel> {
-  try { return await peerruntime.node().connect({ name: device }); } catch (e) { return failure(e); }
+export async function openChannel(device: string | { id: string }): Promise<Channel> {
+  try { return await peerruntime.node().connect(typeof device === "string" ? { name: device } : device); } catch (e) { return failure(e); }
 }
 export async function ask<T>(ch: Channel, op: PeerOp): Promise<T> {
   try { return await ch.call<T>(op); } catch (e) { return failure(e); }

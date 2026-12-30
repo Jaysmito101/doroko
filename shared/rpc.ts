@@ -7,7 +7,8 @@ import { isRecoveryCopy } from "./recovery.ts";
 import { RELAY_ID } from "./relay.ts";
 import { MAX_TAGS, PERSONA, cleanPersona, cleanSettings } from "./persona.ts";
 import { DESK, ROOM } from "./desk.ts";
-import { CARD, CHANNEL, CHANNEL_AGENT, CHANNEL_WS, channelName, isCardState, isPriority } from "./channel.ts";
+import { flowInput, flowRules } from "./channelflow.ts";
+import { type ChannelWorkspace, CARD, CHANNEL, CHANNEL_AGENT, CHANNEL_WS, channelName, isCardState, isPriority } from "./channel.ts";
 import { LIMITS } from "./agentchat.ts";
 import { YOU, isEmote } from "./follow.ts";
 import { isRule, parsePush, parseQuiet } from "./alerts.ts";
@@ -82,7 +83,7 @@ export const SPEED_MAX_BYTES = 8 * 1024 * 1024;
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "net.speed": 90_000,
-  "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.carry.look": 60_000, "git.carry.find": 60_000, "git.carry.pack": 180_000, "git.carry.push": 240_000, "git.carry.drop": 70_000, "git.carry.apply": 300_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
+  "channel.flow": 180_000, "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.carry.look": 60_000, "git.carry.find": 60_000, "git.carry.pack": 180_000, "git.carry.push": 240_000, "git.carry.drop": 70_000, "git.carry.apply": 300_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
   "git.commit": 60_000, "agents.usage": 90_000, "agents.detect": 30_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
@@ -572,9 +573,26 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "channel.create": case "channel.set": {
       const agents = p.agents === undefined ? [] : Array.isArray(p.agents) && p.agents.length <= CHANNEL.members && p.agents.every((x) => typeof x === "string" && HEX16.test(x)) ? [...new Set(p.agents as string[])] : null;
       if (!agents || (p.topic !== undefined && (typeof p.topic !== "string" || p.topic.length > CHANNEL.topic || CTRL.test(p.topic)))) return null;
-      const more = { agents, ...(typeof p.topic === "string" ? { topic: p.topic.trim() } : {}) };
+      const workspaces: ChannelWorkspace[] = [];
+      if (p.workspaces !== undefined) {
+        if (!Array.isArray(p.workspaces) || p.workspaces.length > CHANNEL.workspaces) return null;
+        const label = (x: unknown, max: number): x is string => typeof x === "string" && !!x.trim() && x.length <= max && !CTRL.test(x);
+        for (const w of p.workspaces) {
+          if (!isObj(w) || typeof w.dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(w.dev) || typeof w.ws !== "string" || !ID.test(w.ws)
+            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role))
+            || workspaces.some((x) => x.dev === w.dev && x.ws === w.ws)) return null;
+          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}) });
+        }
+      }
+      const rules = p.rules === undefined ? undefined : flowRules(p.rules);
+      if (rules === null) return null;
+      const more = { agents, ...(rules ? { rules } : {}), ...(p.workspaces !== undefined ? { workspaces } : {}), ...(typeof p.topic === "string" ? { topic: p.topic.trim() } : {}) };
       if (method === "channel.set") return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, ...more } : null;
       return typeof p.name === "string" && p.name.length <= 80 && channelName(p.name) ? { name: channelName(p.name), ...more } : null;
+    }
+    case "channel.flow": {
+      const input = flowInput(p.input);
+      return input && typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, input } : null;
     }
     case "channel.history": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.id === "string" && /^[1-9]\d{0,8}$/.test(p.id) ? { thread: p.thread, id: p.id } : null;
     case "channel.card": {

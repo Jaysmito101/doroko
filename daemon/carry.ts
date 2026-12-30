@@ -6,7 +6,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { CARRY, CARRY_BRANCH, CLONE_URL, OID, type CarryLook, type CarryResult } from "../shared/carry.ts";
 import { refName, relPath } from "../shared/rpc.ts";
-import { active } from "./agentlock.ts";
+import { active, claim, release } from "./agentlock.ts";
 import { exec, isRepoRoot, operation, auditRepo, remoteHost, repo, runGit, safeRemoteError } from "./git.ts";
 import { agentPolicy, filesPolicy, isSecretName, ownerPolicy, resolveWriteTarget } from "./policy.ts";
 import { load, type Workspace } from "./workspaces.ts";
@@ -106,7 +106,7 @@ export async function find(a: { keys: string[]; commit?: string }): Promise<stri
 }
 
 /** The folder as it is now, as a git tree. The branch, the staged files and the folder itself are not touched. */
-async function snapshot(root: string): Promise<{ head: string; tree: string }> {
+export async function snapshot(root: string): Promise<{ head: string; tree: string }> {
   await repo(root);
   const op = operation(root);
   if (op) throw new Error(`a ${op} is in progress in this workspace; finish it before its files can move`);
@@ -116,7 +116,7 @@ async function snapshot(root: string): Promise<{ head: string; tree: string }> {
   const conf = await eol(root);
   return { head, tree: await treeNow(root, { conf, leaveOut: but((await changed(root, conf)).filter(isSecret)) }) };
 }
-async function patchOf(root: string, from: string, to: string): Promise<Buffer> {
+export async function patchOf(root: string, from: string, to: string): Promise<Buffer> {
   const names = (await runGit(root, ["diff", "--name-only", "--no-renames", "-z", from, to], { timeout: SLOW, maxOut: 16 * 1024 * 1024 })).split("\0").filter(Boolean);
   const r = await exec(root, ["diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all", from, to, "--", ".", ...but(names.filter(isSecret))], { timeout: SLOW, maxOut: MAX_PATCH });
   if (r.truncated) throw new Error("the changes are too large to move with a handover; commit and push them instead");
@@ -138,6 +138,10 @@ const FORGOTTEN_MS = 15 * 60_000;
 
 export async function push(root: string, remote: string) {
   const { head, tree } = await snapshot(root);
+  return pushSnapshot(root, remote, head, tree);
+}
+
+export async function pushSnapshot(root: string, remote: string, head: string, tree: string) {
   if (!(await remotesOf(root)).some((r) => r.name === remote)) throw new Error("that remote is not set up in this repository");
   const commit = (await runGit(root, ["-c", "user.name=Doroko", "-c", "user.email=doroko@localhost", "commit-tree", tree, "-p", head, "-m", "Uncommitted changes, on their way to another device"])).trim();
   const branch = `doroko/handover-${randomBytes(8).toString("hex")}`;
@@ -160,14 +164,16 @@ const applying = new Set<string>();
 export type Incoming = { branch?: string; from: string } & ({ patch: Buffer; base: string } | { remote: string; temp: string; commit: string });
 
 /** Put the other copy's folder into this one, on the same branch, as uncommitted changes. */
-export async function apply(w: Workspace, a: Incoming): Promise<CarryResult> {
+export async function apply(w: Workspace, a: Incoming, after?: (result: CarryResult) => Promise<void>): Promise<CarryResult> {
   const root = w.path;
   if ("patch" in a && !filesPolicy().write && !agentPolicy().enabled) throw new Error("this device takes no files: file editing and agents are both off there");
   if ("temp" in a && !ownerPolicy().gitNetwork) throw new Error("network git operations are switched off on this device (the owner can change that there: doroko network on)");
   if (active(w.id) || applying.has(root)) throw new Error("an agent is working in that workspace; wait until it is done");
-  applying.add(root);
   const dir = mkdtempSync(join(tmpdir(), "doroko-carry-"));
+  const owner = "carry:" + dir;
   try {
+    claim(owner, "handover", w.id, true);
+    applying.add(root);
     await repo(root);
     const op = operation(root);
     if (op || (await runGit(root, ["ls-files", "-u"])).trim()) throw new Error(`${op ? `a ${op} is in progress` : "there are unresolved conflicts"} in that workspace; finish that first`);
@@ -214,7 +220,11 @@ export async function apply(w: Workspace, a: Incoming): Promise<CarryResult> {
         patch = await patchOf(root, base, a.commit);
       }
       const branch = await current(root);
-      if (!patch.length) return { branch, files: 0, commits, conflicts: [], ...(stash ? { stash } : {}) };
+      if (!patch.length) {
+        const result = { branch, files: 0, commits, conflicts: [], ...(stash ? { stash } : {}) };
+        await after?.(result);
+        return result;
+      }
       const file = join(dir, "changes.patch");
       writeFileSync(file, patch, { mode: 0o600 });
       const files = (await runGit(root, ["apply", "--numstat", "-z", file], { timeout: SLOW, maxOut: 16 * 1024 * 1024 })).split("\0").filter(Boolean).map((l) => l.split("\t").slice(2).join("\t"));
@@ -236,14 +246,16 @@ export async function apply(w: Workspace, a: Incoming): Promise<CarryResult> {
       const conflicts = (await runGit(root, ["diff", "--name-only", "--diff-filter=U", "-z"], { allowFail: true })).split("\0").filter(Boolean);
       if (r.code !== 0 && !conflicts.length) throw new Error(`the changes do not fit there: ${(r.err || r.text).trim().slice(0, 200)}`);
       if (!conflicts.length) await runGit(root, [...conf, "reset", "-q"], { timeout: SLOW }); // uncommitted, not staged
-      return { branch, files: files.length, commits, conflicts: [...new Set(conflicts)].slice(0, 200), ...(stash ? { stash } : {}) };
+      const result = { branch, files: files.length, commits, conflicts: [...new Set(conflicts)].slice(0, 200), ...(stash ? { stash } : {}) };
+      await after?.(result);
+      return result;
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       try { while (back.length) await back.pop()!(); }
       catch { throw new Error(`${why.slice(0, 220)} (putting the workspace back also failed${stash ? `: its own changes are in the stash "${stash}"` : ""})`); }
       throw new Error(why);
     }
-  } finally { applying.delete(root); rmSync(dir, { recursive: true, force: true }); }
+  } finally { release(owner); applying.delete(root); rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** An uploaded patch, unpacked (never more than a patch may be). */

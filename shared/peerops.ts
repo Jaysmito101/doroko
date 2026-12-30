@@ -2,6 +2,7 @@
  * What one of the person's devices may ask another over the end-to-end encrypted peer channel (daemon/peer.ts). The server relays only
  * ciphertext, so it cannot check any of this: the RECEIVING device validates every request itself, after decrypting it.
  */
+import { workspaceJob, type WorkspaceJob } from "./channelflow.ts";
 import { ASK_LIMITS } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS } from "./calendar.ts";
 import { relPath, validNotesQuery, validateRpc } from "./rpc.ts";
@@ -32,6 +33,8 @@ const validReader = (v: unknown): ReaderRef | undefined => {
 };
 export type QueryOp = { op: "query"; dry?: boolean } & (
   | { q: "workspaces" }
+  | { q: "workspaceInfo"; ws: string }
+  | { q: "workspaceJob"; job: WorkspaceJob }
   | { q: "conversations"; limit: number; /** Read by an agent on its own: without what the person keeps from agents, and stripped of anything like a key. */ agents?: true }
   | { q: "transcript"; thread: string; max: number; agents?: true; /** For agents: with every command and its output, of the latest reply or of this one. An older daemon leaves it out. */ detail?: true; reply?: number; /** Who reads it: shown on the messages there. */ reader?: ReaderRef }
   | { q: "status"; thread: string }
@@ -113,6 +116,11 @@ export function validPeerOp(v: unknown): PeerOp | null {
   }
   if (v.op === "query") {
     switch (v.q) {
+      case "workspaceJob": {
+        const job = workspaceJob(v.job);
+        return job && !v.dry ? { op: "query", q: "workspaceJob", job } : null;
+      }
+      case "workspaceInfo": return typeof v.ws === "string" && ID.test(v.ws) ? { op: "query", q: "workspaceInfo", ws: v.ws, ...dry } : null;
       case "workspaces": return { op: "query", q: "workspaces", ...dry };
       case "conversations": { const limit = v.limit === undefined ? 20 : typeof v.limit === "number" && Number.isInteger(v.limit) && v.limit >= 1 && v.limit <= 50 ? v.limit : null; return limit === null ? null : { op: "query", q: "conversations", limit, ...(v.agents === true ? { agents: true as const } : {}), ...dry }; }
       case "transcript": {
