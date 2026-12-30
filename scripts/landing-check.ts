@@ -83,6 +83,13 @@ async function check(kind: string, url: string, width: number, height: number, s
     await t.inside("location.hash = '#/'");
     ok(await shows(t, "Who can read my chats?"), say("the questions are in the list"), await words(t));
     await Bun.sleep(300); await t.shot(as.replaceAll(" ", "-") + "-list");
+    ok(await wait(() => t.inside(`(() => { const a = [...document.querySelectorAll("a")].find((x) => x.textContent.includes("shop-release")); a?.click(); return !!a; })()`)) && await shows(t, "We release 2.4 on Friday"), say("a channel opens"), await words(t));
+    ok(await shows(t, "that card is yours", 30_000), say("where the agents finish their work one after the other"), await words(t));
+    await t.shot(as.replaceAll(" ", "-") + "-channel");
+    await t.inside("document.querySelector('[aria-label^=\"Board,\"]').click()");
+    ok(await wait(() => t.inside("document.querySelectorAll('.board-col.done .board-card').length === 5 && document.querySelectorAll('.board-col.todo .board-card').length === 1")), say("and its board shows it"), await words(t));
+    await Bun.sleep(300); await t.shot(as.replaceAll(" ", "-") + "-board");
+    await t.inside("[...document.querySelectorAll('.sheet button')].find((b) => /close/i.test(b.ariaLabel ?? b.textContent)).click()");
     await t.inside("location.hash = '#/personalities'");
     ok(await shows(t, "Juniper"), say("the agents have their page"), await words(t));
     await Bun.sleep(300); await t.shot(as.replaceAll(" ", "-") + "-agents");

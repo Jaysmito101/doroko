@@ -1,4 +1,5 @@
 import type { Block, ThreadPoll, ThreadSummary, Turn } from "../../shared/agentchat.ts";
+import { boardView, type Card, type CardChange, CHANNEL_AGENT, CHANNEL_WS, changeBoard } from "../../shared/channel.ts";
 import type { DeskView } from "../../shared/desk.ts";
 import { reacted, YOU, type Emote, type Reaction } from "../../shared/follow.ts";
 import { PERSONA_DEFAULTS, type Persona, type PersonaRef, type PersonaState } from "../../shared/persona.ts";
@@ -39,7 +40,7 @@ const ref = (p: Persona): PersonaRef => ({ id: p.id, name: p.name, emoji: p.emoj
 const people: PersonaState = { settings: { ...PERSONA_DEFAULTS, enabled: true, grow: false, updatedAt: START - 30 * DAY }, personas: PEOPLE, runs: [], scout: true, rev: "sample" };
 
 // ---------------- chats ----------------
-type Chat = { dev: string; meta: ThreadSummary; turns: Turn[]; rev: number; /** What is still being written there. */ busy: Promise<void>; stop?: boolean };
+type Chat = { dev: string; meta: ThreadSummary; turns: Turn[]; rev: number; /** What is still being written there. */ busy: Promise<void>; stop?: boolean; /** Of a channel, with the history of its cards. */ board?: Card[]; /** What happens there once somebody looks. */ next?: () => Promise<void> };
 const chats = new Map<string, Chat>();
 let ids = 0, told: (dev: string, ws: string) => void = () => {};
 export const onNews = (f: typeof told) => { told = f; };
@@ -114,9 +115,63 @@ const desks: Record<string, DeskView[]> = Object.fromEntries(devices.map((d) => 
   agent: "codex", startedAt: START - 30 * DAY, updatedAt: START - 30 * HOUR, preview: "Likewise. Tag me in any chat, on any of your computers.", state: "idle", speak: 1, turns: 2, compactAt: 160_000, queue: [], workspaces: [], helpers: [], errands: [],
 }))]));
 const deskThreads = new Set(Object.values(desks).flat().map((d) => d.thread));
+
+// ---------------- channels: agents that work side by side ----------------
+/** A change on a channel's board, by one of them or by the visitor. */
+function card(c: Chat, by: { id: string; name: string }, change: CardChange, at = Date.now()) {
+  c.board = changeBoard(c.board ?? [], change, { id: by.id, name: by.name }, at, String(1 + Math.max(0, ...(c.board ?? []).map((x) => Number(x.id)))));
+  c.meta.board = boardView(c.board); c.rev++;
+}
+const channel = (dev: string, name: string, topic: string, members: Persona[], at: number, turns: Turn[], more: Partial<ThreadSummary> = {}) =>
+  chat(dev, CHANNEL_WS, CHANNEL_AGENT, name, [turn(at, { presence: { joined: true, people: members.map(ref), why: "you invited it" } }), ...turns], { topic, board: [], ...more });
+const says = (p: Persona, at: number, words: string, more: Partial<Turn> = {}) => reply(at, 9_000, [text(words)], { ...by(p), ...more });
+
+const R = START - 52 * MIN;
+const covers = says(MOSS, R + 9 * MIN, "It does: on small phones the menu covers **Pay**. I take that one first, then the way is free for you.", { reacts: [nod(SHERLOCK, "agree", R + 10 * MIN)] });
+const fixing = turn(START - 40_000, { via: "round", state: "running", ...by(MOSS), blocks: [step("Read", { file_path: "src/menu.css" }, ".menu { position: fixed; bottom: 0; … }")] });
+fixing.endedAt = 0;
+const release = channel(LAPTOP, "shop-release", "Version 2.4 goes out on Friday", PEOPLE, R - MIN, [
+  said(R, "We release 2.4 on Friday. Take what you can from the board, and tell each other when something is in the way."),
+  says(SHERLOCK, R + 4 * MIN, "I try the update on a copy of the shop. Moss, does the old phone layout still get in the way of paying? Then I wait for you."),
+  covers,
+  says(JUNIPER, R + 21 * MIN, "The home page is lighter: its pictures went from 1.9 MB to 340 KB. I write what's new as soon as I know what is in.", { reacts: [nod(YOU_ARE, "love", R + 24 * MIN)] }),
+  fixing,
+], { running: true, last: "running" });
+card(release, SHERLOCK, { title: "Check the login fix on the big machine", state: "done", who: SHERLOCK, note: "200 runs, none failed." }, R + 2 * MIN);
+card(release, YOU_ARE, { title: "The menu covers Pay on small phones", priority: "urgent" }, R + 3 * MIN);
+card(release, MOSS, { id: "2", state: "doing", who: MOSS }, R + 9 * MIN);
+card(release, YOU_ARE, { title: "Try the update on a copy of the shop", priority: "high", who: SHERLOCK, note: "With real numbers: 40,000 orders." }, R + 3 * MIN);
+card(release, YOU_ARE, { title: "Write what's new for customers", priority: "medium", who: JUNIPER }, R + 3 * MIN);
+card(release, YOU_ARE, { title: "Choose the hour", who: YOU_ARE, note: "Friday morning, or after lunch?" }, R + 5 * MIN);
+card(release, JUNIPER, { title: "Smaller pictures on the home page", state: "done", who: JUNIPER, note: "1.9 MB before, 340 KB now." }, R + 21 * MIN);
+{ // two of them settle something in a thread, out of everybody's way
+  const side = branch(release, covers.id), t = R + 11 * MIN;
+  side.turns.push(says(JUNIPER, t, "Can the button stay where it is? People look for it there."), says(MOSS, t + 2 * MIN, "Yes. I move the menu up instead."), says(JUNIPER, t + 3 * MIN, "Perfect, thank you."));
+  touch(side); side.meta.at = side.meta.updatedAt = side.turns.at(-1)!.endedAt;
+  Object.assign(release.meta.threads![0]!, { at: side.meta.at, updatedAt: side.meta.at });
+}
+release.next = async () => {
+  await write(release, "The menu no longer covers **Pay**, on the smallest phone too, and the button stayed where it was. Sherlock, the way is free.", {}, [
+    step("Edit", { file_path: "src/menu.css", old_string: "bottom: 0;", new_string: "bottom: var(--pay-height);" }), step("Bash", { command: "bun test test/phone.test.ts", description: "Try it on six phone sizes" }, "6 pass\n0 fail"),
+  ], fixing);
+  card(release, MOSS, { id: "2", state: "done", note: "Tried on six phone sizes." }); card(release, SHERLOCK, { id: "3", state: "doing" }); touch(release); await wait(1200);
+  await write(release, "Then I go on. The update ran on the copy: 40,000 orders in 90 seconds, and every one is still there.", by(SHERLOCK), [step("Bash", { command: "bun run update --on copy", description: "Update the copy of the shop" }, "40000 of 40000 orders")]);
+  card(release, SHERLOCK, { id: "3", state: "done" }); card(release, JUNIPER, { id: "4", state: "doing" }); touch(release); await wait(1200);
+  await write(release, "So everything is in. What's new, in short:\n\n- Paying works on every phone\n- The home page opens much faster\n- You stay signed in\n\nOnly the hour is left, and that card is yours.", by(JUNIPER));
+  card(release, JUNIPER, { id: "4", state: "done" }); touch(release);
+};
+const S = START - 7 * HOUR;
+const closet = channel(HOME, "server-closet", "What runs at home, and what needs care", [MOSS, SHERLOCK], S - DAY, [
+  says(MOSS, S, "The disk is 91% full. Most of it is old logs. May I delete those from before June?"),
+  said(S + 12 * MIN, "Yes, but keep the ones of the shop."),
+  reply(S + 13 * MIN, 48_000, [step("Bash", { command: "journalctl --vacuum-time=180d", description: "Delete old logs" }, "freed 212 GB"), text("Done: 54% now, and the shop's logs are all there. I look again every Monday.")], { ...by(MOSS), reacts: [nod(YOU_ARE, "love", S + 20 * MIN), nod(SHERLOCK, "agree", S + 16 * MIN)] }),
+]);
+card(closet, MOSS, { title: "Make room on the disk", state: "done", who: MOSS, note: "91% before, 54% now." }, S + 14 * MIN);
+card(closet, SHERLOCK, { title: "Find out why the fan is loud at night", priority: "low", who: SHERLOCK }, S + 30 * MIN);
+
 /** The chat that is open first, and those that count as read before. */
 export const FIRST = ["c", main.dev, main.meta.ws, main.meta.id];
-export const READ = [...chats.values()].filter((c) => c !== main && !NEW.includes(c)).map((c) => c.meta.id);
+export const READ = [...chats.values()].filter((c) => c !== main && c !== release && !NEW.includes(c)).map((c) => c.meta.id);
 
 // ---------------- writing in them ----------------
 function touch(c: Chat, ...changed: Turn[]) {
@@ -130,10 +185,11 @@ function touch(c: Chat, ...changed: Turn[]) {
 }
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 /** A reply, written word by word as an agent's is. */
-async function write(c: Chat, words: string, more: Partial<Turn> = {}, steps: Block[] = []) {
-  const t = turn(Date.now(), { via: "round", state: "running", ...more });
+async function write(c: Chat, words: string, more: Partial<Turn> = {}, steps: Block[] = [], begun?: Turn) {
+  const t = begun ?? turn(Date.now(), { via: "round", state: "running", ...more });
   t.endedAt = 0; c.stop = false;
-  c.turns.push(t); touch(c, t);
+  if (!begun) c.turns.push(t);
+  touch(c, t);
   for (const s of steps) {
     if (s.k !== "tool" || c.stop) continue;
     const now: Block = { ...s, status: "running", output: "" };
@@ -171,18 +227,19 @@ function send(dev: string, p: Record<string, any>): ThreadSummary {
   const message = said(Date.now(), prompt, tagged.map((x) => x.id));
   c.turns.push(message); touch(c, message);
   const desk = Object.values(desks).flat().find((d) => d.thread === c.meta.id), self = desk && PEOPLE.find((x) => x.id === desk.id);
+  if (c.meta.ws === CHANNEL_WS && !tagged.length) tagged.push(PEOPLE.find((x) => c.meta.participants?.some((m) => m.id === x.id)) ?? JUNIPER); // one of its members answers
   c.busy = c.busy.then(async () => {
     await wait(500);
     if (self) return write(c, scripted(c, prompt, self), { persona: ref(self) });
     for (const x of tagged) {
-      if (!c.turns.some((t) => t.persona?.id === x.id)) { const t = joined(Date.now(), x, "you called it"); c.turns.push(t); touch(c, t); await wait(500); }
+      if (!c.turns.some((t) => t.persona?.id === x.id || t.presence?.people.some((m) => m.id === x.id))) { const t = joined(Date.now(), x, "you called it"); c.turns.push(t); touch(c, t); await wait(500); }
       await write(c, scripted(c, prompt, x), by(x));
     }
     if (!tagged.length) await write(c, scripted(c, prompt));
   });
   return c.meta;
 }
-function branch(c: Chat, turnId: string, on?: "ask"): ThreadSummary {
+function branch(c: Chat, turnId: string, on?: "ask"): Chat {
   const n = c.turns.findIndex((t) => t.id === turnId) + 1, from = c.turns[n - 1];
   if (!from) throw new Error("unknown reply");
   const title = `↳ ${c.meta.title}`, now = Date.now(), b = from.blocks.findLast((x) => x.k === "text");
@@ -192,7 +249,7 @@ function branch(c: Chat, turnId: string, on?: "ask"): ThreadSummary {
   });
   c.meta.threads = [...c.meta.threads ?? [], { id: side.meta.id, turn: turnId, ...(on ? { on } : {}), title, turns: 0, running: false, updatedAt: now }];
   touch(c);
-  return side.meta;
+  return side;
 }
 const need = (id: string) => { const c = chats.get(id); if (!c) throw new Error("unknown thread"); return c; };
 
@@ -205,10 +262,20 @@ export function answer(dev: string, method: string, p: Record<string, any>): unk
     case "persona.list": return people;
     case "desk.list": return desks[dev] ?? [];
     case "chat.threads": return [...chats.values()].filter((c) => c.dev === dev && !deskThreads.has(c.meta.id)).map((c) => c.meta);
-    case "chat.thread": { const c = need(p.thread), from = Number(p.rev) || 0; return { thread: c.meta, rev: c.rev, turns: c.turns.filter((t) => t.rev > from || !from), total: c.turns.length, boot: "sample" } satisfies ThreadPoll; }
+    case "chat.thread": {
+      const c = need(p.thread), from = Number(p.rev) || 0;
+      if (c.next && location.hash.includes(c.meta.id)) { const go = c.next; delete c.next; c.busy = c.busy.then(() => wait(1500)).then(go); }
+      return { thread: c.meta, rev: c.rev, turns: c.turns.filter((t) => t.rev > from || !from), total: c.turns.length, boot: "sample" } satisfies ThreadPoll; }
+    case "channel.card": {
+      const c = need(p.thread), { thread: _, who, ...change } = p;
+      if (p.add?.length) throw new Error(NOT_HERE);
+      card(c, YOU_ARE, { ...change, ...(who !== undefined ? { who: who === YOU ? YOU_ARE : PEOPLE.find((x) => x.id === who) ?? null } : {}) } as CardChange); touch(c);
+      return { board: c.meta.board };
+    }
+    case "channel.history": return { log: need(p.thread).board?.find((x) => x.id === p.id)?.log ?? [] };
     case "chat.send": dispatchEvent(new Event("doroko:tried")); return send(dev, p);
     case "chat.stop": case "chat.stopTurn": need(p.thread).stop = true; return true;
-    case "chat.branch": return branch(need(p.thread), p.turn, p.on);
+    case "chat.branch": return branch(need(p.thread), p.turn, p.on).meta;
     case "chat.react": { const c = need(p.thread), t = c.turns.find((x) => x.id === p.turn); if (t) { t.reacts = reacted(t.reacts, nod(YOU_ARE, p.mark, Date.now(), p.on), p.set); touch(c, t); } return true; }
     case "chat.resolve": { const c = need(p.thread); if (p.resolved) c.meta.resolved = { at: Date.now() }; else delete c.meta.resolved; touch(c); return true; }
     case "fs.tree": return { entries: (FILES[p.ws] ?? []).filter((f) => !f.slice(0, -1).includes("/")).map((f) => f.endsWith("/") ? { name: f.slice(0, -1), type: "dir" } : { name: f, type: "file" }) };
