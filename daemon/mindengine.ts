@@ -13,7 +13,7 @@ import { CODEX_OFF } from "./personaengine.ts";
 export const MIND_AGENTS = ["claude-code", "codex", "opencode"] as const;
 export const canBeMind = (agent: string) => (MIND_AGENTS as readonly string[]).includes(agent);
 
-export type MindArgs = { /** Its home. */ dir: string; model?: string; effort?: string; session?: string; system: string; bridgeUrl: string; bridgeToken: string; mcpConfig?: string; /** The person switched learning off. */ keepNotes?: boolean };
+export type MindArgs = { /** Its home. */ dir: string; model?: string; effort?: string; session?: string; system: string; bridgeUrl: string; bridgeToken: string; mcpConfig?: string; /** The person switched learning off. */ keepNotes?: boolean; /** Codex: asks the bridge for news before each tool (codexNews). Its hooks are off otherwise. */ news?: string[] };
 /** Claude Code's Bash tool on Windows is Git's. Where it is not found, PowerShell takes its place. */
 export function claudeShell(win = process.platform === "win32", git = Bun.which("git"), set = process.env.CLAUDE_CODE_GIT_BASH_PATH): "Bash" | "PowerShell" {
   if (!win) return "Bash";
@@ -36,7 +36,7 @@ export function mindArgs(agent: string, o: MindArgs): { args: string[]; env: Rec
       return { system: true, env: {}, args: ["-p", ...(o.session ? ["--resume", o.session] : []), ...(o.model ? ["--model", o.model] : []), ...(o.effort ? ["--effort", o.effort] : []),
         "--tools", claudeTools().join(","), "--allowedTools", "mcp__doroko__doroko", ...claudeTools(), ...(o.keepNotes ? ["--disallowedTools", "Edit(./notes/**)"] : []), "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", o.mcpConfig, "--setting-sources", "", "--disable-slash-commands",
         "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--system-prompt-snapshot", "off", "--system-prompt", o.system] };
-    case "codex": return { system: false, env: {}, args: ["exec", "-C", o.dir, "--sandbox", "danger-full-access", "--color", "never", ...(o.session ? ["resume"] : []), "--ignore-user-config", "--ignore-rules", ...[...CODEX_OFF.filter((f) => !["shell_tool", "unified_exec", "view_image"].includes(f)), ...CODEX_MIND_OFF].flatMap((f) => ["--disable", f]),
+    case "codex": return { system: false, env: {}, args: ["exec", "-C", o.dir, "--sandbox", "danger-full-access", "--color", "never", ...(o.session ? ["resume"] : []), "--ignore-user-config", "--ignore-rules", ...[...CODEX_OFF.filter((f) => !["shell_tool", "unified_exec", "view_image"].includes(f)), ...CODEX_MIND_OFF].filter((f) => f !== "hooks" || !o.news?.length).flatMap((f) => ["--disable", f]), ...(o.news?.length ? ["--dangerously-bypass-hook-trust", ...o.news] : []),
       "-c", 'approval_policy="never"', "-c", 'web_search="live"', "-c", "project_doc_max_bytes=0", "-c", "agents.enabled=false", "-c", `mcp_servers.doroko.url="${o.bridgeUrl}/mcp"`, "-c", 'mcp_servers.doroko.bearer_token_env_var="DOROKO_BRIDGE_TOKEN"', "-c", 'mcp_servers.doroko.default_tools_approval_mode="approve"',
       ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(o.model ? ["--model", o.model] : []), "--json", "--skip-git-repo-check", ...(o.session ? [o.session] : []), "-"] };
     case "opencode": return { system: true, args: ["run", "--pure", ...(o.session ? ["-s", o.session] : []), "--agent", "doroko-mind", "--format", "json", ...(o.model ? ["--model", o.effort ? `${o.model}#${o.effort}` : o.model] : [])], env: { OPENCODE_ENABLE_EXA: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify({

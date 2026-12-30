@@ -98,6 +98,8 @@ export type Turn = {
   update?: true;
   /** When a work result was posted into the conversation, if work started earlier. */
   postedAt?: number;
+  /** Posted although other agents wrote meanwhile: its drafts had been held often enough. */
+  overtaken?: true;
   /** Work reported only in the agent's own DM. */
   privateReply?: true;
   /** Written by an agent called into this conversation, in a session of its own: the conversation's own agent did not see it happen. */

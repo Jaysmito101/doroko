@@ -2,7 +2,7 @@ import * as docs from "./docs.ts";
 import * as mcp from "./mcp.ts";
 import { capabilityForPath, invoke, route } from "./registry.ts";
 import { ApiError, type Session } from "./types.ts";
-import { usageNote } from "../usagenotes.ts";
+import { beforeTool, newsFor } from "./news.ts";
 
 /**
  * The HTTP side. Security first, then routing:
@@ -25,8 +25,8 @@ export async function handle(req: Request, port: number, lookup: (token: string)
   if (!s) return json({ error: "missing or expired token (it only works while the reply that received it is running)" }, 401);
   // Claude Code is about to use a tool (claudeNews in index.ts). What it is about to do is not looked at, except whether a helper of its own does it: that one plans nothing.
   if (req.method === "POST" && new URL(req.url).pathname === "/news") {
-    const inside = await req.json().then((x) => isObj(x) && !!x.agent_id, () => true), note = inside ? "" : usageNote(s.owner, s.agent);
-    return json(note ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: note } } : {});
+    const inside = await req.json().then((x) => isObj(x) && !!x.agent_id, () => true), note = inside ? "" : await newsFor(s);
+    return json(beforeTool(note));
   }
   const now = Date.now();
   if (now - s.window > 60_000) { s.window = now; s.calls = 0; }
@@ -77,7 +77,7 @@ export async function handle(req: Request, port: number, lookup: (token: string)
     const out = await invoke(s, r.target, input);
     const isMarkdown = r.target.action ? r.target.action.markdown : r.target.cap.children?.markdown;
     if (isMarkdown && typeof out === "string") return markdown(out, link);
-    const note = isObj(out) ? usageNote(s.owner, s.agent) : "";
+    const note = isObj(out) ? await newsFor(s) : "";
     return json(note ? { ...(out as object), note_from_doroko: note } : out, 200, link);
   } catch (e) {
     if (e instanceof ApiError) return json({ error: e.message, skill }, e.status, link);

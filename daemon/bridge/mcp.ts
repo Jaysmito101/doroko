@@ -1,7 +1,7 @@
 import { DAEMON_VERSION } from "../../shared/version.ts";
 import * as docs from "./docs.ts";
 import { available, capabilities, directChildren, invoke, resolve, type Target } from "./registry.ts";
-import { usageNote } from "../usagenotes.ts";
+import { beforeTool, newsFor } from "./news.ts";
 import { ApiError, MCP_CONTENT, type McpContentItem, type Session } from "./types.ts";
 
 /**
@@ -66,10 +66,11 @@ export async function handle(s: Session, msg: unknown): Promise<unknown | null> 
     case "ping": return ok({});
     case "tools/list": return ok({ tools: [{ ...TOOL, description: toolDescription(s) }] });
     case "tools/call": {
+      if (p.name === "doroko" && isObj(p.arguments) && p.arguments.path === "news" && !p.arguments.action) return ok({ content: [{ type: "text", text: JSON.stringify(beforeTool(await newsFor(s))) }] }); // codexNews in index.ts
       try {
         const r = await call(s, typeof p.name === "string" ? p.name : "", isObj(p.arguments) ? p.arguments : {});
         const extra = isObj(r) && Array.isArray((r as Record<symbol, unknown>)[MCP_CONTENT]) ? ((r as Record<symbol, unknown>)[MCP_CONTENT] as McpContentItem[]) : [];
-        const note = usageNote(s.owner, s.agent);
+        const note = await newsFor(s);
         return ok({ content: [{ type: "text", text: typeof r === "string" ? r : JSON.stringify(r) }, ...extra, ...(note ? [{ type: "text", text: note }] : [])], isError: isObj(r) && r.ok === false });
       } catch (e) {
         const c = e instanceof ApiError && typeof p.name === "string" ? capabilities(s).find((x) => x.actions.some((a) => a.mcp === p.name)) : undefined;

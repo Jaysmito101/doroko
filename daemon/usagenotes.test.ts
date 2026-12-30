@@ -70,3 +70,15 @@ test("the bridge tells it in the middle of the work: beside a tool's answer, and
   const more = br.claudeNews(); expect(more[0]).toBe("--settings"); expect(more[1]).toContain("/news"); expect(more[1]).not.toContain(br.token);
   claude(71, 42, { version: "2.0.10" }); expect(br.claudeNews()).toEqual([]); // too old to know such hooks
 });
+
+test("what the session has for its agent goes the same way, to Codex over its own connection", async () => {
+  let has = "The person wants spaces."; know("codex", []);
+  const br = bridge.open({ mode: "chat", ws: "w1", cwd: tmp, agent: "codex", owner: "news", hooks: { news: () => { const x = has; has = ""; return x; } } });
+  const ask = async (args: object) => ((await (await fetch(br.url + "/mcp", { method: "POST", headers: { authorization: `Bearer ${br.token}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "doroko", arguments: args } }) })).json()) as any).result.content as { text: string }[];
+  expect(JSON.parse((await ask({ path: "news" }))[0]!.text)).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "The person wants spaces." } }); expect(JSON.parse((await ask({ path: "news" }))[0]!.text)).toEqual({});
+  has = "And tests."; expect((await ask({}))[1]!.text).toBe("And tests."); expect(await ask({})).toHaveLength(1);
+  expect(br.codexNews()).toEqual([]); // version unknown: an older one would refuse to start
+  know("codex", [], { version: "0.176.9" }); expect(br.codexNews()).toEqual([]);
+  know("codex", [], { version: "0.177.0" }); expect(br.codexNews().join(" ")).toContain('input={path="news"}'); expect(br.codexNews().join(" ")).not.toContain(br.token);
+  br.close();
+});

@@ -319,6 +319,7 @@ function Reply({ turn, at, latest, compactWork, scheduledTask, onRetry, threads,
         <Preview key={u} dev={at.devId} url={u} />
       ))}
       {turn.state === "stopped" && <p class="faint small">{turn.interrupted === "steer" ? "Redirected by your next message." : "You stopped this reply."}</p>}
+      {turn.overtaken && !turn.quiet && <p class="faint small">Written before the latest messages.</p>}
       {!running && !turn.held && turn.blocks.length === 0 && turn.state !== "stopped" && !turn.quiet && <p class="faint small">No reply.</p>}
       {!!threads?.length && onThread && <ThreadChip threads={threads} onOpen={(id) => onThread(id)} />}
       <Reactions dev={at.devId} thread={at.threadId} turn={turn} can={!!at.who} />

@@ -158,6 +158,12 @@ export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = fa
     if (record.state === "waiting") save(job.run, { state: "stopped", note: "The workspace request was cancelled." });
     return status(job.run);
   }
+  if (job.do === "tell") {
+    const record = status(job.run);
+    if (record.state !== "running" || !record.thread) throw new Error(record.state === "waiting" ? "The worker has not started. Release it and start it with the new task." : "The worker is not running any more");
+    chat.tell(record.thread, job.by, job.text);
+    return { state: "running", note: "The worker reads it before its next step. If it ends first, its report says so." };
+  }
   if (job.do === "drop" || job.do === "offer") {
     const record = read(job.run);
     if (!record?.ws || !record.head || !record.tree || !record.cleanBase) throw new Error("This revision can be transferred as a patch. Commit transfer needs a clean starting checkout.");

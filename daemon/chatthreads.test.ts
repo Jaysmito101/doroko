@@ -699,13 +699,24 @@ test("an agent reads in its own session: its lines are its own, it knows whom a 
     const followUp = person("One more detail"), correction = says(ann, "A correction"), ownUpdate = says(ben, "I am checking");
     const sibling = { ...t, turnList: [correction] };
     t.turnList.push(followUp, correction, ownUpdate);
-    expect(desks.holdStaleReply(t, ben.id, seen)).toBe(true);
+    const held = (who: string, before: Set<any>, text = "My draft") => { const d = says(ben, text); return [desks.holdStaleReply(t, who, before, d.blocks, d), !!d.overtaken]; };
+    expect(held(ben.id, seen)).toEqual([true, false]);
     expect([...desks.unreadBeforeReply(t, ben.id)!]).toEqual([followUp, correction]);
     expect(desks.unreadBeforeReply(sibling, ben.id)).toBeUndefined();
     expect(desks.readingNote(t, ben, [followUp, correction])).toStartWith(desks.RECHECK_REPLY);
-    desks.checkedReplyContext(t, ben.id);
-    expect(desks.holdStaleReply(t, ben.id, desks.replyContext(t))).toBe(false);
+    expect(held(ben.id, desks.replyContext(t))).toEqual([false, false]); expect(desks.unreadBeforeReply(t, ben.id)).toBeUndefined();
     t.turnList.splice(-3);
+    // other agents overtake two drafts at most; saying nothing is no draft
+    const overtaken = (who: string, x: any, text?: string) => { const before = desks.replyContext(t); t.turnList.push(x); const r = held(who, before, text); t.turnList.pop(); return r; };
+    for (const who of [ben.id, "agent"]) {
+      const tag = who === ben.id ? "@Benno" : "@Claude-Code";
+      expect(overtaken(who, says(ann, "one"), "(no reply)")).toEqual([true, false]);
+      for (const text of ["two", "three"]) expect(overtaken(who, says(ann, text))).toEqual([true, false]);
+      expect(overtaken(who, person("Stop"))).toEqual([true, false]); expect(overtaken(who, says(ann, `${tag} that is wrong`))).toEqual([true, false]); // always read first
+      expect(overtaken(who, says(ann, "four"))).toEqual([false, true]); expect(desks.unreadBeforeReply(t, who)).toBeUndefined();
+      expect(overtaken(who, says(ann, "five"))).toEqual([true, false]); expect(held(who, desks.replyContext(t))).toEqual([false, false]); // counted anew
+    }
+    expect(chat.saidHere([says(ben, "Late", { overtaken: true })])).toBe("Benno (written before the latest messages): Late");
 
     const nod = says(ann, "👍"); expect(desks.keptQuiet(t, nod, ann, hey)).toBe(true); expect([nod.quiet, nod.blocks, hey.reacts[0].id]).toEqual([true, [], ann.id]);
     const heart = says(ann, "❤️"); desks.keptQuiet(t, heart, ann, ask); expect(ask.reacts[0]).toMatchObject({ id: ann.id, on: "ask" });

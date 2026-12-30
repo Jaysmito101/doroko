@@ -61,11 +61,11 @@ const chat: Capability = {
   actions: [
     people,
     { name: "work", method: "POST", path: "/work", summary: "Live channel skill, workspace workers, revisions, review and QA. Start with action skill. Use detail for a card and status for a worker report.", input: [
-      { name: "action", type: "enum", required: true, values: ["skill", "detail", "start", "status", "stop", "release", "publish", "diff", "share", "comment", "resolve", "review", "qa"], desc: "Operation to perform." },
+      { name: "action", type: "enum", required: true, values: ["skill", "detail", "start", "status", "tell", "stop", "release", "publish", "diff", "share", "comment", "resolve", "review", "qa"], desc: "Operation to perform." },
       { name: "card", type: "string", max: 9, desc: "Board card number, required except for skill." },
       { name: "dev", type: "string", max: 64, desc: "Exact linked device id for start or share." },
       { name: "ws", type: "string", max: 32, desc: "Exact linked workspace id for start or share." },
-      { name: "text", type: "text", max: 2000, desc: "Task, revision summary, comment, review or QA evidence." },
+      { name: "text", type: "text", max: 2000, desc: "Task, what to tell the running worker, revision summary, comment, review or QA evidence." },
       { name: "qa", type: "integer", min: 1, desc: "For start, the current revision this worker is testing after it was shared." },
       { name: "transfer", type: "enum", values: ["branch"], desc: "For share, preserve commits using an approved temporary branch on a shared remote. Omit for a direct patch." },
       { name: "revision", type: "integer", min: 1, desc: "Revision number for diff, share and feedback." },

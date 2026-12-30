@@ -292,9 +292,9 @@ test("members read at the same time, up to three; those the message is for go fi
     expect(await joins("three", [c, d, e], "What do you all think?")).toBe(false);
     expect(await joins("named", [c], "Carla, what do you think?")).toBe(false);
     expect(await joins("both", [c], "Carla and Fred, what do you think?")).toBe(true);
-    expect(await joins("again", [c], "What do you all think?", (t) => desks.holdStaleReply(t, c.id, new Set()))).toBe(false); // she reads again
-    expect(await joins("held", [c], "What do you all think?", (t) => desks.holdStaleReply(t, f.id, new Set()))).toBe(false); // he would
-    expect(await joins("alone", [], "What do you all think?", (t) => desks.holdStaleReply(t, f.id, new Set()))).toBe(true);
+    expect(await joins("again", [c], "What do you all think?", (t) => desks.holdStaleReply(t, c.id, new Set(), [], t.turnList[0]))).toBe(false); // she reads again
+    expect(await joins("held", [c], "What do you all think?", (t) => desks.holdStaleReply(t, f.id, new Set(), [], t.turnList[0]))).toBe(false); // he would
+    expect(await joins("alone", [], "What do you all think?", (t) => desks.holdStaleReply(t, f.id, new Set(), [], t.turnList[0]))).toBe(true);
   } finally { for (const p of team) P.remove(p.id); }
 });
 
@@ -364,7 +364,12 @@ test("what an agent says on the way is posted in the thread, not only on its own
   work.blocks.push(tool); go(work); go(work); expect(said()).toEqual([["Benno, the worker is done.", true]]); // once
   work.blocks.push(text("👍"), tool, text("Published revision 1.")); go(work); expect(said()).toHaveLength(1);
   expect(open(work, false)).toEqual([]); expect(open(work, true)).toEqual(["Published revision 1."]);
-  desks.settleHeadsUp(full, work, ann.id, work.blocks); expect(said()).toEqual([["Benno, the worker is done.", true]]);
+  desks.settleHeadsUp(full, work, ann.id, work.blocks); expect(said()).toEqual([]); // the reply takes its place: not two messages
+  expect(full.turnList.at(-1)).toMatchObject({ quiet: true, participating: true, blocks: [] }); // which the page hides
+
+  const only = turn([text("I'll fix the note."), tool, text("(no reply)")]); go(only); desks.settleHeadsUp(full, only, ann.id, only.blocks); expect(said()).toEqual([["I'll fix the note.", true]]); // nothing took its place
+  const held = turn([text("Looking into it."), tool, text("An old draft")]); go(held); desks.holdHeadsUp(full, held, ann.id); expect(said()).toHaveLength(2);
+  const after = turn([text("Here is the answer.")]); desks.settleHeadsUp(full, after, ann.id, after.blocks); expect(said()).toEqual([["I'll fix the note.", true]]); // read on, then answered: once
 
   const ends = turn([text("Card 3 is ready."), tool]); go(ends); // its last words came before its last step: they are its reply, and stand there once
   expect(open(ends, true)).toEqual([]); desks.settleHeadsUp(full, ends, ann.id, ends.blocks); expect(said().at(-1)).toEqual(["Card 3 is ready.", false]);
@@ -424,4 +429,35 @@ test("an agent writes the person a direct message from a channel, on its own pag
   expect(desks.view().find((x) => x.id === ann.id)?.preview).toBe("The cap clashes with #3.");
   expect(() => desks.directMessage(d, r({ kind: "talk", thread: id }), { hands: true }, "x")).toThrow("just reply"); expect(() => desks.directMessage(d, r({}), { hands: false }, "x")).toThrow("not for this message");
   chat.kit.threads.delete(id); chat.del(log, t.id);
+});
+
+test("an agent hears what is said while it works, once, and what it never got holds its reply", async () => {
+  const t = chat.createChannel(log, { name: "midwork", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)! as any, now = Date.now(); let n = 0;
+  const person = (prompt: string) => { const x = { id: `${++n}`.repeat(12), prompt, attachments: [], startedAt: now + n, endedAt: now + n, state: "done", quiet: true, blocks: [], rev: 1, message: { invited: [] } }; full.turnList.push(x); return x as any; };
+  person("Build it with tabs"); const seen = desks.replyContext(full), d = { id: "de".repeat(8), title: "Annika", agent: "codex", turnList: [], desk: { persona: ann.id } } as any;
+  const r = { job: { id: "j", participation: "work", thread: t.id, at: now, prompt: "", said: "" }, turn: { id: "x", startedAt: now, blocks: [] }, stopped: false } as any, mind = desks.mindHooks(log, d, r, { hands: true, where: { channel: true } as any }, seen);
+  expect(await mind.news()).toBe(""); person("No, use spaces");
+  const news = await mind.news(); expect(news).toContain("No, use spaces"); expect(news).not.toContain("tabs"); expect(news).toContain('"action": "tell"'); expect(await mind.news()).toBe("");
+  const draft = { blocks: [{ k: "text", text: "Done" }] } as any; expect(desks.holdStaleReply(full, ann.id, seen, draft.blocks, draft)).toBe(false); // it knew
+  r.job.participation = undefined; person("More"); expect(await mind.news()).toBe("");
+  // over the network: given, but read only once it says so
+  const far = desks.replyContext(full), last = person("And test it"), look = (got: string[]) => desks.conversationUpdates(full, ben.id, 0, far, got);
+  expect(look([])).toMatchObject({ ids: [last.id], text: expect.stringContaining("And test it") }); expect(far.has(last)).toBe(false); expect(look([]).ids).toEqual([last.id]);
+  expect(look([last.id])).toMatchObject({ ids: [], text: "" }); expect(far.has(last)).toBe(true);
+  const op = (got: unknown) => validPeerOp({ op: "desk", q: "updates", persona: ann.id, thread: t.id, job: "ab".repeat(8), after: 0, got } as any); expect(op([last.id])).toMatchObject({ got: [last.id] }); expect(op(["../x"])).toBeNull();
+});
+
+test("a running worker is told something: by whose it is or the person, before its next step", async () => {
+  const { channelFlow } = await import("./channelflow.ts"), { onWorkspace } = await import("./channelrunner.ts"), { saveConfig } = await import("./config.ts"), { flowInput, workspaceJob } = await import("../shared/channelflow.ts");
+  expect(flowInput({ action: "tell", card: "1", text: "Use spaces" })).toEqual({ action: "tell", card: "1", text: "Use spaces" }); expect(flowInput({ action: "tell", card: "1" })).toBeNull();
+  expect(workspaceJob({ do: "tell", run: "ab".repeat(8), by: "Annika", text: "x" })).toEqual({ do: "tell", run: "ab".repeat(8), by: "Annika", text: "x" }); expect(workspaceJob({ do: "tell", run: "ab".repeat(8), text: "x" })).toBeNull();
+  saveConfig({ deviceId: "abcdefgh12345678" });
+  const t = chat.createChannel(log, { name: "telling", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)! as any, run = "fa".repeat(8), worker = { ...full, id: "fb".repeat(8), ws: "w1", running: true, turnList: [] };
+  await chat.personsCard(log, { thread: t.id, title: "Tiles" }); full.board[0].flow = { active: { dev: "abcdefgh12345678", ws: "w1", name: "w", device: "here", run, by: { id: ann.id, name: ann.name } } };
+  mkdirSync(join(configDir(), "channel-work"), { recursive: true }); writeFileSync(join(configDir(), "channel-work", run + ".json"), JSON.stringify({ state: "running", thread: worker.id })); chat.kit.threads.set(worker.id, worker);
+  const tell = (by: any, text = "Use spaces") => channelFlow(log, full, { action: "tell", card: "1", text }, { id: by.id, name: by.name });
+  await expect(tell(ben)).rejects.toThrow("Only whose worker"); expect(await tell(ann)).toMatchObject({ state: "running" }); await tell(YOU_REF);
+  expect(chat.cardHistory(t.id, "1").log.at(-1)).toMatchObject({ what: "told the worker", text: "Use spaces" });
+  for (let i = 0; i < 3; i++) await tell(ann); await expect(tell(ann)).rejects.toThrow("last 5");
+  worker.running = false; await expect(onWorkspace(log, { do: "tell", run, by: "Annika", text: "x" })).rejects.toThrow("not running any more"); chat.kit.threads.delete(worker.id); rmSync(join(configDir(), "config.json"));
 });

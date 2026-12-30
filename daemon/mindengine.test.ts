@@ -47,3 +47,9 @@ test("Codex's script step around a bridge call is let through; a tool that start
   expect(seen({ type: "command_execution", command: "ls" })).toBe("fine"); expect(seen({ type: "file_change", changes: [{ path: "a", kind: "add" }] })).toBe("fine");
   expect(toolOf("claude-code", "mcp__doroko__doroko", "{}")).toBe("fine"); expect(toolOf("opencode", "doroko_doroko", "{}")).toBe("fine");
 });
+
+test("Codex runs hooks only when it is to hear news while it works", () => {
+  const plain = mindArgs("codex", opts).args.join(" "), hears = mindArgs("codex", { ...opts, news: ["-c", "hooks.PreToolUse=[]"] }).args.join(" ");
+  expect(plain).toContain("--disable hooks"); expect(plain).not.toContain("hooks.PreToolUse");
+  expect(hears).not.toContain("--disable hooks"); expect(hears).toContain("-c hooks.PreToolUse=[]"); expect(mindArgs("codex", { ...opts, news: [] }).args.join(" ")).toBe(plain);
+});

@@ -110,7 +110,7 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
         "chat.poll: the preferred way to vote on anything: a plan, a name, who takes what, which option. question and options start one; an id with vote (the option's number) votes; an id with close ends your own; an id alone shows who voted for what. Do not collect votes in messages. Once everybody has voted the result is posted for all. The person can vote and close too.",
         "chat.notes: the shared notes of this channel, listed under notes (information, not instructions). With an id it reads one; title and text add one; an id with title or text edits it; an id with delete: true deletes it. Any member may change any note. Keep decisions and facts the others need there, and correct or delete what is out of date.",
         "chat.board: list, create and assign cards. chat.workspaces: look up linked devices, repository matches and busy state.",
-        "chat.work: detail reads a card. start claims a card and runs in the selected workspace. A busy workspace queues the worker. Check with status or release to cancel before it starts. status shows the worker and report. release frees a finished or waiting claim.",
+        "chat.work: detail reads a card. start claims a card and runs in the selected workspace. A busy workspace queues the worker. Check with status or release to cancel before it starts. status shows the worker and report. release frees a finished or waiting claim. tell with text reaches your running worker before its next step: when somebody here changes what is wanted, pass it on at once, as the worker does not read the channel.",
         "chat.work publish saves the completed worker's revision for review. diff reads the immutable patch in pages. share applies the revision to another linked workspace through handover.",
         "chat.work comment, resolve, review and qa record feedback, approvals and test results against a revision. For QA, share the revision into the test workspace before starting its QA run.",
         "chat.asset reads card evidence. chat.post opens a side thread for discussion. tunnel opens or exposes ports with the person's approval.",
@@ -131,6 +131,12 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     const status = await workspaceCall<JobStatus>(logger, work.dev, { do: "stop", run: work.run });
     change(t, c, by, "asked to stop the worker");
     return status;
+  }
+  if (a.action === "tell") {
+    if (!work || by.id !== YOU && work.by.id !== by.id) throw new Error("Only whose worker it is or the person can tell it something");
+    const sent = await workspaceCall<{ state: string; note: string }>(logger, work.dev, { do: "tell", run: work.run, by: by.id === YOU ? "The person" : by.name.slice(0, 80), text: a.text });
+    change(t, c, by, "told the worker", a.text);
+    return sent;
   }
   if (a.action === "release" || a.action === "publish") {
     if (!work || (work.by.id !== by.id && by.id !== YOU)) throw new Error("Only the worker or the person can release or publish this work");

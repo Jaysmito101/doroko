@@ -39,6 +39,7 @@ export type MindHooks = {
   plans(): unknown;
   cancelPlan(id: string): unknown;
   helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperStop(): unknown;
+  /** What was said meanwhile in the conversation it takes part in. */ news(): Promise<string>;
   /** Its own folder (daemon/rooms.ts). */ room: RoomHooks;
   /** Its own earlier conversations. */ recollect(about: string): string; recollected(id: string): string;
   chats(device?: string, search?: string): Promise<string>; read(id: string, device: string | undefined, max: number, detail?: { reply?: number }): Promise<string>;
@@ -70,6 +71,8 @@ export type BridgeHooks = {
   team?: TeamHooks;
   /** A channel member allowed to work on this turn. */
   channelWork?: true;
+  /** What to tell it while it works, once: asked before its tools run and with every answer of the bridge. */
+  news?(): string | Promise<string>;
   mentor?: { status(): unknown; record(input: Record<string, unknown>): unknown };
   ask?(a: AskBlock): void;
   /** The chat is on another device, which tells the person about questions itself. */

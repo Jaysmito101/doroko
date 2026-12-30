@@ -35,6 +35,7 @@ export { answer, waiting, deliverWidgetEvent, secretEntered, cancelWait } from "
 
 const sessions = new Map<string, Session>(); // sha256(token) -> session
 const CLAUDE_HOOKS = "2.1.300"; // the first ones that call an address are older; this is where it was tried
+const CODEX_HOOKS = "0.177.0"; // hooks that call an MCP tool: older ones refuse the setting
 const MAX_SESSIONS = 16, SESSION_MAX_MS = 24 * 3600_000;
 let server: ReturnType<typeof Bun.serve> | null = null;
 
@@ -80,6 +81,8 @@ export function open(o: { logger?: Logger; mode: BridgeMode; ws: string; cwd: st
      * the middle of long work. The token stays in the environment. Only for versions that know such hooks; when it fails, the work goes on.
      */
     claudeNews: (): string[] => cmpVersion(knownUsage("claude-code")?.version ?? "0", CLAUDE_HOOKS) < 0 ? [] : ["--settings", JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "http", url: `${base}/news`, timeout: 2, headers: { Authorization: "Bearer $DOROKO_BRIDGE_TOKEN" }, allowedEnvVars: ["DOROKO_BRIDGE_TOKEN"] }] }] } })],
+    /** The same for Codex, over its connection to the bridge (which the caller sets up). The person's own hooks run as well. */
+    codexNews: (): string[] => cmpVersion(knownUsage("codex")?.version ?? "0", CODEX_HOOKS) < 0 ? [] : ["-c", 'hooks.PreToolUse=[{hooks=[{type="mcp_tool",server="doroko",tool="doroko",input={path="news"},timeout=3}]}]'],
     /** The `mcp` section of an opencode config. */
     opencodeMcp: () => ({ doroko: { type: "remote", url: `${base}/mcp`, headers: { Authorization: `Bearer ${token}` }, enabled: true } }),
     close: () => closeSession(s),

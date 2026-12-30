@@ -574,7 +574,7 @@ export function saidHere(turns: Turn[], max = 16_000, host = "The agent", /** Ge
     const files = unprompted(x) || !x.attachments?.length ? "" : `(attached: ${x.attachments.slice(0, 20).map(attachedName).join(", ")})`;
     if (!text && (x.quiet && !x.prompt && !files || x.participating)) continue;
     const asked = unprompted(x) ? "" : [cut(x.prompt, 3000), files].filter(Boolean).join(" ");
-    const part = `${asked && `${x.via === "agent" ? "Another agent" : "The person"}: ${asked}\n\n`}${x.message ? "" : x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
+    const part = `${asked && `${x.via === "agent" ? "Another agent" : "The person"}: ${asked}\n\n`}${x.message ? "" : x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}${x.overtaken && text ? " (written before the latest messages)" : ""}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
     if ((max -= part.length) < 0 && out.length) break;
     out.unshift(part); used?.push(x);
   }
@@ -741,6 +741,14 @@ export function list(wsId?: string): ThreadSummary[] {
   return [...threads.values()].filter((t) => !t.desk && !t.helper && (!wsId || t.ws === wsId)).sort((a, b) => b.updatedAt - a.updatedAt).map(summary);
 }
 
+/** For a reply that is running: it reads this before its next step. Kept in memory only, as it is about that reply. */
+const told = new Map<string, { by: string; text: string }[]>();
+export function tell(id: string, by: string, text: string) {
+  const t = threads.get(id), list = told.get(id) ?? [];
+  if (!t?.running) throw new Error("The worker is not running any more");
+  if (list.length >= 5) throw new Error("The worker has not read the last 5 messages yet. Stop it if this cannot wait.");
+  told.set(id, [...list, { by, text }]);
+}
 /** An agent's workers for cards on this device: not among the person's chats, but on that agent's page. */
 export function workers(persona: string): ThreadSummary[] {
   load();
@@ -1490,7 +1498,7 @@ export function buildArgs(agent: string, o: { model?: string; effort?: string; s
     ];
     case "codex": return [
       "exec", ...(o.session ? ["resume"] : []), "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--json", ...(o.effort ? ["-c", `model_reasoning_effort=${o.effort}`] : []), ...(model ? ["--model", model] : []),
-      ...(o.mentor && o.bridgeUrl ? ["-c", `mcp_servers.doroko.url="${o.bridgeUrl}/mcp"`, "-c", 'mcp_servers.doroko.bearer_token_env_var="DOROKO_BRIDGE_TOKEN"'] : []),
+      ...((o.mentor || o.more?.length) && o.bridgeUrl ? ["-c", `mcp_servers.doroko.url="${o.bridgeUrl}/mcp"`, "-c", 'mcp_servers.doroko.bearer_token_env_var="DOROKO_BRIDGE_TOKEN"'] : []), ...(o.more ?? []),
       ...o.imageFiles.flatMap((f) => ["--image", f]),
       "--skip-git-repo-check", ...(o.session ? [o.session] : ["--color", "never"]), "-",
     ];
@@ -1708,6 +1716,13 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const br = bridge.open({
     logger, mode: "chat", ws: a.ws, cwd: root, agent: a.agent, thread: t.id, model: t.model, effort: t.effort, owner: t.id,
     hooks: {
+      news: () => {
+        const list = told.get(id0); if (!list?.length) return "";
+        told.delete(id0);
+        for (const x of list) turn.blocks.push({ k: "notice", level: "info", title: `${x.by} told it`, body: x.text });
+        bump();
+        return `[From ${list[0]!.by}, whose task you are working on, while you work:\n\n${list.map((x) => x.text).join("\n\n")}\n\nThis belongs to your task: where it differs from what you were told before, it is what counts. Go on from where you are.]`;
+      },
       mentor: mentor?.hooks,
       ...(team ? { team: team.teamOf(logger, t, () => turn.id, { name: agentName(a.agent), left: 2, owner: `chat:${t.id}`, stopped: () => turn.state !== "running" }) } : {}),
       ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
@@ -1764,7 +1779,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const claudeStream = a.agent === "claude-code" && images.length > 0;
   let args: string[], env: Record<string, string>;
   try {
-    args = buildArgs(a.agent, { mentor: t.mentor, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig(), more: br.claudeNews(), ...(mayBeQuiet ? { system: QUIET } : {}) } : {}) });
+    args = buildArgs(a.agent, { mentor: t.mentor, bridgeUrl: br.url, model: t.model, effort: t.effort, session: resume, imageFiles: images.map((i) => i.file), claudeStreamInput: claudeStream, ...(a.agent === "codex" && a.workspaceJob ? { more: br.codexNews() } : {}), ...(a.agent === "claude-code" ? { mcpConfig: br.claudeMcpConfig(), more: br.claudeNews(), ...(mayBeQuiet ? { system: QUIET } : {}) } : {}) });
     const overrides: Record<string, string> = {};
     if (a.agent === "opencode") {
       const config = JSON.parse(OPENCODE_FULL_ACCESS);
@@ -1889,8 +1904,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     // Codex can emit a transient error before turn.completed. A successful completion must not run again.
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
     if (seen && hooks.desks && turn.state === "done") {
-      hooks.desks.checkedReplyContext(thread, HOST);
-      if (hooks.desks.holdStaleReply(thread, HOST, seen)) {
+      if (hooks.desks.holdStaleReply(thread, HOST, seen, turn.blocks, turn)) {
         turn.blocks = turn.blocks.filter((b) => b.k !== "text");
         turn.quiet = true;
       }
@@ -1917,6 +1931,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
       if (index >= 0) { thread.turnList.splice(index, 1); thread.turnList.push(turn); turn.postedAt = turn.endedAt; }
     }
     for (const b of turn.blocks) if (b.k === "tool" && b.status === "running") b.status = turn.state === "done" ? "ok" : "error";
+    const missed = told.get(thread.id); told.delete(thread.id);
+    if (missed?.length) turn.blocks.push({ k: "text", text: `(It ended before it could read this: ${missed.map((x) => `${x.by}: ${x.text}`).join(" / ")})` });
     if (a.workspaceJob) {
       try { await a.workspaceJob.finish(thread, turn); }
       catch (e) { logger.warn("channel work could not save its revision: " + (e as Error).message); }

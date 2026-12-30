@@ -530,10 +530,11 @@ async function readOne(c: typeof CONNECTORS[number], bin: string): Promise<Agent
   }
   if (c.id === "codex") {
     const { limits: rateLimits, account: who } = await withAgentCliLock(bin, () => codexUsage(bin));
+    const version = await runCli(bin, ["--version"]).then((t) => /\d+\.\d+\.\d+/.exec(t)?.[0], () => undefined);
     const windows = rateLimitWindows(rateLimits);
     const credits = isRecord(rateLimits) && isRecord(rateLimits.credits) ? rateLimits.credits : undefined;
     const note = credits?.unlimited === true ? "Unlimited credits" : credits?.hasCredits === true && Number(credits.balance) > 0 ? `Additional credit balance · ${credits.balance}` : undefined;
-    return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, { note, account: who });
+    return make(c, true, windows.length ? "quota" : "unavailable", windows.length ? "Account quota" : "Quota unavailable for this sign-in", windows, { note, account: who, version });
   }
   if (c.id === "opencode") {
     const models = await readOpenCodeUsage(bin);

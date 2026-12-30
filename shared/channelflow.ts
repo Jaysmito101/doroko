@@ -42,7 +42,7 @@ export type FlowInput =
   | { action: "detail"; card: string; revision?: number; offset?: number }
   | { action: "status" | "stop" | "release"; card: string }
   | { action: "start"; card: string; dev: string; ws: string; text: string; qa?: number }
-  | { action: "publish"; card: string; text: string }
+  | { action: "publish" | "tell"; card: string; text: string }
   | { action: "diff"; card: string; revision: number; offset: number }
   | { action: "share"; card: string; revision: number; dev: string; ws: string; transfer?: "branch" }
   | { action: "comment"; card: string; revision: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string }
@@ -59,7 +59,7 @@ export function flowInput(v: unknown): FlowInput | null {
     return { action, card, ...(typeof revision === "number" ? { revision } : {}), ...(typeof offset === "number" ? { offset } : {}) };
   }
   if (action === "status" || action === "stop" || action === "release") return { action, card };
-  if (action === "publish") return text(message) ? { action, card, text: message } : null;
+  if (action === "publish" || action === "tell") return text(message) ? { action, card, text: message } : null;
   if (action === "start") {
     if (!id(dev) || !id(ws, 32) || !text(message) || (qa !== undefined && (!int(qa, FLOW.revisions) || qa === 0))) return null;
     return { action, card, dev, ws, text: message, ...(qa ? { qa } : {}) };
@@ -87,6 +87,7 @@ export function flowCoding(v: unknown): Coding | null {
 export type WorkspaceJob =
   | { do: "start"; run: string; ws: string; coding: Coding; text: string; verify?: string; previous?: string; /** Whose worker it is, and for which card. */ by?: Actor; card?: { id: string; title: string } }
   | { do: "status" | "stop"; run: string }
+  | { do: "tell"; run: string; by: string; text: string }
   | { do: "patch"; run: string; offset: number }
   | { do: "apply"; run: string; ws: string; source: string; branch?: boolean }
   | { do: "offer"; run: string; keys: string[] }
@@ -102,6 +103,7 @@ export function workspaceJob(v: unknown): WorkspaceJob | null {
   if (!obj(v) || !hex(v.run)) return null;
   const { run, ws, offset, source } = v;
   if (v.do === "status" || v.do === "stop") return { do: v.do, run };
+  if (v.do === "tell") return text(v.text) && text(v.by, 80) ? { do: v.do, run, by: v.by, text: v.text } : null;
   if (v.do === "patch" && int(offset, FLOW.patch)) return { do: v.do, run, offset };
   if (v.do === "apply" && id(ws, 32) && id(source)) return { do: v.do, run, ws, source, ...(v.branch === true ? { branch: true } : {}) };
   if (v.do === "offer" && Array.isArray(v.keys) && v.keys.length <= 50 && v.keys.every((k) => typeof k === "string" && /^[a-f0-9]{32}$/.test(k))) return { do: v.do, run, keys: v.keys };
