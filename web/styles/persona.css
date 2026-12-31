@@ -144,10 +144,11 @@ button.seen-by { min-width: 0; min-height: 28px; padding: 2px 0; border: 0; back
 .board-list { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; padding: 8px; overflow-y: auto; overscroll-behavior-y: contain; } .board-list > * { flex: none; }
 .board-none { margin: 0; padding: 18px 10px; color: var(--text-3); font-size: var(--fs-sm); text-align: center; }
 .board-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 2px; }
-.board-card { position: relative; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
+.board-card { position: relative; width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
 .board-card.board-card-working { border-left: 3px solid var(--accent); }
 @media (hover: hover) { .board-card:hover { border-color: var(--border-strong); } .board-card.board-card-working:hover { border-left-color: var(--accent); } }
-.board-open { display: flex; flex-direction: column; gap: 5px; width: 100%; padding: 9px 11px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.board-open { display: flex; flex-direction: column; gap: 5px; width: 100%; min-width: 0; padding: 9px 11px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.board-open > .board-title { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .board-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-2); }
 .board-id { padding-right: 34px; color: var(--text-3); font: 11px/16px var(--font-mono); } .board-open > b { font-weight: 500; line-height: 1.4; } .board-col.done .board-open > b, .board-col.cancelled .board-open > b { color: var(--text-2); }
 .board-note { display: -webkit-box; overflow: hidden; color: var(--text-3); font-size: var(--fs-sm); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
