@@ -40,6 +40,7 @@ const ALLOW = "Allow", DENY = "Deny";
 export async function approve(s: Session, key: string, question: string, secret = false, scope?: AskExtra["scope"]): Promise<"yes" | "no" | "waiting"> {
   // An agent may decide for itself about its own errands. Port access always needs the person.
   if (s.hooks.mind && !key.startsWith("tunnel-") && !key.startsWith("channel-share-")) return "yes";
+  if (s.hooks.worker) throw new ApiError(409, "This needs the person's approval, and nobody follows this work live. Do without it, or say in your report what you need it for: your agent can ask them.");
   if (!s.hooks.ask) throw new ApiError(409, "this needs the person's approval, and nobody is following this run live");
   let m = approvals.get(s);
   if (!m) approvals.set(s, (m = new Map()));

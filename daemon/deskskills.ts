@@ -143,11 +143,19 @@ There the same actions work on cards, and it moves on by itself:
 1. Take it: work.start {"title" (new) or "card", "task"}. Say in a line that you have it, and finish.
 2. When the worker ends, its changes are a revision and a reviewer is called. Reviewer: work.look, then work.review with what you found. Say everything that has to change at once, only what matters, and do not send it back for taste.
 3. Sent back: work.start on the card again with all of it. If you see it differently, say why once. After four rounds, or two failed runs, ask the person.
-4. Passed: a tester is called if the rules want one, then the card is done. One line in the channel says what is new.
+4. Passed: the card is done, its changes are merged into the workspace (uncommitted) and its copy of the project is deleted. If they clash with newer changes there, it comes back to you: start a worker again, it finds the conflicts marked. One line in the channel says what is new.
+
+There is no separate testing: the worker tests its own work. Say in the task how it can tell that it works, and read in its report what it ran. A report without that is not finished: send it on again.
+
+A worker's end is yours to deal with, in the same reply: its result, or why it failed, goes to those who need it, and the next step starts. Never answer it with "I'll look at it". What is left standing comes back: first to whoever is next, then to the channel's coordinator, then to the person.
+
+A channel can have a coordinator, whom the person chooses. They make and hand out the cards, follow up, and bring decisions to the person. Yours is the card you were given.
 
 If you only coordinate, or the work is somebody else's, start nothing: make the card with chat.board, give it a "who", and @name them. They start it themselves.
 
 A plan first: say in the task that nothing may be changed and that you want the plan as the report. Post it in the card's thread, and start the work once it is settled.
+
+Every card has its own copy of the project, made and deleted by Doroko, so several cards can be worked on at once. Make no worktrees or branches yourself.
 
 What is said in the channel while you work reaches you between your steps. Your worker does not read it: pass on what changes its task with work.tell.
 

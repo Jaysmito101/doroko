@@ -13,6 +13,16 @@ test("an agent shares chat, triggers and the ways to show and ask with a normal 
   expect(names({ mind: {} }, "chat")).toEqual(["people", "list", "search", "read", "send", "wait", "threads", "invite", "reading", "react", "board", "notes", "poll", "asset"]);
 });
 
+test("a worker on a card gets nothing that waits for the person, and is told at once", async () => {
+  const w = session({ worker: true, ask: () => { throw new Error("asked"); } }), all = ids({ worker: true });
+  for (const id of ["ask", "plan", "review", "secret", "notify", "widget"]) expect(all).not.toContain(id);
+  for (const id of ["media", "process", "checkpoint", "code", "triggers"]) expect(all).toContain(id);
+  expect(names({ worker: true }, "triggers")).toEqual(["wait", "check", "cancel"]);
+  await expect(invoke(w, resolve("review.request", w), { title: "x" })).rejects.toThrow("in your report"); await expect(invoke(w, resolve("ask.create", w), { question: "x" })).rejects.toThrow("Nobody follows");
+  const { approve } = await import("./capabilities/ask.ts"); await expect(approve(w, "shell:x", "Allow?")).rejects.toThrow("your agent can ask them");
+  for (const id of ["ask", "plan", "review", "secret"]) expect(ids({})).toContain(id); // an ordinary chat keeps them
+});
+
 test("work is one capability: a worker that reports back in a chat, cards in a channel", async () => {
   const calls: unknown[] = [], note = (...x: unknown[]) => { calls.push(x); return {}; }, last = () => calls.splice(0).at(-1);
   const links = [{ dev: "desk", ws: "app", name: "App", device: "Desk" }, { dev: "lap", ws: "app2", name: "App", device: "Laptop" }], hands = { helper: note, helperWait: note, helperTell: note, helperStop: note };
@@ -28,14 +38,14 @@ test("work is one capability: a worker that reports back in a chat, cards in a c
 
   await run(room, "work.start", { card: "#1", task: "Build", workspace: "App on Desk" }); expect(last()).toEqual({ action: "start", card: "1", ws: "App on Desk", text: "Build" });
   await run(room, "work.start", { title: "Page the board", task: "Build" }); expect(last()).toEqual({ action: "start", title: "Page the board", text: "Build" });
-  await run(room, "work.start", { card: "1", task: "Try it", tests: 2 }); expect(last()).toEqual({ action: "start", card: "1", text: "Try it", qa: 2 });
+  await run(room, "work.start", { card: "1", task: "Try it" }); expect(last()).toEqual({ action: "start", card: "1", text: "Try it" });
   await run(room, "work.look", { card: "#1" }); expect(last()).toEqual({ action: "look", card: "1", offset: 0 }); await run(room, "work.look"); expect(last()).toEqual({ action: "skill" });
   await run(room, "work.tell", { card: "1", text: "Also b.ts" }); expect(last()).toEqual({ action: "tell", card: "1", text: "Also b.ts" }); await run(room, "work.stop", { card: "1" }); expect(last()).toEqual({ action: "stop", card: "1" });
   await run(room, "work.review", { card: "1", pass: false, text: "Too slow" }); expect(last()).toEqual({ action: "review", card: "1", pass: false, text: "Too slow" });
-  await run(room, "work.review", { card: "1", pass: true, text: "Works", tested: true }); expect(last()).toEqual({ action: "qa", card: "1", pass: true, text: "Works" });
+  await run(room, "work.review", { card: "1", pass: true, text: "Works" }); expect(last()).toEqual({ action: "review", card: "1", pass: true, text: "Works" });
   await run(room, "work.share", { card: "#1", revision: 1, workspace: "app on laptop" }); expect(last()).toEqual({ action: "share", card: "1", revision: 1, dev: "lap", ws: "app2" });
   await expect(run(room, "work.share", { card: "1", revision: 1, workspace: "App" })).rejects.toThrow('"App on Laptop"');
-  await expect(run(room, "work.start", { task: "Build" })).rejects.toThrow('"title"'); await expect(run(room, "work.start", { title: "x", task: "x", tests: 1 })).rejects.toThrow('needs the "card"');
+  await expect(run(room, "work.start", { task: "Build" })).rejects.toThrow('"title"');
   await expect(run(room, "work.look", { card: "../1" })).rejects.toThrow("number of the board"); await expect(run(room, "work.review", { card: "1", text: "x" })).rejects.toThrow('"pass" is required'); expect(calls).toEqual([]);
 });
 

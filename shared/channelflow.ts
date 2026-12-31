@@ -4,25 +4,58 @@ import { YOU } from "./follow.ts";
 
 export const FLOW = { revisions: 20, comments: 100, text: 2000, patch: 512 * 1024, chunk: 6 * 1024 } as const;
 export type Actor = { id: string; name: string };
-export type Rules = { reviews: number; qa: number; owner: boolean; reviewers: string[]; testers: string[] };
-export const DEFAULT_RULES: Rules = { reviews: 0, qa: 0, owner: false, reviewers: [], testers: [] };
-export type Work = Pick<ChannelWorkspace, "dev" | "ws" | "name" | "device"> & { run: string; by: Actor; thread?: string; qa?: number };
-export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[] };
+export type Rules = { reviews: number; owner: boolean; reviewers: string[] };
+export const DEFAULT_RULES: Rules = { reviews: 0, owner: false, reviewers: [] };
+export type Work = Pick<ChannelWorkspace, "dev" | "ws" | "name" | "device"> & { run: string; by: Actor; thread?: string };
+export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[]; /** Made in the card's own copy: it goes into the workspace when the card is done. */ own?: true };
 export type Comment = { id: string; by: Actor; at: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string; resolved?: boolean };
-export type Decision = { by: Actor; at: number; kind: "review" | "qa"; pass: boolean; text: string };
+export type Decision = { by: Actor; at: number; pass: boolean; text: string };
 export type Review = { comments: Comment[]; decisions: Decision[] };
-export type CardFlow = { qaRuns?: { revision: number; by: string; thread?: string; at: number }[]; active?: Work; revisions?: Revision[]; reviews?: Record<number, Review>; /** The thread its work is talked over in. */ thread?: string; /** Runs that failed in a row. */ failed?: number; /** Who has been called to look at a revision, so that nobody is called twice. */ asked?: { revision: number; who: string[] } };
+export type CardFlow = { active?: Work; revisions?: Revision[]; reviews?: Record<number, Review>; /** The thread its work is talked over in. */ thread?: string; /** Runs that failed in a row. */ failed?: number; /** Who has been called to look at a revision, so that nobody is called twice. */ asked?: { revision: number; who: Actor[] };
+  /** What the last worker said when it ended without a revision. */ report?: { at: number; by: Actor; state: "done" | "stopped" | "error"; text: string };
+  /** Where the card's own copy is, while there is one. */ copy?: { dev: string; ws: string };
+  /** The revision that is in the workspace. */ landed?: number; /** Why the latest is not yet. */ landing?: string;
+  /** The revision that did not fit the workspace any more, and where. */ clash?: { no: number; files: string[] };
+  /** How often somebody was reminded of the step it is at (daemon/followup.ts). */ nudged?: { step: string; n: number; at: number } };
 export type Coding = { agent: string; model?: string; effort?: string };
 
 export function blockers(rules: Rules, revision?: Revision, review?: Review): string[] {
   const out: string[] = [], decisions = review?.decisions ?? [];
-  const accepted = (kind: Decision["kind"], allowed: string[]) => decisions.filter((d) => d.kind === kind && d.by.id !== revision?.by.id && (!allowed.length || allowed.includes(d.by.id)) && d.pass).length;
-  if (accepted("review", rules.reviewers) < rules.reviews) out.push("Needs " + rules.reviews + " review approval(s)");
-  if (accepted("qa", rules.testers) < rules.qa) out.push("Needs " + rules.qa + " QA pass(es)");
-  if (rules.owner && !decisions.some((d) => d.kind === "review" && d.by.id === YOU && d.pass)) out.push("Needs your approval");
-  if (decisions.some((d) => !d.pass)) out.push("Changes requested or QA failed");
+  const accepted = decisions.filter((d) => d.by.id !== revision?.by.id && (!rules.reviewers.length || rules.reviewers.includes(d.by.id)) && d.pass).length;
+  if (accepted < rules.reviews) out.push("Needs " + rules.reviews + " review approval(s)");
+  if (rules.owner && !decisions.some((d) => d.by.id === YOU && d.pass)) out.push("Needs your approval");
+  if (decisions.some((d) => !d.pass)) out.push("Changes requested");
   return out;
 }
+
+/** What has to happen next on a card, and who does it. The board, the agents' notes and the reminders all go by this. */
+export type Next = { kind: "run" | "assign" | "start" | "work" | "changes" | "review" | "approve" | "finish" | "land"; who: Actor[]; text: string };
+type Stands = { state: string; who?: Actor; flow?: CardFlow };
+const names = (l: Actor[]) => l.map((x) => x.name).join(" and ");
+export function nextStep(c: Stands, rules: Rules): Next | undefined {
+  const flow = c.flow, latest = flow?.revisions?.at(-1);
+  if (c.state === "done") return latest?.own && flow!.landed !== latest.no ? { kind: "land", who: [], text: `Not in ${latest.name} yet${flow!.landing ? ": " + flow!.landing : ", on its way"}` } : undefined;
+  const decisions = latest ? flow?.reviews?.[latest.no]?.decisions ?? [] : [], owner = c.who ?? latest?.by, mine = owner?.id === YOU;
+  if (flow?.active) return { kind: "run", who: [flow.active.by], text: `${flow.active.by.name}'s worker is on it` };
+  if (flow?.clash && flow.clash.no === latest?.no && owner) return { kind: "changes", who: [owner], text: `Clashes with newer changes in ${latest.name}: ${mine ? "your" : owner.name + "'s"} turn` };
+  const against = decisions.filter((d) => !d.pass);
+  if (against.length && owner) return { kind: "changes", who: [owner], text: `${names(against.map((d) => d.by))} asked for changes: ${mine ? "your" : owner.name + "'s"} turn` };
+  if (c.state === "review" && latest) {
+    const open = blockers(rules, latest, { comments: [], decisions });
+    if (open.some((x) => /review approval/.test(x))) {
+      const who = (flow?.asked?.revision === latest.no ? flow.asked.who : []).filter((x) => !decisions.some((d) => d.by.id === x.id));
+      return { kind: "review", who, text: who.length ? `Waits for ${names(who)} to review it` : "Waits for a review" };
+    }
+    if (open.length) return { kind: "approve", who: [{ id: YOU, name: "You" }], text: "Waits for your approval" };
+  }
+  if (!owner) return { kind: "assign", who: [], text: "Nobody has it yet" };
+  if (c.state === "review") return { kind: "finish", who: [owner], text: `Ready: ${mine ? "you close" : owner.name + " closes"} it` };
+  return c.state === "todo" ? { kind: "start", who: [owner], text: mine ? "Yours to start" : `${owner.name} starts it` } : { kind: "work", who: [owner], text: mine ? "You are on it" : `${owner.name} has it, no worker is running` };
+}
+/** After this many reminders at the same step only the person can help. */
+export const NUDGES = 3;
+export const stuck = (c: Stands, next = nextStep(c, DEFAULT_RULES)): boolean => !!next && c.flow?.nudged?.step === stepOf(c, next) && c.flow.nudged.n >= NUDGES;
+export const stepOf = (c: Stands, next: Next) => [next.kind, c.flow?.revisions?.length ?? 0, next.kind === "review" ? "" : next.who[0]?.id ?? ""].join(":");
 
 const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
 const id = (x: unknown, size = 64): x is string => typeof x === "string" && x.length <= size && /^[A-Za-z0-9_-]+$/.test(x);
@@ -31,18 +64,18 @@ const text = (x: unknown, max: number = FLOW.text): x is string => typeof x === 
 const int = (x: unknown, max: number): x is number => typeof x === "number" && Number.isInteger(x) && x >= 0 && x <= max;
 export function flowRules(v: unknown): Rules | null {
   if (!obj(v)) return null;
-  const { reviews, qa, owner, reviewers, testers } = v;
+  const { reviews, owner, reviewers } = v;
   const ids = (x: unknown): x is string[] => Array.isArray(x) && x.length <= 30 && x.every(hex);
-  return int(reviews, 30) && int(qa, 30) && typeof owner === "boolean" && ids(reviewers) && ids(testers)
-    ? { reviews, qa, owner, reviewers: [...new Set(reviewers)], testers: [...new Set(testers)] } : null;
+  return int(reviews, 30) && typeof owner === "boolean" && ids(reviewers) ? { reviews, owner, reviewers: [...new Set(reviewers)] } : null;
 }
 
 export type FlowInput =
   | { action: "skill" }
   | { action: "detail"; card: string; revision?: number; offset?: number }
-  | { action: "status" | "stop" | "release"; card: string }
+  /** nudge: the person has whoever is next called again, now. */
+  | { action: "status" | "stop" | "release" | "nudge"; card: string }
   /** Without a card its title makes one. `ws`: an id, or a name when `dev` is left out; neither is needed when one workspace is linked. */
-  | { action: "start"; card?: string; title?: string; dev?: string; ws?: string; text: string; qa?: number }
+  | { action: "start"; card?: string; title?: string; dev?: string; ws?: string; text: string }
   /** An agent reads all of a card at once: its state, its worker, and the changes of the latest revision from `offset` on. */
   | { action: "look"; card: string; offset: number }
   | { action: "publish" | "tell"; card: string; text: string }
@@ -50,31 +83,31 @@ export type FlowInput =
   | { action: "share"; card: string; revision: number; dev: string; ws: string; transfer?: "branch" }
   | { action: "comment"; card: string; revision: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string }
   | { action: "resolve"; card: string; revision: number; comment: string; resolved: boolean }
-  | { action: "review" | "qa"; card: string; /** Left out: the latest. */ revision?: number; pass: boolean; text: string };
+  | { action: "review"; card: string; /** Left out: the latest. */ revision?: number; pass: boolean; text: string };
 
 export function flowInput(v: unknown): FlowInput | null {
   if (!obj(v)) return null;
-  const { action, card, revision, dev, ws, file, line, side, parent, comment, resolved, pass, offset, qa } = v, message = v.text;
+  const { action, card, revision, dev, ws, file, line, side, parent, comment, resolved, pass, offset } = v, message = v.text;
   if (action === "skill") return { action };
   if (action === "start") {
     if (card !== undefined && (typeof card !== "string" || !/^[1-9]\d{0,8}$/.test(card)) || card === undefined && !text(v.title, 140)) return null;
-    if (dev !== undefined && (!id(dev) || !id(ws, 32)) || ws !== undefined && !text(ws, 100) || !text(message) || (qa !== undefined && (!int(qa, FLOW.revisions) || qa === 0 || card === undefined))) return null;
-    return { action, ...(card === undefined ? { title: (v.title as string).trim() } : { card: card as string }), ...(dev === undefined ? {} : { dev: dev as string }), ...(ws === undefined ? {} : { ws: ws as string }), text: message, ...(qa ? { qa: qa as number } : {}) };
+    if (dev !== undefined && (!id(dev) || !id(ws, 32)) || ws !== undefined && !text(ws, 100) || !text(message)) return null;
+    return { action, ...(card === undefined ? { title: (v.title as string).trim() } : { card: card as string }), ...(dev === undefined ? {} : { dev: dev as string }), ...(ws === undefined ? {} : { ws: ws as string }), text: message };
   }
   if (typeof card !== "string" || !/^[1-9]\d{0,8}$/.test(card)) return null;
   if (action === "detail") {
     if (revision !== undefined && (!int(revision, FLOW.revisions) || !revision) || offset !== undefined && !int(offset, FLOW.comments)) return null;
     return { action, card, ...(typeof revision === "number" ? { revision } : {}), ...(typeof offset === "number" ? { offset } : {}) };
   }
-  if (action === "status" || action === "stop" || action === "release") return { action, card };
+  if (action === "status" || action === "stop" || action === "release" || action === "nudge") return { action, card };
   if (action === "publish" || action === "tell") return text(message) ? { action, card, text: message } : null;
   if (action === "look") return int(offset ?? 0, FLOW.patch) ? { action, card, offset: (offset ?? 0) as number } : null;
-  if ((action === "review" || action === "qa") && revision === undefined) return typeof pass === "boolean" && text(message) ? { action, card, pass, text: message } : null;
+  if (action === "review" && revision === undefined) return typeof pass === "boolean" && text(message) ? { action, card, pass, text: message } : null;
   if (!int(revision, FLOW.revisions) || !revision) return null;
   if (action === "diff") return int(offset, FLOW.patch) ? { action, card, revision, offset } : null;
   if (action === "share") return id(dev) && id(ws, 32) && (v.transfer === undefined || v.transfer === "branch")
     ? { action, card, revision, dev, ws, ...(v.transfer ? { transfer: v.transfer } : {}) } : null;
-  if (action === "review" || action === "qa") return typeof pass === "boolean" && text(message) ? { action, card, revision, pass, text: message } : null;
+  if (action === "review") return typeof pass === "boolean" && text(message) ? { action, card, revision, pass, text: message } : null;
   if (action === "resolve") return hex(comment) && typeof resolved === "boolean" ? { action, card, revision, comment, resolved } : null;
   if (action !== "comment" || !text(message)) return null;
   if (parent !== undefined) return hex(parent) ? { action, card, revision, parent, text: message } : null;
@@ -91,7 +124,10 @@ export function flowCoding(v: unknown): Coding | null {
 }
 
 export type WorkspaceJob =
-  | { do: "start"; run: string; ws: string; coding: Coding; text: string; verify?: string; previous?: string; /** Whose worker it is, and for which card. */ by?: Actor; card?: { id: string; title: string } }
+  | { do: "start"; run: string; ws: string; coding: Coding; text: string; previous?: string; /** Pictures of the card (ids), when it is kept on the same device. */ images?: string[]; /** The card's own copy to work in. */ tree?: string; /** Whose worker it is, and for which card. */ by?: Actor; card?: { id: string; title: string } }
+  /** land: the changes of that run go into the workspace, and the copy goes. untree: only that; `run` is the copy. */
+  | { do: "land"; run: string }
+  | { do: "untree"; run: string; ws: string }
   | { do: "status" | "stop"; run: string }
   | { do: "tell"; run: string; by: string; text: string }
   | { do: "patch"; run: string; offset: number }
@@ -108,7 +144,8 @@ function workerOf(by: unknown, card: unknown): { by: Actor; card: { id: string; 
 export function workspaceJob(v: unknown): WorkspaceJob | null {
   if (!obj(v) || !hex(v.run)) return null;
   const { run, ws, offset, source } = v;
-  if (v.do === "status" || v.do === "stop") return { do: v.do, run };
+  if (v.do === "status" || v.do === "stop" || v.do === "land") return { do: v.do, run };
+  if (v.do === "untree") return id(ws, 32) ? { do: v.do, run, ws } : null;
   if (v.do === "tell") return text(v.text) && text(v.by, 80) ? { do: v.do, run, by: v.by, text: v.text } : null;
   if (v.do === "patch" && int(offset, FLOW.patch)) return { do: v.do, run, offset };
   if (v.do === "apply" && id(ws, 32) && id(source)) return { do: v.do, run, ws, source, ...(v.branch === true ? { branch: true } : {}) };
@@ -116,7 +153,7 @@ export function workspaceJob(v: unknown): WorkspaceJob | null {
   if (v.do === "drop" && typeof v.branch === "string" && /^doroko\/handover-[a-f0-9]{16}$/.test(v.branch)) return { do: v.do, run, branch: v.branch };
   if (v.do === "start" && id(ws, 32) && text(v.text, 4000)) {
     const coding = flowCoding(v.coding), worker = v.by === undefined && v.card === undefined ? {} : workerOf(v.by, v.card);
-    if (coding && worker && (v.verify === undefined || hex(v.verify)) && (v.previous === undefined || hex(v.previous))) return { do: v.do, run, ws, coding, text: v.text, ...worker, ...(typeof v.verify === "string" ? { verify: v.verify } : {}), ...(typeof v.previous === "string" ? { previous: v.previous } : {}) };
+    if (coding && worker && (v.previous === undefined || hex(v.previous)) && (v.tree === undefined || hex(v.tree)) && (v.images === undefined || Array.isArray(v.images) && v.images.length <= 10 && v.images.every(hex))) return { do: v.do, run, ws, coding, text: v.text, ...worker, ...(typeof v.previous === "string" ? { previous: v.previous } : {}), ...(typeof v.tree === "string" ? { tree: v.tree } : {}), ...(v.images ? { images: v.images as string[] } : {}) };
   }
   return null;
 }

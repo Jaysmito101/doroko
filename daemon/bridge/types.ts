@@ -73,6 +73,8 @@ export type BridgeHooks = {
   team?: TeamHooks;
   /** A channel member allowed to work on this turn. */
   channelWork?: true;
+  /** Set: it works on a card for an agent and nobody follows it, so it gets nothing that waits for the person. */
+  worker?: true;
   /** What to tell it while it works, once: asked before its tools run and with every answer of the bridge. */
   news?(): string | Promise<string>;
   mentor?: { status(): unknown; record(input: Record<string, unknown>): unknown };

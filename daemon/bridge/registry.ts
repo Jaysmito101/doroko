@@ -31,10 +31,12 @@ const coaching = [chat, waitsOnly, mentor, ...CAPABILITIES.filter(c => c !== cha
 export const minds = [...MIND, ...CAPABILITIES.filter((c) => ["ask", "plan", "notify", "progress", "visual", "code", "widget", "devices", "agents"].includes(c.id))];
 const channelMinds = [...minds.map((c) => c.id === cardWork.id ? cardWork : c), ...CAPABILITIES.filter((c) => c.id === "tunnel")];
 const withAgents = CAPABILITIES.map((c) => c === chat ? chatWithAgents : c);
+/** A worker on a card reports to its agent when it ends. A question to the person would wait in a chat nobody has open. */
+const workers = CAPABILITIES.filter((c) => !["ask", "plan", "review", "secret", "notify", "widget"].includes(c.id)).map((c) => c === triggers ? waitsOnly : c);
 /** Every version of every capability; the first one with an id speaks for it where a session has none. */
 const all = [...new Set([...withAgents, ...CAPABILITIES, mentor, ...MIND, cardWork, ...coaching])];
 const byId = new Map([...all].reverse().map((c) => [c.id, c]));
-export const capabilities = (s: Session) => s.hooks.mind ? (s.hooks.channelWork ? channelMinds : minds) : s.hooks.mentor ? coaching : s.hooks.team ? withAgents : CAPABILITIES;
+export const capabilities = (s: Session) => s.hooks.mind ? (s.hooks.channelWork ? channelMinds : minds) : s.hooks.worker ? workers : s.hooks.mentor ? coaching : s.hooks.team ? withAgents : CAPABILITIES;
 export const capability = (id: string) => byId.get(id);
 /** A capability as this session sees it. */
 export const seenBy = (id: string, s: Session) => capabilities(s).find((c) => c.id === id);
@@ -69,6 +71,7 @@ export function resolve(addr: string, s: Session): Target {
 
 /** Run an action or child with raw input (already merged from path, query and body). */
 export async function invoke(s: Session, t: Target, raw: Record<string, unknown>): Promise<unknown> {
+  if (s.hooks.worker && !available(t.cap, s)) throw new ApiError(409, `Nobody follows this work live, so ${t.cap.title.toLowerCase()} is not available. Decide yourself, and put what the person should see or decide in your report.`);
   if (!available(t.cap, s)) throw new ApiError(409, `${t.cap.title} is not available in this session.`);
   if (t.action && !seenBy(t.cap.id, s)!.actions.includes(t.action)) throw new ApiError(409, `${address(t.cap, t.action)} is not available in this session.`);
   if (t.action) return t.action.run(s, parseInput(t.action.input, raw));

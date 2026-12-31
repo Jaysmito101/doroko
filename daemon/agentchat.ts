@@ -16,9 +16,9 @@ import { TALK_MAIN } from "./talkskill.ts";
 import { mentions as namesAgent } from "../shared/desk.ts";
 import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote, undecided } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
-import { checkCardFlow } from "./channelflow.ts";
+import { dropCopy, checkCardFlow } from "./channelflow.ts";
 import { DEFAULT_RULES, type Rules } from "../shared/channelflow.ts";
-import { CHANNEL_AGENT, CHANNEL_WS, CARD, boardView, changeBoard, channelName, isChannel, type ChannelWorkspace, type Card, type CardChange, type CardEvent, type CardFile } from "../shared/channel.ts";
+import { CHANNEL_AGENT, CHANNEL_WS, CARD, withoutQA, boardView, changeBoard, channelName, isChannel, type ChannelWorkspace, type Card, type CardChange, type CardEvent, type CardFile } from "../shared/channel.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
 import { chatFile, removeFile } from "./chatfiles.ts";
@@ -90,6 +90,7 @@ function load() {
           }
           if (changed) { turn.rev = ++t.rev; fixed = true; }
         }
+        if (withoutQA(t)) fixed = true;
         if (t.proc) { stopOrphan(t.proc); delete t.proc; fixed = true; } // the agent the previous daemon started may still be working
         if (t.running) fixed = true;
         t.running = false;
@@ -321,7 +322,7 @@ export async function secret(logger: Logger, id: string, ask: string, value: unk
   if (!v) throw new Error("the secret must be one line of at most 8000 characters");
   const req = bridge.secretEntered(id, ask);
   if (!SECRET_FILE.test(req.file)) throw new Error("not an env file");
-  const root = ws.get(t.ws).path;
+  const root = workRoot(t);
   const parts = req.file.split("/");
   const name = parts.pop()!;
   const folder = parts.length ? resolveIn(root, parts.join("/")) : realpathSync(root); // inside the workspace, no symlink escapes
@@ -366,7 +367,7 @@ export async function restoreCheckpoint(logger: Logger, id: string, cp: string) 
   const found = findBlock(t, "checkpoint", cp);
   if (!found) throw new Error("unknown checkpoint");
   if (t.limitWait) setAutoContinue(logger, id, false);
-  const r = await worktree.restoreTree(ws.get(t.ws).path, found.b.tree);
+  const r = await worktree.restoreTree(workRoot(t), found.b.tree);
   found.b.restoredAt = Date.now();
   touchTurn(t, found.turn);
   logger.info(`agent thread ${t.id}: checkpoint ${cp} restored (${r.restored.length} restored, ${r.removed.length} removed, ${r.skipped.length} skipped)`);
@@ -775,6 +776,12 @@ export function workers(persona: string): ThreadSummary[] {
   load();
   return [...threads.values()].filter((t) => t.helper?.card && t.helper.persona === persona).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50).map(summary);
 }
+/** Where a conversation works. */
+function workRoot(t: Thread): string {
+  const { path } = ws.get(t.ws);
+  if (t.tree && !existsSync(t.tree)) throw new Error("This worker had its own copy of the project, which was deleted when its card was finished");
+  return t.tree ?? path;
+}
 export function markWorker(id: string, by: { id: string; name: string }, card: { id: string; title: string }) {
   const t = own(id);
   t.helper = { persona: by.id, for: id, card: card.id };
@@ -799,7 +806,7 @@ export function poll(id: string, rev: number): ThreadPoll {
   const turns = t.turnList.filter((x) => x.rev > rev).map((turn) => turn.participating && turn.state === "running" && !turn.place ?
     { ...turn, prompt: "", blocks: turn.blocks.filter((b) => b.k !== "text"), ...(onlyReading(t, turn) ? { quiet: true as const } : {}) } : turn);
   const origin = branchOrigin(t);
-  return { thread: { ...summary(t), ...(isChannel(t) && !t.branch ? { board: boardView(t.board ?? []), channelWorkspaces: t.channelWorkspaces ?? [], channelRules: t.channelRules ?? DEFAULT_RULES, notes: t.shared?.length ?? 0 } : {}), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
+  return { thread: { ...summary(t), ...(isChannel(t) && !t.branch ? { board: boardView(t.board ?? [], t.channelRules), ...(t.lead ? { lead: t.lead } : {}), channelWorkspaces: t.channelWorkspaces ?? [], channelRules: t.channelRules ?? DEFAULT_RULES, notes: t.shared?.length ?? 0 } : {}), ...(origin ? { branchOrigin: origin } : {}), ...(t.mentor && (!rev || rev < (learnedAt.get(id) ?? 0)) ? { learning: { ...learningOf(t), checks: [], notes: undefined, traits: undefined, hunts: undefined } } : {}) }, rev: t.rev, turns, total: t.turnList.length, boot: BOOT };
 }
 
 function branchOrigin(t: Thread): ThreadSummary["branchOrigin"] {
@@ -847,6 +854,7 @@ export function del(logger: Logger, id: string, ended?: Thread) {
   clearTimeout(timers.get(id)); timers.delete(id);
   procs.stopAll(`chat:${id}`); // its background processes go with it
   releaseTopics(t);
+  for (const c of t.board ?? []) if (c.flow?.copy) dropCopy(t.id, c.id, c.flow.copy);
   threads.delete(id);
   rmSync(join(dir(), id + ".json"), { force: true });
   removeFiles(t);
@@ -882,7 +890,7 @@ export function setPins(id: string, pins: string[]) {
   load();
   const t = threads.get(id);
   if (!t) throw new Error("unknown thread");
-  const root = ws.get(t.ws).path, clean: string[] = [];
+  const root = workRoot(t), clean: string[] = [];
   for (const rel of [...new Set(pins)].slice(0, 20)) {
     try { resolveIn(root, rel, { forRead: true }); } catch (e) { throw new Error(`cannot pin ${rel}: ${(e as Error).message}`); }
     clean.push(rel);
@@ -1176,12 +1184,13 @@ type SendArgs = RoundArgs & {
   /** A conversation the person shared with this task (transcript), written to a private file the agent is pointed at. */
   context?: string; contextTitle?: string;
   /** Channel work claims the workspace from other channel work before taking its Git snapshot. */
-  workspaceJob?: { id: string; finish(thread: Thread, turn: Turn): Promise<void> };
+  workspaceJob?: { id: string; /** Its own copy of the project, and what to hold instead of the workspace. */ tree?: string; lock?: string; finish(thread: Thread, turn: Turn): Promise<void> };
 };
 
 function newConversation(a: SendArgs) {
   const now = Date.now();
   const t: Thread = { id: randomBytes(8).toString("hex"), agent: a.agent, ws: a.ws, title: (a.prompt.split("\n")[0] ?? "").trim().slice(0, 60) || "New chat", createdAt: now, updatedAt: now, turns: 0, running: false, rev: 0, turnList: [], ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) };
+  if (a.workspaceJob?.tree) t.tree = a.workspaceJob.tree;
   threads.set(t.id, t);
   if (a.mentor) { t.mentor = true; t.learning = startMentor(); }
   if (a.autoContinue) t.autoContinue = true;
@@ -1210,26 +1219,30 @@ function seatInvited(logger: Logger, t: Thread, ids: string[]) {
   for (const p of people) { setReads(t.id, p!.id, true); team.joinConversation(t, p!, "you invited them"); }
   logger.info(`channel ${t.id}: ${ids.length} invited`);
 }
-export function createChannel(logger: Logger, a: { name: string; topic?: string; agents: string[]; workspaces?: ChannelWorkspace[]; rules?: Rules }): ThreadSummary {
+export function createChannel(logger: Logger, a: { name: string; topic?: string; agents: string[]; workspaces?: ChannelWorkspace[]; rules?: Rules; lead?: string }): ThreadSummary {
   load();
+  if (a.lead && !a.agents.includes(a.lead)) throw new Error("The coordinator has to be one of the agents you invite");
   if (a.agents.length && !hooks.desks) throw new Error("agents are turned off");
   const now = Date.now(), title = freeName(a.name), can = hooks.desks?.reachable() ?? [];
   if (a.agents.some((id) => !can.some((p) => p.id === id))) throw new Error("One of these agents has no session yet: start it on the Agents page"); // before anything is made
   const t: Thread = { id: randomBytes(8).toString("hex"), agent: CHANNEL_AGENT, ws: CHANNEL_WS, title, createdAt: now, updatedAt: now, turns: 0, running: false, rev: 1, turnList: [], attendance: {}, ...(a.rules ? { channelRules: a.rules } : {}), ...(a.workspaces?.length ? { channelWorkspaces: a.workspaces } : {}), ...(a.topic ? { topic: a.topic } : {}) };
   threads.set(t.id, t); save(t);
   seatInvited(logger, t, a.agents);
+  if (a.lead) { t.lead = a.lead; save(t); }
   notify(t.ws, "chat"); logger.info(`channel ${t.id} created`);
   return summary(t);
 }
 /** Its topic, and more agents. Removing one is the same as in any chat (chat.agentReads). */
-export function setChannel(logger: Logger, a: { thread: string; topic?: string; agents: string[]; workspaces?: ChannelWorkspace[]; rules?: Rules }): ThreadSummary {
+export function setChannel(logger: Logger, a: { thread: string; topic?: string; agents: string[]; workspaces?: ChannelWorkspace[]; rules?: Rules; /** "": nobody. */ lead?: string }): ThreadSummary {
   load();
   const t = threads.get(a.thread);
   if (!t || !isChannel(t) || t.branch) throw new Error("unknown channel");
   if (a.workspaces && t.board?.some((c) => c.flow?.active && !a.workspaces!.some((w) => w.dev === c.flow!.active!.dev && w.ws === c.flow!.active!.ws))) {
     throw new Error("Release active work before unlinking its workspace");
   }
+  if (a.lead && !a.agents.includes(a.lead) && !hooks.desks?.presenceOf(t).some((p) => p.id === a.lead)) throw new Error("that agent is not in this channel: add it first");
   seatInvited(logger, t, a.agents);
+  if (a.lead !== undefined && a.lead !== (t.lead ?? "")) { if (a.lead) t.lead = a.lead; else delete t.lead; }
   if (a.rules) t.channelRules = a.rules;
   if (a.workspaces !== undefined) { if (a.workspaces.length) t.channelWorkspaces = a.workspaces; else delete t.channelWorkspaces; }
   if (a.topic !== undefined) { if (a.topic) t.topic = a.topic; else delete t.topic; }
@@ -1246,8 +1259,9 @@ export function cardFile(path: string, name: string): CardFile {
 /** Add, change or (the person) delete a card on a channel's board. */
 export function setCard(t: Thread, c: CardChange, by: CardEvent["by"]): Card[] {
   if (!isChannel(t) || t.branch) throw new Error("only a channel has a board");
-  const before = boardFiles(t);
+  const before = boardFiles(t), copy = c.remove && t.board?.find((card) => card.id === c.id)?.flow?.copy;
   try { checkCardFlow(t, t.board?.find((card) => card.id === c.id), c, by); t.board = changeBoard(t.board ?? [], c, by, Date.now(), String((t.cardCount ?? 0) + 1)); if (!c.id) t.cardCount = (t.cardCount ?? 0) + 1; } catch (e) { dropFiles((c.add ?? []).map((f) => f.id)); throw e; }
+  if (copy) dropCopy(t.id, c.id!, copy);
   dropFiles(before); // those it no longer has
   t.rev++; save(t); notify(t.ws, "chat");
   return t.board;
@@ -1273,7 +1287,7 @@ export async function personsCard(logger: Logger, { thread, who, add = [], ...c 
   const card = board.find((x) => c.id ? x.id === c.id : !before.has(x.id));
   if (to && card && card.state !== "done" && had?.who?.id !== to.id)
     await converse(logger, { ws: t.ws, agent: t.agent, thread: t.id, participate: true, tag: [to.id], images: (card.files ?? []).filter((f) => f.kind === "image" && f.size <= LIMITS.imageBytes).slice(0, LIMITS.inlineImages).map((f) => f.id), prompt: `@${handleOf(to.name)} card #${card.id} on the board is yours: "${card.title}"${card.note ? `\n\n${card.note}` : ""}${card.files?.length ? `\n\nFiles on the card: ${card.files.map((f) => f.name).join(", ")}` : ""}` });
-  return { board: boardView(board) };
+  return { board: boardView(board, t.channelRules) };
 }
 
 /** The coding agent of another chat posts an update in a channel (the person approved it). */
@@ -1457,7 +1471,7 @@ export async function undoTurn(logger: Logger, thread: string, turnId: string) {
   if (!turn) throw new Error("unknown reply");
   if (turn.undone) throw new Error("this reply was already undone");
   if (!turn.snapshot) throw new Error("this reply cannot be undone: the workspace is not a git repository, or the reply is older than this feature");
-  const root = ws.get(t.ws).path;
+  const root = workRoot(t);
   const { files, created } = undo.touched(turn, root);
   if (!files.length) throw new Error("this reply did not change any files");
   if (t.limitWait) setAutoContinue(logger, thread, false);
@@ -1615,7 +1629,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   const bin = c && findBinary(c);
   if (!c || !bin) throw new Error("agent not installed");
   if (process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) throw new Error("No native Windows executable was found for this agent. Add its .exe to PATH; Doroko does not launch command scripts through a shell.");
-  const root = ws.get(a.ws).path;
+  const root = a.workspaceJob?.tree ?? (desk ? workRoot(desk) : ws.get(a.ws).path);
 
   let t = a.thread ? threads.get(a.thread) : undefined;
   if (a.thread && !t) throw new Error("unknown thread");
@@ -1751,8 +1765,9 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
         return `[From ${list[0]!.by}, whose task you are working on, while you work:\n\n${list.map((x) => x.text).join("\n\n")}\n\nThis belongs to your task: where it differs from what you were told before, it is what counts. Go on from where you are.]`;
       },
       mentor: mentor?.hooks,
+      ...(a.workspaceJob ? { worker: true as const } : {}),
       ...(team ? { team: team.teamOf(logger, t, () => turn.id, { name: agentName(a.agent), left: 2, owner: `chat:${t.id}`, stopped: () => turn.state !== "running" }) } : {}),
-      ask: (q) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); },
+      ...(a.workspaceJob ? {} : { ask: (q: Omit<Extract<Block, { k: "ask" }>, "k" | "state" | "at">) => { turn.blocks.push({ k: "ask", ...q, state: "waiting", at: Date.now() }); bump(); } }),
       settle: (id, state, answer, extra) => { const b = blockOf("ask", (x) => x.id === id); if (b) { b.state = state; if (answer !== undefined) b.answer = answer; if (extra) Object.assign(b, extra); bump(); } },
       notice: (n) => { turn.blocks.push({ k: "notice", ...n }); bump(); },
       progress: (p) => {
@@ -1783,7 +1798,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
           conversation: tidy(sum(thread0.turnList)),
         };
       },
-      resume: (prompt, how) => {
+      resume: a.workspaceJob ? undefined : (prompt, how) => {
         if (!threads.has(thread0.id)) return; // deleted meanwhile
         enqueue(logger, { ws: thread0.ws, agent: thread0.agent, thread: thread0.id, prompt, via: how });
       },
@@ -1816,7 +1831,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   } catch (e) { br.close(); if (created) threads.delete(thread0.id); throw e; }
 
   const owner = a.workspaceJob?.id ?? `chat:${t.id}`;
-  try { agentlock.claim(owner, "chat", a.ws, a.workspaceJob && "channel"); } catch (e) { br.close(); if (created) threads.delete(t.id); throw e; }
+  try { agentlock.claim(owner, "chat", a.workspaceJob?.lock ?? a.ws, a.workspaceJob && "channel"); } catch (e) { br.close(); if (created) threads.delete(t.id); throw e; }
   let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
   try { proc = Bun.spawn([bin, ...args], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", windowsHide: true }); }
   catch (e) { agentlock.release(owner); br.close(); if (created) threads.delete(t.id); throw e; }

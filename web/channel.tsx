@@ -15,30 +15,30 @@ import { Button, Disclosure, Field, IconButton, Notice, Select, Sheet } from "./
 export const CHANNELS_FROM = 63;
 const WORKSPACES_FROM = 65;
 const FLOW_FROM = 66;
+const LEAD_FROM = 71;
 
 const workspaceKey = (w: ChannelWorkspace) => w.dev + "/" + w.ws;
-const cleanLinks = (links: ChannelWorkspace[]) => links.map(({ role, ...w }) => role?.trim() ? { ...w, role: role.trim() } : w);
+const cleanLinks = (links: ChannelWorkspace[]) => links.map(({ role, direct, ...w }) => ({ ...w, ...(role?.trim() ? { role: role.trim() } : {}), ...(direct ? { direct } : {}) }));
 
 function ReviewRules({ rules, members, onChange }: { rules: Rules; members: { id: string; name: string }[]; onChange: (rules: Rules) => void }) {
   return <div class="stack">
-    <div class="board-two">
-      <Field label="Review approvals required"><input type="number" aria-label="Review approvals required" min={0} max={30} value={rules.reviews}
-        onInput={(e) => onChange({ ...rules, reviews: Math.min(30, Math.max(0, Number(e.currentTarget.value) || 0)) })} /></Field>
-      <Field label="QA passes required"><input type="number" aria-label="QA passes required" min={0} max={30} value={rules.qa}
-        onInput={(e) => onChange({ ...rules, qa: Math.min(30, Math.max(0, Number(e.currentTarget.value) || 0)) })} /></Field>
-    </div>
+    <Field label="Review approvals required" hint="Whoever does the work tests it first."><input type="number" aria-label="Review approvals required" min={0} max={30} value={rules.reviews}
+      onInput={(e) => onChange({ ...rules, reviews: Math.min(30, Math.max(0, Number(e.currentTarget.value) || 0)) })} /></Field>
     <label><input type="checkbox" checked={rules.owner} onChange={(e) => onChange({ ...rules, owner: e.currentTarget.checked })} /> Require my approval</label>
-    {members.length > 0 && <div class="board-two">
-      {(["reviewers", "testers"] as const).map((key) => <fieldset key={key}>
-        <legend>{key === "reviewers" ? "Reviewers" : "QA testers"}</legend>
-        <p class="faint small">Leave empty to allow any member.</p>
-        {members.map((m) => <label class="board-role" key={m.id}><input type="checkbox" checked={rules[key].includes(m.id)} onChange={(e) => {
-          onChange({ ...rules, [key]: e.currentTarget.checked ? [...rules[key], m.id] : rules[key].filter((x) => x !== m.id) });
-        }} /> {m.name}</label>)}
-      </fieldset>)}
-    </div>}
+    {members.length > 0 && <fieldset>
+      <legend>Reviewers</legend>
+      <p class="faint small">Leave empty to allow any member.</p>
+      {members.map((m) => <label class="board-role" key={m.id}><input type="checkbox" checked={rules.reviewers.includes(m.id)} onChange={(e) => {
+        onChange({ ...rules, reviewers: e.currentTarget.checked ? [...rules.reviewers, m.id] : rules.reviewers.filter((x) => x !== m.id) });
+      }} /> {m.name}</label>)}
+    </fieldset>}
   </div>;
 }
+
+/** Who runs the channel's board. */
+const LeadPick = ({ people, value, onChange }: { people: { id: string; name: string }[]; value: string; onChange: (id: string) => void }) =>
+  <Field label="Coordinator" id="ch-lead" hint="Makes and hands out the cards, follows up on them, and brings decisions to you.">
+    <Select id="ch-lead" value={value} onChange={onChange} options={[{ value: "", label: "Nobody" }, ...people.map((p) => ({ value: p.id, label: p.name }))]} /></Field>;
 
 function WorkspacePicks({ dir, links, onChange }: { dir: Directory; links: ChannelWorkspace[]; onChange: (links: ChannelWorkspace[]) => void }) {
   const [info, setInfo] = useState<Record<string, WorkspaceInfo | null>>({});
@@ -74,6 +74,7 @@ function WorkspacePicks({ dir, links, onChange }: { dir: Directory; links: Chann
         <IconButton icon="x" label={"Unlink " + w.name + " on " + w.device} onClick={() => onChange(links.filter((x) => x !== w))} />
         <input value={w.role ?? ""} aria-label={"Role of " + w.name + " on " + w.device} maxLength={CHANNEL.role}
           placeholder="Role (optional), e.g. Frontend" onInput={(e) => { const role = e.currentTarget.value; onChange(links.map((x) => x === w ? { ...w, role } : x)); }} />
+        {result?.repo && <label class="channel-copies small"><input type="checkbox" checked={!w.direct} onChange={(e) => { const { direct: _, ...rest } = w; onChange(links.map((x) => x === w ? e.currentTarget.checked ? rest : { ...rest, direct: true } : x)); }} /> Own copy for each card, merged in and deleted when it is done</label>}
       </div>;
     })}
   </div>;
@@ -108,15 +109,16 @@ export function NewChannelSheet({ dir, onClose, onOpen }: { dir: Directory; onCl
   const [links, setLinks] = useState<ChannelWorkspace[]>([]);
   const [rules, setRules] = useState<Rules>(DEFAULT_RULES);
   const usable = dir.devices.filter((d) => d.online && d.protocol >= CHANNELS_FROM);
-  const [chosen, setDev] = useState(""), [name, setName] = useState(""), [topic, setTopic] = useState(""), [agents, setAgents] = useState<string[]>([]), [busy, setBusy] = useState(false);
+  const [chosen, setDev] = useState(""), [name, setName] = useState(""), [topic, setTopic] = useState(""), [agents, setAgents] = useState<string[]>([]), [busy, setBusy] = useState(false), [lead, setLead] = useState("");
   const dev = usable.some((d) => d.id === chosen) ? chosen : usable[0]?.id ?? "", clean = channelName(name), box = useRef<HTMLInputElement>(null);
   useEffect(() => box.current?.focus(), []);
+  const invited = usePeople(dev, !!dev).filter((p) => agents.includes(p.id)), leads = usable.some((d) => d.id === dev && d.protocol >= LEAD_FROM);
   const canLink = usable.some((d) => d.id === dev && d.protocol >= WORKSPACES_FROM);
   const create = async () => {
     if (busy || !dev || !clean) return;
     setBusy(true);
     try {
-      const t = await rpc<ThreadSummary>(dev, "channel.create", { name, agents, ...(rules !== DEFAULT_RULES && usable.some((d) => d.id === dev && d.protocol >= FLOW_FROM) ? { rules } : {}), ...(links.length ? { workspaces: cleanLinks(links) } : {}), ...(topic.trim() ? { topic: topic.trim() } : {}) });
+      const t = await rpc<ThreadSummary>(dev, "channel.create", { name, agents, ...(leads && lead && agents.includes(lead) ? { lead } : {}), ...(rules !== DEFAULT_RULES && usable.some((d) => d.id === dev && d.protocol >= FLOW_FROM) ? { rules } : {}), ...(links.length ? { workspaces: cleanLinks(links) } : {}), ...(topic.trim() ? { topic: topic.trim() } : {}) });
       onClose(); onOpen({ dev, ws: t.ws, id: t.id });
     } catch (e) { toast((e as Error).message, true); setBusy(false); }
   };
@@ -127,9 +129,10 @@ export function NewChannelSheet({ dir, onClose, onOpen }: { dir: Directory; onCl
         <Field label="What it is for (optional)" id="ch-topic"><input id="ch-topic" value={topic} maxLength={CHANNEL.topic} placeholder="Ship 1.0 by Friday" autocomplete="off" onInput={(e) => setTopic(e.currentTarget.value)} /></Field>
         {usable.length > 1 && <Field label="Kept on" id="ch-dev" hint="Agents on your other devices can join too."><Select id="ch-dev" value={dev} onChange={(v) => { setDev(v); setAgents([]); }} options={usable.map((d) => ({ value: d.id, label: d.name }))} /></Field>}
         {canLink ? <WorkspaceSection dir={dir} links={links} onChange={setLinks} /> : <Notice tone="warn">Update this device to link workspaces.</Notice>}
-        {usable.some((d) => d.id === dev && d.protocol >= FLOW_FROM) && <Disclosure title="Review and QA" meta="Optional">
+        {usable.some((d) => d.id === dev && d.protocol >= FLOW_FROM) && <Disclosure title="Reviews" meta="Optional">
           <ReviewRules rules={rules} onChange={setRules} members={[]} />
         </Disclosure>}
+        {leads && invited.length > 0 && <LeadPick people={invited} value={agents.includes(lead) ? lead : ""} onChange={setLead} />}
         <PicksBar title="Invite agents" n={agents.length}><Button type="submit" primary disabled={busy || !clean || !!links.length && !canLink} title={clean ? undefined : "Give it a name first"}>{busy ? "One moment…" : "Create channel"}</Button></PicksBar>
         <AgentPicks dev={dev} picked={agents} onPick={(l) => setAgents(l.slice(0, CHANNEL.members))} />
       </form>}
@@ -147,20 +150,23 @@ export function ChannelSheet({ dev, meta, onClose, onChanged }: { dev: string; m
   const rules = editedRules ?? meta.channelRules ?? DEFAULT_RULES;
   const rulesChanged = !!editedRules && JSON.stringify(editedRules) !== JSON.stringify(meta.channelRules);
   const changed = topic.trim() !== (meta.topic ?? "");
+  const [chosenLead, setLead] = useState<string>(), lead = chosenLead ?? meta.lead ?? "", leadChanged = lead !== (meta.lead ?? ""), people = usePeople(dev, true);
+  const canLead = [...(meta.participants ?? []), ...people.filter((p) => agents.includes(p.id))];
   const save = async () => {
     if (busy) return;
     setBusy(true);
-    try { await rpc(dev, "channel.set", { thread: meta.id, agents, ...(rulesChanged ? { rules } : {}), ...(linksChanged ? { workspaces: cleanLinks(links) } : {}), ...(changed ? { topic: topic.trim() } : {}) }); onChanged(); onClose(); }
+    try { await rpc(dev, "channel.set", { thread: meta.id, agents, ...(leadChanged ? { lead } : {}), ...(rulesChanged ? { rules } : {}), ...(linksChanged ? { workspaces: cleanLinks(links) } : {}), ...(changed ? { topic: topic.trim() } : {}) }); onChanged(); onClose(); }
     catch (e) { toast((e as Error).message, true); setBusy(false); }
   };
   return <Sheet title={`#${meta.title}`} onClose={onClose} scrollable>
     <form class="stack" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <Field label="What it is for" id="ch-topic"><input id="ch-topic" value={topic} maxLength={CHANNEL.topic} autocomplete="off" onInput={(e) => setTopic(e.currentTarget.value)} /></Field>
+      {meta.channelRules && <LeadPick people={canLead} value={lead} onChange={setLead} />}
       {meta.channelWorkspaces && <WorkspaceSection dir={dir} links={links} onChange={setLinks} />}
-      {meta.channelRules && <Disclosure title="Review and QA" meta={rules.reviews || rules.qa || rules.owner ? "Required" : "Optional"}>
+      {meta.channelRules && <Disclosure title="Reviews" meta={rules.reviews || rules.owner ? "Required" : "Optional"}>
         <ReviewRules rules={rules} onChange={setRules} members={meta.participants ?? []} />
       </Disclosure>}
-      <PicksBar title="Add agents" n={agents.length}><Button type="submit" primary disabled={busy || !changed && !linksChanged && !rulesChanged && !agents.length}>{agents.length && !linksChanged && !rulesChanged ? `Add ${agents.length} ${agents.length === 1 ? "agent" : "agents"}` : "Save"}</Button></PicksBar>
+      <PicksBar title="Add agents" n={agents.length}><Button type="submit" primary disabled={busy || !changed && !linksChanged && !rulesChanged && !leadChanged && !agents.length}>{agents.length && !linksChanged && !rulesChanged && !leadChanged ? `Add ${agents.length} ${agents.length === 1 ? "agent" : "agents"}` : "Save"}</Button></PicksBar>
       <AgentPicks dev={dev} picked={agents} here={(meta.participants ?? []).map((p) => p.id)} onPick={(l) => setAgents(l.slice(0, CHANNEL.members))} />
     </form>
   </Sheet>;

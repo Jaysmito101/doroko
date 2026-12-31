@@ -9,14 +9,15 @@ import { uploadFile } from "./chat/images.ts";
 import { Icon } from "./icons.tsx";
 import { href } from "./router.ts";
 import { RefAvatar } from "./persona.tsx";
-import { ChannelReview, cardFlow, type CardDetail } from "./channelreview.tsx";
-import { Button, IconButton, Notice, Select, Sheet } from "./ui.tsx";
+import { ChannelReview, Rounds, cardFlow, type CardDetail } from "./channelreview.tsx";
+import { Markdown } from "./chat/Markdown.tsx";
+import { Badge, Button, IconButton, Select, Sheet } from "./ui.tsx";
 
 type Change = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority | null; who?: string; add?: string[]; drop?: string[]; remove?: true };
 type Option = { value: string; label: string };
 const STATES = Object.keys(CARD_STATES) as CardState[];
 const LEVELS: Option[] = [{ value: "", label: "No priority" }, ...Object.entries(PRIORITIES).map(([value, label]) => ({ value, label }))];
-const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", qa: "Nothing to test", done: "Nothing finished yet" };
+const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", done: "Nothing finished yet" };
 const BOARD_BATCH = 40;
 const newBoardPages = () => Object.fromEntries(STATES.map((s) => [s, BOARD_BATCH])) as Record<CardState, number>;
 
@@ -97,16 +98,18 @@ function CardForm({ dev, card, state: column, people, onSave, onClose, children 
   </form>;
 }
 
-/** The board of a channel: three columns, side by side where there is room and swiped where not. Cards are dragged with a mouse, or moved on with their button. */
+const nextText = (c: Card) => c.next!.stuck ? "Stuck, needs you" : c.next!.text;
+const tone = (c: Card) => c.next!.stuck || c.next!.kind === "changes" ? " warn" : c.next!.kind === "run" || c.next!.who.some((x) => x.id === YOU) ? " accent" : "";
+
+/** The board of a channel: four columns, side by side where there is room and swiped where not. Cards are dragged with a mouse, or moved on with their button. */
 export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; meta: ThreadSummary; onClose: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<CardDetail>(), [revision, setRevision] = useState<number>(), [editing, setEditing] = useState(false), [worker, setWorker] = useState<{ state: string; note?: string; thread?: string }>();
-  const [summary, setSummary] = useState("");
   const [mine, setMine] = useState<Card[]>(), [open, setOpen] = useState(""), [adding, setAdding] = useState<CardState | "">(""), [over, setOver] = useState("");
   const [search, setSearch] = useState(""), [pages, setPages] = useState<Record<CardState, number>>(newBoardPages);
   useEffect(() => setMine(undefined), [meta.board]); // what the device says wins over what the last change returned
   const cards = mine ?? meta.board ?? [], members = meta.participants ?? [];
   const index = useMemo(() => {
-    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], qa: [], done: [] }, byId = new Map<string, Card>(), text = new Map<string, string>();
+    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [] }, byId = new Map<string, Card>(), text = new Map<string, string>();
     const priorityOrder = Object.keys(PRIORITIES);
     for (const card of cards) {
       columns[card.state].push(card);
@@ -124,14 +127,14 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   const filtered = useMemo(() => {
     if (!query) return index.columns;
     const terms = query.split(/\s+/).filter(Boolean);
-    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], qa: [], done: [] };
+    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [] };
     for (const state of STATES) columns[state] = index.columns[state].filter((card) => terms.every((term) => index.text.get(card.id)?.includes(term)));
     return columns;
   }, [index, query]);
   const matchCount = query ? STATES.reduce((total, state) => total + filtered[state].length, 0) : cards.length;
   const workerThread = selected?.flow?.active?.thread ?? worker?.thread;
   const call = cardFlow(dev, meta.id);
-  const closeCard = () => { setOpen(""); setDetail(undefined); setRevision(undefined); setEditing(false); setWorker(undefined); setSummary(""); };
+  const closeCard = () => { setOpen(""); setDetail(undefined); setRevision(undefined); setEditing(false); setWorker(undefined); };
   useEffect(() => {
     if (!open || !meta.channelRules) return;
     let alive = true;
@@ -148,12 +151,14 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
     catch (e) { toast((e as Error).message, true); onChanged(); return false; }
   };
   const face = (who: { id: string }) => { const p = memberById.get(who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
+  const nudge = () => void call({ action: "nudge", card: open }).then((r) => { update(r); toast("Called"); }, (e) => toast((e as Error).message, true));
   return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big>
     <div class="board-shell">
       <div class="board-toolbar">
         <label class="board-search"><Icon name="search" size={16} /><span class="sr-only">Find cards by ID, title, note, assignee or priority</span>
           <input type="search" aria-label="Find cards by ID, title, note, assignee or priority" placeholder="Find a card…" value={search} onInput={(e) => { setSearch(e.currentTarget.value); setPages(newBoardPages()); }} />
         </label>
+        {meta.lead && memberById.get(meta.lead) && <span class="board-lead" title="Coordinates this channel">{face({ id: meta.lead })}<span class="truncate">{memberById.get(meta.lead)!.name} coordinates</span></span>}
         <span class="board-total" aria-live="polite">{query ? `${matchCount} matches` : `${cards.length} cards`}</span>
       </div>
       <div class="board">{STATES.map((s, i) => {
@@ -165,10 +170,11 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
           {adding === s && <CardForm key="new" dev={dev} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
           {!list.length && adding !== s && <p class="board-none">{query ? "No matching cards" : EMPTY[s]}</p>}
           {visible.map((c) => {
-            const live = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
-            return <div key={c.id} class={"board-card" + (live ? " live" : "")} draggable onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
+            const working = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
+            return <div key={c.id} class={"board-card" + (working ? " board-card-working" : "")} draggable onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
               <button type="button" class="board-open" onClick={() => { setAdding(""); setOpen(c.id); }}>
                 <span class="board-id">#{c.id}</span><b>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
+                {c.next && s !== "todo" && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
                 {(c.priority || c.who || !!c.files?.length) && <span class="board-meta">
                   {c.priority && <span class={`board-pri ${c.priority}`}>{PRIORITIES[c.priority]}</span>}
                   {!!c.files?.length && <span class="board-clip" title={c.files.map((f) => f.name).join(", ")}><Icon name="attach" size={12} />{c.files.length}<span class="sr-only"> attached</span></span>}
@@ -187,35 +193,25 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable>
     {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :
       <div class="stack">
-        <div class="board-acts"><b>{CARD_STATES[selected.state]}</b><span>{selected.who?.name ?? "Unassigned"}</span><Button sm ghost onClick={() => setEditing(true)}>Edit task</Button>{selected.state !== "done" && <Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button>}</div>
-        {selected.note && <p class="channel-task-note">{selected.note}</p>}
-        {selected.flow?.active && <section class="channel-comment">
-          <h3>Workspace claim</h3><p>{selected.flow.active.by.name} · {selected.flow.active.name} · {selected.flow.active.device}</p>
-          {workerThread && <a class="small" href={href(["c", selected.flow.active.dev, selected.flow.active.ws, workerThread])}>Open worker chat</a>}
-          <p class="small faint">{worker?.state ?? "Checking…"}{selected.flow.active.qa ? " · QA for revision " + selected.flow.active.qa : ""}</p>
-          {worker?.note && <p class="channel-task-note small">{worker.note}</p>}
-          {worker?.state === "done" && !selected.flow.active.qa && <form class="stack" onSubmit={(e) => {
-            e.preventDefault();
-            if (summary.trim()) void call({ action: "publish", card: selected.id, text: summary }).then((r) => { update(r); setSummary(""); }, (e) => toast(e.message, true));
-          }}>
-            <input aria-label="Revision summary" placeholder="Revision summary" value={summary} maxLength={2000} onInput={(e) => setSummary(e.currentTarget.value)} />
-            <Button sm primary type="submit" disabled={!summary.trim()}>Publish for review</Button>
-          </form>}
-          <div class="board-acts">
-            <Button sm onClick={() => void call<{ state: string; note?: string }>({ action: "status", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Refresh status</Button>
-            {worker?.state === "running" && <Button sm danger onClick={() => void call<{ state: string; note?: string }>({ action: "stop", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Stop worker</Button>}
-            <Button sm disabled={!worker || worker.state === "running"} onClick={() => void call({ action: "release", card: selected.id }).then(update, (e) => toast(e.message, true))}>Release</Button>
-          </div>
+        <div class="board-acts"><Badge>{CARD_STATES[selected.state]}</Badge>{selected.who ? <span class="board-who first">{face(selected.who)}{selected.who.id === YOU ? "You" : selected.who.name}</span> : <span class="faint small">Unassigned</span>}
+          {selected.priority && <span class={`board-pri ${selected.priority}`}>{PRIORITIES[selected.priority]}</span>}
+          <Button sm ghost onClick={() => setEditing(true)}>Edit</Button>{selected.state !== "done" && <Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button>}</div>
+        {selected.next && <section class={"card-now" + tone(selected)}>
+          <div><b>{nextText(selected)}</b>{selected.next.stuck && <p class="small">{selected.next.text}. Reminders did not help.</p>}
+            {selected.flow?.active && <p class="small faint">{selected.flow.active.name} · {selected.flow.active.device} · {worker?.state ?? "Checking…"}{workerThread && <> · <a href={href(["c", selected.flow.active.dev, selected.flow.active.ws, workerThread])}>Open worker chat</a></>}</p>}
+            {selected.flow?.active && worker?.state !== "running" && worker?.note && <p class="small">{worker.note.slice(0, 300)}</p>}</div>
+          {selected.flow?.active ? worker?.state === "running"
+              ? <Button sm danger onClick={() => void call<{ state: string; note?: string }>({ action: "stop", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Stop worker</Button>
+              : <Button sm disabled={!worker} onClick={() => void call({ action: "release", card: selected.id }).then(update, (e) => toast(e.message, true))}>Free workspace</Button>
+            : !["approve", "assign", "land"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : "Resume work"}</Button>}
         </section>}
-        <section class="stack"><h3>Revisions</h3>
-          {(detail?.card.flow?.revisions ?? []).slice().reverse().map((r) => <Button key={r.no} onClick={() => setRevision(r.no)}>Revision {r.no} · {r.files.length} files · {r.by.name}</Button>)}
-          {!detail?.card.flow?.revisions?.length && <span class="small faint">No revisions published yet.</span>}
-        </section>
-        {!!detail?.blockers.length && selected.state !== "done" && <Notice tone="warn">{detail.blockers.join(" · ")}</Notice>}
+        {selected.note && <p class="channel-task-note">{selected.note}</p>}
         {!!selected.files?.length && <div class="board-assets">{selected.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void put({ id: selected.id, drop: [f.id] })} />)}</div>}
+        {detail?.card.flow?.report && <section class="card-report"><h4>{detail.card.flow.report.state === "error" ? "The last worker failed" : detail.card.flow.report.state === "stopped" ? "The last worker was stopped" : "The last worker's report"} <span class="faint">{ago(detail.card.flow.report.at)}</span></h4><div class="round-text"><Markdown text={detail.card.flow.report.text} /></div></section>}
+        {detail?.card.id === selected.id && <Rounds detail={detail} call={call} face={face} onOpen={setRevision} onChange={update} />}
         <History dev={dev} thread={meta.id} card={selected} face={face} />
       </div>}
   </Sheet>}
-  {detail && revision !== undefined && <ChannelReview key={revision} detail={detail} revision={revision} call={call} workspaces={meta.channelWorkspaces ?? []} onChange={update} onClose={() => setRevision(undefined)} />}
+  {detail && revision !== undefined && <ChannelReview key={revision} detail={detail} revision={revision} call={call} face={face} onPick={setRevision} workspaces={meta.channelWorkspaces ?? []} onChange={update} onClose={() => setRevision(undefined)} />}
   </>;
 }

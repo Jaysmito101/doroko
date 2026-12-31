@@ -110,7 +110,7 @@ test("workspace matches use Git evidence across devices and tolerate unavailable
 
 test("Done requires configured roles to approve the current revision", async () => {
   const { channelFlow } = await import("./channelflow.ts");
-  const rules = { reviews: 1, qa: 1, owner: true, reviewers: [ben.id], testers: [] };
+  const rules = { reviews: 1, owner: true, reviewers: [ben.id] };
   const linked = { name: "App", device: "Desk", dev: "desk", ws: "app" };
   const a = chat.createChannel(log, { name: "reviewed", workspaces: [linked], agents: [ann.id, ben.id], rules });
   const t = chat.kit.threads.get(a.id)!;
@@ -123,7 +123,7 @@ test("Done requires configured roles to approve the current revision", async () 
   expect(() => chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)).toThrow("Release");
   expect(() => chat.setChannel(log, { thread: t.id, agents: [], workspaces: [] })).toThrow("Release");
   delete card.flow.active;
-  await expect(channelFlow(log, t, { action: "review", ...input, pass: true, text: "Looks good" }, author)).rejects.toThrow("someone else");
+  await expect(channelFlow(log, t, { action: "review", ...input, pass: true, text: "Looks good" }, author)).rejects.toThrow("somebody else");
   await channelFlow(log, t, { action: "comment", ...input, file: "map.ts", line: 1, side: "after", text: "Could this cover rivers?" }, reviewer);
   const comment = card.flow.reviews![1]!.comments[0]!;
   await channelFlow(log, t, { action: "comment", ...input, parent: comment.id, text: "Covered in the new fixture." }, author);
@@ -131,9 +131,6 @@ test("Done requires configured roles to approve the current revision", async () 
   expect(comment.resolved).toBe(true);
   expect(card.flow.reviews![1]!.comments).toHaveLength(2);
   await channelFlow(log, t, { action: "review", ...input, pass: true, text: "Looks good" }, reviewer);
-  await expect(channelFlow(log, t, { action: "qa", ...input, pass: true, text: "Pass" }, reviewer)).rejects.toThrow("Run QA");
-  card.flow.qaRuns = [{ revision: 1, by: reviewer.id, at: Date.now() }];
-  await channelFlow(log, t, { action: "qa", ...input, pass: true, text: "Fixtures pass" }, reviewer);
   expect(() => chat.setCard(t, { id: card.id, state: "done" }, author)).toThrow("your approval");
   await channelFlow(log, t, { action: "review", ...input, pass: true, text: "Approved" }, YOU_REF);
   expect(t.board![0]!.state).toBe("done"); // nothing is missing: it moves by itself
@@ -156,7 +153,7 @@ test("tunnels are available to channel workers and still require the person", as
 test("the board: the person and the members add, take and move cards", async () => {
   const { team, asked } = await import("./team.ts"), t = chat.createChannel(log, { name: "board", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!, as = (p: any, at = full) => team(log, at, () => "x", { persona: p.id, name: p.name, left: 0 });
   expect(chat.poll(t.id, 0).thread.board).toEqual([]); expect(await as(ann).board({})).toBe("The board is empty.");
-  expect(await as(ann).board({ title: "Build the tiles", who: "me" })).toMatch(/^- #1 \[todo\] Annika: Build the tiles$/); const id = full.board![0]!.id;
+  expect(await as(ann).board({ title: "Build the tiles", who: "me" })).toMatch(/^- #1 \[todo\] Annika: Build the tiles -> Annika starts it$/); const id = full.board![0]!.id;
   await asked(as(ann), { do: "board", input: { id, state: "doing", note: "half way" } }); expect(full.board![0]).toMatchObject({ state: "doing", note: "half way", who: { id: ann.id } });
   await expect(as(ben).board({ id, who: "me" })).rejects.toThrow("Annika is working on that card"); await expect(as(ben).board({ id: "999", state: "done" })).rejects.toThrow("not on the board"); await expect(as(ben).board({ title: "x", who: "Carla" })).rejects.toThrow("member of this channel"); await expect(as(ben).board({ state: "done" })).rejects.toThrow("needs a title");
   await expect(asked(as(ann), { do: "board", input: { id, state: "gone" } })).rejects.toThrow("invalid"); await expect(asked(as(ann), { do: "board", input: { title: "a".repeat(200) } })).rejects.toThrow("invalid");

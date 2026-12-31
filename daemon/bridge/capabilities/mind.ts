@@ -44,24 +44,23 @@ const onCard = async (s: Session, input: Record<string, unknown>) => {
 export const cardWork: Capability = {
   ...shared, title: "Work in a channel",
   summary: "Work on the cards of this channel. Start a worker and you are done for now: its changes are saved, reviewed and finished by themselves, and you are called when it is your turn.",
-  rules: ["Do not wait, poll, or ask others how far they are.", "A worker runs on the device of its workspace, with your coding agent, model and effort. A busy workspace queues it.", TOLD],
+  rules: ["Do not wait, poll, or ask others how far they are.", "The worker tests its own work, there is no tester after it: say in the task how it can tell that it works.", "A worker runs on the device of its workspace, with your coding agent, model and effort. A busy workspace queues it.", TOLD],
   example: { action: "work.start", input: { title: "Page the board", task: "Load the cards of web/board.tsx in pages of 50. Done when the tests in web/ pass." } },
   actions: [
     { name: "start", method: "POST", path: "/start", summary: "Give a worker a task, on a card.", input: [{ ...task, max: 2000 },
       { name: "title", type: "string", max: 140, desc: "Something new, in one line: makes the card." }, { ...card, required: false, desc: "Or the number of the card it is for." },
-      { name: "workspace", type: "string", max: 100, desc: "By name, only if several are linked." }, { name: "tests", type: "integer", min: 1, desc: "Only as tester: the revision this run tries out, changing nothing." }],
+      { name: "workspace", type: "string", max: 100, desc: "By name, only if several are linked." }],
       run: (s, i) => {
         if (!i.card && !i.title) throw bad('say what it belongs to: "title" for something new, or the "card" it is for');
-        if (i.tests && !i.card) throw bad('"tests" needs the "card"');
-        return onCard(s, { action: "start", text: i.task, ...(i.card ? { card: i.card } : { title: i.title }), ws: i.workspace, qa: i.tests });
+        return onCard(s, { action: "start", text: i.task, ...(i.card ? { card: i.card } : { title: i.title }), ws: i.workspace });
       } },
     { name: "look", method: "GET", path: "/look", summary: "All about a card: its state, its worker, and the changes to review. Without a card: the channel's workspaces, rules, notes and polls.", input: [{ ...card, required: false }, { name: "offset", type: "integer", min: 0, desc: "Where to go on in long changes: \"next\" of the last answer." }],
       run: (s, i) => onCard(s, i.card ? { action: "look", card: i.card, offset: i.offset } : { action: "skill" }) },
     { name: "tell", method: "POST", path: "/tell", summary: "Something your running worker should know: it reads it before its next step. It does not read the channel.", input: [card, { name: "text", type: "text", max: 2000, required: true, desc: "What changes, or what it lacks." }], run: (s, i) => onCard(s, { action: "tell", card: i.card, text: i.text }) },
     { name: "stop", method: "POST", path: "/stop", summary: "End your worker on a card.", input: [card], run: (s, i) => onCard(s, { action: "stop", card: i.card }) },
-    { name: "review", method: "POST", path: "/review", summary: "Your verdict on the latest changes of a card, after reading them with work.look, or trying them out.", input: [card, { name: "pass", type: "boolean", required: true, desc: "Whether it is good." },
-      { name: "text", type: "text", max: 2000, required: true, desc: "What you found. When it does not pass: all that has to change, at once." }, { name: "tested", type: "boolean", desc: "true: this is the result of your test run, not of reading." }],
-      run: (s, i) => onCard(s, { action: i.tested ? "qa" : "review", card: i.card, pass: i.pass, text: i.text }) },
+    { name: "review", method: "POST", path: "/review", summary: "Your verdict on the latest changes of a card, after reading them with work.look.", input: [card, { name: "pass", type: "boolean", required: true, desc: "Whether it is good." },
+      { name: "text", type: "text", max: 2000, required: true, desc: "What you found. When it does not pass: all that has to change, at once." }],
+      run: (s, i) => onCard(s, { action: "review", card: i.card, pass: i.pass, text: i.text }) },
     { name: "share", method: "POST", path: "/share", summary: "Bring a revision into another linked workspace, for example to test it there.", input: [card, { name: "revision", type: "integer", min: 1, required: true, desc: "Which one." }, { name: "workspace", type: "string", max: 100, required: true, desc: "By name." },
       { name: "commits", type: "boolean", desc: "Keep the commits, over a temporary branch the person approves." }],
       run: async (s, i) => {

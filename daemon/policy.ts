@@ -130,7 +130,13 @@ export function denyDirs(): string[] {
   return out;
 }
 
-export const inDeny = (p: string) => denyDirs().some((d) => isInside(d, p));
+/** Doroko's own copies of projects (cardtrees.ts) lie in its folder, but are project files. Only what is in one of them; what the owner denied stays denied. */
+function inCopy(p: string): boolean {
+  const own = real(configDir()), at = relative(join(own, "card-worktrees"), p).split(sep);
+  if (!isInside(join(own, "card-worktrees"), p) || !/^[A-Za-z0-9_-]{1,32}$/.test(at[0] ?? "") || !/^[0-9a-f]{16}$/.test(at[1] ?? "")) return false;
+  return !strings(policyFile().deniedPaths).some((x) => isAbsolute(x) && isInside(real(x), p));
+}
+export const inDeny = (p: string) => denyDirs().some((d) => isInside(d, p)) && !inCopy(p);
 
 /** File names the server may never read, even inside a workspace. */
 const SECRET_NAMES = [

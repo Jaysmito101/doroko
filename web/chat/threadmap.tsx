@@ -6,23 +6,21 @@ import { Menu } from "../menu.tsx";
 import { RefAvatar } from "../persona.tsx";
 import { Button, Empty, ErrorBox, IconButton, Select, Sheet, Spinner } from "../ui.tsx";
 import { isNew, markSeen, seenAt, useUnread } from "../unread.ts";
-import { SHOWS, countShows, everyone, lastAt, rowsOf, type Show, type Sort } from "./threadfilter.ts";
+import { SHOWS, countShows, everyone, lastAt, rowsOf, type Show } from "./threadfilter.ts";
+import { readThreadControls, THREAD_SORTS, writeThreadControls, type ThreadControls } from "./threadprefs.ts";
 
 const plain = (title: string) => title.replace(/^↳\s*/, "").replace(/[`*]+/g, "") || "Side thread";
 const stateOf = (n: TreeNode) => n.waiting ? "ask" : n.running ? "run" : n.last === "error" ? "err" : n.resolved ? "done" : "idle";
 const SAYS = { ask: "needs your answer", run: "working…", err: "ended with an error", done: "resolved", idle: "" };
-const SORTS: { value: Sort; label: string }[] = [{ value: "tree", label: "As a tree" }, { value: "latest", label: "Latest first" }, { value: "replies", label: "Most replies" }];
-const SORT_KEY = "doroko-threads-sort";
-const sortKept = (): Sort => { try { const v = localStorage.getItem(SORT_KEY); return SORTS.find((s) => s.value === v)?.value ?? "tree"; } catch { return "tree"; } };
-
 export type ThreadAct = "read" | "rename" | "resolve" | "reopen" | "stop" | "delete";
 /** The whole family of a conversation, with what its agents shared: filtered, ordered, searched and tidied up. Picking a row goes there; picking a match goes to that reply. */
-export function ThreadMapView({ dev, tree, current, q, onQ, onPick, onUnshare, onAct }: {
-  dev: string; tree: ThreadTree; current: string; q: string; onQ: (q: string) => void; onPick: (id: string, reply?: number) => void; onUnshare: (note: string) => void;
+export function ThreadMapView({ dev, tree, current, controls, onControls, onPick, onUnshare, onAct }: {
+  dev: string; tree: ThreadTree; current: string; controls: ThreadControls; onControls: (patch: Partial<ThreadControls>) => void; onPick: (id: string, reply?: number) => void; onUnshare: (note: string) => void;
   onAct: (act: ThreadAct, nodes: TreeNode[]) => Promise<void>;
 }) {
   const list = useRef<HTMLUListElement>(null), since = useUnread();
-  const [show, setShow] = useState<Show>("all"), [who, setWho] = useState(""), [sort, setSort] = useState<Sort>(sortKept), [closed, setClosed] = useState(new Set<string>());
+  const { q, show, who, sort } = controls;
+  const [closed, setClosed] = useState(new Set<string>());
   const [picked, setPicked] = useState<Set<string> | null>(null), [busy, setBusy] = useState(false); // a set: choosing several
   const nameOf = (id: string) => { const n = tree.nodes.find((x) => x.id === id); return n ? plain(n.title) : "a deleted thread"; };
   const floor = seenAt(tree.root), fresh = (n: TreeNode) => n.id !== current && isNew(n, since, seenAt, n.depth ? floor : 0);
@@ -42,17 +40,17 @@ export function ThreadMapView({ dev, tree, current, q, onQ, onPick, onUnshare, o
     <div class="tmap" onKeyDown={keys}>
       <div class="tmap-tools">
         <div class="thread-search"><Icon name="search" size={14} /><input type="search" value={q} maxLength={100} placeholder="Search messages, titles and agents" aria-label="Search these threads"
-          onInput={(e) => onQ(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter" && first && !picked) onPick(first.id, first.hits?.[0]?.reply); }} /></div>
+          onInput={(e) => onControls({ q: e.currentTarget.value })} onKeyDown={(e) => { if (e.key === "Enter" && first && !picked) onPick(first.id, first.hits?.[0]?.reply); }} /></div>
         <div class="tmap-shows" role="group" aria-label="Which threads">
-          {shows.map((s) => <button type="button" key={s} class={"tmap-show is-" + s} aria-pressed={show === s} onClick={() => setShow(s)}>{SHOWS[s]}<b>{counts[s]}</b></button>)}
+          {shows.map((s) => <button type="button" key={s} class={"tmap-show is-" + s} aria-pressed={show === s} onClick={() => onControls({ show: s })}>{SHOWS[s]}<b>{counts[s]}</b></button>)}
         </div>
         <div class="tmap-by">
-          {people.length > 1 && <Select sm inline label="Whose threads" value={who} onChange={setWho} options={[{ value: "", label: "Any agent" }, ...people.map((p) => ({ value: p.id, label: p.name }))]} />}
-          <Select sm inline label="Order" value={sort} options={SORTS} onChange={(v) => { setSort(v as Sort); try { localStorage.setItem(SORT_KEY, v); } catch { /* private mode */ } }} />
+          {people.length > 1 && <Select sm inline label="Whose threads" value={who} onChange={(v) => onControls({ who: v })} options={[{ value: "", label: "Any agent" }, ...people.map((p) => ({ value: p.id, label: p.name }))]} />}
+          <Select sm inline label="Order" value={sort} options={THREAD_SORTS} onChange={(v) => onControls({ sort: v as ThreadControls["sort"] })} />
           {tree.nodes.length > 1 && <Button sm ghost onClick={() => setPicked(picked ? null : new Set())}>{picked ? "Cancel" : "Select"}</Button>}
         </div>
       </div>
-      {!rows.length && <Empty icon="thread" title={searching ? `Nothing matches “${q}”` : "No threads like that"}>{(show !== "all" || who) && <Button sm onClick={() => { setShow("all"); setWho(""); }}>Show all threads</Button>}</Empty>}
+      {!rows.length && <Empty icon="thread" title={searching ? `Nothing matches “${q}”` : "No threads like that"}>{(show !== "all" || who) && <Button sm onClick={() => onControls({ show: "all", who: "" })}>Show all threads</Button>}</Empty>}
       <ul class="tmap-list" ref={list}>
         {rows.map(({ n, way, folded, up }) => {
           const s = stateOf(n), news = fresh(n), title = plain(n.title), flat = sort !== "tree", choosing = !!picked && n.depth > 0;
@@ -108,10 +106,22 @@ export function ThreadMapView({ dev, tree, current, q, onQ, onPick, onUnshare, o
 }
 
 export function ThreadMap({ devId, threadId, current, onPick, onClose, onChanged }: { devId: string; threadId: string; current: string; onPick: (id: string, reply?: number) => void; onClose: () => void; onChanged: () => void }) {
-  const [q, setQ] = useState(""), [asked, setAsked] = useState("");
-  useEffect(() => { const t = setTimeout(() => setAsked(q.trim()), 250); return () => clearTimeout(t); }, [q]);
+  const [controls, setControls] = useState<ThreadControls | null>(null), [asked, setAsked] = useState("");
   const { data, error, reload } = useLoad(() => rpc<ThreadTree>(devId, "chat.tree", { thread: threadId, ...(asked ? { q: asked } : {}) }), [devId, threadId, asked], 5000,
     (e) => e.t === "changed" && e.dev === devId && e.ev === "chat");
+  const q = controls?.q ?? "";
+  useEffect(() => {
+    if (!data) return;
+    const people = everyone(data.nodes);
+    setControls((current) => current ?? readThreadControls(people.length > 1 ? people.map((p) => p.id) : []));
+  }, [data]);
+  const changeControls = (patch: Partial<ThreadControls>) => {
+    if (!controls) return;
+    const next = { ...controls, ...patch, ...(patch.q !== undefined ? { q: patch.q.slice(0, 100) } : {}) };
+    setControls(next);
+    writeThreadControls(next);
+  };
+  useEffect(() => { const t = setTimeout(() => setAsked(q.trim()), 250); return () => clearTimeout(t); }, [q]);
   const unshare = (note: string) => { rpc(devId, "chat.unshare", { thread: threadId, note }).then(reload, (e) => toast((e as Error).message, true)); };
   const act = async (what: ThreadAct, nodes: TreeNode[]) => {
     if (what === "read") { for (const n of nodes) if (!n.running) markSeen(n.id, lastAt(n)); return; }
@@ -131,8 +141,8 @@ export function ThreadMap({ devId, threadId, current, onPick, onClose, onChanged
   };
   return (
     <Sheet title="Threads" big scrollable onClose={onClose}>
-      {error && !data ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : !data.nodes.length ? <Empty icon="thread" title="No threads" /> :
-        <ThreadMapView dev={devId} tree={data} current={current} q={q} onQ={setQ} onPick={onPick} onUnshare={unshare} onAct={act} />}
+      {error && !data ? <ErrorBox msg={error} retry={reload} /> : !data ? <Spinner /> : !data.nodes.length ? <Empty icon="thread" title="No threads" /> : !controls ? <Spinner /> :
+        <ThreadMapView dev={devId} tree={data} current={current} controls={controls} onControls={changeControls} onPick={onPick} onUnshare={unshare} onAct={act} />}
     </Sheet>
   );
 }

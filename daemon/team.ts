@@ -5,6 +5,7 @@ import { flowCoding, flowInput } from "../shared/channelflow.ts";
 import { isPollId, pollChange, pollText } from "../shared/poll.ts";
 import { allPolls, changePoll } from "./polls.ts";
 import { channelFlow } from "./channelflow.ts";
+import { DEFAULT_RULES } from "../shared/channelflow.ts";
 import { CARD, type CardChange, type CardFile, type Priority, boardText, eventText, isCardState, isChannel, isPriority } from "../shared/channel.ts";
 import { EMOTES, FOLLOW, REACTIONS, YOU, isEmote, reacted } from "../shared/follow.ts";
 import { line } from "../shared/lessons.ts";
@@ -207,7 +208,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
         if (to?.id === me.id && had?.state === "doing" && had.who && had.who.id !== me.id) throw new ApiError(409, `${had.who.id === YOU ? "the person" : had.who.name} is working on that card already: agree with them first`);
         try { chat.setCard(root, { ...c, ...(to === undefined ? {} : { who: to }) }, { id: me.id, name: me.name }); } catch (e) { throw new ApiError(409, (e as Error).message); }
       }
-      return boardText((root.board ?? []).map((x) => x.who?.id === YOU ? { ...x, who: { id: YOU, name: "the person" } } : x), { done: 10, note: 300, max: 9000 }) || "The board is empty.";
+      return boardText((root.board ?? []).map((x) => x.who?.id === YOU ? { ...x, who: { id: YOU, name: "the person" } } : x), { done: 10, note: 300, max: 9000, rules: root.channelRules ?? DEFAULT_RULES }) || "The board is empty.";
     },
     poll: async (q) => {
       open();

@@ -29,21 +29,20 @@ const make = (name: string, rules?: any) => { asked.length = 0; reply = () => "(
 /** A worker of Annika's on the card ended like this. */
 const ends = async (t: any, r: object, more = {}) => { const run = (0xf00 + ++n).toString(16).padStart(16, "0"), c = t.board[0]; (c.flow ??= {}).active = { run, name: "app", device: "Desk", dev: DEV, ws: "app", by: { id: ann.id, name: ann.name }, ...more }; ran(run, r); H.lookAtWork(log); await until(() => !c.flow.active); return c; };
 
-test("a card goes from worker to reviewer, back, to QA and to Done, each time calling only who is next", async () => {
-  const t = make("relay", { reviews: 1, qa: 1, owner: false, reviewers: [], testers: [carla.id] });
+test("a card goes from worker to reviewer, back and to Done, each time calling only who is next", async () => {
+  const t = make("relay", { reviews: 1, owner: false, reviewers: [] });
   let c = await ends(t, { state: "done", note: "Cursor paging is in.", ...SAVED }); expect(c).toMatchObject({ state: "review", flow: { revisions: [{ no: 1, summary: "Cursor paging is in." }] } });
   await until(() => asked.length === 1); const who = [ben, carla].find((p) => p.id === asked[0]!.to)!; expect(asked[0]!.prompt).toContain("Revision 1 of #1"); expect(asked[0]!.prompt).toContain("Cursor paging is in.");
   const th = chat.kit.threads.get(c.flow.thread)! as any; expect(asked[0]!.thread).toBe(th.id); expect(th.title).toBe("↳ #1: Page the board"); expect(t.turnList.filter(desks.exchangeMessage)).toHaveLength(0); // the channel is not woken
   const back = await channelFlow(log, t, { action: "review", card: "1", pass: false, text: "It skips moved cards" }, { id: who.id, name: who.name }) as any; expect(back.next).toContain("Annika has been called"); expect(c.state).toBe("doing");
   await until(() => asked.length === 2); expect(asked[1]).toMatchObject({ to: ann.id, thread: th.id }); expect(asked[1]!.prompt).toContain("It skips moved cards");
   c = await ends(t, { state: "done", note: "Fixed.", ...SAVED }); await until(() => asked.length === 3); expect(asked[2]!.to).toBe(who.id); // the same one looks again
-  await channelFlow(log, t, { action: "review", card: "1", pass: true, text: "Good" }, { id: who.id, name: who.name }); await until(() => asked.length === 4); expect(asked[3]!.to).toBe(carla.id); expect(asked[3]!.prompt).toContain('"tests": 2'); expect(c.state).toBe("qa");
-  await ends(t, { state: "done", note: "All green." }, { by: { id: carla.id, name: carla.name }, qa: 2 }); await until(() => asked.length === 5); expect(asked[4]).toMatchObject({ to: carla.id }); expect(asked[4]!.prompt).toContain("All green.");
-  const end = await channelFlow(log, t, { action: "qa", card: "1", pass: true, text: "Works" }, { id: carla.id, name: carla.name }) as any; expect(end.next).toContain("the card is done"); expect(t.board[0].state).toBe("done"); await Bun.sleep(200); expect(asked).toHaveLength(5); chat.del(log, t.id);
+  expect(asked[2]!.prompt).toContain("What had to change since the last one"); expect(asked[2]!.prompt).toContain("It skips moved cards");
+  const end = await channelFlow(log, t, { action: "review", card: "1", pass: true, text: "Good" }, { id: who.id, name: who.name }) as any; expect(end.next).toContain("the card is done"); expect(t.board[0].state).toBe("done"); await Bun.sleep(200); expect(asked).toHaveLength(3); chat.del(log, t.id);
 }, 20_000);
 
 test("what needs the person goes to them, once, and their word counts", async () => {
-  const t = make("owner", { reviews: 1, qa: 0, owner: true, reviewers: [ben.id], testers: [] }), c = await ends(t, { state: "done", note: "Done.", ...SAVED }), me = { id: ben.id, name: ben.name }; await until(() => asked.length === 1); expect(asked[0]!.to).toBe(ben.id);
+  const t = make("owner", { reviews: 1, owner: true, reviewers: [ben.id] }), c = await ends(t, { state: "done", note: "Done.", ...SAVED }), me = { id: ben.id, name: ben.name }; await until(() => asked.length === 1); expect(asked[0]!.to).toBe(ben.id);
   await channelFlow(log, t, { action: "review", card: "1", revision: 1, pass: true, text: "Fine by me" }, YOU); await Bun.sleep(200); expect(asked).toHaveLength(1); expect(c.state).toBe("review"); // Benno has been asked already
   expect((await channelFlow(log, t, { action: "review", card: "1", pass: true, text: "Good" }, me) as any).next).toContain("done"); expect(c.state).toBe("done");
   chat.setCard(t, { id: "1", state: "review" }, YOU); pause.pause(log, t, "stop"); const again = t.board[0]; await channelFlow(log, t, { action: "review", card: "1", revision: 1, pass: false, text: "Wrong colour" }, YOU); expect(pause.isPaused(t)).toBe(false); await until(() => asked.length === 2); expect(asked[1]).toMatchObject({ to: ann.id }); expect(asked[1]!.prompt).toContain("the person wants changes"); expect(again.state).toBe("doing");
@@ -58,6 +57,50 @@ test("a run that fails, is stopped or changes nothing frees its workspace; a pau
   const run = "ee".repeat(8), c = t.board[0]; pause.pause(log, t, "wait"); c.flow.active = { run, name: "app", device: "Desk", dev: DEV, ws: "app", by: { id: ann.id, name: ann.name } }; ran(run, { state: "done", note: "x", ...SAVED }); H.lookAtWork(log); await Bun.sleep(200); expect(c.flow.active).toBeDefined();
   pause.resume(log, t); H.lookAtWork(log); await until(() => !c.flow.active); await until(() => asked.length === 4); expect(asked[3]!.prompt).toContain("No review is asked for"); chat.del(log, t.id);
 }, 20_000);
+
+const rested = (t: any) => chat.kit.familyThreads(t).every((x: any) => x.turnList.every((y: any) => y.state !== "running"));
+test("a card that stands still comes back to its owner, then the coordinator, then rests as stuck", async () => {
+  const F = await import("./followup.ts"), { boardView } = await import("../shared/channel.ts"), MIN = 60_000, t = make("still"), c = t.board[0]; let now = Date.now();
+  // time passes for the board and its thread alike
+  const later = (ms: number) => { now += ms; F.followUp(log, now); }, idle = async (k: number) => { await until(() => asked.length === k && rested(t)); };
+  chat.setChannel(log, { thread: t.id, agents: [], lead: carla.id }); expect(desks.readingNote(t, carla, [])).toContain("You coordinate this channel"); expect(desks.readingNote(t, ann, [])).toContain("Carla coordinates this channel");
+  await ends(t, { state: "done", note: "Read it all, a plan is below.", ...SAVED, bytes: 0 }); await idle(1); expect(t.board[0].flow.report).toMatchObject({ state: "done", text: "Read it all, a plan is below." });
+  later(5 * MIN); await Bun.sleep(150); expect(asked).toHaveLength(1);
+  later(6 * MIN); await idle(2); expect(asked[1]!.to).toBe(ann.id); expect(asked[1]!.prompt).toContain("Read it all, a plan is below.");
+  later(5 * MIN); await Bun.sleep(150); expect(asked).toHaveLength(2);
+  later(15 * MIN); await idle(3); expect(asked[2]!.to).toBe(carla.id); expect(asked[2]!.prompt).toContain("@name Annika"); expect(boardView(t.board)[0]!.next!.stuck).toBeUndefined();
+  later(31 * MIN); await idle(4); expect(asked[3]!.prompt).toContain("CHANNEL:"); expect(boardView(t.board)[0]!.next!.stuck).toBe(true);
+  later(600 * MIN); await Bun.sleep(150); expect(asked).toHaveLength(4); // it rests
+  await channelFlow(log, t, { action: "nudge", card: c.id }, YOU); await idle(5); expect(asked[4]).toMatchObject({ to: ann.id }); expect(boardView(t.board)[0]!.next!.stuck).toBeUndefined();
+  pause.pause(log, t, "wait"); later(60 * MIN); await Bun.sleep(150); expect(asked).toHaveLength(5); chat.del(log, t.id);
+}, 20_000);
+
+test("what a restart or a stop swallowed is called again; changes asked for stay visible wherever the card is put", async () => {
+  const F = await import("./followup.ts"), { nextStep } = await import("../shared/channelflow.ts"), MIN = 60_000, t = make("lost", { reviews: 1, owner: false, reviewers: [ben.id] }), me = { id: ben.id, name: ben.name };
+  await ends(t, { state: "done", note: "Done.", ...SAVED }); await until(() => asked.length === 1);
+  const rev = t.board[0].flow.reviews ??= {}; rev[1] = { decisions: [], comments: [{ id: "ab".repeat(8), by: me, at: 1, text: "Off by one", file: "map.ts", line: 7, side: "after" }] };
+  await channelFlow(log, t, { action: "review", card: "1", pass: false, text: "Wrong page" }, me); await until(() => asked.length === 2); expect(asked[1]!.prompt).toContain("map.ts:7 Benno: Off by one");
+  chat.setCard(t, { id: "1", state: "review" }, YOU); expect(nextStep(t.board[0], t.channelRules)).toMatchObject({ kind: "changes", who: [{ id: ann.id }] }); await until(() => rested(t));
+  const th = chat.kit.threads.get(t.board[0].flow.thread)! as any; th.turnList.at(-1).state = "stopped";
+  F.followUp(log, Date.now() + 11 * MIN); await Bun.sleep(150); expect(asked).toHaveLength(2); F.followUp(log, Date.now() + 31 * MIN); await until(() => asked.length === 3); expect(asked[2]).toMatchObject({ to: ann.id }); expect(asked[2]!.prompt).toContain("Wrong page");
+  // four rounds are enough: the person decides
+  t.board[0].flow.revisions = [1, 2, 3, 4].map((no) => ({ ...t.board[0].flow.revisions[0], no })); rev[4] = { decisions: [{ by: me, at: 1, pass: false, text: "Still" }], comments: [] }; await until(() => rested(t));
+  expect(F.due(t, t.board[0], Date.now() + 60 * MIN)).toMatchObject({ n: 2 }); F.followUp(log, Date.now() + 60 * MIN); await until(() => asked.length === 4); expect(asked[3]!.prompt).toContain("start nothing"); chat.del(log, t.id);
+}, 20_000);
+
+test("cards nobody has go to the coordinator once, in one message; one who leaves is none any more", async () => {
+  const F = await import("./followup.ts"), t = make("loose"); chat.setCard(t, { title: "Second" }, YOU); for (const c of t.board) delete c.who;
+  F.followUp(log, Date.now() + 3_600_000); await Bun.sleep(150); expect(asked).toHaveLength(0); // nobody coordinates
+  expect(() => chat.setChannel(log, { thread: t.id, agents: [], lead: "00".repeat(8) })).toThrow("not in this channel"); chat.setChannel(log, { thread: t.id, agents: [], lead: ben.id });
+  F.followUp(log, Date.now() + 3_600_000); await until(() => asked.length === 1); expect(asked[0]!.to).toBe(ben.id); expect(asked[0]!.prompt).toContain("#2 Second"); await until(() => rested(t));
+  F.followUp(log, Date.now() + 9_000_000); await Bun.sleep(150); expect(asked).toHaveLength(1);
+  desks.leaveConversation(t, ben.id); expect(t.lead).toBeUndefined(); chat.del(log, t.id);
+}, 20_000);
+
+test("boards that still have QA lose it, and nothing else", async () => {
+  const { withoutQA } = await import("../shared/channel.ts"), t: any = { channelRules: { reviews: 1, qa: 2, owner: true, reviewers: ["a"], testers: ["b"] }, board: [{ id: "1", title: "x", state: "qa", at: 1, flow: { asked: { revision: 1, who: ["qa:b"] }, qaRuns: [], reviews: { 1: { comments: [], decisions: [{ by: { id: "a", name: "A" }, at: 1, kind: "review", pass: true, text: "ok" }, { by: { id: "b", name: "B" }, at: 1, kind: "qa", pass: false, text: "no" }] } } } }] };
+  expect(withoutQA(t)).toBe(true); expect(t.channelRules).toEqual({ reviews: 1, owner: true, reviewers: ["a"] }); expect(t.board[0]).toEqual({ id: "1", title: "x", state: "review", at: 1, flow: { reviews: { 1: { comments: [], decisions: [{ by: { id: "a", name: "A" }, at: 1, pass: true, text: "ok" }] } } } }); expect(withoutQA(t)).toBe(false);
+});
 
 test("work starts with a title alone when one workspace is linked, and names the choice when there are more", async () => {
   const t = make("start"), by = { id: ann.id, name: ann.name }, coding = { agent: "claude-code" }, start = (x: object) => channelFlow(log, t, { action: "start", text: "Do it", ...x } as any, by, coding);

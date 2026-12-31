@@ -6,7 +6,7 @@ import { YOU } from "../shared/follow.ts";
 import { HOST, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
 import { type JobStatus, workspaceCall } from "./channelrunner.ts";
-import { handoff, isDispatching, settle } from "./channelflow.ts";
+import { brought, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
 import type { Logger } from "./log.ts";
@@ -15,10 +15,10 @@ import * as personas from "./persona.ts";
 
 /**
  * Work on a card goes from hand to hand without anybody keeping watch. When a worker ends, its changes are saved for review and its workspace is free;
- * then exactly one agent is called: a reviewer, a tester, or whoever works on it when something has to change. All of it is said in the card's own thread.
+ * then exactly one agent is called: a reviewer, or whoever works on it when something has to change. All of it is said in the card's own thread.
  */
 /** After this many revisions that were sent back, the person is asked instead of going round again; after this many failed runs too. */
-const ROUNDS = 4, FAILS = 2;
+export const ROUNDS = 4, FAILS = 2;
 /** The card's thread, opened under a line of whoever works on it. That line wakes nobody. */
 function threadOf(logger: Logger, t: Thread, c: Card, who: Actor): Thread {
   const had = c.flow?.thread && threads.get(c.flow.thread);
@@ -30,7 +30,7 @@ function threadOf(logger: Logger, t: Thread, c: Card, who: Actor): Thread {
   c.flow!.thread = at.id; chat.kit.save(t);
   return at;
 }
-function hand(logger: Logger, t: Thread, c: Card, to: Actor, from: string, words: string): boolean {
+export function hand(logger: Logger, t: Thread, c: Card, to: Actor, from: string, words: string): boolean {
   if (isPaused(t)) return false;
   try {
     const at = threadOf(logger, t, c, c.who && c.who.id !== YOU ? c.who : to);
@@ -40,37 +40,41 @@ function hand(logger: Logger, t: Thread, c: Card, to: Actor, from: string, words
     return true;
   } catch (e) { logger.warn(`channel ${t.id}: card ${c.id} was not handed on: ${(e as Error).message}`); return false; }
 }
-/** Who looks at the latest revision: whoever did so before, then whoever is free. Never its author. */
-function pick(t: Thread, c: Card, kind: "review" | "qa"): Actor[] {
-  const rules = t.channelRules ?? DEFAULT_RULES, revision = c.flow!.revisions!.at(-1)!, only = kind === "qa" ? rules.testers : rules.reviewers, all = Object.values(c.flow!.reviews ?? {}).flatMap((r) => r.decisions);
-  const passed = new Set((c.flow!.reviews?.[revision.no]?.decisions ?? []).filter((d) => d.kind === kind && d.pass && (!only.length || only.includes(d.by.id))).map((d) => d.by.id));
+/** Who looks at the latest revision: whoever did so before, then whoever is free. Never its author; the coordinator last. */
+function pick(t: Thread, c: Card): Actor[] {
+  const rules = t.channelRules ?? DEFAULT_RULES, revision = c.flow!.revisions!.at(-1)!, only = rules.reviewers, all = Object.values(c.flow!.reviews ?? {}).flatMap((r) => r.decisions);
+  const passed = new Set((c.flow!.reviews?.[revision.no]?.decisions ?? []).filter((d) => d.pass && (!only.length || only.includes(d.by.id))).map((d) => d.by.id));
   const busy = new Map(desks.presenceOf(t).map((p) => [p.id, p.status === "working"]));
   return [...busy.keys()].filter((id) => id !== HOST && id !== revision.by.id && !passed.has(id) && (!only.length || only.includes(id)) && personas.get(id))
-    .sort((a, b) => Number(all.some((d) => d.by.id === b && d.kind === kind)) - Number(all.some((d) => d.by.id === a && d.kind === kind)) || Number(busy.get(a)) - Number(busy.get(b)))
-    .slice(0, Math.max(0, rules[kind === "qa" ? "qa" : "reviews"] - passed.size)).map((id) => ({ id, name: personas.get(id)!.name }));
+    .sort((a, b) => Number(all.some((d) => d.by.id === b)) - Number(all.some((d) => d.by.id === a)) || Number(a === t.lead) - Number(b === t.lead) || Number(busy.get(a)) - Number(busy.get(b)))
+    .slice(0, Math.max(0, rules.reviews - passed.size)).map((id) => ({ id, name: personas.get(id)!.name }));
 }
-/** Calls whoever has to look next, and gives their names. */
-function onward(logger: Logger, t: Thread, c: Card, from: string): string[] {
-  const revision = c.flow!.revisions!.at(-1)!, review = pick(t, c, "review"), asked = c.flow!.asked?.revision === revision.no ? c.flow!.asked : c.flow!.asked = { revision: revision.no, who: [] };
-  const once = (kind: "review" | "qa", p: Actor, words: string) => { const key = kind + ":" + p.id; if (asked.who.includes(key)) return true; if (!hand(logger, t, c, p, from, words)) return false; asked.who.push(key); return true; };
-  if (review.length) return review.filter((p) => once("review", p, `Revision ${revision.no} of #${c.id} "${c.title}" is ready for your review.\n\n${revision.summary.slice(0, 1500)}\n\n[Read it with work.look {"card": "${c.id}"}, then decide with work.review {"card": "${c.id}", "pass": true or false, "text": what you found}. Not good yet: everything that has to change, at once. Here, a line or two on what matters.]`)).map((p) => p.name);
-  const open = blockers(t.channelRules ?? DEFAULT_RULES, revision, c.flow!.reviews?.[revision.no]);
-  if (open.some((x) => /review approval/.test(x)) || !open.some((x) => /QA pass/.test(x))) return [];
-  return pick(t, c, "qa").filter((p) => once("qa", p, `Revision ${revision.no} of #${c.id} "${c.title}" passed review. Please test it.\n\n${revision.summary.slice(0, 1000)}\n\n[Run it with work.start {"card": "${c.id}", "tests": ${revision.no}, "task": what to test}. You are called when that run ends.]`)).map((p) => p.name);
+/** Calls whoever has to review next, and gives their names. */
+export function onward(logger: Logger, t: Thread, c: Card, from: string): string[] {
+  const revision = c.flow!.revisions!.at(-1)!, asked = c.flow!.asked?.revision === revision.no ? c.flow!.asked : c.flow!.asked = { revision: revision.no, who: [] };
+  return pick(t, c).filter((p) => {
+    if (asked.who.some((x) => x.id === p.id)) return true;
+    if (!hand(logger, t, c, p, from, reviewCall(c))) return false;
+    asked.who.push(p); t.rev++; chat.kit.save(t); return true;
+  }).map((p) => p.name);
 }
-handoff.decided = (logger, t, c, by, kind, pass, text) => {
+export function reviewCall(c: Card): string {
+  const revision = c.flow!.revisions!.at(-1)!, before = c.flow!.reviews?.[revision.no - 1]?.decisions.filter((d) => !d.pass) ?? [];
+  return `Revision ${revision.no} of #${c.id} "${c.title}" is ready for your review.\n\n${revision.summary.slice(0, 1500)}${before.length ? `\n\nWhat had to change since the last one:\n${before.map((d) => `- ${d.by.name}: ${d.text.slice(0, 700)}`).join("\n")}` : ""}\n\n[Read it with work.look {"card": "${c.id}"}, then decide with work.review {"card": "${c.id}", "pass": true or false, "text": what you found}. Its author has tested it: the report says how. If that is missing or does not convince you, that is a reason to send it back. Not good yet: everything that has to change, at once. Here, a line or two on what matters.]`;
+}
+handoff.decided = (logger, t, c, by, pass, text) => {
   if (by.id === YOU) resume(logger, t);
   if (pass) return onward(logger, t, c, by.name);
-  const revision = c.flow!.revisions!.at(-1)!, worker = revision.by, person = by.id === YOU, went = `${kind === "qa" ? "testing" : "going through"} revision ${revision.no} of #${c.id}`;
+  const revision = c.flow!.revisions!.at(-1)!, worker = c.who && c.who.id !== YOU ? c.who : revision.by, person = by.id === YOU, open = (c.flow!.reviews?.[revision.no]?.comments ?? []).filter((x) => !x.parent && !x.resolved && x.file), all = text + (open.length ? `\n\nOpen comments in the changes:\n${open.slice(0, 20).map((x) => `- ${x.file}:${x.line} ${x.by.name}: ${x.text.slice(0, 400)}`).join("\n")}` : ""), went = `going through revision ${revision.no} of #${c.id}`;
   if (!person && revision.no >= ROUNDS) return [];
-  return hand(logger, t, c, worker, person ? "Doroko" : by.name, `${person ? `After ${went}, the person wants changes` : `After ${went}: this has to change`}:\n\n${text}\n\n[Fix it with work.start {"card": "${c.id}", "task": all that has to change}. If you see it differently, say why here${person ? "" : " and @name them"}, once.]`) ? [worker.name] : [];
+  return hand(logger, t, c, worker, person ? "Doroko" : by.name, `${person ? `After ${went}, the person wants changes` : `After ${went}: this has to change`}:\n\n${all}\n\n[Fix it with work.start {"card": "${c.id}", "task": all that has to change}. If you see it differently, say why here${person ? "" : " and @name them"}, once.]`) ? [worker.name] : [];
 };
 
 /** One card whose worker may have ended. */
 export async function finished(logger: Logger, t: Thread, c: Card, work: Work, result: JobStatus) {
   if (result.state === "waiting" || result.state === "running" || c.flow?.active !== work) return;
   const by = work.by, report = (result.note ?? "").trim(), told = report.slice(0, 1800) || "It left no report.";
-  if (result.state === "done" && !work.qa && result.bytes) {
+  if (result.state === "done" && result.bytes) {
     try { settle(t, c, work, result, by, report.slice(0, 2000) || "Changes of the worker"); }
     catch (e) { settle(t, c, work, result, by); hand(logger, t, c, by, "Doroko", `Your worker on #${c.id} is done, but its changes were not saved as a revision: ${(e as Error).message}`); return; }
     delete c.flow!.failed;
@@ -79,15 +83,34 @@ export async function finished(logger: Logger, t: Thread, c: Card, work: Work, r
   }
   settle(t, c, work, result, by);
   if (result.state === "stopped") return; // somebody wanted that
-  if (work.qa && result.state === "done") { hand(logger, t, c, by, "Doroko", `Your test run of #${c.id}, revision ${work.qa}, is done.\n\n${told}\n\n[Decide with work.review {"card": "${c.id}", "tested": true, "pass": true or false, "text": what you saw}.]`); return; }
   const fails = result.state === "error" ? c.flow!.failed = (c.flow!.failed ?? 0) + 1 : 0;
   hand(logger, t, c, by, "Doroko", result.state === "error"
     ? `Your worker on #${c.id} failed.\n\n${told}\n\n[${fails >= FAILS ? "It failed again, so do not start it once more: tell the person in the channel what is in the way, beginning with \"CHANNEL:\"." : "See what went wrong, and start it again if you can put it right."}]`
     : `Your worker on #${c.id} "${c.title}" is done${result.bytes === undefined ? ". What it changed could not be saved as a revision" : " and changed no files"}.\n\n${told}\n\n[If that is the result, bring it to those who need it and set the card to done. If there is more to do, start the next step.]`);
 }
+/** A finished card: its approved changes go into the workspace and its copy goes. A device that is away or busy is asked again. */
+function bringIn(logger: Logger, t: Thread, c: Card, now: number) {
+  const flow = c.flow, latest = flow?.revisions?.at(-1), needs = latest?.own && flow!.landed !== latest.no, key = "land:" + t.id + c.id;
+  if (!flow || flow.active || !needs && !flow.copy || looking.has(key) || (later.get(key) ?? 0) > now) return;
+  looking.add(key);
+  const at = flow.copy, card = () => t.board?.find((x) => x.id === c.id); // an edit meanwhile replaces the card
+  void (needs ? workspaceCall<{ files: number; conflicts: string[] }>(logger, latest.dev, { do: "land", run: latest.run }).then((r) => {
+    later.delete(key);
+    const c = card();
+    if (!c?.flow) return;
+    if (brought(t, c, latest.no, r)) { logger.info(`channel ${t.id}: card ${c.id} is in ${latest.name}`); return; }
+    const owner = c.who && c.who.id !== YOU ? c.who : latest.by;
+    hand(logger, t, c, owner, "Doroko", `#${c.id} "${c.title}" was approved, but its changes no longer fit ${latest.name}: others changed the same places in ${r.conflicts.slice(0, 20).join(", ")}. Nothing was overwritten.\n\n[Put it right with work.start {"card": "${c.id}", "task": what both changes are meant to do, and that the marked conflicts are to be resolved and tested}. Its copy is brought up to date for that by itself.]`);
+  }) : workspaceCall(logger, at!.dev, { do: "untree", run: copyKey(t.id, c.id), ws: at!.ws }).then(() => { later.delete(key); const flow = card()?.flow; if (flow) { delete flow.copy; chat.kit.save(t); } }))
+    .catch((e) => {
+      const why = (e as Error).message, flow = card()?.flow; later.set(key, Date.now() + 30_000);
+      if (needs && flow && flow.landing !== why) { flow.landing = why.slice(0, 160); t.rev++; chat.kit.save(t); logger.warn(`channel ${t.id}: card ${c.id} is not in its workspace yet: ${why}`); }
+    }).finally(() => looking.delete(key));
+}
 const looking = new Set<string>(), later = new Map<string, number>();
 export function lookAtWork(logger: Logger, now = Date.now()) {
   for (const t of threads.values()) if (isChannel(t) && !t.branch && !isPaused(t)) for (const c of t.board ?? []) {
+    if (c.state === "done") bringIn(logger, t, c, now);
     const work = c.flow?.active;
     if (!work || looking.has(work.run) || isDispatching(work.run) || (later.get(work.run) ?? 0) > now) continue;
     looking.add(work.run);

@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import type { Thread } from "../shared/agentchat.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { LIMITS, type Thread } from "../shared/agentchat.ts";
 import { boardText, isChannel, type Card, type ChannelWorkspace } from "../shared/channel.ts";
 import { blockers, DEFAULT_RULES, FLOW, type Actor, type Coding, type FlowInput, type Review, type Revision, type Work } from "../shared/channelflow.ts";
 import { allPolls } from "./polls.ts";
@@ -9,10 +9,15 @@ import { kit, setCard } from "./agentchat.ts";
 import { channelStatus } from "./channelwork.ts";
 import { workspaceCall, type JobStatus, type PatchChunk } from "./channelrunner.ts";
 import { loadConfig } from "./config.ts";
+import * as personas from "./persona.ts";
 import type { Logger } from "./log.ts";
 import { notify } from "./watch.ts";
 import { ownerPolicy } from "./policy.ts";
 
+/** The name of a card's own copy of the project. */
+export const copyKey = (thread: string, card: string) => createHash("sha256").update(thread + ":" + card).digest("hex").slice(0, 16);
+/** The card is gone: so is its copy. A device that is away keeps it until a month has passed. */
+export function dropCopy(thread: string, card: string, at: { dev: string; ws: string }) { void workspaceCall({ info() {}, warn() {}, error() {} } as unknown as Logger, at.dev, { do: "untree", run: copyKey(thread, card), ws: at.ws }).catch(() => {}); }
 const hex = () => randomBytes(8).toString("hex");
 const dispatching = new Set<string>();
 
@@ -59,72 +64,81 @@ function change(t: Thread, c: Card, by: Actor, what: string, text?: string) {
   kit.save(t);
   notify(t.ws, "chat");
 }
-function allowed(t: Thread, by: Actor, kind: "review" | "qa", revision: Revision) {
-  if (by.id === YOU && kind === "review") return;
-  const list = kind === "qa" ? t.channelRules?.testers : t.channelRules?.reviewers;
-  if (by.id === revision.by.id || (list?.length && !list.includes(by.id))) throw new Error("This revision needs someone else in the configured role");
+function allowed(t: Thread, by: Actor, revision: Revision) {
+  if (by.id === YOU) return;
+  const list = t.channelRules?.reviewers;
+  if (by.id === revision.by.id || (list?.length && !list.includes(by.id))) throw new Error("This revision needs somebody else to review it");
 }
 
+const DOROKO: Actor = { id: "doroko", name: "Doroko" };
+/** What came of bringing a finished card into its workspace. False: it does not fit, and goes back to whoever has it. */
+export function brought(t: Thread, c: Card, no: number, r: { files: number; conflicts: string[] }): boolean {
+  const flow = c.flow!, where = flow.revisions!.find((x) => x.no === no)!.name;
+  delete flow.landing;
+  if (!r.conflicts.length) { flow.landed = no; delete flow.copy; delete flow.clash; change(t, c, DOROKO, `brought revision ${no} into ${where}`, r.files ? `${r.files} ${r.files === 1 ? "file" : "files"}, not committed` : "Everything was there already"); return true; }
+  flow.clash = { no, files: r.conflicts.slice(0, 50) }; if (c.state === "done") c.state = "doing";
+  change(t, c, DOROKO, `could not bring revision ${no} into ${where}: it clashes with newer changes`, r.conflicts.join(", "));
+  return false;
+}
 /** A run is over: its changes become a revision (`summary`), and the workspace is free again. */
 export function settle(t: Thread, c: Card, work: Work, result: JobStatus, by: Actor, summary?: string) {
   const flow = c.flow!;
   if (summary !== undefined) {
-    if (work.qa) throw new Error("Record the QA result against the tested revision");
     if (!result.base || !result.head || !result.bytes) throw new Error("This run has no saved Git changes to publish. Use release and record its result on the card.");
     const revisions = flow.revisions ??= [];
     if (revisions.length >= FLOW.revisions) throw new Error("This card has reached its revision limit");
-    revisions.push({ ...work, thread: result.thread, no: revisions.length + 1, at: Date.now(), summary, base: result.base, head: result.head, bytes: result.bytes, files: result.files ?? [] });
+    revisions.push({ ...work, thread: result.thread, no: revisions.length + 1, at: Date.now(), summary, base: result.base, head: result.head, bytes: result.bytes, files: result.files ?? [], ...(result.own ? { own: true as const } : {}) });
     c.state = "review";
   }
-  if (work.qa && result.state === "done") flow.qaRuns = [...(flow.qaRuns ?? []).filter((r) => r.revision !== work.qa || r.by !== work.by.id), { revision: work.qa, by: work.by.id, thread: result.thread, at: Date.now() }].slice(-100);
   delete flow.active;
-  change(t, c, by, summary !== undefined ? "published a revision" : "released the workspace", summary);
+  const said = result.note?.trim();
+  if (summary !== undefined) delete flow.report;
+  else if (result.state !== "waiting" && result.state !== "running") flow.report = { at: Date.now(), by: work.by, state: result.state, text: (said || "It left no report.").slice(0, 2000) };
+  change(t, c, by, summary !== undefined ? "published a revision" : result.state === "error" ? "had a worker that failed" : result.state === "stopped" ? "had a worker that was stopped" : result.state !== "done" ? "released the workspace" : "got a worker's report", summary ?? said);
 }
 /** After a verdict the card moves on by itself: back to whoever works on it, to the next one who has to look, or to Done. Gives what the one who decided does next. */
-function decided(logger: Logger, t: Thread, c: Card, by: Actor, kind: "review" | "qa", pass: boolean, text: string): string {
+function decided(logger: Logger, t: Thread, c: Card, by: Actor, pass: boolean, text: string): string {
   const revision = c.flow!.revisions!.at(-1)!, rules = t.channelRules ?? DEFAULT_RULES, open = blockers(rules, revision, c.flow!.reviews?.[revision.no]);
   if (!open.length && c.flow!.active) return "Approved. A worker is still running on this card, so it is not done yet.";
   if (!open.length) { c.state = "done"; change(t, c, by, "finished it"); return "Nothing is missing any more: the card is done. Tell the channel in one line what is new, beginning with \"CHANNEL:\"."; }
-  const to = handoff.decided?.(logger, t, c, by, kind, pass, text) ?? [];
+  const to = handoff.decided?.(logger, t, c, by, pass, text) ?? [];
   if (to.length) return `${to.join(" and ")} ${to.length === 1 ? "has" : "have"} been called to go on with it. Add nothing, or a line if there is more to say.`;
   if (pass && open.every((x) => x === "Needs your approval")) return "Only the person's approval is missing. Tell them so in one line, beginning with \"CHANNEL:\": what is new, and that it waits for them.";
   return by.id === YOU ? "" : "Nobody was called: " + open.join(". ") + ". Say in one line what is missing and @name whoever can do it.";
 }
 /** Who is next, and calling them (handoff.ts, which needs the agents). */
-export const handoff: { decided?: (logger: Logger, t: Thread, c: Card, by: Actor, kind: "review" | "qa", pass: boolean, text: string) => string[] } = {};
+export const handoff: { decided?: (logger: Logger, t: Thread, c: Card, by: Actor, pass: boolean, text: string) => string[]; nudge?: (logger: Logger, t: Thread, c: Card) => boolean } = {};
 export const isDispatching = (run: string) => dispatching.has(run);
 
 async function start(logger: Logger, t: Thread, card: Card, a: Extract<FlowInput, { action: "start" }>, by: Actor, coding?: Coding) {
   if (!coding || by.id === YOU) throw new Error("Assign the card to an agent to start work");
   if (card.state === "done") throw new Error("Reopen the card before starting work");
   const latest = card.flow?.revisions?.at(-1);
-  if (a.qa) {
-    if (latest?.no !== a.qa) throw new Error("Choose the current revision for QA");
-    allowed(t, by, "qa", latest);
-  } else if (card.who && card.who.id !== by.id) {
+  if (card.who && card.who.id !== by.id) {
     throw new Error("This card is assigned to " + card.who.name);
   }
   const target = choose(t, a, card.flow?.active ?? latest);
   const flow = card.flow ??= {};
   const current = flow.active;
-  if (current && (current.dev !== target.dev || current.ws !== target.ws || current.by.id !== by.id || current.qa !== a.qa)) {
+  if (current && (current.dev !== target.dev || current.ws !== target.ws || current.by.id !== by.id)) {
     throw new Error("This card already has work assigned in " + current.name);
   }
   const run = current?.run ?? hex();
   if (dispatching.has(run)) return { state: "waiting", note: "The workspace is responding to the previous request" };
   const { name, device, ws, dev } = target;
-  const work: Work = current ?? { run, name, device, ws, dev, by, ...(a.qa ? { qa: a.qa } : {}) };
+  const work: Work = current ?? { run, name, device, ws, dev, by };
   if (!current) {
     flow.active = work;
-    if (!a.qa) { card.who = by; card.state = "doing"; }
-    else card.state = "qa";
+    card.who = by; card.state = "doing"; delete flow.report;
     change(t, card, by, "claimed " + name + " on " + device);
   }
+  const pictures = (card.files ?? []).filter((f) => f.kind === "image" && f.size <= LIMITS.imageBytes).slice(0, LIMITS.inlineImages).map((f) => f.id);
   dispatching.add(run);
   try {
     const result = work.thread
       ? await workspaceCall<JobStatus>(logger, dev, { do: "status", run })
-      : await workspaceCall<JobStatus>(logger, dev, { do: "start", run, ws, coding, by, card: { id: card.id, title: card.title }, ...(a.qa && latest ? { verify: latest.run } : latest && latest.dev === dev && latest.ws === ws ? { previous: latest.run } : {}), text: (a.qa ? "Test channel revision " + a.qa + ". Report commands, outcomes and any failures. Leave project files unchanged.\n" : "Channel task. Report changes and tests when done.\n") + ("Card #" + card.id + ": " + card.title + "\n" + (card.note ?? "") + "\n\n" + a.text) });
+      : await workspaceCall<JobStatus>(logger, dev, { do: "start", run, ws, coding, by, card: { id: card.id, title: card.title }, ...(target.direct && !(flow.copy?.dev === dev && flow.copy.ws === ws) ? {} : { tree: copyKey(t.id, card.id) }), ...(latest && latest.dev === dev && latest.ws === ws ? { previous: latest.run } : {}), ...(dev === loadConfig().deviceId && pictures.length ? { images: pictures } : {}), text: ("Card #" + card.id + ": " + card.title + "\n" + (card.note ?? "") + "\n\n" + a.text) });
+    if (result.own) flow.copy = { dev, ws };
     if (result.thread && work.thread !== result.thread) {
       work.thread = result.thread;
       change(t, card, by, "started work in " + name + " on " + device);
@@ -141,15 +155,15 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     const links = t.channelWorkspaces ?? [];
     const workspaces = links.length ? await channelStatus(links, loadConfig().deviceId) : [];
     return {
-      channel: t.title, topic: t.topic, rules: t.channelRules ?? DEFAULT_RULES, workspaces,
-      board: boardText(t.board ?? [], { done: 5, note: 100, max: 3200 }),
+      channel: t.title, topic: t.topic, ...(t.lead ? { coordinator: t.attendance?.[t.lead] ? personas.get(t.lead)?.name : undefined } : {}), rules: t.channelRules ?? DEFAULT_RULES, workspaces,
+      board: boardText(t.board ?? [], { done: 5, note: 100, max: 3200, rules: t.channelRules ?? DEFAULT_RULES }),
       working: (t.board ?? []).flatMap((c) => c.flow?.active ? [{ card: c.id, ...c.flow.active }] : []).slice(0, 15),
       notes: (t.shared ?? []).slice(0, 10).map((n) => ({ id: n.id, title: n.title })), moreNotes: Math.max(0, (t.shared?.length ?? 0) - 10),
       openPolls: allPolls(t).filter((x) => !x.poll.closedAt).slice(0, 5).map(({ poll }) => ({ id: poll.id, question: poll.question.slice(0, 150), votes: poll.votes.length })),
       tools: [
         "work.start {title, task} for something new, {card, task} for a card. The worker sees nothing of this channel. A busy workspace queues it. You are not needed while it works.",
-        "What follows happens by itself: changes become a revision, a reviewer is called, then a tester when the rules want one, and the card is done. If something is wrong, it comes back to whoever did it.",
-        "work.look {card}: everything on a card, with the changes to review. work.review {card, pass, text}: your verdict; with tested: true after a test run (work.start with tests: the revision).",
+        "What follows happens by itself: each card has its own copy of the project, so cards can run at the same time. The changes become a revision, a reviewer is called, and when the card is done they are merged into the workspace and the copy is deleted. If something is wrong, it comes back to whoever did it.",
+        "work.look {card}: everything on a card, with the changes to review. work.review {card, pass, text}: your verdict.",
         "work.tell {card, text}: something for your worker while it runs. work.stop {card}: end it. work.share {card, revision, workspace}: bring a revision to another linked workspace.",
         "chat.poll: the preferred way to vote on anything. chat.notes: decisions and facts to keep. chat.board: the cards. chat.asset: a card's files. chat.threads: the threads.",
       ],
@@ -176,6 +190,12 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     const patch = latest ? await told(workspaceCall<PatchChunk>(logger, latest.dev, { do: "patch", run: latest.run, offset: a.offset })) : undefined;
     return { ...(a.offset === 0 ? short(detail(t, c, by)) : {}), ...(worker ? { worker: "note" in worker ? { state: worker.state, report: worker.note?.slice(0, 1500) } : worker } : {}),
       ...(patch ? { changes: "data" in patch ? { revision: latest!.no, text: Buffer.from(patch.data, "base64").toString("utf8"), next: patch.next } : patch } : {}) };
+  }
+  if (a.action === "nudge") {
+    if (by.id !== YOU) throw new Error("Name them with @ instead");
+    if (work) throw new Error("A worker is on it already");
+    if (!handoff.nudge?.(logger, t, c)) throw new Error("Nobody could be called: give the card to an agent of this channel, or resume the channel");
+    return detail(t, c, by);
   }
   if (a.action === "stop") {
     if (!work) return { state: "ended", note: `Nothing is running on #${c.id}: its last worker has already ended. There is nothing to stop.` };
@@ -205,13 +225,13 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     settle(t, c, work, result, by, a.action === "publish" ? a.text : undefined);
     return detail(t, c, by);
   }
-  if (!("revision" in a) && a.action !== "review" && a.action !== "qa") throw new Error("Unknown card action");
+  if (!("revision" in a) && a.action !== "review") throw new Error("Unknown card action");
   const at = a.revision ?? c.flow?.revisions?.at(-1)?.no, revision = c.flow?.revisions?.find((r) => r.no === at);
   if (!revision) throw new Error("Revision not found");
   if (a.action === "diff") return { ...await workspaceCall<PatchChunk>(logger, revision.dev, { do: "patch", run: revision.run, offset: a.offset }) };
   if (a.action === "share") {
     const target = workspace(t, a.dev, a.ws);
-    if (target.dev === revision.dev && target.ws === revision.ws) throw new Error("The changes are already in the source workspace");
+    if (target.dev === revision.dev && target.ws === revision.ws) throw new Error(revision.own ? "They go into this workspace by themselves when the card is done" : "The changes are already in the source workspace");
     const transferred = await workspaceCall<CarryResult>(logger, a.dev, { do: "apply", run: revision.run, ws: a.ws, source: revision.dev, ...(a.transfer === "branch" ? { branch: true } : {}) });
     change(t, c, by, transferred.conflicts.length ? "shared with conflicts" : "shared a revision", "Revision " + revision.no + " to " + target.name + " on " + target.device);
     return transferred;
@@ -231,20 +251,15 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     if (by.id !== YOU && by.id !== comment.by.id && by.id !== revision.by.id) throw new Error("Only a participant in the review or the person can resolve this");
     comment.resolved = a.resolved;
     change(t, c, by, a.resolved ? "resolved a review thread" : "reopened a review thread");
-  } else if (a.action === "review" || a.action === "qa") {
+  } else if (a.action === "review") {
     if (c.state === "done") throw new Error("Reopen the card before changing its approvals");
-    if (c.flow?.revisions?.at(-1)?.no !== at) throw new Error("Review or test the current revision");
-    allowed(t, by, a.action, revision);
-    if (work && a.action === "qa") throw new Error("Your test run is not over yet: you are called when it ends");
-    if (a.action === "qa" && a.pass && by.id !== YOU && !c.flow?.qaRuns?.some((r) => r.revision === at && r.by === by.id)) {
-      throw new Error("Run QA on this exact revision and release the run before recording a pass");
-    }
-    review.decisions = review.decisions.filter((x) => x.by.id !== by.id || x.kind !== a.action);
-    review.decisions.push({ by, at: Date.now(), kind: a.action, pass: a.pass, text: a.text });
-    if (!a.pass) c.state = "doing";
-    else if (a.action === "qa" || !blockers({ ...(t.channelRules ?? DEFAULT_RULES), qa: 0 }, revision, review).length && (t.channelRules?.qa ?? 0) > 0) c.state = "qa";
-    change(t, c, by, a.action === "review" ? a.pass ? "approved the revision" : "requested changes" : a.pass ? "passed QA" : "failed QA", a.text);
-    return { ...detail(t, c, by), next: decided(logger, t, c, by, a.action, a.pass, a.text) };
+    if (c.flow?.revisions?.at(-1)?.no !== at) throw new Error("Review the current revision");
+    allowed(t, by, revision);
+    review.decisions = review.decisions.filter((x) => x.by.id !== by.id);
+    review.decisions.push({ by, at: Date.now(), pass: a.pass, text: a.text });
+    if (!a.pass && !work) c.state = "doing";
+    change(t, c, by, a.pass ? "approved the revision" : "requested changes", a.text);
+    return { ...detail(t, c, by), next: decided(logger, t, c, by, a.pass, a.text) };
   }
   return detail(t, c, by);
 }

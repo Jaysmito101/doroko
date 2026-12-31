@@ -26,7 +26,7 @@ const but = (paths: string[]) => {
 };
 
 /** Line endings the way the owner's git writes them here: git.ts turns the conversion off, which would make every file differ on Windows. */
-async function eol(root: string): Promise<string[]> {
+export async function eol(root: string): Promise<string[]> {
   const set = (await runGit(root, ["config", "--get-all", "core.autocrlf"], { allowFail: true })).trim().toLowerCase().split(/\s+/).slice(0, -1).pop() ?? ""; // the last one is git.ts's own
   return ["-c", `core.autocrlf=${/^(true|yes|on|1)$/.test(set) ? "true" : set === "input" ? "input" : "false"}`];
 }

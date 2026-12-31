@@ -580,14 +580,15 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         const label = (x: unknown, max: number): x is string => typeof x === "string" && !!x.trim() && x.length <= max && !CTRL.test(x);
         for (const w of p.workspaces) {
           if (!isObj(w) || typeof w.dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(w.dev) || typeof w.ws !== "string" || !ID.test(w.ws)
-            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role))
+            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role)) || w.direct !== undefined && w.direct !== true
             || workspaces.some((x) => x.dev === w.dev && x.ws === w.ws)) return null;
-          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}) });
+          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}), ...(w.direct ? { direct: true as const } : {}) });
         }
       }
       const rules = p.rules === undefined ? undefined : flowRules(p.rules);
       if (rules === null) return null;
-      const more = { agents, ...(rules ? { rules } : {}), ...(p.workspaces !== undefined ? { workspaces } : {}), ...(typeof p.topic === "string" ? { topic: p.topic.trim() } : {}) };
+      if (p.lead !== undefined && p.lead !== "" && !(typeof p.lead === "string" && HEX16.test(p.lead))) return null; // "": nobody
+      const more = { agents, ...(p.lead !== undefined ? { lead: p.lead } : {}), ...(rules ? { rules } : {}), ...(p.workspaces !== undefined ? { workspaces } : {}), ...(typeof p.topic === "string" ? { topic: p.topic.trim() } : {}) };
       if (method === "channel.set") return typeof p.thread === "string" && HEX16.test(p.thread) ? { thread: p.thread, ...more } : null;
       return typeof p.name === "string" && p.name.length <= 80 && channelName(p.name) ? { name: channelName(p.name), ...more } : null;
     }

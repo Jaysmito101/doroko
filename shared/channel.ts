@@ -1,4 +1,4 @@
-import type { CardFlow } from "./channelflow.ts";
+import { type CardFlow, type Next, type Rules, DEFAULT_RULES, nextStep, stuck } from "./channelflow.ts";
 import type { CarryLook } from "./carry.ts";
 import { YOU } from "./follow.ts";
 
@@ -12,7 +12,7 @@ export const CHANNEL_AGENT = "channel";
 export const CHANNEL = { name: 40, topic: 250, members: 30, workspaces: 12, role: 60 } as const;
 
 /** Only ids select a workspace. The labels also let a person recognise it while its device is offline. */
-export type ChannelWorkspace = { dev: string; ws: string; device: string; name: string; role?: string };
+export type ChannelWorkspace = { dev: string; ws: string; device: string; name: string; role?: string; /** Workers change the folder itself, not a copy for each card (daemon/cardtrees.ts). */ direct?: true };
 export type WorkspaceInfo = { repo: boolean; keys: string[]; commits: string[]; branch: string; changes: number; busy: boolean };
 /** Never send remote URLs, paths or credentials to the other device. */
 export const workspaceInfo = ({ repo, remotes, commits, branch, changes, busy }: CarryLook): WorkspaceInfo =>
@@ -31,16 +31,16 @@ export const channelName = (s: string): string =>
   s.normalize("NFC").toLowerCase().replace(/[\s.,/\\]+/g, "-").replace(/[^\p{L}\p{M}\p{N}_-]/gu, "").replace(/-{2,}/g, "-").slice(0, CHANNEL.name).replace(/^-+|-+$/g, "");
 
 /**
- * Its board: cards in three columns, kept with the channel (never with a side thread). The person and every member add, take and move
+ * Its board: cards in four columns, kept with the channel (never with a side thread). The person and every member add, take and move
  * them; only the person deletes one.
  */
-export const CARD_STATES = { todo: "To do", doing: "Doing", review: "Review", qa: "QA", done: "Done" } as const;
+export const CARD_STATES = { todo: "To do", doing: "Doing", review: "Review", done: "Done" } as const;
 export type CardState = keyof typeof CARD_STATES;
 export const PRIORITIES = { urgent: "Urgent", high: "High", medium: "Medium", low: "Low" } as const;
 export type Priority = keyof typeof PRIORITIES;
 /** A picture, video or document on a card, kept on the channel's device like the media of a reply (chat.media serves it). */
 export type CardFile = { id: string; kind: "image" | "video" | "document"; name: string; mime: string; size: number };
-export type Card = { flow?: CardFlow; /** A number, counted up in its channel. */ id: string; title: string; priority?: Priority; note?: string; files?: CardFile[]; state: CardState; /** Whose it is: an agent, or the person (YOU). */ who?: { id: string; name: string }; /** When it last changed. */ at: number; /** Who did what, oldest first. Kept on the device; read with channel.history. */ log?: CardEvent[] };
+export type Card = { flow?: CardFlow; /** A number, counted up in its channel. */ id: string; title: string; priority?: Priority; note?: string; files?: CardFile[]; state: CardState; /** Whose it is: an agent, or the person (YOU). */ who?: { id: string; name: string }; /** When it last changed. */ at: number; /** Who did what, oldest first. Kept on the device; read with channel.history. */ log?: CardEvent[]; /** Only as it is sent around. */ next?: Next & { stuck?: true } };
 /** `text`: the title or note as it was written then, shortened. */
 export type CardEvent = { at: number; by: { id: string; name: string }; what: string; text?: string };
 export type CardChange = { /** Leave out for a new card. */ id?: string; title?: string; /** Empty: none. */ note?: string; state?: CardState; /** null: none. */ priority?: Priority | null; /** null: nobody. */ who?: { id: string; name: string } | null; add?: CardFile[]; /** Files to take off it, by id. */ drop?: string[]; remove?: true };
@@ -73,7 +73,29 @@ function eventsOf(was: Card | undefined, now: Card): { what: string; text?: stri
 /** An event as a line: "Annika took it", when somebody gave it to themselves. */
 export const eventText = (e: CardEvent) => e.what === `gave it to ${e.by.name}` ? "took it" : e.by.id !== YOU && e.what === "gave it to You" ? "gave it to you" : e.what;
 /** The board as it is sent around: without what is only read card by card. */
-export const boardView = (board: Card[]): Card[] => board.map(({ log: _log, flow, ...c }) => ({ ...c, ...(flow ? { flow: { active: flow.active, revisions: flow.revisions?.slice(-1) } } : {}) }));
+export const boardView = (board: Card[], rules: Rules = DEFAULT_RULES): Card[] => board.map((card) => {
+  const { log: _log, flow, ...c } = card, next = nextStep(card, rules);
+  return { ...c, ...(flow ? { flow: { active: flow.active, revisions: flow.revisions?.slice(-1) } } : {}), ...(next ? { next: { ...next, ...(stuck(card, next) ? { stuck: true as const } : {}) } } : {}) };
+});
+/** Boards of 0.5.46 and before had a QA column, testers and their verdicts. True when something was changed. */
+export function withoutQA(t: { board?: Card[]; channelRules?: Rules }): boolean {
+  let did = false;
+  const r = t.channelRules as (Rules & { qa?: number; testers?: string[] }) | undefined;
+  if (r && ("qa" in r || "testers" in r)) { delete r.qa; delete r.testers; did = true; }
+  for (const c of t.board ?? []) {
+    if ((c.state as string) === "qa") { c.state = "review"; did = true; }
+    const f = c.flow as (CardFlow & { qaRuns?: unknown; active?: { qa?: number } }) | undefined;
+    if (!f) continue;
+    if (f.qaRuns) { delete f.qaRuns; did = true; }
+    if (f.active && "qa" in f.active) { delete f.active.qa; did = true; }
+    if (f.asked?.who.some((x) => typeof x === "string")) { delete f.asked; did = true; }
+    for (const x of Object.values(f.reviews ?? {})) {
+      const l = x.decisions as (typeof x.decisions[number] & { kind?: string })[];
+      if (l.some((d) => d.kind)) { x.decisions = l.filter((d) => d.kind !== "qa").map(({ kind: _kind, ...d }) => d); did = true; }
+    }
+  }
+  return did;
+}
 /** The board after one change. On a full one, the card finished longest ago makes room for a new one. */
 export function changeBoard(board: Card[], c: CardChange, by: CardEvent["by"], at: number, newId: string): Card[] {
   const had = c.id ? board.find((x) => x.id === c.id) : undefined, title = c.title?.replace(/\s+/g, " ").trim(), note = c.note?.trim();
@@ -96,12 +118,13 @@ export function changeBoard(board: Card[], c: CardChange, by: CardEvent["by"], a
   return fits([...board.filter((x) => x !== oldest), card]);
 }
 /** The board as agents read it: open cards first, then what was finished last. */
-export function boardText(board: Card[], o: { done: number; note: number; max: number }): string {
+export function boardText(board: Card[], o: { done: number; note: number; max: number; /** With these, what each waits for. */ rules?: Rules }): string {
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s;
-  const cards = [...inColumn(board, "doing"), ...inColumn(board, "review"), ...inColumn(board, "qa"), ...inColumn(board, "todo"), ...inColumn(board, "done").slice(0, o.done)], lines: string[] = [];
+  const cards = [...inColumn(board, "doing"), ...inColumn(board, "review"), ...inColumn(board, "todo"), ...inColumn(board, "done").slice(0, o.done)], lines: string[] = [];
   let size = 0;
   for (const c of cards) {
-    const l = `- #${c.id} [${c.state}${c.priority ? `, ${c.priority}` : ""}] ${c.who ? c.who.name : "nobody"}: ${c.title}${c.note && o.note ? ` (${cut(c.note.replace(/\s+/g, " "), o.note)})` : ""}${c.files?.length ? ` [files: ${c.files.map((f) => cut(f.name, 60)).join(", ")}]` : ""}`;
+    const next = o.rules && nextStep(c, o.rules);
+    const l = `- #${c.id} [${c.state}${c.priority ? `, ${c.priority}` : ""}] ${c.who ? c.who.name : "nobody"}: ${c.title}${c.note && o.note ? ` (${cut(c.note.replace(/\s+/g, " "), o.note)})` : ""}${c.files?.length ? ` [files: ${c.files.map((f) => cut(f.name, 60)).join(", ")}]` : ""}${next ? ` -> ${next.text}` : ""}`;
     if ((size += l.length + 1) > o.max) { lines.push(`- … and ${cards.length - lines.length} more`); break; }
     lines.push(l);
   }
