@@ -927,7 +927,7 @@ function armContinuation(logger: Logger, t: Thread) {
         if (next) { later(next); return; }
       }
       if (ownerPolicy().readOnly) throw new Error("this device is read-only");
-      if (t.running || agentlock.all().length >= agentPolicy().max) {
+      if (t.running || agentlock.full()) {
         later({ ...wait, kind: "busy", at: Date.now() + 30_000 }); return;
       }
       const original = turn.participating ? t.turnList.slice(0, t.turnList.indexOf(turn)).findLast((x) => x.message) :

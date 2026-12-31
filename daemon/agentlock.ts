@@ -10,9 +10,9 @@ export type Scope = "channel" | "all";
 type Holder = { mode: string; ws: string; root?: string; scope?: Scope; /** Only waiting for a helper, which counts instead. */ paused?: boolean };
 const holders = new Map<string, Holder>();
 
-export const MAX_AGENTS = 8;
 const working = () => [...holders.values()].filter((h) => !h.paused);
-export const full = () => working().length >= agentPolicy().max;
+/** Only when the person set a limit (`agents.max`). */
+export const full = () => { const { max } = agentPolicy(); return max > 0 && working().length >= max; };
 
 function rootOf(ws: string) {
   try {

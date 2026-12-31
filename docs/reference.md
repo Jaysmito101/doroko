@@ -297,7 +297,7 @@ The workspace **Agent** tab has two modes: full-access **Chat** and **Continuous
 device. Agent sessions are off by default and can only be enabled on the device itself, from its own terminal: `doroko agents on` (and `doroko agents off`).
 **Quick switcher:** press Ctrl+K (Cmd+K on a Mac), or tap Search in the navigation (phones included), and type to jump to a page, a device, a workspace, its Git or Agent tab, or the daemon log; inside a workspace it also finds files and folders by name. On a keyboard, `/` opens it too, and `g` then `f`, `g` or `a` jumps to a workspace's Files, Git or Agent tab (`g` then `d` goes to Devices, `g` then `c` to the Calendar). These single keys are ignored while you are typing in a field.
 
-The device's agent limit controls how many jobs can run at once. Chat and continuous development share the provider's model and effort picker.
+As many agents run at once as there is work for. To cap a device, set `doroko policy set agents.max <1-100>` there (0 takes the cap away again). Chat and continuous development share the provider's model and effort picker.
 
 - Conversations are threads, saved on the device (`agent-threads/` in its config folder), listed newest first, and deletable (deleting removes the
   conversation and its attached images from the device). Claude Code, Codex and opencode continue their own sessions; Antigravity gets the earlier turns

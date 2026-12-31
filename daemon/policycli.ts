@@ -151,7 +151,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   "agents.remoteShell": { type: "bool", help: "agents on your other devices may run commands here, each approved by you where the agent runs (default off; also needs the remote shell on, and the device not read-only)" },
   "agents.remoteFiles": { type: "bool", help: "agents on your other devices may send files into a workspace here, each approved by you where the agent runs (default off; never on a read-only device; secrets, .git and paths outside the workspace are refused)" },
   "agents.remoteMessages": { type: "bool", help: "agents on your other devices may send messages to agents here, each approved by you where the agent runs (default off; also needs agent sessions on)" },
-  "agents.max": { type: "int", help: "how many agents may run at once, each in its own workspace (1-8, default 3)" },
+  "agents.max": { type: "int", help: "how many agents may run at once (1-100, default 0 = no limit)" },
   "agents.usageEvery": { type: "int", help: "agents are told how their plan's limits stand each time another this many percent are used (0-50, default 10; 0 = never)" },
   "browser.enabled": { type: "bool", help: "the dashboard may open a remote browser on this device: a headless browser here that can reach this device's own services and network (default off)" },
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
@@ -162,7 +162,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   readOnly: { type: "bool", help: "the dashboard cannot change anything on this device (default off)" },
   gitNetwork: { type: "bool", help: "the dashboard may trigger git fetch/pull/push/clone and network-backed submodule actions (default on)" },
 };
-const parseCount = (v: string, lo: number, hi: number) => { const n = Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`"${v}" is not a whole number from ${lo} to ${hi}`); return n; };
+const parseCount = (v: string, lo: number, hi: number) => { const n = Number(v); if (!v.trim() || !Number.isInteger(n) || n < lo || n > hi) throw new Error(`"${v}" is not a whole number from ${lo} to ${hi}`); return n; };
 const parseBool = (v: string) => { const t = v.toLowerCase(); if (["true", "on", "yes", "1"].includes(t)) return true; if (["false", "off", "no", "0"].includes(t)) return false; throw new Error(`"${v}" is not on/off (true/false)`); };
 
 /** Effective value of one key (what the daemon actually enforces). */
@@ -192,7 +192,7 @@ export function getKey(key: string): unknown {
 export function setKey(key: string, value: string) {
   const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
   if (k.type === "paths") throw new Error(`${key} holds folders: use ${key === "allowedRoots" ? "doroko allow / disallow" : "doroko deny / undeny"}`);
-  const v = key === "agents.usageEvery" ? parseCount(value, 0, 50) : k.type === "int" ? parseCount(value, 1, 8) : parseBool(value);
+  const v = key === "agents.usageEvery" ? parseCount(value, 0, 50) : k.type === "int" ? parseCount(value, 0, 100) : parseBool(value);
   const p = readPolicy();
   const [a, b] = key.split(".");
   if (b) p[a!] = { ...(p[a!] && typeof p[a!] === "object" ? p[a!] : {}), [b]: v }; else p[a!] = v;
@@ -223,7 +223,7 @@ export function describePolicy(): string {
     `Other devices' agents: send files here      ${a.remoteFiles ? (!o.readOnly ? "ALLOWED (each file approved where the agent runs)" : "on in config, but blocked by the read-only setting") : "off"}`,
     `Other devices' agents: message agents here  ${a.remoteMessages ? (a.enabled && !o.readOnly ? "ALLOWED (each message approved where the agent runs)" : "on in config, but blocked by the agent sessions / read-only settings") : "off"}`,
     `Exposed ports     ${tunnelPolicy().ports.length ? tunnelPolicy().ports.map((x) => `127.0.0.1:${x}`).join(", ") + "  (your other devices can tunnel to these; change with: doroko expose / unexpose)" : "none (no service on this device can be reached through a tunnel)"}`,
-    `Agents at once     up to ${a.max}, one per workspace (change with: doroko policy set agents.max <1-8>)`,
+    `Agents at once     ${a.max ? `up to ${a.max}` : "no limit"} (change with: doroko policy set agents.max <0-100>, 0 = no limit)`,
     `Limits reminders   ${a.usageEvery ? `agents are told at every ${a.usageEvery}% used` : "off"} (change with: doroko policy set agents.usageEvery <0-50>)`,
     `Remote desktop     ${d.enabled ? "ON (dashboard can request screen sharing)" : "off (local opt-in required)"}`,
     `Remote control     ${d.control ? "ON (dashboard can use this device's mouse and keyboard while sharing)" : "off (view only)"}`,

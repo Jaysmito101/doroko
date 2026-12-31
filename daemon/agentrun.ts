@@ -12,7 +12,7 @@ import { usageNote } from "./usagenotes.ts";
 
 /** Agent CLI sessions use full provider permissions and the same environment as a new terminal (see agentenv.ts).
  * Sessions remain opt-in per device, with fixed argv and a concurrency cap; output is never cut off (the newest 256 KB is kept for display). Prompts go on stdin, never on the command line. */
-const MAX_RUNS = 2, OUT_CAP = 256 * 1024, KEEP = 20;
+const OUT_CAP = 256 * 1024, KEEP = 20;
 
 export const AGY_SETTINGS = JSON.stringify({ agentMode: "accept-edits", toolPermission: "always-proceed", enableTerminalSandbox: false, allowNonWorkspaceAccess: true });
 export const OPENCODE_FULL_ACCESS = JSON.stringify({ permission: { "*": "allow" } });
@@ -34,7 +34,7 @@ export function list() { return [...runs.values()].sort((a, b) => b.startedAt - 
 
 export function start(logger: Logger, wsId: string, agent: string, prompt: string, options: { model?: string; effort?: string } = {}) {
   if (!agentPolicy().enabled) throw new Error("agent sessions are disabled on this device (enable them there with: doroko agents on)");
-  if ([...runs.values()].filter((r) => r.endedAt === 0).length >= MAX_RUNS) throw new Error("too many agent runs in progress");
+  if (agentlock.full()) throw new Error("too many agent runs in progress");
   const c = CONNECTORS.find((x) => x.id === agent);
   const bin = c && findBinary(c);
   if (!bin) throw new Error("agent not installed");

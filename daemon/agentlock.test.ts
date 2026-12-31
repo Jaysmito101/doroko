@@ -46,16 +46,14 @@ test("files being moved in keep everybody out for that moment", () => {
   expect(() => lock.claim("c", "channel work", "frontend", "channel")).toThrow("workspace is busy");
 });
 
-test("releasing frees the workspace; the device limit (default 3) caps how many run at once", () => {
-  lock.claim("a", "chat", "w1"); lock.claim("b", "chat", "w2"); lock.claim("c", "chat", "w3");
-  expect(() => lock.claim("d", "chat", "w4")).toThrow(/too many agent runs in progress \(this device runs at most 3/);
-  lock.release("a");
-  lock.claim("d", "chat", "w1");
-  expect(lock.all().length).toBe(3);
+test("as many run at once as there is work for, unless the owner set a limit", () => {
+  for (let i = 0; i < 40; i++) lock.claim(`r${i}`, "chat", `w${i}`);
+  expect(lock.all().length).toBe(40); expect(lock.full()).toBe(false);
+  for (let i = 0; i < 40; i++) lock.release(`r${i}`);
 });
 
-test("the owner sets the limit with `agents.max` (1-8); anything else is refused", async () => {
-  expect(policy.agentPolicy().max).toBe(3);
+test("the owner sets the limit with `agents.max` (0: none); anything else is refused", async () => {
+  expect(policy.agentPolicy().max).toBe(0);
   cli.setKey("agents.max", "1");
   await Bun.sleep(600);
   expect(policy.agentPolicy().max).toBe(1);
@@ -65,7 +63,8 @@ test("the owner sets the limit with `agents.max` (1-8); anything else is refused
   cli.setKey("agents.max", "5");
   await Bun.sleep(600);
   expect(cli.getKey("agents.max")).toBe(5);
-  for (const bad of ["0", "9", "2.5", "many", ""]) expect(() => cli.setKey("agents.max", bad)).toThrow(/whole number from 1 to 8/);
+  for (const bad of ["-1", "101", "2.5", "many", ""]) expect(() => cli.setKey("agents.max", bad)).toThrow(/whole number from 0 to 100/);
+  cli.setKey("agents.max", "0"); await Bun.sleep(600); expect(lock.full()).toBe(false);
   expect(cli.KEYS["agents.max"]?.type).toBe("int");
 });
 
