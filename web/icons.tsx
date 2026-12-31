@@ -90,6 +90,7 @@ const P: Record<string, string> = {
 };
 
 export type IconName = keyof typeof P;
+export const ICON_NAMES: IconName[] = Object.keys(P);
 
 export function Icon({ name, size = 18, class: cls }: { name: IconName; size?: number; class?: string }) {
   return (

@@ -38,6 +38,7 @@ const RemoteShellPage = lazy(() => import("./terminal.tsx").then((m) => m.Remote
 const RemoteDesktopPage = lazy(() => import("./remote-desktop.tsx").then((m) => m.RemoteDesktopPage));
 const BrowserPage = lazy(() => import("./browser.tsx").then((m) => m.BrowserPage));
 const UsagePage = lazy(() => import("./usagepage.tsx").then((m) => m.UsagePage));
+const DesignPage = lazy(() => import("./design.tsx").then((m) => m.DesignPage));
 const Login = lazy(() => import("./login.tsx").then((m) => m.Login));
 const Landing = lazy(() => import("./landing.tsx").then((m) => m.Landing));
 
@@ -71,6 +72,7 @@ function Shell({ user, onLogout }: { user: string; onLogout: () => void }) {
   else if (a === "calendar") page = <CalendarPage view={route.q.get("view") ?? "agenda"} />;
   else if (a === "learn") page = <LearnPage route={route} />;
   else if (a === "usage") page = <UsagePage />;
+  else if (a === "design") page = <DesignPage part={route.q.get("part") ?? undefined} />;
   else if (a === "personalities") page = <PersonalitiesPage route={route} />;
   else if (a === "d" && b && c === "tools") page = <ToolsPage key={b} devId={b} tab={route.q.get("tab") ?? "tools"} />;
   else if (a === "d" && b && c === "logs") page = <LogsPage key={b} id={b} level={route.q.get("level") ?? undefined} />;

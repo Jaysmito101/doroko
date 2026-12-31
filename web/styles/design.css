@@ -1,0 +1,12 @@
+/* The design page (design.tsx, #/design). */
+.ds-tokens { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--sp-2); }
+.ds-token { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); overflow: hidden; }
+.ds-sample { display: flex; align-items: center; height: 56px; padding: 0 var(--sp-3); border-bottom: 1px solid var(--border); }
+.ds-sample:has(.ds-swatch) { padding: 0; }
+.ds-swatch { flex: 1; align-self: stretch; }
+.ds-bar { height: var(--sp-4); background: var(--accent); }
+.ds-box { width: 48px; height: 32px; border: 1px solid var(--border-strong); background: var(--surface-2); }
+.ds-words { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: var(--sp-2) var(--sp-3); }
+.ds-words > .truncate { max-width: 100%; }
+.ds-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: var(--sp-2); }
+.ds-icon { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); min-width: 0; padding: var(--sp-3) var(--sp-1); border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); text-align: center; overflow-wrap: anywhere; }

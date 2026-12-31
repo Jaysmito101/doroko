@@ -12,6 +12,13 @@ devices: the server keeps reporting the old version as current and nothing updat
   forces every older daemon to update before it can connect (`shared/version.test.ts` checks the bookkeeping).
 - Web-only (`web/`) and server-only (`server/`) changes do not need a daemon version bump.
 
+## Anything people see follows the design system
+
+Before changing `web/`, read `docs/design.md`: which component and which value to use when. `#/design` in the app shows all of them.
+
+- Build from `web/ui.tsx` and the values in `web/styles/tokens.css`. No handmade colours, text sizes, corners, spacing or bare `<button>`s.
+- `bun scripts/design-check.ts` says what breaks that; `bun test web/design.test.ts` fails on it. Never edit `web/design-baseline.json` by hand.
+
 ## Before committing
 
 - `bun run typecheck` must be clean.
