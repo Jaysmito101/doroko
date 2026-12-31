@@ -20,7 +20,7 @@ function useWidth() {
 }
 
 /** A plot whose nearest mark is picked with the pointer or the arrow keys, and described in a small box above it. */
-function Plot({ label, height, count, x, tip, children }: {
+export function Plot({ label, height, count, x, tip, children }: {
   label: string; height: number; count: number; x: (i: number, w: number) => number; tip: (i: number) => ComponentChildren;
   children: (w: number, at: number | null) => ComponentChildren;
 }) {
@@ -94,7 +94,7 @@ export function HintChart({ hunts }: { hunts: MentorHunt[] }) {
   </figure>;
 }
 
-function Table({ head, rows }: { head: string[]; rows: string[][] }) {
+export function Table({ head, rows }: { head: string[]; rows: string[][] }) {
   return <Disclosure title="Show as a table" flat><div class="lc-table"><table>
     <thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody>

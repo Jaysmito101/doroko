@@ -22,6 +22,12 @@ type Now = AgentUsageWindow & { used: number };
 /** How they stand now: one that began anew since it was read is empty. */
 const current = (windows: AgentUsageWindow[], now: number): Now[] => windows.map((w) => w.resetsAt && w.resetsAt <= now ? { label: w.label, usedPercent: 0, used: 0 } : { ...w, used: w.usedPercent });
 
+/** How much of the fullest limit of this coding agent is used, as far as it is known. */
+export function usedNow(agent: string, now = Date.now()): number {
+  const u = knownUsage(agent);
+  return u && now - u.checkedAt <= OLD ? Math.max(0, ...current(u.windows, now).map((w) => w.used)) : 0;
+}
+
 const HOUR = 3600_000;
 /** How long the window is, by its name. */
 const lengthOf = (label: string) => /week/i.test(label) ? 168 * HOUR : /\bdaily\b/i.test(label) ? 24 * HOUR : /session/i.test(label) ? 5 * HOUR : Number(/\b(\d+) hours?\b/i.exec(label)?.[1] ?? 0) * HOUR;

@@ -16,8 +16,8 @@ export type RoomFile = { path: string; size: number; at: number };
 /** How often it may go looking for something to say, a day: never (nor follow chats), rarely, sometimes, often. */
 export const SPEAK = [0, 3, 8, 20] as const;
 export type Speak = 0 | 1 | 2 | 3;
-/** Times of its own a day, by how much it speaks up, and how far apart: mostly for the other agents. */
-export const OWN_TIME = { day: [0, 2, 3, 5], gap: 2 * 3600_000 } as const;
+/** Times of its own a day, by how much it speaks up, and how far apart: for the person and the other agents, not for work. Reading chats is counted apart. */
+export const OWN_TIME = { day: [0, 3, 8, 16], gap: [0, 3 * 3600_000, 90 * 60_000, 40 * 60_000], /** Between two agents who write to the person of their own accord. */ person: 40 * 60_000, /** One they did not answer is followed by another only after this, and then by none. */ again: 48 * 3600_000, /** Percent of the plan: what is left is for work. */ used: 80 } as const;
 
 /** Where a reply on a desk was asked for. */
 export type DeskPlace = { thread: string; title: string; ws: string; wsName: string; /** Another device's chat. */ device?: string; /** A channel (shared/channel.ts): it has no workspace, so an agent's helper works on the agent's own device. */ channel?: true };

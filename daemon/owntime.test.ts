@@ -33,10 +33,30 @@ test("with others around, its own time is mostly for them: somebody is on its mi
   d.desk.looks = []; const had = n(); desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had); // it just had some
   d.desk.ownTime = [now - 3 * 3600_000]; d.desk.looks = []; desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had + 1);
   const told = readFileSync(asked, "utf8"); expect(told).toContain("Benno is on your mind"); expect(told).toContain('"to": "@Benno", "where": "private"'); expect(told).toContain(B.firstTake(p.id, b)); expect(told).not.toContain("[How you take to");
-  d.desk.ownTime = [now - 9 * 3600_000, now - 5 * 3600_000]; d.desk.looks = []; desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had + 1); // enough for a day
+  d.desk.ownTime = [now - 20 * 3600_000, now - 9 * 3600_000, now - 5 * 3600_000]; d.desk.looks = []; desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had + 1); // enough for a day
   d.desk.ownTime = []; d.desk.looks = []; d.desk.speak = 0; desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had + 1); // the person wants it quiet
   d.desk.speak = 1; desks.talk(log, d, { prompt: "What do you make of Benno?" }); await quietFor(); expect(readFileSync(asked, "utf8")).toContain(`[How you take to those you have no notes on yet. A gut feeling, not a fact about them, and nobody needs to be told: ${B.firstTake(p.id, b)}`);
 }, 30_000);
+
+test("it writes to the person just to talk while they are around, once until they answer, and leaves the plan for work", async () => {
+  const usage = await import("./agentusage.ts"), d = [...chat.kit.threads.values()].find((t) => t.desk && t.title === "Annika")! as any, H = 3600_000, now = Date.now(), n = () => d.turnList.length;
+  const quietFor = async () => { for (let i = 0; i < 400 && (d.running || d.turnList.at(-1)!.state === "running"); i++) await Bun.sleep(25); }, said = (own: boolean, at: number, text = "x") => ({ id: Math.random().toString(16).slice(2, 14), prompt: own ? "" : text, attachments: [], startedAt: at, endedAt: at, state: "done", blocks: own ? [{ k: "text", text }] : [], rev: 0, ...(own ? { via: "round", participating: true, persona: { id: d.desk.persona, name: "Annika" } } : {}) });
+  d.turnList = [said(false, now - 5 * H)]; expect(desks.mayWritePerson(d, now)).toBe(false); // not around
+  d.turnList = [said(false, now - H)]; expect(desks.mayWritePerson(d, now)).toBe(true);
+  d.turnList.push(said(true, now - H / 2)); expect(desks.mayWritePerson(d, now)).toBe(false); // not answered yet
+  const other = chat.kit.threads.get(chat.createChannel(log, { name: "near", agents: [] }).id)! as any; other.turnList.push(said(false, now - H)); d.turnList = [said(false, now - 90 * H), said(true, now - 80 * H)]; expect(desks.mayWritePerson(d, now)).toBe(true);
+  d.turnList.push(said(true, now - 60 * H)); expect(desks.mayWritePerson(d, now)).toBe(false); // twice is enough
+  d.turnList = [said(false, now - H)]; d.desk.speak = 2; d.desk.ownTime = []; d.desk.looks = []; let had = n();
+  const plan = spyOn(usage, "knownUsage").mockReturnValue({ checkedAt: now, windows: [{ label: "Weekly", usedPercent: 85 }] } as any); desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had); plan.mockRestore();
+  desks.tick(log, now, () => 0); await quietFor(); const told = readFileSync(asked, "utf8"); expect(told).toContain("You feel like talking to the person, not about work"); expect(told).toContain("never mention that they were silent or away");
+  had = n(); expect(d.desk.looks).toEqual([]); expect(desks.mayWritePerson(d, now + 10 * 60_000)).toBe(false); // somebody just wrote to them
+  d.desk.ownTime = [now - 2 * H]; desks.tick(log, now, () => 0); await quietFor(); expect(n()).toBe(had + 1); expect(readFileSync(asked, "utf8")).toContain("is on your mind"); chat.del(log, other.id);
+}, 30_000);
+
+test("those it has a history with come first, others still get their turn", () => {
+  const l = [{ id: "a", name: "Tom" }, { id: "b", name: "Ann" }], rolls = (...x: number[]) => () => x.shift()!;
+  expect(B.partner(l, "- Ann: we made up", rolls(0.1, 0))!.name).toBe("Ann"); expect(B.partner(l, "- Ann: we made up", rolls(0.9, 0))!.name).toBe("Tom"); expect(B.partner(l, "", rolls(0.99))!.name).toBe("Ann"); expect(B.partner([], "", rolls(0))).toBeUndefined();
+});
 
 test("a gut feeling is the same on both sides and every device, spread out, and gives way to what they wrote themselves", () => {
   const ids = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(16, "0")), kinds = new Map<number, number>(); let pairs = 0;

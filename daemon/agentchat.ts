@@ -32,6 +32,7 @@ import { IMAGE_CHUNK, MAX_IMAGE, MAX_IMAGE_TOTAL } from "./fs.ts";
 import { CHECK_INTERVAL, limitWait, nextCheck } from "./chatlimits.ts";
 import { getAgentUsage } from "./agentusage.ts";
 import { forgetUsage, usageNote } from "./usagenotes.ts";
+import { used } from "./usagelog.ts";
 import { agentPolicy, ownerPolicy, resolveIn } from "./policy.ts";
 import { notify } from "./watch.ts";
 import * as ws from "./workspaces.ts";
@@ -1945,6 +1946,7 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
     turn.endedAt = Date.now();
     // Codex can emit a transient error before turn.completed. A successful completion must not run again.
     turn.state = lv.stopped ? "stopped" : proc.exitCode === 0 && (!hadError || codexCompleted) ? "done" : "error";
+    used(thread, turn);
     if (seen && hooks.desks && turn.state === "done") {
       if (hooks.desks.holdStaleReply(thread, HOST, seen, turn.blocks, turn)) {
         turn.blocks = turn.blocks.filter((b) => b.k !== "text");

@@ -958,6 +958,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       return { ...(relay ? { relay } : { sdp: p.sdp }), offer: { mlkemPk: p.offer.mlkemPk, x25519Pk: p.offer.x25519Pk, nonce: p.offer.nonce }, client: p.client, ice, ...(p.wire !== undefined ? { wire: p.wire as number } : {}) };
     }
     case "chat.lists": return {};
+    case "usage.history": return typeof p.tz === "number" && Number.isInteger(p.tz) && Math.abs(p.tz) <= 900 ? { tz: p.tz } : null;
     case "mesh.signal": { // a tab reaching another of the devices through this one: the two sealed setup requests the server would relay
       const params = p.method === "e2e.open" || p.method === "e2e.rpc" ? validateRpc(p.method, p.params) : null;
       return params && typeof p.to === "string" && ID.test(p.to) ? { to: p.to, method: p.method, params } : null;

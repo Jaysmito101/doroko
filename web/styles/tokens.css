@@ -26,6 +26,7 @@
   --tk-comment: #5c6674; --tk-string: #12724e; --tk-number: #3550d4; --tk-keyword: #b3263a;
   --overlay: rgba(15, 18, 24, .45);
   --shadow: 0 1px 2px rgba(15, 18, 24, .06), 0 14px 40px rgba(15, 18, 24, .15); --shadow-soft: 0 1px 3px rgba(15, 18, 24, .07);
+  --viz-0: #8b93a0; --viz-1: #257de0; --viz-2: #f47230; --viz-3: #00b894; --viz-4: #f2a600; --viz-5: #ee7fac; --viz-6: #008a17; --viz-7: #6a4ce2;   /* series of a chart, in this order (checked for colour blindness) */
   --mark-1: #b4532a; --mark-2: #0f766e; --mark-3: #6d4bc3; --mark-4: #2563c9;   /* agent marks (chat/threadlist.tsx) */
   color-scheme: light;
 }
@@ -33,6 +34,7 @@
 /* dark theme: follows the OS unless the user picked one in Account */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --viz-0: #7d8694; --viz-1: #338ced; --viz-2: #e76624; --viz-3: #00a888; --viz-4: #d28e05; --viz-5: #e24d8b; --viz-6: #0aac23; --viz-7: #9887ef;
     --bg: #0a0b0d; --surface: #111316; --surface-2: #171a1e; --surface-3: #1f2328;
     --border: #22272e; --border-strong: #323941;
     --text: #e8eaed; --text-2: #a1a8b3; --text-3: #87909d;
@@ -48,6 +50,7 @@
   }
 }
 :root[data-theme="dark"] {
+  --viz-0: #7d8694; --viz-1: #338ced; --viz-2: #e76624; --viz-3: #00a888; --viz-4: #d28e05; --viz-5: #e24d8b; --viz-6: #0aac23; --viz-7: #9887ef;
   --bg: #0a0b0d; --surface: #111316; --surface-2: #171a1e; --surface-3: #1f2328;
   --border: #22272e; --border-strong: #323941;
   --text: #e8eaed; --text-2: #a1a8b3; --text-3: #87909d;
