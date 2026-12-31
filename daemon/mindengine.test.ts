@@ -42,6 +42,7 @@ test("Codex's script step around a bridge call is let through; a tool that start
   const seen = (item: object) => { const e = codexParser()(JSON.stringify({ type: "item.completed", item: { id: "i1", status: "completed", ...item } })).find((x) => x.t === "tool") as any; return toolOf("codex", e.name, e.input); };
   expect(seen({ type: "tool_call", tool: "exec" })).toBe("wrapper"); expect(seen({ type: "tool_call", tool: "wait" })).toBe("wrapper");
   expect(seen({ type: "mcp_tool_call", server: "doroko", tool: "doroko", arguments: {} })).toBe("fine");
+  expect(seen({ type: "tool_call", tool: "view_image" })).toBe("fine"); expect(toolOf("claude-code", "tool_call", '{"tool":"view_image"}')).toBe("forbidden");
   for (const bad of [{ type: "tool_call", tool: "exec_command" }, { type: "tool_call", tool: "apply_patch" }, { type: "tool_call" }, { type: "mcp_tool_call", server: "other", tool: "doroko" }]) expect(seen(bad)).toBe("forbidden");
   expect(toolOf("claude-code", "tool_call", '{"tool":"exec"}')).toBe("forbidden"); expect(toolOf("claude-code", "Task", "{}")).toBe("forbidden"); expect(toolOf("claude-code", "Bash", "{}")).toBe("fine"); expect(toolOf("opencode", "task", "{}")).toBe("forbidden");
   expect(seen({ type: "command_execution", command: "ls" })).toBe("fine"); expect(seen({ type: "file_change", changes: [{ path: "a", kind: "add" }] })).toBe("fine");

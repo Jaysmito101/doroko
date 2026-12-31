@@ -250,6 +250,11 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
     },
     post: async ({ message, where, under, title, another }) => {
       open();
+      // working in a thread where only agents wrote, "person" means what the person wrote in another part of this conversation: the new thread goes there
+      if (where === "thread" && /^@?person$/i.test(under?.trim() ?? "") && !t.desk && !t.turnList.some((x) => desks.fromPerson(x) && desks.exchangeMessage(x))) {
+        const last = (x: Thread) => x.turnList.findLast((y) => desks.fromPerson(y) && desks.exchangeMessage(y))?.endedAt ?? 0, at = chat.kit.familyThreads(t).filter((x) => last(x) && !desks.closed(x)).sort((a, b) => last(b) - last(a))[0];
+        if (at) { if (opened >= OPENS) throw new ApiError(429, `at most ${OPENS} new threads per reply: put the rest in one of them`); opened++; return team(logger, at, () => "", who, max).post({ message, where, under: "person", ...(title ? { title } : {}), ...(another ? { another } : {}) }); }
+      }
       if (where === "here") throw new ApiError(400, "your reply is shown here anyway");
       if (where === "private") throw new ApiError(400, 'use chat.send with to: "@name" and where: "private" to write to another agent, or with to: "person" for a direct message to the person');
       const near = where === "thread" && !another && isChannel(t) ? places.alike(t, title ?? message) : undefined;

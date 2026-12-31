@@ -111,7 +111,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     const cleanBase = !!origin && (await runGit(w.path, ["rev-parse", origin.head + "^{tree}"])).trim() === origin.tree;
     save(job.run, { state: "running" });
     const result = chat.send(logger, {
-      ...job.coding, ws: w.id, prompt: job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
+      ...job.coding, ws: w.id, prompt: (job.by ? workerNote(job.by.name) : "") + job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
       workspaceJob: { id: owner, finish: async (thread, turn) => {
         const said = (l: typeof turn.blocks) => l.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").trim();
         const note = (said(turn.blocks.slice(turn.blocks.findLastIndex((b) => b.k === "tool") + 1)) || said(turn.blocks)).slice(-4000); // its final words are the report
@@ -235,6 +235,8 @@ async function dispatch(logger: Logger, job: Start): Promise<JobStatus> {
   try { return await task; } finally { started.delete(job.run); }
 }
 
+/** What a worker for a card has to know about itself. It once waited for a thread and an answer that could never come. */
+export const workerNote = (by: string) => `[You are the worker of ${by}, an agent in a channel. Nobody reads along here: you cannot post in the channel or its threads, so open none and ask nothing. Your last message is your report, and ${by} brings it to the others. If the task wants a plan or a discussion first, read what you need, change nothing, and end with the complete plan and any open questions. Otherwise do the work, and decide small things yourself.]\n\n`;
 export async function workspaceCall<T>(logger: Logger, dev: string, job: WorkspaceJob): Promise<T> {
   if (dev === loadConfig().deviceId) return await onWorkspace(logger, job) as T;
   return ask<T>(await openChannel({ id: dev }), { op: "query", q: "workspaceJob", job });

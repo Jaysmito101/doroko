@@ -178,13 +178,15 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
       ...(patch ? { changes: "data" in patch ? { revision: latest!.no, text: Buffer.from(patch.data, "base64").toString("utf8"), next: patch.next } : patch } : {}) };
   }
   if (a.action === "stop") {
-    if (!work || by.id !== YOU && work.by.id !== by.id) throw new Error("Only the worker or the person can stop this work");
+    if (!work) return { state: "ended", note: `Nothing is running on #${c.id}: its last worker has already ended. There is nothing to stop.` };
+    if (by.id !== YOU && work.by.id !== by.id) throw new Error(`This is ${work.by.name}'s worker: ask ${work.by.name} to stop it, or the person can`);
     const status = await workspaceCall<JobStatus>(logger, work.dev, { do: "stop", run: work.run });
     change(t, c, by, "asked to stop the worker");
     return status;
   }
   if (a.action === "tell") {
-    if (!work || by.id !== YOU && work.by.id !== by.id) throw new Error("Only whose worker it is or the person can tell it something");
+    if (!work) throw new Error(`Nothing is running on #${c.id}: its last worker has already ended. work.look shows what came of it, work.start goes on`);
+    if (by.id !== YOU && work.by.id !== by.id) throw new Error(`This is ${work.by.name}'s worker: only ${work.by.name} or the person can tell it something`);
     const sent = await workspaceCall<{ state: string; note: string }>(logger, work.dev, { do: "tell", run: work.run, by: by.id === YOU ? "The person" : by.name.slice(0, 80), text: a.text });
     change(t, c, by, "told the worker", a.text);
     return sent;

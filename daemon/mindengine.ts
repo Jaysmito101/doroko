@@ -51,7 +51,7 @@ export function mindArgs(agent: string, o: MindArgs): { args: string[]; env: Rec
  */
 export function toolOf(agent: string, name: string, input: string): "fine" | "wrapper" | "forbidden" {
   if (/^mcp__doroko__doroko$|^doroko_doroko$|mcp_resource|^ToolSearch$|^todo_list$/.test(name) || TOOLS[agent]?.includes(name)) return "fine";
-  if (agent === "codex" && name === "tool_call") try { if (["exec", "wait"].includes(JSON.parse(input).tool)) return "wrapper"; } catch { /* not that step */ }
+  if (agent === "codex" && name === "tool_call") try { const { tool } = JSON.parse(input); if (tool === "view_image") return "fine"; /* it is left on above: looking at a picture */ if (["exec", "wait"].includes(tool)) return "wrapper"; } catch { /* not that step */ }
   return "forbidden";
 }
 /** More of Codex that acts, or starts something that could. */

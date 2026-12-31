@@ -848,8 +848,11 @@ const handedOf = (turns: Turn[], now: Set<string>): Handed[] => {
   const list = [...all.values()];
   return [...list.filter((x) => !x.now), ...list.filter((x) => x.now)].slice(-HANDED);
 };
-/** Everything attached in a conversation, what it was opened from included. */
-export const handedIn = (t: Thread, now: string[]) => handedOf([...chat.kit.threadsAbove(t.id).reverse(), t].flatMap((x) => x.turnList), new Set(now));
+/** Everything attached in a conversation: in its other threads, in what it was opened from, and here, which counts first. Work in one thread is often about a picture in another. */
+export const handedIn = (t: Thread, now: string[]) => {
+  const near = [...chat.kit.threadsAbove(t.id).reverse(), t], rest = chat.kit.familyThreads(t).filter((x) => !near.includes(x) && !closed(x));
+  return handedOf([...rest, ...near].flatMap((x) => x.turnList), new Set(now));
+};
 /** What this reply may open. Of another agent's page only what came with the message itself. */
 function handedTo(d: DeskThread, r: Running): Handed[] {
   if (r.job.remote) return r.job.remote.attached ?? [];
@@ -892,18 +895,20 @@ function handedNote(list: Handed[], missing: string[]): string {
 /** What was said while it works. That counts as read, so it is not called for it again. */
 export function conversationUpdates(t: Thread, persona: string, after: number, seen?: Set<Turn>, /** Ids it has now. With this, what it is given here is not read yet. */ got?: string[]): { after: number; text: string; attached?: Handed[]; ids?: string[] } {
   if (!guestHere(t, persona)) return { after, text: "" };
+  /** What it is told of another thread it has read as well: the message there says so. */
+  const told = (l: ReturnType<typeof places.calledElsewhere>) => { places.toldElsewhere(persona, l.map((x) => x.turn)); if (p) for (const x of l) chat.received(x.t, refOf(p), [x.turn], Date.now(), true); };
   const p = personas.get(persona), has = got?.length ? aired(t).filter((x) => got.includes(x.id)) : [];
   if (has.length) { for (const x of has) seen?.add(x); if (p) chat.received(t, refOf(p), has); seatRead(t, persona); chat.kit.saveSoon(t); }
   const unread = aired(t).filter((x) => exchangeMessage(x) && writer(t, x) !== persona && (seen ? !seen.has(x) : when(x) > after)).sort((a, b) => when(a) - when(b));
-  if (got?.length) places.toldElsewhere(persona, places.calledElsewhere(t, persona).filter((x) => got.includes(x.turn.id)).map((x) => x.turn));
+  if (got?.length) told(places.calledElsewhere(t, persona).filter((x) => got.includes(x.turn.id)));
   const calls = places.calledElsewhere(t, persona), note = calls.length ? places.elsewhereNote(calls) : "";
   const given: Turn[] = [], heard = safeText(saidTo(t, persona, unread, 5000, given)), text = [heard, note].filter(Boolean).join("\n\n");
-  if (!got) places.toldElsewhere(persona, calls.map((x) => x.turn));
-  if (got) { const attached = handedOf(given, new Set()); return { after: Math.max(after, ...given.map(when)), text, ids: [...given, ...calls.map((x) => x.turn)].map((x) => x.id).slice(-100), ...(attached.length ? { attached } : {}) }; }
+  if (!got) told(calls);
+  if (got) { const attached = handedOf([...given, ...calls.map((x) => x.turn)], new Set()); return { after: Math.max(after, ...given.map(when)), text, ids: [...given, ...calls.map((x) => x.turn)].map((x) => x.id).slice(-100), ...(attached.length ? { attached } : {}) }; }
   if (text) for (const x of given) seen?.add(x);
   if (p) chat.received(t, refOf(p), given);
   if (unread.length) { seatRead(t, persona); chat.kit.saveSoon(t); }
-  const attached = handedOf(given, new Set());
+  const attached = handedOf([...given, ...calls.map((x) => x.turn)], new Set());
   return { after: Math.max(after, ...unread.map(when)), text, ...(attached.length ? { attached } : {}) };
 }
 /** What was said here since the main agent's last reply that it has not read, and how much it has done since the person last wrote. */
@@ -2114,7 +2119,7 @@ async function callRemote(logger: Logger, t: Thread, turn: Turn, p: Persona, c: 
     let hints = false;
     if (t.mentor) { const v = await mentorSays(t, p.name, c.said); hints = v.say !== "allow"; if (v.say === "no") { turn.blocks.push({ k: "notice", level: "info", title: "Mentor: not yet", body: v.why }); state = "done"; return; } }
     const given: Turn[] = [turn], open = aired(t).filter((x) => x !== turn && x.state !== "running" && (t.desk || t.turnList.indexOf(x) >= (t.compactedAt ?? 0))); let hasRead = false;
-    const fresh = c.participation ? saidAfter(t, p.id, c.after ?? 0) : [], lastRead = c.participation ? open.findLastIndex((x) => x.reads?.some((y) => y.id === p.id)) : -1; // its session there has the rest
+    const fresh = c.participation ? saidAfter(t, p.id, c.after ?? 0) : [], lastRead = c.participation ? open.findLastIndex((x) => x.reads?.some((y) => y.id === p.id && !y.aside)) : -1; // its session there has the rest
     if (c.participation) { answers = fresh.at(-1) ?? presenceMessage(t); c = { ...c, prompt: readingNote(t, p, fresh) }; places.begin(t, p.id, fresh, turn); me.seen = replyContext(t); }
     seatRead(t, p.id);
     const firstFresh = fresh.length ? open.findIndex((x) => fresh.includes(x)) : -1;

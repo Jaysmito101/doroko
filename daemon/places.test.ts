@@ -98,7 +98,7 @@ test("the person is heard in a thread of the agents: by all, by the one they nam
   desks.seatIn(th, [carla.id]); expect(th.attendance[carla.id].once).toBeUndefined();
   const seen = desks.replyContext(t), call = person(th, "Benno, stop that"); expect(desks.conversationUpdates(t, ann.id, 0, seen).text).toBe("");
   const far = desks.conversationUpdates(t, ben.id, 0, seen, []); expect(far.ids).toEqual([call.id]); expect(far.text).toContain("Benno, stop that"); expect(far.text).toContain(`chat.send {"to": "${th.id}"`); expect(far.text).toContain("What do you all think?");
-  expect(desks.conversationUpdates(t, ben.id, 0, seen, [call.id]).text).toBe(""); const again = person(th, "Benno, now"); expect(desks.conversationUpdates(t, ben.id, 0, seen).text).toContain("Benno, now"); expect(desks.conversationUpdates(t, ben.id, 0, seen).text).toBe(""); expect(again.reads).toBeUndefined(); // it still reads the thread itself
+  expect(desks.conversationUpdates(t, ben.id, 0, seen, [call.id]).text).toBe(""); const again = person(th, "Benno, now"); expect(desks.conversationUpdates(t, ben.id, 0, seen).text).toContain("Benno, now"); expect(desks.conversationUpdates(t, ben.id, 0, seen).text).toBe(""); expect(again.reads).toMatchObject([{ id: ben.id, aside: true }]); chat.received(th, ben, [again]); expect(again.reads).toHaveLength(1); expect(again.reads[0].aside).toBeUndefined(); // it still reads the thread itself, with what came before
   chat.del(log, t.id);
 });
 
@@ -168,4 +168,18 @@ test("agents that talk on and on without the person: only those named still read
   const t = channel("talk"); person(t, "Discuss it"); for (let i = 0; i < 8; i++) says(t, [ann, ben][i % 2], `Point ${i}`); const one = t.turnList.at(-1);
   expect(places.talkedOut(t)).toBe(true); expect(desks.mayRead(t, carla.id, [one])).toBe(false); const tag = says(t, ann, "@Carla your turn"); expect(desks.mayRead(t, carla.id, [one, tag])).toBe(true); expect(desks.mayRead(t, ben.id, [tag])).toBe(false); expect(places.placeNote(t, carla.id, [tag])).toContain("only those named with @");
   expect(places.talkedOut(t, Date.now() + 31 * 60_000)).toBe(false); const p = person(t, "Go on"); p.endedAt = Date.now() + 5000; expect(places.talkedOut(t)).toBe(false); expect(desks.mayRead(t, carla.id, [p])).toBe(true); chat.del(log, t.id);
+});
+
+test("working in one thread, an agent can use the picture and answer the message the person just put in the channel", async () => {
+  const t = channel("picture elsewhere"), one = says(t, ann, "Keep the panel's state"), th = chat.kit.threads.get(chat.branch(log, t.id, one.id, { name: ann.name, title: "Panel state" }).id)! as any, pic = "82".repeat(8); desks.seatIn(th, [ann.id]); says(th, ben, "Annika, please make a card");
+  const ask = person(t, "Annika, the board looks like this, fix it"); ask.attachments = [{ id: pic, name: "image-1.png", mime: "image/png", size: 3 }]; ask.message.invited = [ann.id];
+  const heard = desks.conversationUpdates(th, ann.id, Date.now() - 1000, new Set(), []); expect(heard.text).toContain("image-828282.png"); expect(heard.attached?.map((x) => x.name)).toEqual(["image-828282.png"]);
+  expect(ask.reads).toBeUndefined(); desks.conversationUpdates(th, ann.id, Date.now() - 1000, new Set(), [ask.id]); expect(ask.reads).toMatchObject([{ id: ann.id, on: "ask" }]); // shown as read once it has it, not when it was only sent
+  const twice = person(t, "Annika, and the title too"); twice.message.invited = [ann.id]; desks.conversationUpdates(th, ann.id, Date.now() - 1000, new Set()); expect(twice.reads).toHaveLength(1); // an agent on this device has it at once
+  t.turnList.splice(t.turnList.indexOf(twice), 1);
+  expect(desks.handedIn(th, []).map((x) => x.id)).toEqual([pic]); expect(desks.handedIn(channel("other room"), [])).toEqual([]); // only of this conversation
+  const got = await as(ann, th).post({ message: "@Benno plan first, please", where: "thread", title: "Board looks broken", under: "person", another: true }) as any, at = chat.kit.threads.get(got.thread)!;
+  expect(at.branch).toMatchObject({ parent: t.id, turn: ask.id }); expect(seats(at)).toEqual([ann.id, ben.id].sort());
+  person(th, "And here too"); const near = await as(ann, th).post({ message: "Separate question", where: "thread", title: "Something else", under: "person" }) as any; expect(chat.kit.threads.get(near.thread)!.branch!.parent).toBe(th.id); // what they wrote here comes first
+  await expect(as(ann, th).post({ message: "x", where: "thread", title: "Third", under: "@Carla", another: true })).rejects.toThrow('"under" is whose'); chat.del(log, t.id);
 });

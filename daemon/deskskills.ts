@@ -145,6 +145,10 @@ There the same actions work on cards, and it moves on by itself:
 3. Sent back: work.start on the card again with all of it. If you see it differently, say why once. After four rounds, or two failed runs, ask the person.
 4. Passed: a tester is called if the rules want one, then the card is done. One line in the channel says what is new.
 
+If you only coordinate, or the work is somebody else's, start nothing: make the card with chat.board, give it a "who", and @name them. They start it themselves.
+
+A plan first: say in the task that nothing may be changed and that you want the plan as the report. Post it in the card's thread, and start the work once it is settled.
+
 What is said in the channel while you work reaches you between your steps. Your worker does not read it: pass on what changes its task with work.tell.
 
 ` + guide("The actions there", [cardWork]) },

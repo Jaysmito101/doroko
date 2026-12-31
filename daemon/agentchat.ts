@@ -602,7 +602,7 @@ export function readerFrom(from: string | undefined, at: string): PersonaRef | u
 /** The first sign that the model has its input. Claude Code writes a usage limit or a lost session as if the model had said it: there only the model's own token count, or a tool call, is proof. */
 export const tookInput = (agent: string, e: AgentEvent) => e.t === "tool" || e.t === "context" || agent !== "claude-code" && (e.t === "text" || e.t === "textstart" || e.t === "step");
 /** These messages went into an agent's model: shown on each of them. Doroko writes it down where it hands them over, so no agent has to say so. */
-export function received(t: Thread, who: Pick<PersonaRef, "id" | "name"> & Partial<PersonaRef>, turns: Iterable<Turn>, at = Date.now()) {
+export function received(t: Thread, who: Pick<PersonaRef, "id" | "name"> & Partial<PersonaRef>, turns: Iterable<Turn>, at = Date.now(), aside = false) {
   if (threads.get(t.id) !== t) return;
   const ref = { id: who.id, name: who.name, emoji: who.emoji ?? "", hue: who.hue ?? 0, v: who.v ?? 0, ...(who.agent ? { agent: who.agent } : {}) }, here = new Set(t.turnList);
   let news = false;
@@ -610,9 +610,10 @@ export function received(t: Thread, who: Pick<PersonaRef, "id" | "name"> & Parti
     if (!here.has(x) || x.presence || x.via === "compact") continue;
     const author = x.imported ? undefined : x.guest || x.via === "persona" ? x.persona?.id : t.desk?.persona ?? HOST;
     const parts: Receipt["on"][] = [...(x.prompt && !unprompted(x) ? ["ask" as const] : []), ...(author !== who.id && x.blocks.some((b) => b.k === "text" && b.text.trim()) ? [undefined] : [])];
+    if (!aside) for (const r of x.reads ?? []) if (r.id === who.id && r.aside) { delete r.aside; saveSoon(t); }
     const add = parts.filter((on) => !x.reads?.some((r) => r.id === who.id && r.on === on));
     if (!add.length) continue;
-    x.reads = [...(x.reads ?? []), ...add.map((on) => ({ ...ref, at, ...(on ? { on } : {}) }))].slice(-80); x.rev = ++t.rev; news = true;
+    x.reads = [...(x.reads ?? []), ...add.map((on) => ({ ...ref, at, ...(on ? { on } : {}), ...(aside ? { aside: true as const } : {}) }))].slice(-80); x.rev = ++t.rev; news = true;
   }
   if (news) { saveSoon(t); notify(t.ws, "chat"); }
 }

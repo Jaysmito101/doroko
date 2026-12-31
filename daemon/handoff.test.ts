@@ -67,6 +67,15 @@ test("work starts with a title alone when one workspace is linked, and names the
   const look = await channelFlow(log, t, { action: "look", card: "1", offset: 0 }, by) as any; expect(look).toMatchObject({ card: "1", title: "Page the board", blockers: [] }); for (const c of t.board) delete c.flow; chat.del(log, t.id);
 });
 
+test("stopping or telling a worker that has ended says so, and somebody else's names whose it is", async () => {
+  const t = make("over"), by = { id: ann.id, name: ann.name }, other = { id: ben.id, name: ben.name };
+  expect(await channelFlow(log, t, { action: "stop", card: "1" }, by)).toMatchObject({ state: "ended", note: expect.stringContaining("already ended") });
+  await expect(channelFlow(log, t, { action: "tell", card: "1", text: "x" }, by)).rejects.toThrow("already ended");
+  t.board[0].flow = { active: { run: "ab".repeat(8), name: "app", device: "Desk", dev: DEV, ws: "app", by } };
+  await expect(channelFlow(log, t, { action: "stop", card: "1" }, other)).rejects.toThrow("Annika's worker"); await expect(channelFlow(log, t, { action: "tell", card: "1", text: "x" }, other)).rejects.toThrow("only Annika"); delete t.board[0].flow; chat.del(log, t.id);
+  const { workerNote } = await import("./channelrunner.ts"); expect(workerNote("Annika")).toContain("open none and ask nothing");
+});
+
 test("saying only that it was understood becomes a thumbs up", () => {
   const t = make("nods"), told = (prompt: string) => { const x: any = { id: (++n).toString(16).padStart(12, "0"), prompt, attachments: [], startedAt: Date.now(), endedAt: Date.now(), state: "done", quiet: true, blocks: [], rev: 0, message: { invited: [] } }; t.turnList.push(x); return x; };
   const answer = (fresh: any, text: string) => { const x: any = { id: "a", startedAt: Date.now(), blocks: [] }; places.begin(t, ann.id, [fresh], x); return places.onlyNods(t, x, ann.id, text); }, rule = told("Please use threads more");

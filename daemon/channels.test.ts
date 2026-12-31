@@ -458,7 +458,7 @@ test("a running worker is told something: by whose it is or the person, before i
   await chat.personsCard(log, { thread: t.id, title: "Tiles" }); full.board[0].flow = { active: { dev: "abcdefgh12345678", ws: "w1", name: "w", device: "here", run, by: { id: ann.id, name: ann.name } } };
   mkdirSync(join(configDir(), "channel-work"), { recursive: true }); writeFileSync(join(configDir(), "channel-work", run + ".json"), JSON.stringify({ state: "running", thread: worker.id })); chat.kit.threads.set(worker.id, worker);
   const tell = (by: any, text = "Use spaces") => channelFlow(log, full, { action: "tell", card: "1", text }, { id: by.id, name: by.name });
-  await expect(tell(ben)).rejects.toThrow("Only whose worker"); expect(await tell(ann)).toMatchObject({ state: "running" }); await tell(YOU_REF);
+  await expect(tell(ben)).rejects.toThrow("worker: only"); expect(await tell(ann)).toMatchObject({ state: "running" }); await tell(YOU_REF);
   expect(chat.cardHistory(t.id, "1").log.at(-1)).toMatchObject({ what: "told the worker", text: "Use spaces" });
   for (let i = 0; i < 3; i++) await tell(ann); await expect(tell(ann)).rejects.toThrow("last 5");
   worker.running = false; await expect(onWorkspace(log, { do: "tell", run, by: "Annika", text: "x" })).rejects.toThrow("not running any more"); chat.kit.threads.delete(worker.id); rmSync(join(configDir(), "config.json"));
