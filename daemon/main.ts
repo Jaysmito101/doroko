@@ -151,7 +151,7 @@ function run() {
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
   recoverContinuations(logger);
-  void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
+  void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./handoff.ts").then((h) => setInterval(() => h.lookAtWork(logger), 4000)); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   setup.watch(logger); // `doroko setup` waits for a browser through this daemon
   updaterequest.watch(logger); // `doroko update` in a terminal here asks the browsers through this daemon

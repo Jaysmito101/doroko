@@ -11,7 +11,7 @@ export type Revision = Work & { no: number; at: number; summary: string; base: s
 export type Comment = { id: string; by: Actor; at: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string; resolved?: boolean };
 export type Decision = { by: Actor; at: number; kind: "review" | "qa"; pass: boolean; text: string };
 export type Review = { comments: Comment[]; decisions: Decision[] };
-export type CardFlow = { qaRuns?: { revision: number; by: string; thread?: string; at: number }[]; active?: Work; revisions?: Revision[]; reviews?: Record<number, Review> };
+export type CardFlow = { qaRuns?: { revision: number; by: string; thread?: string; at: number }[]; active?: Work; revisions?: Revision[]; reviews?: Record<number, Review>; /** The thread its work is talked over in. */ thread?: string; /** Runs that failed in a row. */ failed?: number; /** Who has been called to look at a revision, so that nobody is called twice. */ asked?: { revision: number; who: string[] } };
 export type Coding = { agent: string; model?: string; effort?: string };
 
 export function blockers(rules: Rules, revision?: Revision, review?: Review): string[] {
@@ -41,18 +41,26 @@ export type FlowInput =
   | { action: "skill" }
   | { action: "detail"; card: string; revision?: number; offset?: number }
   | { action: "status" | "stop" | "release"; card: string }
-  | { action: "start"; card: string; dev: string; ws: string; text: string; qa?: number }
+  /** Without a card its title makes one. `ws`: an id, or a name when `dev` is left out; neither is needed when one workspace is linked. */
+  | { action: "start"; card?: string; title?: string; dev?: string; ws?: string; text: string; qa?: number }
+  /** An agent reads all of a card at once: its state, its worker, and the changes of the latest revision from `offset` on. */
+  | { action: "look"; card: string; offset: number }
   | { action: "publish" | "tell"; card: string; text: string }
   | { action: "diff"; card: string; revision: number; offset: number }
   | { action: "share"; card: string; revision: number; dev: string; ws: string; transfer?: "branch" }
   | { action: "comment"; card: string; revision: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string }
   | { action: "resolve"; card: string; revision: number; comment: string; resolved: boolean }
-  | { action: "review" | "qa"; card: string; revision: number; pass: boolean; text: string };
+  | { action: "review" | "qa"; card: string; /** Left out: the latest. */ revision?: number; pass: boolean; text: string };
 
 export function flowInput(v: unknown): FlowInput | null {
   if (!obj(v)) return null;
   const { action, card, revision, dev, ws, file, line, side, parent, comment, resolved, pass, offset, qa } = v, message = v.text;
   if (action === "skill") return { action };
+  if (action === "start") {
+    if (card !== undefined && (typeof card !== "string" || !/^[1-9]\d{0,8}$/.test(card)) || card === undefined && !text(v.title, 140)) return null;
+    if (dev !== undefined && (!id(dev) || !id(ws, 32)) || ws !== undefined && !text(ws, 100) || !text(message) || (qa !== undefined && (!int(qa, FLOW.revisions) || qa === 0 || card === undefined))) return null;
+    return { action, ...(card === undefined ? { title: (v.title as string).trim() } : { card: card as string }), ...(dev === undefined ? {} : { dev: dev as string }), ...(ws === undefined ? {} : { ws: ws as string }), text: message, ...(qa ? { qa: qa as number } : {}) };
+  }
   if (typeof card !== "string" || !/^[1-9]\d{0,8}$/.test(card)) return null;
   if (action === "detail") {
     if (revision !== undefined && (!int(revision, FLOW.revisions) || !revision) || offset !== undefined && !int(offset, FLOW.comments)) return null;
@@ -60,10 +68,8 @@ export function flowInput(v: unknown): FlowInput | null {
   }
   if (action === "status" || action === "stop" || action === "release") return { action, card };
   if (action === "publish" || action === "tell") return text(message) ? { action, card, text: message } : null;
-  if (action === "start") {
-    if (!id(dev) || !id(ws, 32) || !text(message) || (qa !== undefined && (!int(qa, FLOW.revisions) || qa === 0))) return null;
-    return { action, card, dev, ws, text: message, ...(qa ? { qa } : {}) };
-  }
+  if (action === "look") return int(offset ?? 0, FLOW.patch) ? { action, card, offset: (offset ?? 0) as number } : null;
+  if ((action === "review" || action === "qa") && revision === undefined) return typeof pass === "boolean" && text(message) ? { action, card, pass, text: message } : null;
   if (!int(revision, FLOW.revisions) || !revision) return null;
   if (action === "diff") return int(offset, FLOW.patch) ? { action, card, revision, offset } : null;
   if (action === "share") return id(dev) && id(ws, 32) && (v.transfer === undefined || v.transfer === "branch")

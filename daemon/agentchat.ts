@@ -3,6 +3,7 @@ import { journalPage, type JournalQuery } from "../shared/learner.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { pause, resume, saysStop } from "./pause.ts";
 import { randomBytes } from "node:crypto";
 import { AGENT_PREAMBLE, LIMITS, NOTE, RESOLVE_AFTER_MS, blockBytes, lastReplied, staysOpen, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
@@ -181,7 +182,7 @@ export function messageAt(t: Thread): number {
   const last = t.turnList.findLast((x) => !x.presence);
   return Math.max(last ? last.quiet ? last.startedAt : last.endedAt || last.startedAt : t.createdAt, t.queue?.at(-1)?.at ?? 0);
 }
-const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...agentRules(t), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.helper?.card ? { worker: { persona: t.helper.persona, card: t.helper.card } } : {}), ...(t.topic ? { topic: t.topic } : {}), ...(t.desk || isChannel(t) || familyThreads(t).some((x) => x.attendance) ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
+const summary = (t: Thread): ThreadSummary => ({ id: t.id, at: messageAt(t), agent: t.agent, ws: t.ws, title: t.title, createdAt: t.createdAt, updatedAt: t.updatedAt, turns: t.turnList.length, running: t.running, ...(personas.enabled() ? { agents: true as const } : {}), ...agentRules(t), ...(t.desk ? { deskOf: t.desk.persona } : {}), ...(t.helper?.card ? { worker: { persona: t.helper.persona, card: t.helper.card } } : {}), ...(t.topic ? { topic: t.topic } : {}), ...(isChannel(t) && familyThreads(t)[0]?.paused ? { paused: true as const } : {}), ...(t.desk || isChannel(t) || familyThreads(t).some((x) => x.attendance) ? { participants: hooks.desks?.presenceOf(t) ?? [] } : hooks.desks?.readingIn(t.id)?.length ? { reading: hooks.desks.readingIn(t.id) } : {}), ...(t.mentor ? { mentor: true } : {}), ...(unfinished(t) ? { mentorPending: true } : {}), ...(t.autoContinue ? { autoContinue: true } : {}), ...(t.limitWait ? { limitWait: t.limitWait } : {}), ...(t.model ? { model: t.model } : {}), ...(t.effort ? { effort: t.effort } : {}), ...(t.running && bridge.waiting(t.id) ? { waiting: true } : {}), ...(t.turnList.length ? { preview: turnPreview(t.turnList.findLast((x) => !x.presence && !(x.quiet && !x.prompt) && !(x.participating && x.state === "running"))), last: (lastReplied(t.turnList) ?? t.turnList[0]!).state } : {}), ...(t.handedOver ? { handedOver: t.handedOver } : {}), ...(t.handover ? { from: t.handover.from } : {}), ...(t.context ? { context: t.context } : {}), ...(t.queue?.length ? { queued: t.queue.map((q) => ({ id: q.id, prompt: q.prompt, images: (q.images?.length ?? 0) + (q.files?.length ?? 0), at: q.at })) } : {}), ...(t.pins?.length ? { pins: t.pins } : {}), ...(t.branch ? { branch: t.branch } : {}), ...branchesOf(t.id), resolved: resolvedOf(t), ...familyOf(t.id) });
 const familyOf = (id: string) => { const n = threadsBelow(rootOf(id)).length; return n ? { family: n } : {}; };
 
 /** Every side thread below a conversation, at any depth. */
@@ -1245,7 +1246,7 @@ export function cardFile(path: string, name: string): CardFile {
 export function setCard(t: Thread, c: CardChange, by: CardEvent["by"]): Card[] {
   if (!isChannel(t) || t.branch) throw new Error("only a channel has a board");
   const before = boardFiles(t);
-  try { checkCardFlow(t, t.board?.find((card) => card.id === c.id), c); t.board = changeBoard(t.board ?? [], c, by, Date.now(), String((t.cardCount ?? 0) + 1)); if (!c.id) t.cardCount = (t.cardCount ?? 0) + 1; } catch (e) { dropFiles((c.add ?? []).map((f) => f.id)); throw e; }
+  try { checkCardFlow(t, t.board?.find((card) => card.id === c.id), c, by); t.board = changeBoard(t.board ?? [], c, by, Date.now(), String((t.cardCount ?? 0) + 1)); if (!c.id) t.cardCount = (t.cardCount ?? 0) + 1; } catch (e) { dropFiles((c.add ?? []).map((f) => f.id)); throw e; }
   dropFiles(before); // those it no longer has
   t.rev++; save(t); notify(t.ws, "chat");
   return t.board;
@@ -1321,6 +1322,11 @@ export async function converse(logger: Logger, a: SendArgs): Promise<ThreadSumma
   if (main) t.attendance[main] ??= { until: 0 };
   if (!hosted) appendConversationTurn(t, turn);
   else send(logger, { ...a, thread: t.id, via: a.via ?? "round", participating: true, exchange: turn });
+  if (isChannel(t)) {
+    const halt = invited.length || attachments.length ? undefined : saysStop(a.prompt);
+    if (halt) { pause(logger, t, halt); return { ...summary(t), turn: turn.id }; }
+    resume(logger, t);
+  }
   team.bringGuests(t);
   for (const p of can) if (p.id !== main && invited.includes(p.id)) {
     if ([t, ...threadsAbove(t.id)].some((x) => x.notReading?.some((x) => x.id === p.id))) setReads(t.id, p.id, true);

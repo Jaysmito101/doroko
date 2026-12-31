@@ -60,13 +60,12 @@ export function addressed(text: string): { to: string; words: string } | undefin
   const m = /^\s*[*_`]*(CHANNEL|MAIN|THREAD)(?:[ \t]+[*_`<"]*([0-9a-f]{16})[>"]*)?[*_`]*[ \t]*:[*_`]*\s*/.exec(text);
   return m ? { to: m[1] !== "THREAD" ? "main" : m[2] ?? "thread", words: text.slice(m[0].length).trim() } : undefined;
 }
-/** The thread for an answer: of the message that names the author, of one that has a thread already, or of the last one. */
-function threadFor(logger: Logger, t: Thread, me: { id: string; name: string }, fresh: Turn[], title?: string): Thread | undefined {
+/** The thread for an answer, or the message it would be opened under: of the message that names the author, of one that has a thread already, or of the last one. */
+function threadFor(t: Thread, me: { id: string; name: string }, fresh: Turn[]): { at?: Thread; on: Turn } | undefined {
   const others = fresh.filter((x) => desks.writer(t, x) !== me.id), agents = others.filter((x) => !desks.fromPerson(x)), pool = agents.length ? agents : others;
   const kid = (x: Turn) => chat.kit.familyThreads(t).find((c) => c.branch?.parent === t.id && c.branch.turn === x.id && c.turnList.length);
   const on = pool.findLast((x) => taggedIn(textOf(x), [me]).ids.length > 0) ?? pool.findLast(kid) ?? pool.at(-1);
-  if (!on) return;
-  return threads.get(chat.branch(logger, t.id, on.id, { name: me.name, title: title ?? said(on) }).id);
+  return on && { at: kid(on), on };
 }
 const put = (at: Thread, who: PersonaRef, blocks: Block[]): Turn => {
   const now = Date.now(), x: Turn = { id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", guest: true, persona: who, blocks, rev: 0 };
@@ -76,19 +75,22 @@ const put = (at: Thread, who: PersonaRef, blocks: Block[]): Turn => {
 /** Those a message in `at` concerns take part in it from now on. */
 function seat(at: Thread, ...ids: (string | undefined)[]) { at.attendance ??= {}; desks.seatIn(at, ids); desks.bringGuests(at); }
 /** A finished reply goes where it belongs: where its author says, or, when agents answer each other in a channel, into the thread of what it answers.
- * Gives the place and the turn that holds it now. A question, a widget or a failure stays where it is. */
-export function placeReply(logger: Logger, t: Thread, turn: Turn, me: { id: string; name: string }): { t: Thread; turn: Turn } {
+ * Gives the place and the turn that holds it now. `repeated`: whether others said it there already, then it is left out. A question, a widget or a failure stays where it is. */
+export function placeReply(logger: Logger, t: Thread, turn: Turn, me: { id: string; name: string }, repeated = (_at: Thread) => false): { t: Thread; turn: Turn } {
   const here = { t, turn }, i = turn.blocks.findIndex((b) => b.k === "text" && !!b.text.trim());
   if (t.desk || turn.state !== "done" || i < 0) return here;
   const first = turn.blocks[i] as Extract<Block, { k: "text" }>, to = addressed(first.text), among = quietHere(t, turn);
   if (to) { if (to.words) first.text = to.words; else turn.blocks.splice(i, 1); }
   if (!textOf(turn) || turn.blocks.some((b) => b.k === "ask" || b.k === "widget" || b.k === "error" || b.k === "poll")) return here;
-  let at: Thread | undefined = t;
+  let at: Thread | undefined = t, under: Turn | undefined;
+  const answers = (fresh: Turn[]) => { const x = threadFor(t, me, fresh); under = x && !x.at ? x.on : undefined; return x?.at ?? t; };
   try {
     const root = rootOf(t), fresh = begun.get(turn)?.fresh ?? [];
     if (to?.to === "main") at = root;
-    else if (to && to.to !== "thread") at = chat.kit.familyThreads(t).find((x) => x.id === to.to) ?? (among ? threadFor(logger, t, me, fresh) : t);
-    else if (to ? !t.branch : among) at = threadFor(logger, t, me, fresh);
+    else if (to && to.to !== "thread") at = chat.kit.familyThreads(t).find((x) => x.id === to.to) ?? (among ? answers(fresh) : t);
+    else if (to ? !t.branch : among) at = answers(fresh);
+    if (repeated(at)) { turn.blocks = []; turn.quiet = true; return here; } // before a thread is opened for nothing
+    if (under) at = threads.get(chat.branch(logger, t.id, under.id, { name: me.name, title: said(under) }).id);
   } catch (e) { logger.warn(`agent thread ${t.id}: a reply stays where it is: ${(e as Error).message}`); }
   const p = personas.get(me.id);
   if (!at || at === t || !p || desks.closed(at)) return here;
@@ -98,6 +100,24 @@ export function placeReply(logger: Logger, t: Thread, turn: Turn, me: { id: stri
   turn.blocks = []; turn.quiet = true;
   logger.info(`agent thread ${t.id}: the reply of ${me.id} went to ${at.id}`);
   return { t: at, turn: moved };
+}
+
+/** One that was called into a thread says something for elsewhere: its last words go there, its work stays. */
+export function sendElsewhere(t: Thread, turn: Turn, me: string): { t: Thread; turn: Turn } | undefined {
+  const i = turn.blocks.findLastIndex((b) => b.k === "text" && !!b.text.trim()), b = turn.blocks[i], to = b?.k === "text" ? addressed(b.text) : undefined, p = personas.get(me);
+  if (!isChannel(t) || turn.state !== "done" || !to?.words || !p) return;
+  const at = to.to === "main" ? rootOf(t) : chat.kit.familyThreads(t).find((x) => x.id === to.to);
+  if (!at || at === t || desks.closed(at)) { (b as Extract<Block, { k: "text" }>).text = to.words; return; }
+  turn.blocks.splice(i, 1);
+  const moved = put(at, refOf(p), [{ k: "text", text: to.words }]);
+  if (at.branch) seat(at, me); else desks.bringGuests(at);
+  return { t: at, turn: moved };
+}
+const ACK = /^(?:understood|agreed|got it|noted|right|you[’']re right|aye|will do|makes sense|ok(?:ay)?|sure|i hear you|yes|done)\b/i;
+/** The person told everybody something, and this only says that it was understood: a thumbs up says that too. */
+export function onlyNods(t: Thread, turn: Turn, me: string, text: string): boolean {
+  const last = begun.get(turn)?.fresh.findLast(desks.fromPerson);
+  return isChannel(t) && !!last && !last.prompt.includes("?") && !desks.meantFor(t, last).includes(me) && text.length <= 320 && ACK.test(text.trim()) && !/[?#@\d]|https?:|\b(?:but|however|though|except|unless|blocked|cannot|can[’']t)\b/i.test(text);
 }
 
 /** Agents have been going back and forth in the channel itself since the person last wrote. */
@@ -112,8 +132,38 @@ export function placeNote(t: Thread, me: string, fresh: Turn[]): string {
   const among = amongAgents(t, me, fresh), channel = isChannel(t), all = channel ? "channel" : "main chat";
   const goes = t.branch ? `Your reply is posted in this thread, which is about ${JSON.stringify(titleOf(t))}. Go on here until it is settled. What everybody needs to know starts with "CHANNEL:" and goes to the ${all} instead.${t.branchCtx?.by ? ' When it is settled, one of you closes it: chat.threads {"id", "resolve": true, "result"} posts the result there.' : ""}`
     : among ? 'Only agents wrote, so your reply is posted in the thread of the message you answer, not in the channel. If an open thread above fits better, start with "THREAD <its id>:". Only a decision, a blocker, a result or a question for everybody starts with "CHANNEL:" and stays in the channel.'
-    : `Your reply is posted in the ${all}. If an open thread above covers it, start with "THREAD <its id>:" and it goes there. "THREAD:" opens one under the message you answer.${channel ? ' If the person wants something talked over, open one thread for it first, with a title: chat.send {"to": "thread", "title", "message"}.' : ""}`;
-  return `${mapOf(t, me)}\n${goes}${crowded(t) ? " Several of you have been going back and forth in the channel: take that to one thread now, beginning with where it stands." : ""}`;
+    : `Your reply is posted in the ${all}. If an open thread above covers it, start with "THREAD <its id>:" and it goes there. "THREAD:" opens one under the message you answer: for a discussion, never to answer the person a second time.${channel ? ' If the person wants something talked over, open one thread for it first, with a title: chat.send {"to": "thread", "title", "message"}.' : ""}`;
+  return `${mapOf(t, me)}\n${goes}${crowded(t) ? " Several of you have been going back and forth in the channel: take that to one thread now, beginning with where it stands." : ""}${talkedOut(t) ? " You have all said a lot since the person last wrote: from here only those named with @ go on reading. Name whoever has to act, or let it rest." : ""}`;
+}
+
+/** How much agents say to each other before only those named with @ go on reading: twice each, at least 8 messages in half an hour, threads included. */
+const ALONE = { each: 2, least: 8, for: 30 * 60_000 };
+/** They have gone on that long since the person last wrote. A message of the person starts it anew, and a pause lets them talk again. */
+export function talkedOut(t: Thread, now = Date.now()): boolean {
+  if (!isChannel(t)) return false;
+  const all = chat.kit.familyThreads(t).flatMap((x) => x.turnList.filter(desks.exchangeMessage)), at = (x: Turn) => x.postedAt ?? x.endedAt;
+  const since = Math.max(now - ALONE.for, ...all.filter(desks.fromPerson).map(at)), who = new Set(chat.kit.familyThreads(t).flatMap((x) => Object.keys(x.attendance ?? {})));
+  return all.filter((x) => !desks.fromPerson(x) && at(x) >= since).length >= Math.max(ALONE.least, ALONE.each * who.size);
+}
+
+// ---------------- saying a thing once ----------------
+const COMMON = new Set("the and for with that this from are was were has have had its but not all now still will can our your you they their them then than into onto over also just before after until while when which what who about here there been being only yet out own per".split(" "));
+const contentOf = (s: string) => new Set((s.toLowerCase().replace(/\]\([^)]*\)/g, "]").replace(/https?:\S+/g, "").replace(/[’']s\b/g, "").match(/#?[\p{L}\p{N}]+/gu) ?? [])
+  .filter((w) => (w.length > 2 || /\d/.test(w)) && !COMMON.has(w)).map((w) => w.length > 4 ? w.replace(/(?:ing|ed|es|s|ly)$/, "") : w));
+/** How much of a message has to be there already, and how many telling words it needs before that can be judged. */
+const SAME = { share: 0.74, words: 10, back: 8, for: 30 * 60_000 };
+/** Whose message already says what `me` is about to say in `at`: others in a channel said nearly all of it, there or in the conversation above it, since the
+ * person last wrote. What answers the person first is never a repetition, nor what asks something or calls somebody. */
+export function repeats(at: Thread, me: string, text: string, now = Date.now()): string | undefined {
+  if (!isChannel(at) || at.desk) return;
+  const mine = contentOf(text); if (mine.size < SAME.words || /\?(?:\s|$)/.test(text) || taggedIn(text, desks.reachable()).ids.length) return;
+  const seen = [at, ...chat.kit.threadsAbove(at.id)].flatMap((t) => t.turnList.filter(desks.exchangeMessage).map((x) => ({ t, x, when: x.postedAt ?? x.endedAt })));
+  const asked = Math.max(0, ...seen.filter((y) => desks.fromPerson(y.x)).map((y) => y.when));
+  const before = seen.filter((y) => !desks.fromPerson(y.x) && desks.writer(y.t, y.x) !== me && y.when >= asked && now - y.when < SAME.for).sort((a, b) => a.when - b.when).slice(-SAME.back).map((y) => ({ ...y, words: contentOf(textOf(y.x)) }));
+  const share = (l: Set<string>[]) => [...mine].filter((w) => l.some((s) => s.has(w))).length / mine.size;
+  if (share(before.map((y) => y.words)) < SAME.share) return;
+  const most = before.reduce((a, b) => share([b.words]) >= share([a.words]) ? b : a);
+  return nameOf(most.t, most.x);
 }
 
 // ---------------- opening and closing ----------------
@@ -126,9 +176,15 @@ export function alike(t: Thread, title: string): Thread | undefined {
 }
 /** Threads that are settled, and since when: each closes once nobody is reading or writing in it. */
 const closing = new Map<string, { at: number; by: string }>();
+/** It is settled, and nobody else has written since: it only waits for those still writing, and nobody starts to read it. */
+export const isClosing = (t: Thread) => { const c = closing.get(t.id); return !!c && !t.turnList.some((x) => desks.exchangeMessage(x) && x.endedAt > c.at && desks.writer(t, x) !== c.by); };
+/** The person wrote here, and no agent has answered yet. */
+export const awaited = (t: Thread) => { const last = t.turnList.filter((x) => desks.exchangeMessage(x) && !x.message?.poll).at(-1); return !!last && desks.fromPerson(last); };
 /** An agent settles a thread that an agent opened: the result goes to the main conversation, and the thread closes. */
 export function settle(logger: Logger, t: Thread, me: PersonaRef, result?: string): { closed: boolean } {
-  if (result) { const root = rootOf(t); put(root, me, [{ k: "text", text: `${result}\n\n${linkTo(t)}` }]); desks.bringGuests(root); desks.checkConversation(logger, root); }
+  if (result) { const root = rootOf(t); put(root, me, [{ k: "text", text: `${result}\n\n${linkTo(t)}` }]); desks.bringGuests(root);
+    for (const id of Object.keys(t.attendance ?? {})) if (!t.attendance![id]!.once && desks.unreadIn(root, id) === 1) desks.seatRead(root, id); // they were there: it is no news to them
+    desks.checkConversation(logger, root); }
   closing.set(t.id, { at: Date.now(), by: me.id });
   return { closed: closeSettled(logger, t) };
 }

@@ -187,7 +187,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable>
     {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :
       <div class="stack">
-        <div class="board-acts"><b>{CARD_STATES[selected.state]}</b><span>{selected.who?.name ?? "Unassigned"}</span><Button sm ghost onClick={() => setEditing(true)}>Edit task</Button>{selected.state !== "done" && <Button sm disabled={!!selected.flow?.active || !detail || !!detail.blockers.length} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button>}</div>
+        <div class="board-acts"><b>{CARD_STATES[selected.state]}</b><span>{selected.who?.name ?? "Unassigned"}</span><Button sm ghost onClick={() => setEditing(true)}>Edit task</Button>{selected.state !== "done" && <Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button>}</div>
         {selected.note && <p class="channel-task-note">{selected.note}</p>}
         {selected.flow?.active && <section class="channel-comment">
           <h3>Workspace claim</h3><p>{selected.flow.active.by.name} · {selected.flow.active.name} · {selected.flow.active.device}</p>

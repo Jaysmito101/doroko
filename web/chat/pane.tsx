@@ -5,7 +5,7 @@ import { BoardSheet } from "../board.tsx";
 import { isChannel } from "../../shared/channel.ts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { QueuedView, ThreadSummary, Turn } from "../../shared/agentchat.ts";
+import type { QueuedView, ThreadSummary, ThreadTree, Turn } from "../../shared/agentchat.ts";
 import { lazy } from "../lazy.tsx";
 import { rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
@@ -14,7 +14,7 @@ import { useAlerts } from "../alerts.ts";
 import { alertText, inQuiet, noticeHref } from "../../shared/alerts.ts";
 import { Menu, type MenuItem } from "../menu.tsx";
 import { notifyAgentDone, useFocusView } from "../prefs.ts";
-import { closeLayer, go, openLayer, up, useRoute } from "../router.ts";
+import { closeLayer, go, linkedChat, openLayer, up, useRoute } from "../router.ts";
 import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
 import { Composer, type Outgoing, type Prefill, type SlashCommand, quoted } from "./composer.tsx";
 import { conversationMarkdown } from "./export.ts";
@@ -212,8 +212,17 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
     ].join("\n\n"), direct, meta);
   };
   const peekClick = (e: MouseEvent) => {
-    if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || !matchMedia("(min-width: 1200px)").matches) return;
-    const a = (e.target as Element | null)?.closest?.("a[href]");
+    if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null, to = a && !onClose ? linkedChat(a.href) : undefined;
+    if (a && to?.dev === devId) { // a thread of this conversation opens beside it, any other one in its place
+      e.preventDefault();
+      if (to.id === threadId) { visit(threadId); return; }
+      const from = location.hash;
+      void rpc<ThreadTree>(devId, "chat.tree", { thread: threadId }).then((x) => x.nodes.some((n) => n.id === to.id), () => false)
+        .then((ours) => { if (location.hash !== from) return; if (ours) { setPeek(null); visit(to.id); } else location.href = a.href; });
+      return;
+    }
+    if (!matchMedia("(min-width: 1200px)").matches) return;
     const t = a && peekTarget(a as HTMLAnchorElement, at);
     if (t) { e.preventDefault(); setPeek(t); }
   };
@@ -317,6 +326,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   // "/name" in the message box: the conversation's actions without leaving the keyboard
   const lastReply = [...turns].reverse().find((t) => t.state !== "running" && !t.imported && t.via !== "persona" && t.via !== "call" && !t.guest);
   const commands: SlashCommand[] = (!meta || moved ? [] : [
+    ...(channel ? [{ name: "stop", hint: "Stop everybody here, workers included, until you write again", icon: "stop" as IconName, run: () => void post({ text: "Stop all", images: [], mentions: [] }) }] : []),
     ...(meta.family || meta.notes ? [{ name: "threads", hint: "Every thread of this conversation: search, go to one", icon: "thread" as IconName, run: () => setSheet("threads") }] : []),
     ...(channel ? [{ name: "poll", hint: "Let everybody here vote on something", icon: "list" as IconName, run: (a: string) => { setPollStart(a); setSheet("poll"); } }] : []),
     { name: "context", hint: "Context, files and pins", icon: "outline", run: () => setSheet("context") },
@@ -344,7 +354,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
       if (!p) { setSheet("context"); return; }
       rpc(devId, "chat.pins", { thread: threadId, pins: [...(meta.pins ?? []), p] }).then(() => { toast(`Pinned ${p}`); void refresh(); }, (e) => toast((e as Error).message, true));
     } },
-  ] as SlashCommand[]).filter((c) => !channel || ["poll", "threads", "rename", "resolve", "copy"].includes(c.name));
+  ] as SlashCommand[]).filter((c) => !channel || ["stop", "poll", "threads", "rename", "resolve", "copy"].includes(c.name));
 
   return (
     <div class={"chat" + (peek ? " peeking" : "")} ref={chat} onClickCapture={peekClick} style={fit ? { "--tp": `${fit.view}px` } : undefined}>
@@ -393,6 +403,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
         {resolveButton}
         {meta && <Menu label={channel ? "Channel options" : "Conversation options"} title={channel ? "Channel" : "Conversation"} items={channel ? [
           { icon: "agent", label: "Topic and agents", onClick: () => setSheet("channel") },
+          !meta.paused && { icon: "stop", label: "Stop everybody", hint: "workers too", onClick: () => void post({ text: "Stop all", images: [], mentions: [] }) },
           turns.length > 0 && { icon: "copy", label: "Copy as Markdown", onClick: () => void copyAll() },
           { icon: "pencil", label: "Rename", onClick: () => void onRename(meta).then(refresh) },
           alertsItem,
@@ -425,7 +436,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           threads={meta?.threads} onThread={(turn, open, on) => void openThread(turn, open, on)}
           onQuote={moved ? undefined : (text) => setPrefill({ text: quoted(text), n: Date.now(), append: true })} /></OpenThread.Provider>}
         {moved ? <HandedOverNotice to={moved} global={toWorkspace} /> : <Composer dev={devId} workspace={wsId} id={threadId} floating prefill={prefill} onSend={post} onStop={() => void stop()} onQueue={(o) => post(o, true)} running={running} disabled={!meta}
-          notice={<>{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
+          notice={<>{meta?.paused && <Notice action={<Button sm onClick={() => void post({ text: "Go on.", images: [], mentions: [] })}>Resume</Button>}>Paused. Nobody starts anything here until you write again.</Notice>}{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
           people={[...(people.length && meta && !meta.mentor && !channel ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `invite to this chat · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={channel ? undefined : fileSuggester(devId, wsId)} allowImages={channel || info?.images !== false} placeholder={channel ? (meta?.branch ? "Reply in the thread…" : `Message #${meta?.title ?? "channel"}`) : meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.busyIn ? `Waits until “${meta.busyIn.title.replace(/^↳\s*/, "").slice(0, 40)}” is answered…` : meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.participants ? "Message the conversation…" : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}

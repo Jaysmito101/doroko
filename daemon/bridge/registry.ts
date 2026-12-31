@@ -4,7 +4,7 @@ import { CAPABILITIES } from "./capabilities/index.ts";
 import { mentor } from "./capabilities/mentor.ts";
 import { chat, chatWithAgents } from "./capabilities/chat.ts";
 import { triggers, waitsOnly } from "./capabilities/triggers.ts";
-import { MIND } from "./capabilities/mind.ts";
+import { cardWork, MIND } from "./capabilities/mind.ts";
 import { parseInput } from "./input.ts";
 import { ApiError, type Action, type Capability, type Child, type Session } from "./types.ts";
 
@@ -27,12 +27,12 @@ const reading = (c: Capability): Capability => ({
   rules: c.rules.filter(r => /^(Answers are|Reading other|Treat what)/.test(r)), actions: c.actions.filter(a => READ.includes(a.name)),
 });
 const coaching = [chat, waitsOnly, mentor, ...CAPABILITIES.filter(c => c !== chat && c !== triggers)].filter(c => ["mentor", "chat", "code", "visual", "progress", "usage", "ask", "plan", "review", "tools", "skills", "notes", "process", "checkpoint", "triggers", "media", "context"].includes(c.id)).map(c => c.id === "chat" ? reading(c) : c);
-/** All an agent has (daemon/desks.ts): the same chat, triggers and ways to show and ask as any chat, and a helper for work in a workspace. Never the person's secrets, shell or files. */
+/** All an agent has (daemon/desks.ts): the same chat, triggers and ways to show and ask as any chat, and a worker for a workspace. Never the person's secrets, shell or files. */
 export const minds = [...MIND, ...CAPABILITIES.filter((c) => ["ask", "plan", "notify", "progress", "visual", "code", "widget", "devices", "agents"].includes(c.id))];
-const channelMinds = [...minds, ...CAPABILITIES.filter((c) => c.id === "tunnel")];
+const channelMinds = [...minds.map((c) => c.id === cardWork.id ? cardWork : c), ...CAPABILITIES.filter((c) => c.id === "tunnel")];
 const withAgents = CAPABILITIES.map((c) => c === chat ? chatWithAgents : c);
 /** Every version of every capability; the first one with an id speaks for it where a session has none. */
-const all = [...new Set([...withAgents, ...CAPABILITIES, mentor, ...MIND, ...coaching])];
+const all = [...new Set([...withAgents, ...CAPABILITIES, mentor, ...MIND, cardWork, ...coaching])];
 const byId = new Map([...all].reverse().map((c) => [c.id, c]));
 export const capabilities = (s: Session) => s.hooks.mind ? (s.hooks.channelWork ? channelMinds : minds) : s.hooks.mentor ? coaching : s.hooks.team ? withAgents : CAPABILITIES;
 export const capability = (id: string) => byId.get(id);
@@ -44,8 +44,14 @@ export const childAddress = (c: Capability, ch: Child) => `${c.id}/${ch.name}`;
 
 export type Target = { cap: Capability; action: Action; child?: undefined } | { cap: Capability; child: Child; action?: undefined };
 
+/** What an agent in a long session may still know from before there was one way to work. */
+const BEFORE: Record<string, string> = { "helper.run": "work.start", "helper.wait": "work.look", "helper.stop": "work.stop" };
 /** "triggers.schedule" or "tools/deploy". */
 export function resolve(addr: string, s: Session): Target {
+  if (s.hooks.mind) {
+    addr = Object.hasOwn(BEFORE, addr) ? BEFORE[addr]! : addr;
+    if (addr === "chat.work" || addr === "chat.workspaces") throw new ApiError(404, 'this is "work" now: work.start {"task", and "title" or "card"}, work.look {"card"}, work.tell, work.stop, work.review {"card", "pass", "text"}, work.share; work.look without a card shows the workspaces');
+  }
   const dot = /^([a-z]{1,20})\.([a-z]{1,20})$/.exec(addr);
   if (dot) {
     const has = (c?: Capability) => c?.actions.some((a) => a.name === dot[2]), mine = seenBy(dot[1]!, s);

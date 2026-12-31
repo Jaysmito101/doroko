@@ -9,7 +9,7 @@ import { validateRpc } from "../shared/rpc.ts";
 const tmp = mkdtempSync(join(tmpdir(), "doroko-places-"));
 const was = { XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, LOCALAPPDATA: process.env.LOCALAPPDATA };
 process.env.XDG_CONFIG_HOME = tmp; process.env.LOCALAPPDATA = tmp;
-const chat = await import("./agentchat.ts"), desks = await import("./desks.ts"), P = await import("./persona.ts"), places = await import("./places.ts"), { hooks } = await import("./chatstate.ts"), { team, asked } = await import("./team.ts"), { configDir } = await import("./paths.ts"), peers = await import("./peerruntime.ts");
+const chat = await import("./agentchat.ts"), { saysStop, isPaused } = await import("./pause.ts"), desks = await import("./desks.ts"), P = await import("./persona.ts"), places = await import("./places.ts"), { hooks } = await import("./chatstate.ts"), { team, asked } = await import("./team.ts"), { configDir } = await import("./paths.ts"), peers = await import("./peerruntime.ts");
 mkdirSync(configDir(), { recursive: true }); writeFileSync(join(configDir(), "policy.json"), JSON.stringify({ agents: { enabled: true, remoteMessages: true } }));
 const log = { info() {}, warn() {}, error() {} } as any;
 let ann: any, ben: any, carla: any, n = 0;
@@ -71,6 +71,27 @@ test("threads are opened with a title, not twice on one topic, and closed with a
   chat.del(log, t.id);
 });
 
+test("what others said already is left out, an answer to the person and anything new is not", async () => {
+  const t = channel("once"), ask = person(t, "So whats the status?");
+  const first = "Poll #1 is closed: server pagination and search across all cards. #3 remains Doing, revision 1 keeps the 100-card cap, formal review and your approval are pending. #5 stays queued.", again = "Update: poll #1 closed for server pagination and search across all cards. #3 is still Doing: revision 1 keeps the 100-card cap, and formal review plus your approval are pending. #5 remains queued.";
+  expect(answers(t, ann, [ask], first)).toMatchObject({ at: t, left: 1 }); const one = says(t, ann, first);
+  expect(places.repeats(t, ben.id, again)).toBe("Annika"); expect(places.repeats(t, ann.id, again)).toBeUndefined(); // her own words
+  for (const x of ["Done.", again + " @Carla please review it.", again + " Shall I start?", "Nyrissa's model review found the cursor breaks when somebody edits a priority while scrolling, so bind it to the board version."]) expect(places.repeats(t, ben.id, x)).toBeUndefined();
+  const th = answers(t, ben, [one], "Why is the cap still there?").at as any; expect(places.repeats(th, carla.id, again)).toBe("Annika"); await expect(as(carla, t).post({ where: th.id, message: again })).rejects.toThrow("Annika has said");
+  await expect(as(ben, th).threads({ resolve: true, result: again })).rejects.toThrow("Annika has said"); // a second summary of the same
+  person(t, "And now?"); expect(places.repeats(t, ben.id, again)).toBeUndefined(); // asked again
+  chat.del(log, t.id);
+});
+
+test("a settled thread gets one result, wakes nobody who was in it, and never closes over the person's question", async () => {
+  const t = channel("one result"), th = answers(t, ben, [says(t, ann, "By cursor.")], "Why?").at as any; for (const p of [ann, ben]) desks.seatRead(t, p.id);
+  person(th, "And on phones?"); await expect(as(ben, th).threads({ resolve: true, result: "Cursor." })).rejects.toThrow("answer them there first"); says(th, ann, "The same."); await Bun.sleep(5);
+  const busy: any = { id: id(), prompt: "", attachments: [], startedAt: Date.now(), endedAt: 0, state: "running", participating: true, guest: true, persona: { id: ann.id, name: "Annika" }, blocks: [], rev: 1 }; th.turnList.push(busy); for (const x of th.turnList) if (x.endedAt) x.endedAt = Math.min(x.endedAt, Date.now() - 1);
+  await as(ben, th).threads({ resolve: true, result: "Paging is by cursor, also on phones." }); const n = t.turnList.length; expect(places.isClosing(th)).toBe(true); expect(desks.unreadIn(t, ann.id)).toBe(0);
+  expect(await as(ann, th).threads({ resolve: true, result: "We page by cursor." })).toContain("settled already"); expect(t.turnList.length).toBe(n);
+  person(th, "Wait"); th.turnList.at(-1).endedAt = Date.now() + 50; expect(places.isClosing(th)).toBe(false); expect(places.closeSettled(log, th)).toBe(false); chat.del(log, t.id);
+});
+
 test("the person is heard in a thread of the agents: by all, by the one they name, and by one that works elsewhere", () => {
   const t = channel("heard"), one = says(t, ann, "By cursor."), th = answers(t, ben, [one], "Why?").at as any; desks.bringGuests(th); expect(Object.keys(th.attendance)).not.toContain(carla.id);
   person(th, "What do you all think?"); desks.bringGuests(th); expect(th.attendance[carla.id]).toMatchObject({ once: true }); expect(desks.votersIn(th)).not.toContain(carla.id);
@@ -106,3 +127,45 @@ test("the whole way: agents on another device read a channel, and their talk end
     await until(() => prompts.some((p) => p.thread === thread().id && p.persona === ann.id)); expect(prompts.find((p) => p.thread === thread().id).prompt).toContain("Your reply is posted in this thread");
   } finally { desks.stopIn(log, t.id); await Bun.sleep(900); link.mockRestore(); chat.del(log, t.id); }
 }, 20_000);
+
+test("a second agent's summary of the same is left out, on the whole way", async () => {
+  const t = channel("status", [ann, ben]); let k = 0; const jobs = new Map<string, any>();
+  const link = spyOn(peers, "node").mockReturnValue({ connect: async () => ({ call: async (raw: unknown) => {
+    const op = validPeerOp(JSON.parse(JSON.stringify(raw))) as any; if (op.q === "call") { const job = (++k).toString(16).padStart(16, "0"); jobs.set(job, op); return { job }; }
+    return { state: op.q === "stop" ? "stopped" : "done", blocks: [text(jobs.get(op.job).persona === ben.id ? "Card three is still doing, the hundred limit remains, review and approval are pending, card five stays queued behind it." : "(no reply)")] };
+  } }) } as any);
+  try {
+    const ask = person(t, "So whats the status?"), one = says(t, ann, "Card three is still doing: the hundred limit remains, review plus approval are pending. Card five stays queued behind it."); t.attendance = { [ann.id]: { until: 0, read: one.id }, [ben.id]: { until: 0, read: ask.id } };
+    one.startedAt = one.endedAt = ask.endedAt + 5; await Bun.sleep(10); desks.checkConversation(log, t, 100); for (let i = 0; i < 200 && !t.turnList.some((x: any) => x.persona?.id === ben.id && x.state === "done"); i++) await Bun.sleep(20);
+    expect(jobs.size).toBeGreaterThan(0); expect(t.turnList.find((x: any) => x.persona?.id === ben.id)).toMatchObject({ state: "done", quiet: true, blocks: [] }); expect(chat.kit.familyThreads(t).length).toBe(1);
+  } finally { desks.stopIn(log, t.id); await Bun.sleep(900); link.mockRestore(); chat.del(log, t.id); }
+}, 15_000);
+
+test("told to stop: only what is plainly that, with typing mistakes", () => {
+  for (const x of ["Stop all", "stop", "STOP!", "Please stop now", "ok guys stop", "Dont do anythgin at all", "don't do anything", "stop everything until I am back", "Do not say anything more"]) expect([x, saysStop(x)]).toEqual([x, "stop"]);
+  for (const x of ["Wait for me", "wait", "hold on", "Pause", "pause until i come back"]) expect([x, saysStop(x)]).toEqual([x, "wait"]);
+  for (const x of ["Stop using emojis", "@Aqua stop", "stop the worker on #5", "Wait, why is the cap 100?", "Dont do the migration yet", "don't do more than two cards", "Stop working on the board and fix the header", "hold the release", "Go on.", "nonstop", ""]) expect([x, saysStop(x)]).toEqual([x, undefined]);
+});
+
+test("the person says stop: everything under way ends, in threads too, nobody reads it, and the next message starts them again", async () => {
+  const t = channel("halt", [ann, ben]); let calls = 0, slow = true; const stopped = new Set<string>();
+  const link = spyOn(peers, "node").mockReturnValue({ connect: async () => ({ call: async (raw: unknown) => {
+    const op = validPeerOp(JSON.parse(JSON.stringify(raw))) as any; if (op.q === "call") return { job: (++calls).toString(16).padStart(16, "0") };
+    if (op.q === "stop") stopped.add(op.job); return op.q === "stop" ? { state: "stopped", blocks: [] } : slow ? (await Bun.sleep(30), { state: "running", blocks: [] }) : { state: "done", blocks: [text("(no reply)")] };
+  } }) } as any), write = (prompt: string, thread = t.id) => chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread, prompt, participate: true });
+  const until = async (f: () => unknown) => { for (let i = 0; i < 250 && !f(); i++) await Bun.sleep(20); expect(f()).toBeTruthy(); };
+  try {
+    const th = answers(t, ben, [says(t, ann, "By cursor.")], "Why?").at as any; await Bun.sleep(n + 5); await write("How far are you?"); // the made-up times lie a little ahead
+    await until(() => calls >= 2); const before = calls;
+    expect(await write("Stop all", th.id)).toMatchObject({ paused: true }); expect(isPaused(t)).toBe(true); await until(() => stopped.size >= 2 && !t.turnList.some((x: any) => x.state === "running"));
+    desks.checkConversation(log, t, 100); desks.checkConversation(log, th, 100); await Bun.sleep(700); expect(calls).toBe(before);
+    await expect(as(ann, t).post({ where: th.id, message: "Still here" })).rejects.toThrow("told everybody here to stop"); await write("Wait for me"); await Bun.sleep(500); expect(calls).toBe(before); expect(Object.keys(t.attendance)).toHaveLength(2);
+    slow = false; expect(await write("Go on.")).not.toHaveProperty("paused"); await until(() => calls >= before + 2);
+  } finally { desks.stopIn(log, t.id); await Bun.sleep(900); link.mockRestore(); chat.del(log, t.id); }
+}, 20_000);
+
+test("agents that talk on and on without the person: only those named still read", () => {
+  const t = channel("talk"); person(t, "Discuss it"); for (let i = 0; i < 8; i++) says(t, [ann, ben][i % 2], `Point ${i}`); const one = t.turnList.at(-1);
+  expect(places.talkedOut(t)).toBe(true); expect(desks.mayRead(t, carla.id, [one])).toBe(false); const tag = says(t, ann, "@Carla your turn"); expect(desks.mayRead(t, carla.id, [one, tag])).toBe(true); expect(desks.mayRead(t, ben.id, [tag])).toBe(false); expect(places.placeNote(t, carla.id, [tag])).toContain("only those named with @");
+  expect(places.talkedOut(t, Date.now() + 31 * 60_000)).toBe(false); const p = person(t, "Go on"); p.endedAt = Date.now() + 5000; expect(places.talkedOut(t)).toBe(false); expect(desks.mayRead(t, carla.id, [p])).toBe(true); chat.del(log, t.id);
+});

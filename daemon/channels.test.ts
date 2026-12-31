@@ -134,12 +134,12 @@ test("Done requires configured roles to approve the current revision", async () 
   await expect(channelFlow(log, t, { action: "qa", ...input, pass: true, text: "Pass" }, reviewer)).rejects.toThrow("Run QA");
   card.flow.qaRuns = [{ revision: 1, by: reviewer.id, at: Date.now() }];
   await channelFlow(log, t, { action: "qa", ...input, pass: true, text: "Fixtures pass" }, reviewer);
-  expect(() => chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)).toThrow("your approval");
+  expect(() => chat.setCard(t, { id: card.id, state: "done" }, author)).toThrow("your approval");
   await channelFlow(log, t, { action: "review", ...input, pass: true, text: "Approved" }, YOU_REF);
-  expect(chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)[0]!.state).toBe("done");
+  expect(t.board![0]!.state).toBe("done"); // nothing is missing: it moves by itself
   chat.setCard(t, { id: card.id, state: "review" }, YOU_REF);
   t.board![0]!.flow!.revisions!.push({ ...rev, no: 2 });
-  expect(() => chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)).toThrow("review approval");
+  expect(() => chat.setCard(t, { id: card.id, state: "done" }, author)).toThrow("review approval"); expect(chat.setCard(t, { id: card.id, state: "done" }, YOU_REF)[0]!.state).toBe("done"); // the person decides
 });
 
 test("tunnels are available to channel workers and still require the person", async () => {
@@ -306,7 +306,7 @@ test("a poll: agents and the person ask, vote and close, and the result is poste
   // an agent asks, with its own vote
   expect(await as(ann).poll({ question: "Tabs or spaces?", options: ["Tabs", "Spaces"], picks: [0] })).toContain("1. Tabs: 1 (Annika)");
   expect(full.turnList.at(-1)).toMatchObject({ guest: true, persona: { id: ann.id } }); expect(said()).toEqual(["Poll #1: Tabs or spaces?\n1. Tabs\n2. Spaces"]);
-  const note = desks.readingNote(full, ben, []); expect(note).toContain("- #1 Tabs or spaces? 1. Tabs 2. Spaces (you have not voted)"); expect(note).toContain("prefer a poll"); expect(desks.readingNote(full, ann, [])).toContain("(you voted 1)");
+  const note = desks.readingNote(full, ben, []); expect(note).toContain("- #1 Tabs or spaces? 1. Tabs 2. Spaces (you have not voted)"); expect(note).toContain("To settle a real choice, start a poll"); expect(desks.readingNote(full, ann, [])).toContain("(you voted 1)");
   const live = await channelFlow(log, full, { action: "skill" }, { id: ann.id, name: ann.name }) as any; expect(live.openPolls).toEqual([{ id: "1", question: "Tabs or spaces?", votes: 1 }]); expect(live.tools.join(" ")).toContain("preferred way to vote");
   await expect(as(ben).poll({ id: "1", picks: [0, 1] })).rejects.toThrow("only one"); await expect(as(ben).poll({ id: "1", picks: [4] })).rejects.toThrow("from 1 to 2"); await expect(as(ben).poll({ id: "1", close: true })).rejects.toThrow("only who asked"); await expect(as(ben).poll({ id: "7", picks: [0] })).rejects.toThrow("no such poll");
   // from another device; all agents voted: the one that asked hears of it, once
@@ -360,6 +360,8 @@ test("what an agent says on the way is posted in the thread, not only on its own
   const said = () => full.turnList.filter((x) => x.persona?.id === ann.id && x.blocks.length).map((x) => [(x.blocks[0] as any).text, !!x.update]);
   const go = (x: any) => desks.headsUp(full, x, who, x.blocks), open = (x: any, done: boolean) => desks.publicWork(x.blocks, done, false, x).map((b: any) => b.text);
 
+  const early = turn([text("I'm on it."), tool]); go(early); expect(said()).toEqual([]); // nobody asked this one
+  full.turnList.push({ id: "cd".repeat(6), prompt: "@Annika how is card 3?", attachments: [], startedAt: Date.now(), endedAt: Date.now(), state: "done", quiet: true, blocks: [], rev: 0, message: { invited: [ann.id] } } as any);
   const work = turn([text("Benno, the worker is done.")]); go(work); expect(said()).toEqual([]); // still a draft
   work.blocks.push(tool); go(work); go(work); expect(said()).toEqual([["Benno, the worker is done.", true]]); // once
   work.blocks.push(text("👍"), tool, text("Published revision 1.")); go(work); expect(said()).toHaveLength(1);
@@ -437,7 +439,7 @@ test("an agent hears what is said while it works, once, and what it never got ho
   person("Build it with tabs"); const seen = desks.replyContext(full), d = { id: "de".repeat(8), title: "Annika", agent: "codex", turnList: [], desk: { persona: ann.id } } as any;
   const r = { job: { id: "j", participation: "work", thread: t.id, at: now, prompt: "", said: "" }, turn: { id: "x", startedAt: now, blocks: [] }, stopped: false } as any, mind = desks.mindHooks(log, d, r, { hands: true, where: { channel: true } as any }, seen);
   expect(await mind.news()).toBe(""); person("No, use spaces");
-  const news = await mind.news(); expect(news).toContain("No, use spaces"); expect(news).not.toContain("tabs"); expect(news).toContain('"action": "tell"'); expect(await mind.news()).toBe("");
+  const news = await mind.news(); expect(news).toContain("No, use spaces"); expect(news).not.toContain("tabs"); expect(news).toContain("work.tell"); expect(await mind.news()).toBe("");
   const draft = { blocks: [{ k: "text", text: "Done" }] } as any; expect(desks.holdStaleReply(full, ann.id, seen, draft.blocks, draft)).toBe(false); // it knew
   r.job.participation = undefined; person("More"); expect(await mind.news()).toBe("");
   // over the network: given, but read only once it says so

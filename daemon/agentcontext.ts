@@ -17,7 +17,7 @@ const evidence = "Never infer workspace or device state from local Git, CLI mess
 export function deskReminder(name: string, host: string, location: ChatLocation | undefined, helper: boolean, by = "the person") {
   const ws = location?.workspace ? `workspace ${label(location.workspace)}` : "", far = location && location.device !== host;
   return `[Context for you. Keep this note private. You are ${label(name)}${location ? ", not the main agent" : ""}. Called from: ${location ? chatLocation(location) + (far ? " (not your device)" : "") : "your own page (DM), in no workspace"}. Called by: ${by}. You are in your home on ${label(host)}${ws ? `, not in ${ws}: "here", "this project" or "the code" mean that workspace` : ", which is no project of the person's"}; "your home", "your files" or "your notes" mean yours, where you work yourself. `
-    + (helper ? `${ws ? "The workspace" : "A project"} is reached only with helper.run.` : "No helper this turn: you have only what is shown here, so say whose claim it is and what you cannot know.") + "]\n\n";
+    + (helper ? `${ws ? "The workspace" : "A project"} is reached only with work.start.` : "No worker this turn: you have only what is shown here, so say whose claim it is and what you cannot know.") + "]\n\n";
 }
 
 const REMEMBER = /\b(?:rem+e?m?b+e?r|remeber|keep in mind|(?:don'?t|do not|never) forget|(?:make a |take a )?note (?:that|this|down)|write (?:this|that|it) down)\b/i;

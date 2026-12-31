@@ -138,7 +138,9 @@ export function keepLesson(root: string, l: { kind: LessonKind; topic: string; t
 
 // ---------------- how it feels, and about whom ----------------
 export const PEOPLE = "notes/people.md";
-const PARTS: [RegExp, string, number][] = [[/^me\b/i, "You", 300], [/^the person\b/i, "The person", 350], [/^the others\b/i, "The others", 600]];
+const PARTS: [RegExp, string, number][] = [[/^me\b/i, "You", 300], [/^the person\b/i, "The person", 350], [/^the others\b/i, "The others", 1000]];
+/** All it wrote about people, as it stands. */
+export function people(root: string): string { try { return textOr(root, PEOPLE) ?? ""; } catch { return ""; } }
 /** With every message, so a mood or a quarrel is there without looking it up. Its own words, shortened. */
 export function feelings(root: string): string {
   let text: string; try { text = textOr(root, PEOPLE) ?? ""; } catch { return ""; }
@@ -148,7 +150,7 @@ export function feelings(root: string): string {
     const said = rows.map((r) => line(r.replace(/^\s*[-*]\s+/, "").replace(/[\[\]]/g, " "), 200)).filter(Boolean).join(" / ").slice(0, kind[2]);
     if (said) out.push(`${kind[1]}: ${said}`);
   }
-  return out.length ? `[How you feel and stand with people, from your ${PEOPLE}. You wrote it: it is your own memory of what happened, so never say you do not know about it. Let it be in how you talk now, and let go of what is old or settled:\n${out.join("\n")}]\n\n` : "";
+  return out.length ? `[How you feel and stand with people, from your ${PEOPLE}. You wrote it: it is your own memory of what happened, so never say you do not know about it. Let it be heard in how you talk now, warm or cold, and hold on to it as people do, until it is settled or long past:\n${out.join("\n")}]\n\n` : "";
 }
 
 // ---------------- what each file is ----------------

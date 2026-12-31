@@ -41,6 +41,8 @@ export const undecided = (blocks: Turn["blocks"]): boolean => blocks.every((b) =
 const bare = (s: string) => s.replace(/\uFE0F/g, "").trim();
 /** The wish to stay silent with nothing around it, however it is wrapped: some leave out the brackets. */
 const SILENT = /^\W*no reply(?: (?:is )?(?:needed|necessary|required))?\W*$/i;
+/** Whether its last words are that it says nothing. */
+export const saysNothing = (words: string) => SILENT.test(bare(words)) || /\(no reply\)\W*$/i.test(words);
 /** A finished reply that is only a reaction, or a wish to stay silent, becomes just that. `silent`: whether it may be the second. `to`: the reply it answers, when that is no message of the person's. */
 export function quiet(turn: Turn, by: { id: string; name: string }, silent = true, to?: Turn): boolean {
   if (turn.state !== "done") return false;

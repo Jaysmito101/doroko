@@ -16,6 +16,8 @@ export type RoomFile = { path: string; size: number; at: number };
 /** How often it may go looking for something to say, a day: never (nor follow chats), rarely, sometimes, often. */
 export const SPEAK = [0, 3, 8, 20] as const;
 export type Speak = 0 | 1 | 2 | 3;
+/** Times of its own a day, by how much it speaks up, and how far apart: mostly for the other agents. */
+export const OWN_TIME = { day: [0, 2, 3, 5], gap: 2 * 3600_000 } as const;
 
 /** Where a reply on a desk was asked for. */
 export type DeskPlace = { thread: string; title: string; ws: string; wsName: string; /** Another device's chat. */ device?: string; /** A channel (shared/channel.ts): it has no workspace, so an agent's helper works on the agent's own device. */ channel?: true };
@@ -42,7 +44,7 @@ export type DeskPlan = {
 };
 export type Desk = {
   plans?: DeskPlan[];
-  roomWorkDay?: string;
+  /** When it had time of its own, lately. */ ownTime?: number[];
   /** The message it is answering now, so that a restart does not lose it. */ active?: DeskJob;
   persona: string; jobs: DeskJob[]; /** When it last heard each chat. */ heard: Record<string, number>; workspaces: { id: string; name: string; at: number }[];
   speak: Speak; looks: number[]; /** What its looks today cost. */ looked?: Looked; /** Tokens its model can hold, as its CLI reported. */ window?: number; limitUntil?: number; errands?: DeskErrand[]; carried?: string; /** Which daemon version its session began under. */ daemon?: string; /** The person let it forget everything before this turn. */ forgotAt?: number;

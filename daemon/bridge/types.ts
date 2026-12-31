@@ -38,7 +38,7 @@ export type MindHooks = {
   plan(kind: "watch" | "later", input: PlanInput): Promise<unknown>;
   plans(): unknown;
   cancelPlan(id: string): unknown;
-  helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperStop(): unknown;
+  helper(task: string, workspace: string | undefined, sec?: number): Promise<unknown>; helperWait(sec?: number): Promise<unknown>; helperTell(text: string): unknown; helperStop(): unknown;
   /** What was said meanwhile in the conversation it takes part in. */ news(): Promise<string>;
   /** Its own folder (daemon/rooms.ts). */ room: RoomHooks;
   /** Its own earlier conversations. */ recollect(about: string): string; recollected(id: string): string;

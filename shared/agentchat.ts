@@ -200,6 +200,8 @@ export type ThreadSummary = {
   mentor?: true;
   learning?: MentorState;
   mentorPending?: boolean;
+  /** The person told everybody in this channel to stop: nobody reads or works here until they write again. */
+  paused?: true;
   /** Agents can be called into this conversation (personalities are on). */
   agents?: true;
   /** The person keeps agents out of it: they cannot read it or write here. */

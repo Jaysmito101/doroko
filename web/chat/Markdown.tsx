@@ -4,6 +4,7 @@ import { toast } from "../api.ts";
 import { Code } from "./highlight.tsx";
 import { fenceFile } from "./syntax.ts";
 import { Icon } from "../icons.tsx";
+import { inApp } from "../router.ts";
 import { type Block, type Inline, parseMarkdown, toMarkdown } from "./markdown.ts";
 
 /**
@@ -53,7 +54,7 @@ function Inl({ nodes, img, fh }: { nodes: Inline[]; img?: ImageRenderer; fh?: Fi
       case "b": return <strong key={i}><Inl nodes={n.c} img={img} fh={fh} /></strong>;
       case "i": return <em key={i}><Inl nodes={n.c} img={img} fh={fh} /></em>;
       case "s": return <s key={i}><Inl nodes={n.c} img={img} fh={fh} /></s>;
-      case "a": return <a key={i} href={n.href} target="_blank" rel="noopener noreferrer nofollow"><Inl nodes={n.c} img={img} fh={fh} /></a>;
+      case "a": return <a key={i} href={n.href} target={inApp(n.href) ? undefined : "_blank"} rel="noopener noreferrer nofollow"><Inl nodes={n.c} img={img} fh={fh} /></a>;
       case "br": return <br key={i} />;
       case "file": return fh ? <a key={i} href={fh(n.path)}><Inl nodes={n.c} img={img} fh={fh} /></a> : <Inl key={i} nodes={n.c} img={img} fh={fh} />;
       case "img": return <span key={i} class="md-img">{img ? img(n.path, n.alt) : <span class="faint">[image: {n.alt || n.path}]</span>}</span>;

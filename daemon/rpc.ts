@@ -391,7 +391,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "channel.poll": { const { thread, ...change } = p; return personsPoll(logger, thread as string, change as PollChange); }
     case "channel.flow": {
       const input = p.input as FlowInput;
-      if (ownerPolicy().readOnly && !["skill", "detail", "status", "diff"].includes(input.action)) throw new Error("This device is read-only");
+      if (ownerPolicy().readOnly && !["skill", "look", "detail", "status", "diff"].includes(input.action)) throw new Error("This device is read-only");
       chat.kit.load();
       const t = chat.kit.threads.get(p.thread as string);
       if (!t) throw new Error("Channel not found");

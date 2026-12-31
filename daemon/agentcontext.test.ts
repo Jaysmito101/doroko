@@ -21,10 +21,10 @@ test("desk sessions identify both devices, the source chat and current helper av
   const note = deskReminder("Tom", "Other", chat, true);
   expect(note).toStartWith('[Context for you. Keep this note private. You are "Tom", not the main agent. '); expect(note.length).toBeLessThan(520);
   expect(note).toContain('Chat "Review", workspace "doroko", chat device "Narya" (not your device). Called by: the person.');
-  expect(note).toContain('You are in your home on "Other", not in workspace "doroko"'); expect(note).toContain("helper.run");
+  expect(note).toContain('You are in your home on "Other", not in workspace "doroko"'); expect(note).toContain("work.start");
   expect(deskReminder("Tom", "Narya", chat, true, "Mo, another agent")).toContain('device "Narya". Called by: Mo, another agent.');
   const restricted = deskReminder("Tom", "Other", chat, false);
-  expect(restricted).toContain("No helper"); expect(restricted).not.toContain("helper.run");
+  expect(restricted).toContain("No worker"); expect(restricted).not.toContain("work.start");
   expect(deskReminder("Tom", "Other", undefined, true)).toContain("your own page (DM), in no workspace");
 });
 

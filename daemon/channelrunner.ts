@@ -113,7 +113,8 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     const result = chat.send(logger, {
       ...job.coding, ws: w.id, prompt: job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
       workspaceJob: { id: owner, finish: async (thread, turn) => {
-        const note = turn.blocks.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").slice(-4000);
+        const said = (l: typeof turn.blocks) => l.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").trim();
+        const note = (said(turn.blocks.slice(turn.blocks.findLastIndex((b) => b.k === "tool") + 1)) || said(turn.blocks)).slice(-4000); // its final words are the report
         const end: Stored = { state: turn.state === "done" ? "done" : turn.state === "stopped" ? "stopped" : "error", thread: thread.id, note: snapshotError ? note + "\nNo Git baseline: " + snapshotError : note };
         if (base && origin) {
           try {
@@ -160,7 +161,7 @@ export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = fa
   }
   if (job.do === "tell") {
     const record = status(job.run);
-    if (record.state !== "running" || !record.thread) throw new Error(record.state === "waiting" ? "The worker has not started. Release it and start it with the new task." : "The worker is not running any more");
+    if (record.state !== "running" || !record.thread) throw new Error(record.state === "waiting" ? "The worker has not started. Stop it, and start it again with the new task." : "The worker is not running any more");
     chat.tell(record.thread, job.by, job.text);
     return { state: "running", note: "The worker reads it before its next step. If it ends first, its report says so." };
   }

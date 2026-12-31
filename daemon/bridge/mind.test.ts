@@ -7,19 +7,36 @@ const names = (hooks: any, id: string) => capabilities(session(hooks)).find((c) 
 
 test("an agent shares chat, triggers and the ways to show and ask with a normal chat, and never gets the person's secrets, shell or files", () => {
   const mind = session({ mind: {} });
-  expect(ids({ mind: {} }).sort()).toEqual(["agents", "ask", "chat", "code", "devices", "helper", "notify", "plan", "progress", "room", "triggers", "visual", "widget"]);
+  expect(ids({ mind: {} }).sort()).toEqual(["agents", "ask", "chat", "code", "devices", "notify", "plan", "progress", "room", "triggers", "visual", "widget", "work"]);
   for (const id of ["shell", "process", "remote", "secret", "tunnel", "tools", "checkpoint", "media", "review"]) expect(available(capability(id)!, mind)).toBe(false);
-  for (const id of ["helper", "room"]) expect(ids({})).not.toContain(id);
-  expect(names({ mind: {} }, "chat")).toEqual(["people", "work", "workspaces", "list", "search", "read", "send", "wait", "threads", "invite", "reading", "react", "board", "notes", "poll", "asset"]);
+  for (const id of ["work", "room"]) expect(ids({})).not.toContain(id);
+  expect(names({ mind: {} }, "chat")).toEqual(["people", "list", "search", "read", "send", "wait", "threads", "invite", "reading", "react", "board", "notes", "poll", "asset"]);
 });
 
-test("channel work uses validated card inputs and calls the channel host", async () => {
-  const calls: unknown[] = [];
-  const mind = session({ mind: {}, channelWork: true, team: { work: async (q: unknown) => { calls.push(q); return {}; } } });
-  const work = resolve("chat.work", mind);
-  await expect(invoke(mind, work, { action: "start", card: "1", dev: "desk", ws: "../app", text: "Build" })).rejects.toThrow("required");
-  await invoke(mind, work, { action: "start", card: "1", dev: "desk", ws: "app", text: "Build" });
-  expect(calls).toEqual([{ action: "start", card: "1", dev: "desk", ws: "app", text: "Build" }]);
+test("work is one capability: a worker that reports back in a chat, cards in a channel", async () => {
+  const calls: unknown[] = [], note = (...x: unknown[]) => { calls.push(x); return {}; }, last = () => calls.splice(0).at(-1);
+  const links = [{ dev: "desk", ws: "app", name: "App", device: "Desk" }, { dev: "lap", ws: "app2", name: "App", device: "Laptop" }], hands = { helper: note, helperWait: note, helperTell: note, helperStop: note };
+  const here = session({ mind: hands }), room = session({ mind: hands, channelWork: true, team: { work: async (q: unknown) => { calls.push(q); return {}; }, workspaces: async () => links } });
+  const run = (s: any, a: string, i: any = {}) => invoke(s, resolve(a, s), i);
+  expect(names({ mind: {} }, "work")).toEqual(["start", "look", "tell", "stop"]); expect(names({ mind: {}, channelWork: true }, "work")).toEqual(["start", "look", "tell", "stop", "review", "share"]);
+  expect(route("POST", "/work/start", room)!.target.cap).toBe(capabilities(room).find((c) => c.id === "work")!); expect(route("POST", "/work/start", here)!.target.cap).toBe(capabilities(here).find((c) => c.id === "work")!);
+
+  await run(here, "work.start", { task: "Look", workspace: "app", timeoutSec: 5 }); expect(last()).toEqual(["Look", "app", 5]);
+  await run(here, "work.look", { timeoutSec: 9 }); expect(last()).toEqual([9]); await run(here, "work.tell", { text: "Also b.ts" }); expect(last()).toEqual(["Also b.ts"]);
+  await run(here, "helper.run", { task: "Look" }); expect(last()).toEqual(["Look", undefined, undefined]); await run(here, "helper.wait"); expect(last()).toEqual([undefined]); // known from before
+  expect(() => resolve("chat.work", here)).toThrow("work.start"); await expect((async () => run(here, "work.review", { card: "1", pass: true, text: "x" }))()).rejects.toThrow("not available");
+
+  await run(room, "work.start", { card: "#1", task: "Build", workspace: "App on Desk" }); expect(last()).toEqual({ action: "start", card: "1", ws: "App on Desk", text: "Build" });
+  await run(room, "work.start", { title: "Page the board", task: "Build" }); expect(last()).toEqual({ action: "start", title: "Page the board", text: "Build" });
+  await run(room, "work.start", { card: "1", task: "Try it", tests: 2 }); expect(last()).toEqual({ action: "start", card: "1", text: "Try it", qa: 2 });
+  await run(room, "work.look", { card: "#1" }); expect(last()).toEqual({ action: "look", card: "1", offset: 0 }); await run(room, "work.look"); expect(last()).toEqual({ action: "skill" });
+  await run(room, "work.tell", { card: "1", text: "Also b.ts" }); expect(last()).toEqual({ action: "tell", card: "1", text: "Also b.ts" }); await run(room, "work.stop", { card: "1" }); expect(last()).toEqual({ action: "stop", card: "1" });
+  await run(room, "work.review", { card: "1", pass: false, text: "Too slow" }); expect(last()).toEqual({ action: "review", card: "1", pass: false, text: "Too slow" });
+  await run(room, "work.review", { card: "1", pass: true, text: "Works", tested: true }); expect(last()).toEqual({ action: "qa", card: "1", pass: true, text: "Works" });
+  await run(room, "work.share", { card: "#1", revision: 1, workspace: "app on laptop" }); expect(last()).toEqual({ action: "share", card: "1", revision: 1, dev: "lap", ws: "app2" });
+  await expect(run(room, "work.share", { card: "1", revision: 1, workspace: "App" })).rejects.toThrow('"App on Laptop"');
+  await expect(run(room, "work.start", { task: "Build" })).rejects.toThrow('"title"'); await expect(run(room, "work.start", { title: "x", task: "x", tests: 1 })).rejects.toThrow('needs the "card"');
+  await expect(run(room, "work.look", { card: "../1" })).rejects.toThrow("number of the board"); await expect(run(room, "work.review", { card: "1", text: "x" })).rejects.toThrow('"pass" is required'); expect(calls).toEqual([]);
 });
 
 test("a chat's own agent can reach the person's agents only when there are some, and a mentor can neither message nor schedule", () => {

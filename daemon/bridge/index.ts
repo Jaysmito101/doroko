@@ -31,6 +31,7 @@ import type { BridgeHooks, BridgeMode, Session } from "./types.ts";
  */
 export type { BridgeHooks, BridgeMode, AskBlock } from "./types.ts";
 export { minds } from "./registry.ts";
+export { cardWork } from "./capabilities/mind.ts";
 export { answer, waiting, deliverWidgetEvent, secretEntered, cancelWait } from "./capabilities/index.ts";
 
 const sessions = new Map<string, Session>(); // sha256(token) -> session

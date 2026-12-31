@@ -14,6 +14,7 @@ import * as agentlock from "./agentlock.ts";
 import { ApiError, type TeamHooks } from "./bridge/types.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
+import { isPaused } from "./pause.ts";
 import * as places from "./places.ts";
 import type { Logger } from "./log.ts";
 import * as personas from "./persona.ts";
@@ -42,7 +43,7 @@ export const noteTitles = (notes: Thread["shared"] = []) => notes.map((n) => `- 
 export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, max = 12_000): TeamHooks {
   let opened = 0;
   const others = () => desks.reachable().filter((p) => p.id !== who.persona);
-  const open = () => { if (!threads.has(t.id)) throw new ApiError(410, "this chat was deleted"); if (desks.closed(t)) throw new ApiError(403, "the person keeps agents out of this chat"); };
+  const open = () => { if (!threads.has(t.id)) throw new ApiError(410, "this chat was deleted"); if (desks.closed(t)) throw new ApiError(403, "the person keeps agents out of this chat"); if (isPaused(t)) throw new ApiError(409, "the person told everybody here to stop: do nothing more and finish with (no reply)"); };
   const family = () => [t, ...(who.desk && who.desk !== t ? [who.desk] : []), ...[...threads.values()].filter((x) => chat.sameFamily(t.id, x.id))];
   /** The message a thread is about: the last one it read, or the last of somebody. Outside a channel its own reply, unless it says so. */
   const about = (whose?: string): string => {
@@ -240,6 +241,10 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (title !== undefined) chat.rename(at.id, "↳ " + chat.threadTitle(title));
       if (resolve === false) { chat.setResolved(at.id, false); return "It is open again."; }
       if (!resolve) return "Renamed.";
+      if (places.isClosing(at)) return `That thread is settled already and closes by itself.${result ? " Your result was not posted." : ""} Say nothing more about it.`;
+      if (places.awaited(at)) throw new ApiError(409, "the person wrote there last and nobody has answered: answer them there first");
+      const by = result && places.repeats(places.rootOf(at), ref.id, result);
+      if (by) throw new ApiError(409, `${by} has said that in the channel already. Close it without "result", or give only what is new.`);
       const done = places.settle(logger, at, ref, result);
       return `${result ? "The result is posted in the main conversation, with a link. Do not repeat it. " : ""}${done.closed ? "The thread is closed." : "The thread closes as soon as nobody is reading or writing in it."}${at === t ? " Answer (no reply) here." : ""}`;
     },
@@ -251,7 +256,9 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (near) throw new ApiError(409, near === t ? "you are in the thread on this already: just reply" : `there is an open thread on this: ${near.id} ${JSON.stringify(line(near.title, 80))}. Go on there with "to": "${near.id}". Only if yours is about something else, send it again with "another": true.`);
       // its second topic from one message gets a thread of its own; two agents that open one at once share it
       const mine = title ? places.openThreads(t).some((x) => x.branch?.parent === t.id && x.branch.turn === about(under) && x.branchCtx?.by === who.name) : false;
-      const at = place(where, title ?? message, under, where === "thread" && isChannel(t) && (another || mine)), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
+      const to = where === "thread" ? undefined : place(where, message), by = to && to !== t && who.persona ? places.repeats(to, who.persona, message) : undefined;
+      if (by) throw new ApiError(409, `${by} has said nearly all of that there already. Send only what is new, or nothing.`);
+      const at = to ?? place(where, title ?? message, under, where === "thread" && isChannel(t) && (another || mine)), now = Date.now(), p = who.persona ? personas.get(who.persona) : undefined;
       if (at === t) throw new ApiError(400, isChannel(t) && !t.branch ? 'you are in the channel: just reply, beginning with "CHANNEL:"' : "that is this conversation: just reply");
       chat.appendConversationTurn(at, { id: randomBytes(6).toString("hex"), prompt: "", attachments: [], startedAt: now, endedAt: now, state: "done", via: "persona", blocks: [{ k: "text", text: message }], rev: 0, ...(p ? { guest: true as const, persona: refOf(p) } : {}) });
       if (where === "thread") desks.bringGuests(at);

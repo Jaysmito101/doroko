@@ -23,6 +23,15 @@ export function href(parts: string[], q?: Record<string, string | undefined>): s
   const qs = q ? new URLSearchParams(Object.entries(q).filter(([, v]) => v !== undefined) as [string, string][]).toString() : "";
   return "#/" + parts.map(encodeURIComponent).join("/") + (qs ? "?" + qs : "");
 }
+/** A link to a page of this app, wherever it was written: its address after the "#", or undefined for any other link. */
+export function inApp(link: string, page = location.origin + location.pathname): string | undefined {
+  return link.startsWith(page + "#/") ? link.slice(page.length) : undefined;
+}
+/** The conversation such a link leads to, when it asks for nothing else (a message, open threads). */
+export function linkedChat(link: string, page?: string): { dev: string; id: string } | undefined {
+  const m = /^#\/c\/([^/?]+)\/[^/?]+\/([0-9a-f]{16})$/.exec(inApp(link, page) ?? "");
+  try { return m ? { dev: decodeURIComponent(m[1]!), id: m[2]! } : undefined; } catch { return undefined; }
+}
 export const go = (parts: string[], q?: Record<string, string | undefined>) => { location.hash = href(parts, q); };
 export const back = () => history.length > 1 ? history.back() : go([]);
 
