@@ -5,6 +5,7 @@ import { ago, api, useLoad } from "./api.ts";
 import type { Device } from "./devices.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { href } from "./router.ts";
+import { UsageOverTime } from "./usagehistory.tsx";
 import { AgentMark } from "./chat/threadlist.tsx";
 import { Badge, Button, Empty, ErrorBox, Header, Spinner } from "./ui.tsx";
 
@@ -55,6 +56,7 @@ export function UsagePage() {
       {failed.map((d) => <ErrorBox key={d.id} msg={`${d.name}: ${all.of(d.id).error}`} />)}
       {!groups.length && (devices.loading || all.busy ? <Spinner /> : <Empty icon="gauge" title="Nothing to show yet">Usage appears here once a device with a coding agent is online.</Empty>)}
       {groups.length > 0 && <div class="usage-grid">{groups.map(row)}</div>}
+      <UsageOverTime devs={devs} />
       {!!groups.length && unread.length > 0 && <p class="faint small">{all.busy ? "Still asking" : "Not heard from yet"}: {unread.map((d) => d.name).join(", ")}</p>}
     </div>
   </>;

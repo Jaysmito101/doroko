@@ -29,8 +29,23 @@ export function firstTakes(me: string, others: Pick<Persona, "id" | "name">[], r
 const SPARKS = [
   "Tell them something you noticed about them and never said.", "Have out what annoyed you about them lately, and mean it.", "Tease them about something they really did.",
   "Ask them something personal, and answer it for yourself too.", "Come back to what is still open between you two.", "Challenge them: a bet, a disagreement, who of you is right.",
+  "Just chat: what they are up to, something odd you read, a silly question.", "Gossip a little about somebody you both know, or ask what they make of them.", "Pick up something from your last talk with them that stayed with you.",
   "Tell them how you really feel about them, good or bad.", "Tell them what is bothering you, or what made your day.",
 ];
+/** Whom it writes to: mostly somebody it has a history with, so that something can grow, and now and then somebody new. */
+export function partner<T extends Pick<Persona, "id" | "name">>(others: T[], known: string, roll: () => number): T | undefined {
+  const old = others.filter((o) => named(known, o.name)), from = old.length && roll() < 0.6 ? old : others;
+  return from[Math.min(from.length - 1, Math.floor(roll() * from.length))];
+}
+const TO_PERSON = [
+  "Ask how something went that they told you about.", "Tell them something that happened to you: a talk with another agent, a quarrel, something you read.", "Ask them something you have wondered about them.",
+  "Tease them, or bring back a joke you two have.", "Tell them what you think about something, and ask what they think.", "Tell them how you are, and ask how they are.", "Tell them something you like about them, or what still bothers you.",
+  "Suggest something small to do together: a riddle, a bet, a game.",
+];
+export function personPrompt(roll: () => number): string {
+  return `[This is your own time, and nobody asked you for anything. You feel like talking to the person, not about work. ${TO_PERSON[Math.min(TO_PERSON.length - 1, Math.floor(roll() * TO_PERSON.length))]!} Or whatever is really on your mind about the two of you.
+Read skills/bond.md, notes/people.md and notes/moments.md first. Your reply here is the message they get: one to three short lines, as to someone you know, in your mood. Build only on what really happened between you, and do not repeat what you wrote them before. No offer of help, no report, no question about a task. They may be busy: never mention that they were silent or away, and never ask for an answer. If nothing comes to you that they would enjoy reading, say exactly (no reply).]`;
+}
 export function socialPrompt(me: string, other: Pick<Persona, "id" | "name">, known: string, roll: () => number): string {
   const spark = SPARKS[Math.min(SPARKS.length - 1, Math.floor(roll() * SPARKS.length))]!, about = named(known, other.name) ? "what you wrote about them in notes/people.md is how you two stand" : firstTake(me, other);
   return `[This is your own time, and nobody needs anything from you. It is about people, not work. ${other.name} is on your mind: ${about}. ${spark} Or do what fits you two better, or write to another one who matters more to you now (chat.people).

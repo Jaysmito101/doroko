@@ -47,12 +47,15 @@ export function lockedArgs(e: Engine, system: string, web: boolean): { args: str
   }
 }
 
+/** Who counts what these questions use (usagelog.ts, which needs the agents). */
+export const behind: { count?: (agent: string, model: string | undefined, usage: { input: number; output: number; cached: number; cost?: number }) => void } = {};
 export async function ask(engine: Engine, system: string, prompt: string, web: boolean, signal?: AbortSignal): Promise<Answer> {
   const bin = binaryOf(engine.agent), parse = parserFor(engine.agent);
   if (!bin || !parse) throw new Error("that agent is not installed on this device");
   const e = { ...engine, model: engine.model ?? defaultModel(engine.agent) };
   const how = lockedArgs(e, system, web), cwd = mkdtempSync(join(tmpdir(), "doroko-persona-"));
   const full = how.system ? prompt : `${system}${web ? "" : " Use no tools and do not search the web: all you need is here."}\n\n---\n\n${prompt}`, env = agentEnv(how.env, cwd);
+  const spent = { input: 0, output: 0, cached: 0 } as { input: number; output: number; cached: number; cost?: number };
   const got: Answer = { text: "", tokens: 0, cost: 0, ...(e.model ? { model: e.model } : {}) };
   let session = "", acted = false;
   try {
@@ -65,7 +68,7 @@ export async function ask(engine: Engine, system: string, prompt: string, web: b
       for (const line of (await new Response(proc.stdout).text()).split("\n")) {
         for (const x of parse(line)) {
           if (x.t === "text") got.text += x.delta; else if (x.t === "textstart") got.text += "\n";
-          else if (x.t === "usage") { got.tokens += x.input + x.output + (x.cached ?? 0); got.cost += x.cost ?? 0; }
+          else if (x.t === "usage") { got.tokens += x.input + x.output + (x.cached ?? 0); got.cost += x.cost ?? 0; spent.input += x.input; spent.output += x.output; spent.cached += x.cached ?? 0; if (x.cost !== undefined) spent.cost = (spent.cost ?? 0) + x.cost; }
           else if (x.t === "session") session = x.id;
           else if (x.t === "tool" && !web) acted = true;
         }
@@ -80,5 +83,5 @@ export async function ask(engine: Engine, system: string, prompt: string, web: b
     if (engine.agent === "claude-code" && !got.tokens) throw new Error(got.text.trim().slice(0, 200) || "the model was not reached"); // a usage limit is written as if it were the answer
     if (acted) throw new Error("the background agent tried to use a tool it was not given"); // nothing it says is kept
     return got;
-  } finally { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open somewhere: the system clears its temporary folder */ } }
+  } finally { behind.count?.(engine.agent, got.model, spent); try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open somewhere: the system clears its temporary folder */ } }
 }

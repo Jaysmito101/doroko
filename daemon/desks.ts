@@ -5,7 +5,7 @@ import { readMemory, remembered, searchMemory } from "./deskmemory.ts";
 import { mentorGate, verdict } from "./mentorgate.ts";
 import type { DeskPlan, DeskTarget } from "../shared/desk.ts";
 import { CARD, CHANNEL_WS, boardText, isChannel, type CardFile } from "../shared/channel.ts";
-import { firstTakes, socialPrompt } from "./bonds.ts";
+import { firstTakes, partner, personPrompt, socialPrompt } from "./bonds.ts";
 import { followJob, pagesFrom, pagesOut, REPLY_RETENTION } from "./deskfollow.ts";
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -37,7 +37,8 @@ import { configDir } from "./paths.ts";
 import * as personas from "./persona.ts";
 import { browserHere } from "./presence.ts";
 import { ask as askLocked, binaryOf } from "./personaengine.ts";
-import { forgetUsage, usageNote } from "./usagenotes.ts";
+import { used } from "./usagelog.ts";
+import { forgetUsage, usageNote, usedNow } from "./usagenotes.ts";
 import { agentPolicy, ownerPolicy } from "./policy.ts";
 import * as rooms from "./rooms.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
@@ -1232,7 +1233,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     if (job.participation === "work" && !own && state === "done") {
       for (const b of turn.blocks) if (b.k === "text" && PRIVATE.test(b.text)) { turn.privateReply = true; b.text = b.text.replace(/^\s*DM:\s*/i, ""); }
     }
-    turn.state = state; turn.endedAt = Date.now(); d.running = false; running.delete(persona); delete d.desk.active;
+    turn.state = state; turn.endedAt = Date.now(); used(d, turn); d.running = false; running.delete(persona); delete d.desk.active;
     if (room && seen && state === "done") {
       if (holdStaleReply(room, persona, seen, turn.blocks, place?.turn ?? turn) && !turn.privateReply) {
         holdHeadsUp(room, turn, persona);
@@ -1688,19 +1689,41 @@ async function deliver(logger: Logger, d: DeskThread, e: DeskErrand) {
 
 // ---------------- speaking up ----------------
 const TICK = 5 * 60_000;
-function roomInitiative(logger: Logger, d: DeskThread, p: Persona, now: number, roll: () => number) {
-  const lately = (d.desk.ownTime ?? []).filter((x) => now - x < 24 * 3600_000), interests = wordsFor(p).filter(Boolean).slice(0, 12);
-  if (lately.length >= OWN_TIME.day[d.desk.speak]! || lately.some((x) => now - x < OWN_TIME.gap)) return false;
-  const others = personas.view().settings.grow ? reachable().filter((x) => x.id !== p.id) : [], other = others.length && (!interests.length || roll() < 0.75) ? others[Math.min(others.length - 1, Math.floor(roll() * others.length))] : undefined;
-  if (!other && !interests.length) return false;
+/** The times it had lately, or nothing when it is not time for another. */
+function ownTimeLeft(d: DeskThread, now: number): number[] | undefined {
+  const lately = (d.desk.ownTime ?? []).filter((x) => now - x < 24 * 3600_000);
+  return lately.length >= OWN_TIME.day[d.desk.speak]! || lately.some((x) => now - x < OWN_TIME.gap[d.desk.speak]!) || usedNow(d.agent, now) >= OWN_TIME.used ? undefined : lately;
+}
+function ownTime(logger: Logger, d: DeskThread, lately: number[], prompt: string, now: number) {
   const turn: Turn = { id: hex(6), prompt: "", via: "round", startedAt: now, endedAt: 0, state: "running", held: "Opening its room", attachments: [], blocks: [], rev: 0, participating: true };
   d.desk.ownTime = [...lately, now];
-  d.desk.jobs.push({ id: hex(), kind: "talk", participation: "room", thread: d.id, turn: turn.id, at: now, said: "",
-    prompt: other ? socialPrompt(p.id, other, notes.people(rooms.roomOf(p.id)), roll)
-      : `[This is your own time in your Room. Look at your current notes and open ideas. If you see a concrete useful thing to explore or prepare, work on it in your Room, then send the person a short DM only if the result is worth sharing. If you have something worth saying to another agent, you can start a private exchange with chat.send {"to": "@name", "where": "private", "message": "what you want to say"}. Existing interests: ${interests.join(", ")}. Do not assume a new request from the person or touch shared projects. If there is nothing worth doing, say exactly (no reply).]` });
+  d.desk.jobs.push({ id: hex(), kind: "talk", participation: "room", thread: d.id, turn: turn.id, at: now, said: "", prompt });
   chat.appendConversationTurn(d, turn);
   pump(logger, d);
   return true;
+}
+/** When one of them last wrote to the person unasked. */
+let wrotePerson = 0;
+/** Whether it may write to the person now: they are around, nobody else just did, and what it wrote last was answered or is long ago. */
+export function mayWritePerson(d: DeskThread, now: number): boolean {
+  const wrote = (t: Thread) => t.turnList.findLast(fromPerson)?.startedAt ?? 0;
+  if (now - wrotePerson < OWN_TIME.person || !browserHere() && ![...threads.values()].some((t) => now - wrote(t) < 3 * 3600_000)) return false;
+  const open = d.turnList.slice(d.turnList.findLastIndex(fromPerson) + 1).filter((x) => !x.quiet && x.state === "done" && (x.participating || x.via === "persona") && writer(d, x) === d.desk.persona && !!textOf(x).trim());
+  return !open.length || open.length === 1 && now - open[0]!.endedAt > OWN_TIME.again;
+}
+/** Time for the person or another agent, apart from any work. */
+function social(logger: Logger, d: DeskThread, p: Persona, now: number, roll: () => number): boolean {
+  const lately = personas.view().settings.grow ? ownTimeLeft(d, now) : undefined;
+  if (!lately) return false;
+  const others = reachable().filter((x) => x.id !== p.id);
+  if (mayWritePerson(d, now) && (!others.length || roll() < 0.4)) { wrotePerson = now; return ownTime(logger, d, lately, personPrompt(roll), now); }
+  const known = notes.people(rooms.roomOf(p.id)), other = partner(others, known, roll);
+  return !!other && ownTime(logger, d, lately, socialPrompt(p.id, other, known, roll), now);
+}
+/** Time for what it is drawn to. */
+function roomInitiative(logger: Logger, d: DeskThread, p: Persona, now: number) {
+  const lately = ownTimeLeft(d, now), interests = wordsFor(p).filter(Boolean).slice(0, 12);
+  return !!lately && !!interests.length && ownTime(logger, d, lately, `[This is your own time in your Room. Look at your current notes and open ideas. If you see a concrete useful thing to explore or prepare, work on it in your Room, then send the person a short DM only if the result is worth sharing. If you have something worth saying to another agent, you can start a private exchange with chat.send {"to": "@name", "where": "private", "message": "what you want to say"}. Existing interests: ${interests.join(", ")}. Do not assume a new request from the person or touch shared projects. If there is nothing worth doing, say exactly (no reply).]`, now);
 }
 
 /** Every few minutes: errands that wait, helpers nobody needs, and now and then a look into one of the person's chats. */
@@ -1723,12 +1746,16 @@ export function tick(logger: Logger, now = Date.now(), roll = Math.random): stri
   for (const t of [...threads.values()]) if (t.helper && !t.helper.card && !t.running && (now - t.updatedAt > DESK.helperKeep || !deskOf(t.helper.persona) && now - t.updatedAt > DESK.helperIdle)) chat.del(logger, t.id);
   if (!personas.enabled() || !agentPolicy().enabled || ownerPolicy().readOnly) return null;
   comeBack(logger, now); void tellForgotten(logger, now);
+  for (const d of desks().sort(() => roll() - 0.5)) { // twice what the day allows, as most chances fall in a pause or while it works
+    const p = ready(d, now) && roll() < OWN_TIME.day[d.desk.speak]! * TICK / (24 * 3600_000) * 2 && personas.get(d.desk.persona);
+    if (p && social(logger, d, p, now, roll)) return d.id;
+  }
   const everyone = looksNow();
   for (const d of desks().sort(() => roll() - 0.5)) {
     if (!ready(d, now) || !maySpeak(d.desk, everyone, now)) continue;
     if (roll() >= [0, 1, 3, 8][d.desk.speak]! * TICK / (24 * 3600_000) * 1.3) continue; // spread over the day
     const p = personas.get(d.desk.persona), drawn = p && anyChat(p, now, roll), t = drawn?.t;
-    if (p && roll() < 0.6 && roomInitiative(logger, d, p, now, roll)) { d.desk.looks.push(now); save(d); return d.id; }
+    if (p && roll() < 0.3 && roomInitiative(logger, d, p, now)) { d.desk.looks.push(now); save(d); return d.id; }
     if (p && t) {
       if (seatedAnywhere(t, p.id)) continue;
       // The host already handled the previous prompt if this chat used the old flow.
@@ -1737,7 +1764,7 @@ export function tick(logger: Logger, now = Date.now(), roll = Math.random): stri
       joinConversation(t, p, drawn!.why); checkConversation(logger, t);
       return t.id;
     }
-    if (p && roomInitiative(logger, d, p, now, roll)) { d.desk.looks.push(now); save(d); return d.id; }
+    if (p && roomInitiative(logger, d, p, now)) { d.desk.looks.push(now); save(d); return d.id; }
   }
   // agents that live elsewhere look in here too: rolled at the busiest setting, which their device thins out to theirs; shared among the devices, so more of them do not mean more looks
   const far = reachable().filter((p) => !deskOf(p.id)), places = new Set(far.map((p) => p.home!.name.toLowerCase())).size + 1;

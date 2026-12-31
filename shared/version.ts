@@ -11,7 +11,11 @@ export { platformKey } from "./platform.ts";
 export { DIRECT_UPDATE_PROTOCOL, cmpVersion, freshness, type Freshness } from "./compareversion.ts";
 
 export const DAEMON_VERSION: string = process.env.DOROKO_BUILD_VERSION || pkg.version;
+<<<<<<< f4628175ca4fbe1eb6ef1f576e9285dc1868285c
 export const PROTOCOL_VERSION = 73; // 73: a channel card can be cancelled and stays terminal (state "cancelled" in channel.card and chat.thread)
+=======
+export const PROTOCOL_VERSION = 73; // 73: what agents used over time (usage.history)
+>>>>>>> 9c66cf32134132fc285fece2f08f804bfbc37944
 // 72: every card has its own branch, which the coordinator merges (channel.flow "merge", `branch` in what a workspace answers)
 // 71: channels have a coordinator (channel.create and channel.set `lead`) and no QA (rules, card states, channel.flow, workspaceJob), channel.flow has "nudge", workspaceJob has "land" and "untree" and a `tree` to start in; 70: channel.flow and the team request "work" have the action "look", start without a card or workspace ids, and review and QA of the latest revision without its number
 // 69: an agent on another device sees, renames and closes the threads of the chat it answers in (`do: "threads"`, and `title` and `another` with `do: "post"`), and the person can move a message to a thread (chat.move)
