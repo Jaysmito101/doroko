@@ -20,6 +20,7 @@ const openOf = (l: Comment[] = []) => l.filter((c) => !c.parent && !c.resolved);
 /** How a revision came out: its verdicts in one word. */
 function outcome(card: Card, r: Revision, waits?: string): { tone: "ok" | "warn" | "neutral"; text: string } {
   const l = card.flow?.reviews?.[r.no]?.decisions ?? [], latest = card.flow?.revisions?.at(-1)?.no === r.no;
+  if (card.state === "cancelled") return { tone: "neutral", text: "Cancelled" };
   if (l.some((d) => !d.pass)) return { tone: "warn", text: "Changes requested" };
   if (!latest) return { tone: "neutral", text: "Replaced" };
   if (card.state === "done" || l.length && !waits) return { tone: "ok", text: l.length ? "Approved" : "Done" };
@@ -61,7 +62,7 @@ export function Rounds({ detail, call, face, onOpen, onChange }: { detail: CardD
         <button type="button" class="round-files" onClick={() => onOpen(r.no)}><span class="truncate">{r.files.slice(0, 3).map((f) => f.split("/").at(-1)).join(", ")}{r.files.length > 3 ? ` and ${r.files.length - 3} more` : ""}</span><b>See changes</b></button>
         {comments > 0 && <p class="small faint">{comments === 1 ? "1 open comment" : comments + " open comments"} in the changes</p>}
         {(review?.decisions ?? []).map((d) => <Verdict key={d.by.id} d={d} face={face} />)}
-        {r.no === newest && card.state !== "done" && !card.flow?.active && !review?.decisions.some((d) => d.by.id === YOU) && <VerdictForm card={card.id} revision={r.no} comments={comments} call={call} onDone={onChange} />}
+        {r.no === newest && card.state !== "done" && card.state !== "cancelled" && !card.flow?.active && !review?.decisions.some((d) => d.by.id === YOU) && <VerdictForm card={card.id} revision={r.no} comments={comments} call={call} onDone={onChange} />}
       </div>}
     </li>;
   })}</ol>;
@@ -70,7 +71,7 @@ export function Rounds({ detail, call, face, onOpen, onChange }: { detail: CardD
 export function ChannelReview({ detail, revision, workspaces, call, face, onChange, onPick, onClose }: {
   detail: CardDetail; face: Face; onPick: (no: number) => void; revision: number; workspaces: ChannelWorkspace[]; call: FlowCall; onChange: (r: CardDetail) => void; onClose: () => void;
 }) {
-  const card = detail.card, record = card.flow!.revisions!.find((r) => r.no === revision)!;
+  const card = detail.card, record = card.flow!.revisions!.find((r) => r.no === revision)!, cancelled = card.state === "cancelled";
   const review = card.flow?.reviews?.[revision], threads = review?.comments ?? [];
   const [patch, setPatch] = useState<string>(), [file, pick] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [target, setTarget] = useState(""), [replyTo, setReplyTo] = useState(""), [reply, setReply] = useState("");
@@ -116,6 +117,7 @@ export function ChannelReview({ detail, revision, workspaces, call, face, onChan
         {asked.map((d) => <Verdict key={d.by.id} d={d} face={face} />)}
         {left.map((c) => <p key={c.id} class="small"><b>{c.by.name}</b> on {c.file}, line {c.line}: {c.text}</p>)}
       </section>}
+      {cancelled && <Notice>The card was cancelled. This revision and its discussion are still here to read.</Notice>}
       <div class="round-text"><Markdown text={record.summary} /></div>
       <p class="faint small">{record.by.name} · {record.name} · {record.device}{record.thread && <> · <a href={href(["c", record.dev, record.ws, record.thread])}>Open worker chat</a></>}</p>
       {error && <Notice tone="warn">{error}</Notice>}
@@ -124,7 +126,7 @@ export function ChannelReview({ detail, revision, workspaces, call, face, onChan
         <FileList files={files} active={selected.path} onPick={pick} comments={inline} />
         <div class="channel-diff-file">
           <h3>{selected.path}</h3>
-          <PatchDiff file={selected} comments={inline.filter((c) => c.file === selected.path)} canComment canEdit={false} layout="unified" wrap={false} droppedHunks={[]} onHunkDecision={() => {}}
+          <PatchDiff file={selected} comments={inline.filter((c) => c.file === selected.path)} canComment={!cancelled} canEdit={false} layout="unified" wrap={false} droppedHunks={[]} onHunkDecision={() => {}}
             onAdd={async (file, line, side, text) => { await act({ action: "comment", card: card.id, revision, file, line, side, text }); }} />
         </div>
       </div> : <Empty icon="file" title="No text diff for this revision" />)}
@@ -134,11 +136,11 @@ export function ChannelReview({ detail, revision, workspaces, call, face, onChan
           <p class="small"><b>{c.by.name}</b> · <button type="button" class="link-btn" onClick={() => pick(c.file ?? "")}>{c.file}, line {c.line}</button>{c.resolved ? " · Resolved" : ""}</p>
           <p>{c.text}</p>
           {threads.filter((r) => r.parent === c.id).map((r) => <p key={r.id} class="channel-reply"><b>{r.by.name}</b> {r.text}</p>)}
-          <div class="board-acts">
+          {!cancelled && <div class="board-acts">
             <Button sm ghost onClick={() => { setReplyTo(c.id); setReply(""); }}>Reply</Button>
             <Button sm ghost onClick={() => void act({ action: "resolve", card: card.id, revision, comment: c.id, resolved: !c.resolved }).catch(() => {})}>{c.resolved ? "Reopen" : "Resolve"}</Button>
-          </div>
-          {replyTo === c.id && <form class="stack" onSubmit={(e) => { e.preventDefault(); if (reply.trim()) void act({ action: "comment", card: card.id, revision, parent: c.id, text: reply }).then(() => setReplyTo(""), () => {}); }}>
+          </div>}
+          {!cancelled && replyTo === c.id && <form class="stack" onSubmit={(e) => { e.preventDefault(); if (reply.trim()) void act({ action: "comment", card: card.id, revision, parent: c.id, text: reply }).then(() => setReplyTo(""), () => {}); }}>
             <textarea rows={2} maxLength={2000} value={reply} aria-label="Reply" onInput={(e) => setReply(e.currentTarget.value)} />
             <Button sm type="submit" disabled={!reply.trim()}>Post reply</Button>
           </form>}
@@ -146,7 +148,7 @@ export function ChannelReview({ detail, revision, workspaces, call, face, onChan
       </section>}
       {(review?.decisions ?? []).map((d) => <Verdict key={d.by.id} d={d} face={face} />)}
       {revision !== latest ? <Notice action={<Button sm onClick={() => onPick(latest)}>Open revision {latest}</Button>}>There is a newer revision.</Notice>
-        : card.state !== "done" && <VerdictForm card={card.id} revision={revision} comments={openOf(threads).length} call={call} onDone={onChange} />}
+        : card.state !== "done" && card.state !== "cancelled" && <VerdictForm card={card.id} revision={revision} comments={openOf(threads).length} call={call} onDone={onChange} />}
       {destinations.length > 0 && <Disclosure title="Bring it into another workspace"><div class="board-acts">
         <Select label="Share to workspace" value={target} options={destinations.map((w) => ({ value: w.dev + "/" + w.ws, label: w.name + " · " + w.device }))} onChange={setTarget} />
         <Button sm disabled={busy || !target} onClick={() => void share()}>Share patch</Button>

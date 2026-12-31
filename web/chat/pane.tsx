@@ -2,7 +2,7 @@ import { handleOf } from "../../shared/persona.ts";
 import { ChatParticipants, usePeople } from "../persona.tsx";
 import { ChannelMark, ChannelSheet } from "../channel.tsx";
 import { BoardSheet } from "../board.tsx";
-import { isChannel } from "../../shared/channel.ts";
+import { isChannel, openCardCount } from "../../shared/channel.ts";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { QueuedView, ThreadSummary, ThreadTree, Turn } from "../../shared/agentchat.ts";
@@ -107,7 +107,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const { turns, meta, error, refresh } = useThread(devId, wsId, threadId);
   const choice = useAgentChoice(devId, installed, meta?.agent);
   const channel = isChannel({ ws: meta?.ws ?? wsId }); // no main agent, no workspace: only the conversation
-  const openCards = (meta?.board ?? []).filter((c) => c.state !== "done").length;
+  const openCards = openCardCount(meta?.board ?? []);
   const info = installed.find((a) => a.id === meta?.agent), name = channel ? "Channel" : info?.name ?? meta?.agent ?? "";
   const running = !!meta?.running, moved = meta?.handedOver;
   const [sheet, setSheet] = useState<"" | "followup" | "handover" | "fork" | "usage" | "context" | "threads" | "alerts" | "channel" | "board" | "poll">(""), [pollStart, setPollStart] = useState("");

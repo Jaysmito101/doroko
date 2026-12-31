@@ -31,10 +31,10 @@ export const channelName = (s: string): string =>
   s.normalize("NFC").toLowerCase().replace(/[\s.,/\\]+/g, "-").replace(/[^\p{L}\p{M}\p{N}_-]/gu, "").replace(/-{2,}/g, "-").slice(0, CHANNEL.name).replace(/^-+|-+$/g, "");
 
 /**
- * Its board: cards in four columns, kept with the channel (never with a side thread). The person and every member add, take and move
+ * Its board: cards in five columns, kept with the channel (never with a side thread). The person and every member add, take and move
  * them; only the person deletes one.
  */
-export const CARD_STATES = { todo: "To do", doing: "Doing", review: "Review", done: "Done" } as const;
+export const CARD_STATES = { todo: "To do", doing: "Doing", review: "Review", done: "Done", cancelled: "Cancelled" } as const;
 export type CardState = keyof typeof CARD_STATES;
 export const PRIORITIES = { urgent: "Urgent", high: "High", medium: "Medium", low: "Low" } as const;
 export type Priority = keyof typeof PRIORITIES;
@@ -46,12 +46,15 @@ export type CardEvent = { at: number; by: { id: string; name: string }; what: st
 export type CardChange = { /** Leave out for a new card. */ id?: string; title?: string; /** Empty: none. */ note?: string; state?: CardState; /** null: none. */ priority?: Priority | null; /** null: nobody. */ who?: { id: string; name: string } | null; add?: CardFile[]; /** Files to take off it, by id. */ drop?: string[]; remove?: true };
 export const CARD = { title: 140, note: 1000, max: 100, files: 10, history: 60, /** One file (the limit of chat media). */ fileBytes: 24 * 1024 * 1024, /** Every file of a board. */ bytes: 500 * 1024 * 1024 } as const;
 export const isPriority = (x: unknown): x is Priority => typeof x === "string" && Object.hasOwn(PRIORITIES, x);
-/** Urgent first, then as they were made; finished ones by when that was. */
+/** Urgent first, then as they were made; terminal cards by when they were closed. */
 export function inColumn(board: Card[], s: CardState): Card[] {
   const order = Object.keys(PRIORITIES), rank = (c: Card) => c.priority ? order.indexOf(c.priority) : order.length;
-  return board.filter((c) => c.state === s).sort((a, b) => s === "done" ? b.at - a.at : rank(a) - rank(b));
+  return board.filter((c) => c.state === s).sort((a, b) => s === "done" || s === "cancelled" ? b.at - a.at : rank(a) - rank(b));
 }
 export const isCardState = (x: unknown): x is CardState => typeof x === "string" && Object.hasOwn(CARD_STATES, x);
+export const openCardCount = (board: Card[]) => board.filter((c) => c.state !== "done" && c.state !== "cancelled").length;
+/** Done keeps its established quick move from Review. Cancellation is always an explicit action. */
+export const quickMoveState = (s: CardState): CardState | undefined => s === "todo" ? "doing" : s === "doing" ? "review" : s === "review" ? "done" : undefined;
 
 /** What a change did, in words that follow a name. */
 function eventsOf(was: Card | undefined, now: Card): { what: string; text?: string }[] {
@@ -100,8 +103,12 @@ export function withoutQA(t: { board?: Card[]; channelRules?: Rules }): boolean 
 export function changeBoard(board: Card[], c: CardChange, by: CardEvent["by"], at: number, newId: string): Card[] {
   const had = c.id ? board.find((x) => x.id === c.id) : undefined, title = c.title?.replace(/\s+/g, " ").trim(), note = c.note?.trim();
   if (c.id && !had) throw new Error("that card is not on the board (any more)");
+  if (had?.state === "cancelled" && (c.remove || c.state !== undefined && c.state !== "cancelled" || c.who !== undefined && c.who?.id !== had.who?.id)) throw new Error("Cancelled cards stay closed: their status and assignee cannot change, and they cannot be deleted");
   if (c.remove) { if (!had) throw new Error("say which card"); return board.filter((x) => x !== had); }
   if (!had && !title || c.title !== undefined && !title) throw new Error("a card needs a title");
+  if (!had && c.state === "cancelled") throw new Error("Add the card first, then cancel it");
+  if (had?.state === "done" && c.state === "cancelled") throw new Error("A done card cannot be cancelled");
+  if (c.state === "cancelled" && c.who !== undefined && c.who?.id !== had?.who?.id) throw new Error("Cancelling a card does not change its assignee");
   const { note: oldNote, who: oldWho, files: oldFiles, priority: oldPriority, ...rest } = had ?? { id: newId, title: "", state: "todo" as const, at } as Card, who = c.who === undefined ? oldWho : c.who, text = note ?? oldNote, priority = c.priority === undefined ? oldPriority : c.priority;
   const files = [...(oldFiles ?? []).filter((f) => !c.drop?.includes(f.id) && !c.add?.some((x) => x.id === f.id)), ...(c.add ?? [])];
   if (c.add?.length && files.length > CARD.files) throw new Error(`a card holds at most ${CARD.files} files`);
@@ -112,15 +119,15 @@ export function changeBoard(board: Card[], c: CardChange, by: CardEvent["by"], a
   card.log = log.length > CARD.history ? [log[0]!, ...log.slice(1 - CARD.history)] : log; // who made it always stays
   const fits = (l: Card[]) => { if (c.add?.length && l.reduce((n, x) => n + (x.files ?? []).reduce((m, f) => m + f.size, 0), 0) > CARD.bytes) throw new Error(`the files of a board may take ${CARD.bytes / 1048576} MB: delete some first`); return l; };
   if (had) return fits(board.map((x) => x === had ? card : x));
+  if (openCardCount(board) + (card.state === "done" || card.state === "cancelled" ? 0 : 1) > CARD.max) throw new Error(`the board is full (${CARD.max} open cards): finish or cancel some first`);
   if (board.length < CARD.max) return fits([...board, card]);
   const oldest = board.filter((x) => x.state === "done").sort((a, b) => a.at - b.at)[0];
-  if (!oldest) throw new Error(`the board is full (${CARD.max} open cards): finish some first`);
-  return fits([...board.filter((x) => x !== oldest), card]);
+  return fits(oldest ? [...board.filter((x) => x !== oldest), card] : [...board, card]);
 }
 /** The board as agents read it: open cards first, then what was finished last. */
-export function boardText(board: Card[], o: { done: number; note: number; max: number; /** With these, what each waits for. */ rules?: Rules }): string {
+export function boardText(board: Card[], o: { done: number; cancelled?: number; note: number; max: number; /** With these, what each waits for. */ rules?: Rules }): string {
   const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s;
-  const cards = [...inColumn(board, "doing"), ...inColumn(board, "review"), ...inColumn(board, "todo"), ...inColumn(board, "done").slice(0, o.done)], lines: string[] = [];
+  const cards = [...inColumn(board, "doing"), ...inColumn(board, "review"), ...inColumn(board, "todo"), ...inColumn(board, "done").slice(0, o.done), ...inColumn(board, "cancelled").slice(0, o.cancelled ?? 0)], lines: string[] = [];
   let size = 0;
   for (const c of cards) {
     const next = o.rules && nextStep(c, o.rules);
