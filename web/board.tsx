@@ -1,23 +1,25 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
 import { CARD, CARD_STATES, PRIORITIES, eventText, quickMoveState, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
 import { YOU } from "../shared/follow.ts";
 import { ago, fmtSize, rpc, toast } from "./api.ts";
 import { MediaCard, MediaThumb } from "./chat/bridgeblocks.tsx";
 import { uploadFile } from "./chat/images.ts";
+import { boardColumns, columnShare, isFiltered, NO_FILTER, NO_PRIORITY, NOBODY, STATES, type BoardFilter, type BoardSort } from "./boardmodel.ts";
 import { Icon } from "./icons.tsx";
+import { useFlag } from "./prefs.ts";
 import { href } from "./router.ts";
 import { RefAvatar } from "./persona.tsx";
 import { ChannelReview, Rounds, cardFlow, type CardDetail } from "./channelreview.tsx";
 import { Markdown } from "./chat/Markdown.tsx";
-import { Badge, Button, IconButton, Select, Sheet } from "./ui.tsx";
+import { Badge, Button, IconButton, Segmented, Select, Sheet, useDesktop } from "./ui.tsx";
 
 type Change = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority | null; who?: string; add?: string[]; drop?: string[]; remove?: true };
 type Option = { value: string; label: string };
-const STATES = Object.keys(CARD_STATES) as CardState[];
 const LEVELS: Option[] = [{ value: "", label: "No priority" }, ...Object.entries(PRIORITIES).map(([value, label]) => ({ value, label }))];
 const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", done: "Nothing finished yet", cancelled: "No cancelled cards" };
+const SORTS: { value: BoardSort; label: string }[] = [{ value: "priority", label: "Priority first" }, { value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }, { value: "updated", label: "Last changed" }];
 const BOARD_BATCH = 40;
 const newBoardPages = () => Object.fromEntries(STATES.map((s) => [s, BOARD_BATCH])) as Record<CardState, number>;
 
@@ -101,37 +103,35 @@ function CardForm({ dev, card, state: column, people, onSave, onClose, children 
 const nextText = (c: Card) => c.next!.stuck ? "Stuck, needs you" : c.next!.text;
 const tone = (c: Card) => c.next!.stuck || c.next!.kind === "changes" ? " warn" : c.next!.kind === "run" || c.next!.who.some((x) => x.id === YOU) ? " accent" : "";
 
-/** The board of a channel: five columns, side by side where there is room and swiped where not. Open cards can be dragged or moved on. */
+/** The board of a channel: five columns, side by side where there is room (empty ones folded to a strip, crowded ones wider) and swiped where not. Open cards can be dragged or moved on. */
 export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; meta: ThreadSummary; onClose: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<CardDetail>(), [revision, setRevision] = useState<number>(), [editing, setEditing] = useState(false), [worker, setWorker] = useState<{ state: string; note?: string; thread?: string }>();
   const [mine, setMine] = useState<Card[]>(), [open, setOpen] = useState(""), [adding, setAdding] = useState<CardState | "">(""), [over, setOver] = useState("");
-  const [search, setSearch] = useState(""), [pages, setPages] = useState<Record<CardState, number>>(newBoardPages);
+  const [filter, setFilter] = useState<BoardFilter>(NO_FILTER), [fold, setFold] = useState<Partial<Record<CardState, boolean>>>({}), [compact, setCompact] = useFlag("board-compact", false), desk = useDesktop();
+  const searchBox = useRef<HTMLInputElement>(null), columnsBox = useRef<HTMLDivElement>(null), scrolled = useRef<Partial<Record<CardState, number>>>({});
+  const [pages, setPages] = useState<Record<CardState, number>>(newBoardPages);
   useEffect(() => setMine(undefined), [meta.board]); // what the device says wins over what the last change returned
   const cards = mine ?? meta.board ?? [], members = meta.participants ?? [];
-  const index = useMemo(() => {
-    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [], cancelled: [] }, byId = new Map<string, Card>(), text = new Map<string, string>();
-    const priorityOrder = Object.keys(PRIORITIES);
-    for (const card of cards) {
-      columns[card.state].push(card);
-      byId.set(card.id, card);
-      text.set(card.id, [card.id, `#${card.id}`, card.title, card.note, card.who?.name, card.priority ? PRIORITIES[card.priority] : "", CARD_STATES[card.state]].filter(Boolean).join(" ").toLocaleLowerCase());
-    }
-    for (const state of STATES) columns[state].sort((a, b) => state === "done" || state === "cancelled"
-      ? b.at - a.at
-      : (a.priority ? priorityOrder.indexOf(a.priority) : priorityOrder.length) - (b.priority ? priorityOrder.indexOf(b.priority) : priorityOrder.length));
-    return { columns, byId, text };
-  }, [cards]);
+  const byId = useMemo(() => new Map(cards.map((c) => [c.id, c] as const)), [cards]);
+  const all = useMemo(() => boardColumns(cards, NO_FILTER), [cards]), filtered = useMemo(() => boardColumns(cards, filter), [cards, filter]);
+  const narrowed = isFiltered(filter), matchCount = STATES.reduce((n, s) => n + filtered[s].length, 0);
+  const pick = (f: Partial<BoardFilter>) => { setFilter((now) => ({ ...now, ...f })); setPages(newBoardPages()); };
   const memberById = useMemo(() => new Map(members.map((p) => [p.id, p] as const)), [members]);
-  const selected = index.byId.get(open);
-  const query = search.trim().toLocaleLowerCase();
-  const filtered = useMemo(() => {
-    if (!query) return index.columns;
-    const terms = query.split(/\s+/).filter(Boolean);
-    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [], cancelled: [] };
-    for (const state of STATES) columns[state] = index.columns[state].filter((card) => terms.every((term) => index.text.get(card.id)?.includes(term)));
-    return columns;
-  }, [index, query]);
-  const matchCount = query ? STATES.reduce((total, state) => total + filtered[state].length, 0) : cards.length;
+  const selected = byId.get(open);
+  const owners = useMemo(() => [{ value: "", label: "Anyone" }, { value: NOBODY, label: "Unassigned" }, ...[...new Map(cards.flatMap((c) => c.who ? [[c.who.id, c.who.id === YOU ? "You" : c.who.name] as const] : []))].map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label))], [cards]);
+  const boardShown = !selected;
+  useLayoutEffect(() => { // back from a card: each column is where it was left
+    if (boardShown) columnsBox.current?.querySelectorAll<HTMLElement>("[data-state]").forEach((el) => { el.scrollTop = scrolled.current[el.dataset.state as CardState] ?? 0; });
+  }, [boardShown]);
+  useEffect(() => { // "/" goes to the search, as in other lists
+    if (!boardShown) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable]")) return;
+      e.preventDefault(); searchBox.current?.focus();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [boardShown]);
   const workerThread = selected?.flow?.active?.thread ?? worker?.thread;
   const call = cardFlow(dev, meta.id);
   const closeCard = () => { setOpen(""); setDetail(undefined); setRevision(undefined); setEditing(false); setWorker(undefined); };
@@ -154,28 +154,38 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   const [busyMerge, setBusyMerge] = useState(false);
   const merge = () => { setBusyMerge(true); void call<CardDetail & { next?: string }>({ action: "merge", card: open }).then((r) => { if (r.card) update(r); toast(r.card?.flow?.clash ? "It clashes with newer changes: nothing was merged" : "Merged, not pushed"); }, (e) => toast((e as Error).message, true)).finally(() => setBusyMerge(false)); };
   const nudge = () => void call({ action: "nudge", card: open }).then((r) => { update(r); toast("Called"); }, (e) => toast((e as Error).message, true));
-  return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big>
+  return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big className="sheet-board">
     <div class="board-shell">
       <div class="board-toolbar">
-        <label class="board-search"><Icon name="search" size={16} /><span class="sr-only">Find cards by ID, title, note, assignee or priority</span>
-          <input type="search" aria-label="Find cards by ID, title, note, assignee or priority" placeholder="Find a card…" value={search} onInput={(e) => { setSearch(e.currentTarget.value); setPages(newBoardPages()); }} />
+        <label class="board-search"><Icon name="search" size={16} /><span class="sr-only">Find cards by ID, title, note, assignee, priority or file</span>
+          <input ref={searchBox} type="search" aria-label="Find cards by ID, title, note, assignee, priority or file" placeholder={desk ? "Find a card… (press /)" : "Find a card…"} value={filter.query} onInput={(e) => pick({ query: e.currentTarget.value })}
+            onKeyDown={(e) => { if (e.key === "Escape" && filter.query) { e.preventDefault(); e.stopPropagation(); pick({ query: "" }); } }} />
         </label>
+        <div class="board-filters">
+          <Select sm inline label="Assignee" value={filter.who} options={owners} onChange={(who) => pick({ who })} />
+          <Select sm inline label="Priority" value={filter.priority} options={[{ value: "", label: "Any priority" }, ...LEVELS.slice(1), { value: NO_PRIORITY, label: "No priority" }]} onChange={(v) => pick({ priority: v as BoardFilter["priority"] })} />
+          <Select sm inline label="Sort" value={filter.sort} options={SORTS} onChange={(v) => pick({ sort: v as BoardSort })} />
+          <Segmented label="Card size" value={compact ? "compact" : "cards"} options={[["cards", "Cards"], ["compact", "Compact"]]} onChange={(v) => setCompact(v === "compact")} />
+          {narrowed && <Button sm ghost icon="x" onClick={() => pick({ query: "", who: "", priority: "" })}>Clear</Button>}
+        </div>
         {meta.lead && memberById.get(meta.lead) && <span class="board-lead" title="Coordinates this channel">{face({ id: meta.lead })}<span class="truncate">{memberById.get(meta.lead)!.name} coordinates</span></span>}
-        <span class="board-total" aria-live="polite">{query ? `${matchCount} matches` : `${cards.length} cards`}</span>
+        <span class="board-total" aria-live="polite">{narrowed ? `${matchCount} of ${cards.length} cards` : `${cards.length} cards`}</span>
       </div>
-      <div class="board">{STATES.map((s) => {
+      <div ref={columnsBox} class={"board" + (compact ? " compact" : "")}>{STATES.map((s) => {
       const list = filtered[s], visible = list.slice(0, pages[s]), next = quickMoveState(s);
-      return <section key={s} class={`board-col ${s}${over === s ? " over" : ""}`} aria-label={CARD_STATES[s]} onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(""); }}
+      const folded = desk && adding !== s && (fold[s] ?? !all[s].length);
+      return <section key={s} class={`board-col ${s}${over === s ? " over" : ""}${folded ? " folded" : ""}`} style={desk && !folded ? { flexGrow: String(columnShare(all[s].length)) } : undefined} aria-label={CARD_STATES[s]} onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(""); }}
         onDrop={(e) => { e.preventDefault(); setOver(""); const c = cards.find((x) => x.id === e.dataTransfer?.getData("text/plain")); if (c && c.state !== s && c.state !== "cancelled" && s !== "cancelled") void put({ id: c.id, state: s }); }}>
-        <header><h3>{CARD_STATES[s]}</h3><span class="board-count">{list.length}</span>{s !== "cancelled" && <IconButton icon="plus" label={`Add a card to ${CARD_STATES[s]}`} onClick={() => { setOpen(""); setAdding(s); }} />}</header>
-        <div class="board-list">
+        {folded ? <Button ghost class="board-unfold" aria-expanded={false} aria-label={`Show ${CARD_STATES[s]}, ${list.length} cards`} onClick={() => setFold((now) => ({ ...now, [s]: false }))}><span class="board-count">{list.length}</span><span class="board-fold-name">{CARD_STATES[s]}</span></Button> : <>
+        <header><h3>{CARD_STATES[s]}</h3><span class="board-count">{list.length}</span>{desk && <IconButton icon="minus" label={`Fold ${CARD_STATES[s]}`} aria-expanded={true} onClick={() => setFold((now) => ({ ...now, [s]: true }))} />}{s !== "cancelled" && <IconButton icon="plus" label={`Add a card to ${CARD_STATES[s]}`} onClick={() => { setOpen(""); setAdding(s); }} />}</header>
+        <div class="board-list" data-state={s}>
           {adding === s && <CardForm key="new" dev={dev} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
-          {!list.length && adding !== s && <p class="board-none">{query ? "No matching cards" : EMPTY[s]}</p>}
+          {!list.length && adding !== s && <p class="board-none">{narrowed ? "No matching cards" : EMPTY[s]}</p>}
           {visible.map((c) => {
             const working = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
             return <div key={c.id} class={"board-card" + (working ? " board-card-working" : "")} draggable={s !== "cancelled"} onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
-              <button type="button" class="board-open" onClick={() => { setAdding(""); setOpen(c.id); }}>
-                <span class="board-id">#{c.id}</span><b>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
+              <button type="button" class="board-open" onClick={() => { columnsBox.current?.querySelectorAll<HTMLElement>("[data-state]").forEach((el) => { scrolled.current[el.dataset.state as CardState] = el.scrollTop; }); setAdding(""); setOpen(c.id); }}>
+                <span class="board-id">#{c.id}</span><b title={compact ? c.title : undefined}>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
                 {c.next && s !== "todo" && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
                 {(c.priority || c.who || !!c.files?.length) && <span class="board-meta">
                   {c.priority && <span class={`board-pri ${c.priority}`}>{PRIORITIES[c.priority]}</span>}
@@ -187,7 +197,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
             </div>;
           })}
           {visible.length < list.length && <div class="board-more"><span class="faint small">Showing {visible.length} of {list.length}</span><Button sm ghost onClick={() => setPages((now) => ({ ...now, [s]: now[s] + BOARD_BATCH }))}>Show {Math.min(BOARD_BATCH, list.length - visible.length)} more</Button></div>}
-        </div>
+        </div></>}
       </section>;
       })}</div>
     </div>

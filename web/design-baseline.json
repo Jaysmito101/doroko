@@ -64,7 +64,7 @@
   "web/styles/learn.css": {"space":22,"corner":2,"text":2},
   "web/styles/logs.css": {"text":4,"space":5,"colour":1},
   "web/styles/mentor.css": {"space":7},
-  "web/styles/persona.css": {"colour":3,"space":162,"text":7,"corner":1},
+  "web/styles/persona.css": {"colour":3,"space":161,"text":7,"corner":1},
   "web/styles/remote-desktop.css": {"space":35,"text":3,"colour":22},
   "web/styles/terminal.css": {"space":40,"colour":25,"text":1},
   "web/styles/workspace.css": {"space":99,"corner":5,"text":11},
