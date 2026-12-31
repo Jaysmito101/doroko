@@ -149,7 +149,7 @@ button.seen-by { min-width: 0; min-height: 28px; padding: 2px 0; border: 0; back
 @media (hover: hover) { .board-card:hover { border-color: var(--border-strong); } .board-card.board-card-working:hover { border-left-color: var(--accent); } }
 .board-open { display: flex; flex-direction: column; gap: 5px; width: 100%; padding: 9px 11px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .board-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--r-2); }
-.board-id { padding-right: 34px; color: var(--text-3); font: 11px/16px var(--font-mono); } .board-open > b { font-weight: 500; line-height: 1.4; } .board-col.done .board-open > b { color: var(--text-2); }
+.board-id { padding-right: 34px; color: var(--text-3); font: 11px/16px var(--font-mono); } .board-open > b { font-weight: 500; line-height: 1.4; } .board-col.done .board-open > b, .board-col.cancelled .board-open > b { color: var(--text-2); }
 .board-note { display: -webkit-box; overflow: hidden; color: var(--text-3); font-size: var(--fs-sm); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .board-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; min-height: 20px; margin-top: 2px; }
 .board-pri { --p: var(--text-3); flex: none; padding: 1px 7px; border-radius: var(--r-1, 3px); background: color-mix(in srgb, var(--p) 16%, transparent); color: var(--p); font-size: var(--fs-xs); font-weight: 600; } .board-pri.urgent { --p: var(--danger); } .board-pri.high { --p: var(--warn); } .board-pri.medium { --p: var(--accent); }

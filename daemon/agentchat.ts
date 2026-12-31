@@ -1286,7 +1286,7 @@ export async function personsCard(logger: Logger, { thread, who, add = [], ...c 
   catch (e) { dropFiles(files.map((f) => f.id)); throw e; } finally { add.forEach(removeFile); }
   const before = new Set(t.board?.map((x) => x.id)), board = setCard(t, { ...c, ...(files.length ? { add: files } : {}), ...(who === undefined ? {} : { who: to ?? (who ? { id: YOU, name: "You" } : null) }) }, { id: YOU, name: "You" });
   const card = board.find((x) => c.id ? x.id === c.id : !before.has(x.id));
-  if (to && card && card.state !== "done" && had?.who?.id !== to.id)
+  if (to && card && card.state !== "done" && card.state !== "cancelled" && had?.who?.id !== to.id)
     await converse(logger, { ws: t.ws, agent: t.agent, thread: t.id, participate: true, tag: [to.id], images: (card.files ?? []).filter((f) => f.kind === "image" && f.size <= LIMITS.imageBytes).slice(0, LIMITS.inlineImages).map((f) => f.id), prompt: `@${handleOf(to.name)} card #${card.id} on the board is yours: "${card.title}"${card.note ? `\n\n${card.note}` : ""}${card.files?.length ? `\n\nFiles on the card: ${card.files.map((f) => f.name).join(", ")}` : ""}` });
   return { board: boardView(board, t.channelRules) };
 }

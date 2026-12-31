@@ -188,6 +188,37 @@ test("the board: the person and the members add, take and move cards", async () 
   const plain = { ...full, id: "cd".repeat(8), ws: "w1", board: undefined }; chat.kit.threads.set(plain.id, plain as any); await expect(as(ann, plain as any).board({})).rejects.toThrow("only a channel"); chat.kit.threads.delete(plain.id);
 });
 
+test("cancelled cards keep revisions, cannot restart or review, and cannot be cancelled while a worker is active", async () => {
+  const { channelFlow } = await import("./channelflow.ts"), { due } = await import("./followup.ts"), created = chat.createChannel(log, { name: "cancel", agents: [ann.id, ben.id], workspaces: [{ dev: "desk", ws: "app", name: "App", device: "PC" }] }), t = chat.kit.threads.get(created.id)!, actor = { id: ann.id, name: ann.name }, reviewer = { id: ben.id, name: ben.name };
+  const before = chat.setCard(t, { title: "Keep the patch", state: "review", who: actor }, YOU_REF)[0]!;
+  const revision = { dev: "desk", ws: "app", name: "App", device: "PC", run: "aa".repeat(8), by: actor, no: 1, at: Date.now(), summary: "Saved work", base: "a".repeat(40), head: "b".repeat(40), bytes: 10, files: ["map.ts"], own: true as const, branch: "card/1-keep-the-patch" };
+  before.flow = { revisions: [revision], reviews: { 1: { comments: [], decisions: [{ by: reviewer, at: 1, pass: true, text: "Approved" }] } }, copy: { dev: "desk", ws: "app" } };
+  const messages = t.turnList.length;
+  await chat.personsCard(log, { thread: t.id, id: before.id, state: "cancelled" });
+  const cancelled = t.board!.find((c) => c.id === before.id)!;
+  expect(cancelled).toMatchObject({ state: "cancelled", flow: { revisions: [revision], copy: { dev: "desk", ws: "app" } } });
+  expect(t.turnList).toHaveLength(messages);
+  expect(due(t, cancelled, Date.now() + 60 * 60_000)).toBeUndefined();
+  expect((await channelFlow(log, t, { action: "detail", card: before.id }, YOU_REF) as any).card).toMatchObject({ state: "cancelled", flow: { revisions: [revision], reviews: { 1: { decisions: [{ by: reviewer, pass: true, text: "Approved" }] } } } });
+  expect(await channelFlow(log, t, { action: "detail", card: before.id }, actor)).toMatchObject({ state: "cancelled", revisions: [{ no: 1, summary: "Saved work" }], review: { revision: 1, decisions: [{ pass: true, text: "Approved" }] } });
+  const { team } = await import("./team.ts"), agentBoard = team(log, t, () => "x", { persona: ann.id, name: ann.name, left: 0 });
+  expect(await agentBoard.board({ id: before.id })).toContain("[cancelled]");
+  await expect(channelFlow(log, t, { action: "start", card: before.id, text: "Continue" }, actor, { agent: "codex" })).rejects.toThrow("cancelled card cannot be started");
+  await expect(channelFlow(log, t, { action: "review", card: before.id, pass: true, text: "Late approval" }, reviewer)).rejects.toThrow("cancelled card cannot be reviewed");
+  await expect(channelFlow(log, t, { action: "comment", card: before.id, revision: 1, text: "Late comment" }, reviewer)).rejects.toThrow("cancelled card cannot be reviewed");
+  await expect(channelFlow(log, t, { action: "merge", card: before.id }, YOU_REF)).rejects.toThrow("cancelled card cannot be merged");
+  expect(cancelled.state).toBe("cancelled"); expect(cancelled.flow!.reviews![1]!.decisions).toHaveLength(1); expect(cancelled.flow!.copy).toEqual({ dev: "desk", ws: "app" });
+  expect(() => chat.setCard(t, { id: before.id, state: "done" }, YOU_REF)).toThrow("stay closed");
+  expect(() => chat.setCard(t, { id: before.id, remove: true }, YOU_REF)).toThrow("stay closed");
+
+  const running = chat.setCard(t, { title: "Still running", state: "doing", who: actor }, YOU_REF)[1]!;
+  running.flow = { active: { run: "bb".repeat(8), name: "App", device: "PC", dev: "desk", ws: "app", by: actor } };
+  await expect(chat.personsCard(log, { thread: t.id, id: running.id, state: "cancelled" })).rejects.toThrow("Release the workspace claim");
+  expect(running.state).toBe("doing");
+  delete running.flow.active;
+  chat.del(log, t.id);
+});
+
 test("the notes of a channel: any member adds, reads, edits and deletes them, also from a side thread or another device", async () => {
   const { team, asked } = await import("./team.ts"), { channelFlow } = await import("./channelflow.ts"), t = chat.createChannel(log, { name: "notes", agents: [ann.id, ben.id] }), full = chat.kit.threads.get(t.id)!;
   const as = (p: any, at = full) => team(log, at, () => "x", { persona: p.id, name: p.name, left: 0 });

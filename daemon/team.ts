@@ -199,7 +199,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (c.id && whose === undefined && Object.entries(c).every(([k, x]) => k === "id" || x === undefined)) { // only looking at one
         const one = root.board?.find((x) => x.id === c.id); if (!one) throw new ApiError(404, "that card is not on the board (any more)");
         const said = (n: { id: string; name: string }) => n.id === YOU ? "The person" : n.name;
-        return `${boardText([one], { done: 1, note: CARD.note, max: 9000 })}\n\nWhat happened to it:\n${(one.log ?? []).slice(-25).map((e) => `- ${new Date(e.at).toISOString().slice(0, 16).replace("T", " ")} ${said(e.by)} ${eventText(e).replace("gave it to You", "took it")}${e.text ? `: ${line(e.text, 200)}` : ""}`).join("\n")}`;
+        return `${boardText([one], { done: 1, cancelled: 1, note: CARD.note, max: 9000 })}\n\nWhat happened to it:\n${(one.log ?? []).slice(-25).map((e) => `- ${new Date(e.at).toISOString().slice(0, 16).replace("T", " ")} ${said(e.by)} ${eventText(e).replace("gave it to You", "took it")}${e.text ? `: ${line(e.text, 200)}` : ""}`).join("\n")}`;
       }
       if (whose !== undefined || Object.values(c).some((x) => x !== undefined)) {
         const had = root.board?.find((x) => x.id === c.id), q = whose?.trim().replace(/^@/, "").toLowerCase(), here = desks.presenceOf(root);
@@ -208,7 +208,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
         if (to?.id === me.id && had?.state === "doing" && had.who && had.who.id !== me.id) throw new ApiError(409, `${had.who.id === YOU ? "the person" : had.who.name} is working on that card already: agree with them first`);
         try { chat.setCard(root, { ...c, ...(to === undefined ? {} : { who: to }) }, { id: me.id, name: me.name }); } catch (e) { throw new ApiError(409, (e as Error).message); }
       }
-      return boardText((root.board ?? []).map((x) => x.who?.id === YOU ? { ...x, who: { id: YOU, name: "the person" } } : x), { done: 10, note: 300, max: 9000, rules: root.channelRules ?? DEFAULT_RULES }) || "The board is empty.";
+      return boardText((root.board ?? []).map((x) => x.who?.id === YOU ? { ...x, who: { id: YOU, name: "the person" } } : x), { done: 10, cancelled: 10, note: 300, max: 9000, rules: root.channelRules ?? DEFAULT_RULES }) || "The board is empty.";
     },
     poll: async (q) => {
       open();

@@ -1,7 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
-import { CARD, CARD_STATES, PRIORITIES, eventText, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
+import { CARD, CARD_STATES, PRIORITIES, eventText, quickMoveState, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
 import { YOU } from "../shared/follow.ts";
 import { ago, fmtSize, rpc, toast } from "./api.ts";
 import { MediaCard, MediaThumb } from "./chat/bridgeblocks.tsx";
@@ -17,7 +17,7 @@ type Change = { id?: string; title?: string; note?: string; state?: CardState; p
 type Option = { value: string; label: string };
 const STATES = Object.keys(CARD_STATES) as CardState[];
 const LEVELS: Option[] = [{ value: "", label: "No priority" }, ...Object.entries(PRIORITIES).map(([value, label]) => ({ value, label }))];
-const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", done: "Nothing finished yet" };
+const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", done: "Nothing finished yet", cancelled: "No cancelled cards" };
 const BOARD_BATCH = 40;
 const newBoardPages = () => Object.fromEntries(STATES.map((s) => [s, BOARD_BATCH])) as Record<CardState, number>;
 
@@ -81,18 +81,18 @@ function CardForm({ dev, card, state: column, people, onSave, onClose, children 
     <textarea ref={first} rows={2} aria-label="Title" value={title} maxLength={CARD.title} placeholder="What needs doing?" onInput={(e) => setTitle(e.currentTarget.value.replace(/\n/g, " "))} onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); save(); } }} />
     <textarea aria-label="Note" rows={card ? 3 : 2} value={note} maxLength={CARD.note} placeholder={card ? "Details, or the result" : "Details (optional)"} onInput={(e) => setNote(e.currentTarget.value)} />
     <div class="board-two">
-      {card && <Select sm label="Column" value={state} onChange={(v) => setState(v as CardState)} options={STATES.map((s) => ({ value: s, label: CARD_STATES[s] }))} />}
-      <Select sm label="Whose it is" value={who} onChange={setWho} options={known} />
+      {card && <Select sm label="Column" value={state} onChange={(v) => setState(v as CardState)} options={STATES.filter((s) => card.state === "cancelled" ? s === "cancelled" : s !== "cancelled").map((s) => ({ value: s, label: CARD_STATES[s] }))} />}
+      <Select sm label="Whose it is" value={who} onChange={setWho} disabled={card?.state === "cancelled"} options={known} />
       <Select sm label="Priority" value={priority} onChange={setPriority} options={LEVELS} />
     </div>
-    {who !== was.who && who && who !== YOU && state !== "done" && <span class="faint small">{people.find((p) => p.value === who)?.label} is told in the channel and starts.</span>}
+    {who !== was.who && who && who !== YOU && state !== "done" && state !== "cancelled" && <span class="faint small">{people.find((p) => p.value === who)?.label} is told in the channel and starts.</span>}
     {!!card?.files?.length && <div class="board-assets">{card.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void run(() => onSave({ id: card.id, drop: [f.id] }), false)} />)}</div>}
     {files.length > 0 && <div class="board-assets">{files.map((f, i) => <div class="board-asset" key={i}><span class="board-chip"><Icon name={kindIcon(f.type)} size={14} /><span class="truncate">{f.name}</span><span class="faint">{fmtSize(f.size)}</span></span><IconButton icon="x" label={`Remove ${f.name}`} disabled={busy} onClick={() => setFiles(files.filter((x) => x !== f))} /></div>)}</div>}
     <div class="board-acts">
       <Button type="submit" sm primary disabled={busy || !title.trim()}>{busy ? "One moment…" : card ? "Save" : "Add card"}</Button><Button sm ghost onClick={onClose}>Cancel</Button>
       <IconButton icon="attach" label="Attach screenshots, videos or documents" disabled={busy} onClick={() => picker.current?.click()} />
       <input ref={picker} type="file" multiple hidden onChange={(e) => { const l = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ""; attach(l); }} />
-      {card && <Button sm danger disabled={busy} onClick={() => sure ? void run(() => onSave({ id: card.id, remove: true }), true) : setSure(true)}>{sure ? "Really delete" : "Delete"}</Button>}
+      {card && card.state !== "cancelled" && <Button sm danger disabled={busy} onClick={() => sure ? void run(() => onSave({ id: card.id, remove: true }), true) : setSure(true)}>{sure ? "Really delete" : "Delete"}</Button>}
     </div>
     {children}
   </form>;
@@ -101,7 +101,7 @@ function CardForm({ dev, card, state: column, people, onSave, onClose, children 
 const nextText = (c: Card) => c.next!.stuck ? "Stuck, needs you" : c.next!.text;
 const tone = (c: Card) => c.next!.stuck || c.next!.kind === "changes" ? " warn" : c.next!.kind === "run" || c.next!.who.some((x) => x.id === YOU) ? " accent" : "";
 
-/** The board of a channel: four columns, side by side where there is room and swiped where not. Cards are dragged with a mouse, or moved on with their button. */
+/** The board of a channel: five columns, side by side where there is room and swiped where not. Open cards can be dragged or moved on. */
 export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; meta: ThreadSummary; onClose: () => void; onChanged: () => void }) {
   const [detail, setDetail] = useState<CardDetail>(), [revision, setRevision] = useState<number>(), [editing, setEditing] = useState(false), [worker, setWorker] = useState<{ state: string; note?: string; thread?: string }>();
   const [mine, setMine] = useState<Card[]>(), [open, setOpen] = useState(""), [adding, setAdding] = useState<CardState | "">(""), [over, setOver] = useState("");
@@ -109,14 +109,14 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   useEffect(() => setMine(undefined), [meta.board]); // what the device says wins over what the last change returned
   const cards = mine ?? meta.board ?? [], members = meta.participants ?? [];
   const index = useMemo(() => {
-    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [] }, byId = new Map<string, Card>(), text = new Map<string, string>();
+    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [], cancelled: [] }, byId = new Map<string, Card>(), text = new Map<string, string>();
     const priorityOrder = Object.keys(PRIORITIES);
     for (const card of cards) {
       columns[card.state].push(card);
       byId.set(card.id, card);
       text.set(card.id, [card.id, `#${card.id}`, card.title, card.note, card.who?.name, card.priority ? PRIORITIES[card.priority] : "", CARD_STATES[card.state]].filter(Boolean).join(" ").toLocaleLowerCase());
     }
-    for (const state of STATES) columns[state].sort((a, b) => state === "done"
+    for (const state of STATES) columns[state].sort((a, b) => state === "done" || state === "cancelled"
       ? b.at - a.at
       : (a.priority ? priorityOrder.indexOf(a.priority) : priorityOrder.length) - (b.priority ? priorityOrder.indexOf(b.priority) : priorityOrder.length));
     return { columns, byId, text };
@@ -127,7 +127,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   const filtered = useMemo(() => {
     if (!query) return index.columns;
     const terms = query.split(/\s+/).filter(Boolean);
-    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [] };
+    const columns: Record<CardState, Card[]> = { todo: [], doing: [], review: [], done: [], cancelled: [] };
     for (const state of STATES) columns[state] = index.columns[state].filter((card) => terms.every((term) => index.text.get(card.id)?.includes(term)));
     return columns;
   }, [index, query]);
@@ -163,17 +163,17 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
         {meta.lead && memberById.get(meta.lead) && <span class="board-lead" title="Coordinates this channel">{face({ id: meta.lead })}<span class="truncate">{memberById.get(meta.lead)!.name} coordinates</span></span>}
         <span class="board-total" aria-live="polite">{query ? `${matchCount} matches` : `${cards.length} cards`}</span>
       </div>
-      <div class="board">{STATES.map((s, i) => {
-      const list = filtered[s], visible = list.slice(0, pages[s]), next = STATES[i + 1];
+      <div class="board">{STATES.map((s) => {
+      const list = filtered[s], visible = list.slice(0, pages[s]), next = quickMoveState(s);
       return <section key={s} class={`board-col ${s}${over === s ? " over" : ""}`} aria-label={CARD_STATES[s]} onDragOver={(e) => { e.preventDefault(); setOver(s); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(""); }}
-        onDrop={(e) => { e.preventDefault(); setOver(""); const c = cards.find((x) => x.id === e.dataTransfer?.getData("text/plain")); if (c && c.state !== s) void put({ id: c.id, state: s }); }}>
-        <header><h3>{CARD_STATES[s]}</h3><span class="board-count">{list.length}</span><IconButton icon="plus" label={`Add a card to ${CARD_STATES[s]}`} onClick={() => { setOpen(""); setAdding(s); }} /></header>
+        onDrop={(e) => { e.preventDefault(); setOver(""); const c = cards.find((x) => x.id === e.dataTransfer?.getData("text/plain")); if (c && c.state !== s && c.state !== "cancelled" && s !== "cancelled") void put({ id: c.id, state: s }); }}>
+        <header><h3>{CARD_STATES[s]}</h3><span class="board-count">{list.length}</span>{s !== "cancelled" && <IconButton icon="plus" label={`Add a card to ${CARD_STATES[s]}`} onClick={() => { setOpen(""); setAdding(s); }} />}</header>
         <div class="board-list">
           {adding === s && <CardForm key="new" dev={dev} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
           {!list.length && adding !== s && <p class="board-none">{query ? "No matching cards" : EMPTY[s]}</p>}
           {visible.map((c) => {
             const working = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
-            return <div key={c.id} class={"board-card" + (working ? " board-card-working" : "")} draggable onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
+            return <div key={c.id} class={"board-card" + (working ? " board-card-working" : "")} draggable={s !== "cancelled"} onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
               <button type="button" class="board-open" onClick={() => { setAdding(""); setOpen(c.id); }}>
                 <span class="board-id">#{c.id}</span><b>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
                 {c.next && s !== "todo" && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
@@ -197,7 +197,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
       <div class="stack">
         <div class="board-acts"><Badge>{CARD_STATES[selected.state]}</Badge>{selected.who ? <span class="board-who first">{face(selected.who)}{selected.who.id === YOU ? "You" : selected.who.name}</span> : <span class="faint small">Unassigned</span>}
           {selected.priority && <span class={`board-pri ${selected.priority}`}>{PRIORITIES[selected.priority]}</span>}
-          <Button sm ghost onClick={() => setEditing(true)}>Edit</Button>{selected.state !== "done" && <Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button>}</div>
+          <Button sm ghost onClick={() => setEditing(true)}>Edit</Button>{selected.state !== "done" && selected.state !== "cancelled" && <><Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button><Button sm danger disabled={!!selected.flow?.active || !detail} title={selected.flow?.active ? "Stop the worker and free its workspace first" : undefined} onClick={() => void put({ id: selected.id, state: "cancelled" })}>Cancel card</Button></>}</div>
         {selected.next && <section class={"card-now" + tone(selected)}>
           <div><b>{nextText(selected)}</b>{selected.next.stuck && <p class="small">{selected.next.text}. Reminders did not help.</p>}
             {selected.flow?.active && <p class="small faint">{selected.flow.active.name} · {selected.flow.active.device} · {worker?.state ?? "Checking…"}{workerThread && <> · <a href={href(["c", selected.flow.active.dev, selected.flow.active.ws, workerThread])}>Open worker chat</a></>}</p>}

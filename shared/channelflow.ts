@@ -39,6 +39,7 @@ function merger(c: Stands, latest: Revision): Next {
 }
 export function nextStep(c: Stands, rules: Rules): Next | undefined {
   const flow = c.flow, latest = flow?.revisions?.at(-1);
+  if (c.state === "cancelled") return undefined;
   if (c.state === "done") return latest?.own && flow!.landed !== latest.no ? merger(c, latest) : undefined;
   const decisions = latest ? flow?.reviews?.[latest.no]?.decisions ?? [] : [], owner = c.who ?? latest?.by, mine = owner?.id === YOU;
   if (flow?.active) return { kind: "run", who: [flow.active.by], text: `${flow.active.by.name}'s worker is on it` };

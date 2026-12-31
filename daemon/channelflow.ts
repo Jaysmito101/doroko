@@ -98,6 +98,7 @@ export function settle(t: Thread, c: Card, work: Work, result: JobStatus, by: Ac
 }
 /** After a verdict the card moves on by itself: back to whoever works on it, to the next one who has to look, or to Done. Gives what the one who decided does next. */
 function decided(logger: Logger, t: Thread, c: Card, by: Actor, pass: boolean, text: string): string {
+  if (c.state === "cancelled") return "The card was cancelled; this review no longer applies.";
   const revision = c.flow!.revisions!.at(-1)!, rules = t.channelRules ?? DEFAULT_RULES, open = blockers(rules, revision, c.flow!.reviews?.[revision.no]);
   if (!open.length && c.flow!.active) return "Approved. A worker is still running on this card, so it is not done yet.";
   if (!open.length) { c.state = "done"; change(t, c, by, "finished it"); const to = handoff.merger?.(t, c); return "Nothing is missing any more: the card is done." + (to && revision.own ? to.id === by.id ? ` You coordinate here, so merge it now with work.merge {"card": "${c.id}"}.` : ` ${to.id === YOU ? "The person" : to.name} merges it.` : "") + " Tell the channel in one line what is new, beginning with \"CHANNEL:\"."; }
@@ -112,6 +113,7 @@ export const isDispatching = (run: string) => dispatching.has(run);
 
 async function start(logger: Logger, t: Thread, card: Card, a: Extract<FlowInput, { action: "start" }>, by: Actor, coding?: Coding) {
   if (!coding || by.id === YOU) throw new Error("Assign the card to an agent to start work");
+  if (card.state === "cancelled") throw new Error("A cancelled card cannot be started");
   if (card.state === "done") throw new Error("Reopen the card before starting work");
   const latest = card.flow?.revisions?.at(-1);
   if (card.who && card.who.id !== by.id) {
@@ -156,13 +158,14 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     const workspaces = links.length ? await channelStatus(links, loadConfig().deviceId) : [];
     return {
       channel: t.title, topic: t.topic, ...(t.lead ? { coordinator: t.attendance?.[t.lead] ? personas.get(t.lead)?.name : undefined } : {}), rules: t.channelRules ?? DEFAULT_RULES, workspaces,
-      board: boardText(t.board ?? [], { done: 5, note: 100, max: 3200, rules: t.channelRules ?? DEFAULT_RULES }),
+      board: boardText(t.board ?? [], { done: 5, cancelled: 5, note: 100, max: 3200, rules: t.channelRules ?? DEFAULT_RULES }),
       working: (t.board ?? []).flatMap((c) => c.flow?.active ? [{ card: c.id, ...c.flow.active }] : []).slice(0, 15),
       notes: (t.shared ?? []).slice(0, 10).map((n) => ({ id: n.id, title: n.title })), moreNotes: Math.max(0, (t.shared?.length ?? 0) - 10),
       openPolls: allPolls(t).filter((x) => !x.poll.closedAt).slice(0, 5).map(({ poll }) => ({ id: poll.id, question: poll.question.slice(0, 150), votes: poll.votes.length })),
       tools: [
         "work.start {title, task} for something new, {card, task} for a card. The worker sees nothing of this channel. A busy workspace queues it. You are not needed while it works.",
         "What follows happens by itself: each card has its own copy of the project, on its own branch, so cards can run at the same time. The changes become a revision and a reviewer is called. When the card is done, the coordinator is called to merge it (without one: whoever has the card), and the copy and its branch are deleted. If something is wrong, it comes back to whoever did it.",
+        "Cancelled cards are terminal: do not start or review them, and do not merge or delete their work. Their revisions and branch stay available to inspect or share.",
         "work.look {card}: everything on a card, with the changes to review. work.review {card, pass, text}: your verdict.",
         "work.merge {card}: merge a finished card, when you are called to.",
         "work.tell {card, text}: something for your worker while it runs. work.stop {card}: end it. work.share {card, revision, workspace}: bring a revision to another linked workspace.",
@@ -200,6 +203,7 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
   }
   if (a.action === "merge") {
     const latest = c.flow?.revisions?.at(-1), key = t.id + ":" + c.id;
+    if (c.state === "cancelled") throw new Error("A cancelled card cannot be merged");
     if (!latest?.own) throw new Error("This card has no branch of its own: there is nothing to merge");
     if (c.flow!.landed === latest.no) return { state: "merged", note: `Revision ${latest.no} is merged already.` };
     if (work) throw new Error("A worker is still on it");
@@ -259,6 +263,7 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     change(t, c, by, transferred.conflicts.length ? "shared with conflicts" : "shared a revision", "Revision " + revision.no + " to " + target.name + " on " + target.device);
     return transferred;
   }
+  if (c.state === "cancelled") throw new Error("A cancelled card cannot be reviewed");
   const reviews = c.flow!.reviews ??= {};
   const review: Review = reviews[at!] ??= { decisions: [], comments: [] };
   if (a.action === "comment") {
@@ -291,6 +296,9 @@ export function checkCardFlow(t: Thread, c: Card | undefined, next: { state?: Ca
   if (c?.flow?.active && (next.remove || next.who !== undefined && next.who?.id !== c.who?.id || next.state && next.state !== c.state)) {
     throw new Error("Release the workspace claim before moving, reassigning or deleting this card: a worker is on it, which ends by itself or with stop");
   }
+  if (c?.state === "cancelled" && (next.remove || next.state !== undefined && next.state !== "cancelled" || next.who !== undefined && next.who?.id !== c.who?.id)) throw new Error("Cancelled cards stay closed: their status and assignee cannot change, and they cannot be deleted");
+  if (c?.state === "done" && next.state === "cancelled") throw new Error("A done card cannot be cancelled");
+  if (next.state === "cancelled" && next.who !== undefined && next.who?.id !== c?.who?.id) throw new Error("Cancelling a card does not change its assignee");
   if (next.state !== "done" || c?.state === "done" || by?.id === YOU) return; // the person decides when it is done
   const latest = c?.flow?.revisions?.at(-1), reasons = blockers(t.channelRules ?? DEFAULT_RULES, latest, latest && c?.flow?.reviews?.[latest.no]);
   if (reasons.length) throw new Error(reasons.join(". "));
