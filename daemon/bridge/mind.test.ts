@@ -28,7 +28,7 @@ test("work is one capability: a worker that reports back in a chat, cards in a c
   const links = [{ dev: "desk", ws: "app", name: "App", device: "Desk" }, { dev: "lap", ws: "app2", name: "App", device: "Laptop" }], hands = { helper: note, helperWait: note, helperTell: note, helperStop: note };
   const here = session({ mind: hands }), room = session({ mind: hands, channelWork: true, team: { work: async (q: unknown) => { calls.push(q); return {}; }, workspaces: async () => links } });
   const run = (s: any, a: string, i: any = {}) => invoke(s, resolve(a, s), i);
-  expect(names({ mind: {} }, "work")).toEqual(["start", "look", "tell", "stop"]); expect(names({ mind: {}, channelWork: true }, "work")).toEqual(["start", "look", "tell", "stop", "review", "share"]);
+  expect(names({ mind: {} }, "work")).toEqual(["start", "look", "tell", "stop"]); expect(names({ mind: {}, channelWork: true }, "work")).toEqual(["start", "look", "tell", "stop", "review", "merge", "share"]);
   expect(route("POST", "/work/start", room)!.target.cap).toBe(capabilities(room).find((c) => c.id === "work")!); expect(route("POST", "/work/start", here)!.target.cap).toBe(capabilities(here).find((c) => c.id === "work")!);
 
   await run(here, "work.start", { task: "Look", workspace: "app", timeoutSec: 5 }); expect(last()).toEqual(["Look", "app", 5]);

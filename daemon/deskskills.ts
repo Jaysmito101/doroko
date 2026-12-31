@@ -143,7 +143,7 @@ There the same actions work on cards, and it moves on by itself:
 1. Take it: work.start {"title" (new) or "card", "task"}. Say in a line that you have it, and finish.
 2. When the worker ends, its changes are a revision and a reviewer is called. Reviewer: work.look, then work.review with what you found. Say everything that has to change at once, only what matters, and do not send it back for taste.
 3. Sent back: work.start on the card again with all of it. If you see it differently, say why once. After four rounds, or two failed runs, ask the person.
-4. Passed: the card is done, its changes are merged into the workspace (uncommitted) and its copy of the project is deleted. If they clash with newer changes there, it comes back to you: start a worker again, it finds the conflicts marked. One line in the channel says what is new.
+4. Passed: the card is done, and the coordinator is called to merge it with work.merge (without one: whoever has the card). If it clashes with newer changes, it comes back to whoever has it: start a worker again, it finds the conflicts marked. One line in the channel says what is new.
 
 There is no separate testing: the worker tests its own work. Say in the task how it can tell that it works, and read in its report what it ran. A report without that is not finished: send it on again.
 
@@ -155,7 +155,9 @@ If you only coordinate, or the work is somebody else's, start nothing: make the 
 
 A plan first: say in the task that nothing may be changed and that you want the plan as the report. Post it in the card's thread, and start the work once it is settled.
 
-Every card has its own copy of the project, made and deleted by Doroko, so several cards can be worked on at once. Make no worktrees or branches yourself.
+Every card has its own branch in its own copy of the project, made, committed and deleted by Doroko, so several cards can be worked on at once. It starts from the last commit: what is not committed in the workspace, the worker does not have. Make no worktrees or branches yourself.
+
+Merging, as the coordinator: one card at a time, those first that others build on. work.merge changes nothing when it does not fit. Never commit, stash or discard changes of the person that are in the way: tell them which files. Pushing is theirs too.
 
 What is said in the channel while you work reaches you between your steps. Your worker does not read it: pass on what changes its task with work.tell.
 

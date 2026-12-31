@@ -151,6 +151,8 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
     catch (e) { toast((e as Error).message, true); onChanged(); return false; }
   };
   const face = (who: { id: string }) => { const p = memberById.get(who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
+  const [busyMerge, setBusyMerge] = useState(false);
+  const merge = () => { setBusyMerge(true); void call<CardDetail & { next?: string }>({ action: "merge", card: open }).then((r) => { if (r.card) update(r); toast(r.card?.flow?.clash ? "It clashes with newer changes: nothing was merged" : "Merged, not pushed"); }, (e) => toast((e as Error).message, true)).finally(() => setBusyMerge(false)); };
   const nudge = () => void call({ action: "nudge", card: open }).then((r) => { update(r); toast("Called"); }, (e) => toast((e as Error).message, true));
   return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big>
     <div class="board-shell">
@@ -203,7 +205,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
           {selected.flow?.active ? worker?.state === "running"
               ? <Button sm danger onClick={() => void call<{ state: string; note?: string }>({ action: "stop", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Stop worker</Button>
               : <Button sm disabled={!worker} onClick={() => void call({ action: "release", card: selected.id }).then(update, (e) => toast(e.message, true))}>Free workspace</Button>
-            : !["approve", "assign", "land"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : "Resume work"}</Button>}
+            : <>{selected.next.kind === "merge" && <Button sm disabled={!detail || busyMerge} onClick={merge}>Merge</Button>}{!["approve", "assign"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : selected.next.kind === "merge" ? `Ask ${selected.next.who[0]?.name ?? "again"}` : "Resume work"}</Button>}</>}
         </section>}
         {selected.note && <p class="channel-task-note">{selected.note}</p>}
         {!!selected.files?.length && <div class="board-assets">{selected.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void put({ id: selected.id, drop: [f.id] })} />)}</div>}

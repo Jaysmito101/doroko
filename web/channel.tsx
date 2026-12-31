@@ -74,7 +74,7 @@ function WorkspacePicks({ dir, links, onChange }: { dir: Directory; links: Chann
         <IconButton icon="x" label={"Unlink " + w.name + " on " + w.device} onClick={() => onChange(links.filter((x) => x !== w))} />
         <input value={w.role ?? ""} aria-label={"Role of " + w.name + " on " + w.device} maxLength={CHANNEL.role}
           placeholder="Role (optional), e.g. Frontend" onInput={(e) => { const role = e.currentTarget.value; onChange(links.map((x) => x === w ? { ...w, role } : x)); }} />
-        {result?.repo && <label class="channel-copies small"><input type="checkbox" checked={!w.direct} onChange={(e) => { const { direct: _, ...rest } = w; onChange(links.map((x) => x === w ? e.currentTarget.checked ? rest : { ...rest, direct: true } : x)); }} /> Own copy for each card, merged in and deleted when it is done</label>}
+        {result?.repo && <label class="channel-copies small"><input type="checkbox" checked={!w.direct} onChange={(e) => { const { direct: _, ...rest } = w; onChange(links.map((x) => x === w ? e.currentTarget.checked ? rest : { ...rest, direct: true } : x)); }} /> Own branch for each card, merged and deleted after it is done</label>}
       </div>;
     })}
   </div>;

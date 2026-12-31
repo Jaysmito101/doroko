@@ -61,6 +61,7 @@ export const cardWork: Capability = {
     { name: "review", method: "POST", path: "/review", summary: "Your verdict on the latest changes of a card, after reading them with work.look.", input: [card, { name: "pass", type: "boolean", required: true, desc: "Whether it is good." },
       { name: "text", type: "text", max: 2000, required: true, desc: "What you found. When it does not pass: all that has to change, at once." }],
       run: (s, i) => onCard(s, { action: "review", card: i.card, pass: i.pass, text: i.text }) },
+    { name: "merge", method: "POST", path: "/merge", summary: "Merge a finished card into the branch it started from. For the coordinator; without one, whoever has the card. Commits, never pushes.", input: [card], run: (s, i) => onCard(s, { action: "merge", card: i.card }) },
     { name: "share", method: "POST", path: "/share", summary: "Bring a revision into another linked workspace, for example to test it there.", input: [card, { name: "revision", type: "integer", min: 1, required: true, desc: "Which one." }, { name: "workspace", type: "string", max: 100, required: true, desc: "By name." },
       { name: "commits", type: "boolean", desc: "Keep the commits, over a temporary branch the person approves." }],
       run: async (s, i) => {

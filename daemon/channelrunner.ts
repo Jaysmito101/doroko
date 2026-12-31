@@ -20,9 +20,9 @@ import { ask, openChannel } from "./bridge/capabilities/peerutil.ts";
 
 export type JobStatus = {
   state: "waiting" | "running" | "done" | "stopped" | "error";
-  thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[]; /** Made in the card's own copy. */ own?: true;
+  thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[]; /** Made in the card's own copy, on this branch. */ own?: true; branch?: string;
 };
-type Stored = JobStatus & { key?: string; landed?: true; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
+type Stored = JobStatus & { key?: string; commit?: string; landed?: true; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
 const started = new Map<string, Promise<JobStatus>>();
 type Start = Extract<WorkspaceJob, { do: "start" }>;
 const queued = new Map<string, { job: Start; logger: Logger; at: number; remote: boolean; note?: string }>();
@@ -71,7 +71,7 @@ function save(run: string, data: Stored) {
 }
 function status(run: string): JobStatus {
   const pending = queued.get(run);
-  const { patch: _, key: _key, landed: _landed, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
+  const { patch: _, key: _key, commit: _commit, landed: _landed, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
   if (record.state === "running" && !started.has(run) && !record.thread) return { ...record, state: "error", note: "The device restarted before the worker opened." };
   if (record.state === "running" && record.thread && !chat.kit.threads.get(record.thread)?.running) {
     return { ...record, state: "error", note: "The worker ended without saving its result." };
@@ -86,7 +86,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
   let copy: trees.Copy | undefined;
   try {
     lock.claim(owner, "channel work", job.tree ? trees.lockOf(job.tree) : w.id, "channel");
-    if (job.tree && !(copy = await trees.prepare(w, job.tree))) lock.claim(owner, "channel work", w.id, "channel");
+    if (job.tree && !(copy = await trees.prepare(w, job.tree, job.card ? `#${job.card.id} ${job.card.title}` : job.run))) lock.claim(owner, "channel work", w.id, "channel");
   } catch (e) {
     lock.release(owner);
     const why = (e as Error).message;
@@ -109,7 +109,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     const cleanBase = !!origin && (await runGit(root, ["rev-parse", origin.head + "^{tree}"])).trim() === origin.tree;
     save(job.run, { state: "running" });
     const result = chat.send(logger, {
-      ...job.coding, ws: w.id, ...(job.images?.length ? { images: job.images } : {}), prompt: (job.by ? workerNote(job.by.name) + (copy ? copyNote(w.path, copy.clash) : "") : "") + job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
+      ...job.coding, ws: w.id, ...(job.images?.length ? { images: job.images } : {}), prompt: (job.by ? workerNote(job.by.name) + (copy ? copyNote(w.path, copy) : "") : "") + job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
       workspaceJob: { id: owner, ...(copy ? { tree: copy.path, lock: trees.lockOf(job.tree!) } : {}), finish: async (thread, turn) => {
         const said = (l: typeof turn.blocks) => l.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").trim();
         const note = (said(turn.blocks.slice(turn.blocks.findLastIndex((b) => b.k === "tool") + 1)) || said(turn.blocks)).slice(-4000); // its final words are the report
@@ -117,11 +117,11 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
         if (base && origin) {
           try {
             const now = await carry.snapshot(root);
-            if (copy) await trees.left(w.id, job.tree!, now.tree);
+            const commit = copy && await trees.left(w.id, job.tree!, now.tree);
             const patch = await carry.patchOf(root, origin.tree, now.tree);
             if (patch.length > FLOW.patch) throw new Error("The patch is larger than " + FLOW.patch / 1024 + " KiB");
             const names = (await runGit(root, ["diff", "--name-only", "-z", "--no-renames", origin.tree, now.tree])).split("\0").filter(Boolean);
-            Object.assign(end, { base: origin.head, baseTree: origin.tree, head: now.head, ws: w.id, tree: now.tree, cleanBase, bytes: patch.length, files: names.slice(0, 500), patch: gzipSync(patch).toString("base64"), ...(copy ? { own: true, key: job.tree } : {}) });
+            Object.assign(end, { base: origin.head, baseTree: origin.tree, head: now.head, ws: w.id, tree: now.tree, cleanBase, bytes: patch.length, files: names.slice(0, 500), patch: gzipSync(patch).toString("base64"), ...(copy ? { own: true, branch: copy.branch, key: job.tree, commit } : {}) });
             if (copy && prior && prior.key === job.tree && prior.tree === now.tree && prior.baseTree === origin.tree) end.bytes = 0; // nothing new since the last revision
           } catch (e) { end.note += "\nCould not capture the patch: " + (e as Error).message; }
         }
@@ -130,7 +130,7 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     });
     launched = true;
     if (job.by && job.card) chat.markWorker(result.id, job.by, job.card);
-    save(job.run, { state: "running", thread: result.id, ...(copy ? { own: true } : {}) });
+    save(job.run, { state: "running", thread: result.id, ...(copy ? { own: true, branch: copy.branch } : {}) });
     return status(job.run);
   } catch (e) {
     if (!launched) save(job.run, { state: "error", note: (e as Error).message });
@@ -166,10 +166,10 @@ export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = fa
   }
   if (job.do === "land") {
     const record = read(job.run);
-    if (!record?.ws || !record.key || !record.tree) throw new Error("This run has no copy of its own");
+    if (!record?.ws || !record.key || !record.tree) throw new Error("This revision has no branch of its own");
     if (ownerPolicy().readOnly) throw new Error("This device is read-only");
-    if (record.landed) return { files: 0, conflicts: [] };
-    const r = await trees.land(get(record.ws), record.key, record.tree);
+    if (record.landed) return { files: 0, conflicts: [] } satisfies trees.Merged;
+    const r = await trees.land(get(record.ws), record.key, { commit: record.commit, tree: record.tree, name: job.name ?? "card" });
     if (!r.conflicts.length) save(job.run, { ...record, landed: true });
     return r;
   }
@@ -251,7 +251,7 @@ async function dispatch(logger: Logger, job: Start): Promise<JobStatus> {
 /** What a worker for a card has to know about itself. It once waited for a thread and an answer that could never come. */
 export const workerNote = (by: string) => `[You are the worker of ${by}, an agent in a channel. Nobody reads along here: you cannot post in the channel or its threads, so open none and ask nothing. Do not wait for a review, an approval or an answer: they come after you, on the card. Your work is over with this reply, so finish it completely and leave nothing for later. Your last message is your report, and ${by} brings it to the others. If the task wants a plan or a discussion first, read what you need, change nothing, and end with the complete plan and any open questions. Otherwise do the work, and decide small things yourself. You test it too, nobody does that after you: run the checks and tests it touches, try what you changed the way it is used, and fix what breaks. For something visible, look at it (a screenshot, sent with media.send). Your report says what changed, exactly what you ran and what came out, and what you could not test. Never say it works when you have not seen it work.]\n\n`;
 /** The worker's own copy of the project. */
-const copyNote = (path: string, clash?: string[]) => `[You work in your own copy of the project, made for this card: the folder you are in. All you change there becomes the card's revision, and nothing else does; it goes into the project when the card is done. So never change the project's own folder (${path}); read there what the copy lacks, as it has no ignored files: install the packages first if you need them. Do not commit, and make no branches or worktrees.${clash ? ` The project has changed since the last revision, and the two do not fit together. Both are in your copy, with conflict markers in: ${clash.slice(0, 30).join(", ")}. Resolve them first, so that both changes still do what they were meant to, and test it.` : ""}]\n\n`;
+const copyNote = (path: string, { branch, clash, dirty }: trees.Copy) => `[You work in your own copy of the project, made for this card: the folder you are in, on the branch ${branch}. All you change there becomes the card's revision, and nothing else does; it is merged when the card is done.${dirty ? ` It starts from the last commit: ${dirty} ${dirty === 1 ? "file" : "files"} in the project's own folder ${dirty === 1 ? "has" : "have"} changes nobody committed, which you do not have. If the task needs them, say so in your report.` : ""} So never change the project's own folder (${path}); read there what the copy lacks, as it has no ignored files: install the packages first if you need them. Do not commit (that happens when you end), and do not switch, make or merge branches or worktrees.${clash ? ` The project has changed since the last revision, and the two do not fit together. Both are in your copy, with conflict markers in: ${clash.slice(0, 30).join(", ")}. Resolve them first, so that both changes still do what they were meant to, and test it.` : ""}]\n\n`;
 export async function workspaceCall<T>(logger: Logger, dev: string, job: WorkspaceJob): Promise<T> {
   if (dev === loadConfig().deviceId) return await onWorkspace(logger, job) as T;
   return ask<T>(await openChannel({ id: dev }), { op: "query", q: "workspaceJob", job });

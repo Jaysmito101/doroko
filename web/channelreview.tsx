@@ -57,6 +57,7 @@ export function Rounds({ detail, call, face, onOpen, onChange }: { detail: CardD
       </button>
       {on && <div class="round-body">
         <div class="round-text"><Markdown text={r.summary} /></div>
+        {r.branch && <p class="small faint truncate">Branch {r.branch}{card.flow?.landed === r.no ? ", merged" : ""}</p>}
         <button type="button" class="round-files" onClick={() => onOpen(r.no)}><span class="truncate">{r.files.slice(0, 3).map((f) => f.split("/").at(-1)).join(", ")}{r.files.length > 3 ? ` and ${r.files.length - 3} more` : ""}</span><b>See changes</b></button>
         {comments > 0 && <p class="small faint">{comments === 1 ? "1 open comment" : comments + " open comments"} in the changes</p>}
         {(review?.decisions ?? []).map((d) => <Verdict key={d.by.id} d={d} face={face} />)}

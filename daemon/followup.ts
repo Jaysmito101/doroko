@@ -30,7 +30,7 @@ const spent = (c: Card, next: Next) => next.kind === "changes" && c.flow!.revisi
 /** Whom to remind of a card now, if anybody. */
 export function due(t: Thread, c: Card, now: number): { to: Actor; next: Next; n: number } | undefined {
   const next = nextStep(c, rulesOf(t)), lead = leadOf(t);
-  if (!next || ["run", "approve", "land"].includes(next.kind) || now - c.at > WAIT.old) return;
+  if (!next || ["run", "approve"].includes(next.kind) || now - c.at > WAIT.old) return;
   const step = stepOf(c, next), n = c.flow?.nudged?.step === step ? c.flow.nudged.n : 0, at = c.flow?.thread ? threads.get(c.flow.thread) : undefined, last = at?.turnList.at(-1);
   if (n >= NUDGES || last?.state === "running" || next.who.some((x) => x.id === YOU)) return;
   const quiet = now - Math.max(c.at, n ? c.flow!.nudged!.at : 0, last ? last.postedAt ?? last.endedAt : 0);
@@ -49,17 +49,18 @@ export function due(t: Thread, c: Card, now: number): { to: Actor; next: Next; n
 function stands(c: Card): string {
   const f = c.flow, latest = f?.revisions?.at(-1), no = latest ? f?.reviews?.[latest.no]?.decisions.filter((d) => !d.pass) ?? [] : [];
   return [
-    ...(f?.clash && f.clash.no === latest?.no ? [`Revision ${latest.no} was approved, but no longer fits the workspace: others changed the same places in ${f.clash.files.slice(0, 20).join(", ")}. The next worker finds both in its copy, with the conflicts marked.`] : []),
+    ...(f?.clash && f.clash.no === latest?.no ? [`Revision ${latest.no} was approved, but could not be merged: others changed the same places in ${f.clash.files.slice(0, 20).join(", ")}. The next worker finds both in its copy, with the conflicts marked.`] : []),
     ...no.map((d) => `${d.by.name} asked for this on revision ${latest!.no}:\n${d.text.slice(0, 1200)}`),
     ...(f?.report ? [`The last worker ${f.report.state === "error" ? "failed" : f.report.state === "stopped" ? "was stopped" : "ended without a revision"}. Its report:\n${f.report.text.slice(0, 1200)}`] : []),
   ].join("\n\n");
 }
 const DO: Record<Next["kind"], (c: Card) => string> = {
-  run: () => "", land: () => "", approve: () => "", assign: () => "",
+  run: () => "", approve: () => "", assign: () => "",
   start: (c) => `Start it now with work.start {"card": "${c.id}", "task"}.`,
   work: (c) => `Go on now with work.start {"card": "${c.id}", "task"}, or finish the card if there is nothing left to do.`,
   changes: (c) => `Fix it now with work.start {"card": "${c.id}", "task": all that has to change}, or say what you see differently.`,
   review: (c) => `Read it with work.look {"card": "${c.id}"} and decide now with work.review {"card": "${c.id}", "pass", "text"}.`,
+  merge: (c) => `Merge it now with work.merge {"card": "${c.id}"}. Changes of the person that are in the way are theirs: never touch them.`,
   finish: (c) => `Look it over with work.look {"card": "${c.id}"}, set the card to done and tell the channel in a line what is new, beginning with "CHANNEL:".`,
 };
 function words(c: Card, x: { to: Actor; next: Next; n: number }): string {

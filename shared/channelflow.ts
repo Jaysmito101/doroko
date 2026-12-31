@@ -7,14 +7,14 @@ export type Actor = { id: string; name: string };
 export type Rules = { reviews: number; owner: boolean; reviewers: string[] };
 export const DEFAULT_RULES: Rules = { reviews: 0, owner: false, reviewers: [] };
 export type Work = Pick<ChannelWorkspace, "dev" | "ws" | "name" | "device"> & { run: string; by: Actor; thread?: string };
-export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[]; /** Made in the card's own copy: it goes into the workspace when the card is done. */ own?: true };
+export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[]; /** Made in the card's own copy, on this branch: it is merged when the card is done. */ own?: true; branch?: string };
 export type Comment = { id: string; by: Actor; at: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string; resolved?: boolean };
 export type Decision = { by: Actor; at: number; pass: boolean; text: string };
 export type Review = { comments: Comment[]; decisions: Decision[] };
 export type CardFlow = { active?: Work; revisions?: Revision[]; reviews?: Record<number, Review>; /** The thread its work is talked over in. */ thread?: string; /** Runs that failed in a row. */ failed?: number; /** Who has been called to look at a revision, so that nobody is called twice. */ asked?: { revision: number; who: Actor[] };
   /** What the last worker said when it ended without a revision. */ report?: { at: number; by: Actor; state: "done" | "stopped" | "error"; text: string };
   /** Where the card's own copy is, while there is one. */ copy?: { dev: string; ws: string };
-  /** The revision that is in the workspace. */ landed?: number; /** Why the latest is not yet. */ landing?: string;
+  /** The revision that was merged. */ landed?: number; /** Why the latest could not be yet. */ landing?: string; /** Who was called to merge it. */ merging?: { no: number; who: Actor };
   /** The revision that did not fit the workspace any more, and where. */ clash?: { no: number; files: string[] };
   /** How often somebody was reminded of the step it is at (daemon/followup.ts). */ nudged?: { step: string; n: number; at: number } };
 export type Coding = { agent: string; model?: string; effort?: string };
@@ -29,12 +29,17 @@ export function blockers(rules: Rules, revision?: Revision, review?: Review): st
 }
 
 /** What has to happen next on a card, and who does it. The board, the agents' notes and the reminders all go by this. */
-export type Next = { kind: "run" | "assign" | "start" | "work" | "changes" | "review" | "approve" | "finish" | "land"; who: Actor[]; text: string };
+export type Next = { kind: "run" | "assign" | "start" | "work" | "changes" | "review" | "approve" | "finish" | "merge"; who: Actor[]; text: string };
 type Stands = { state: string; who?: Actor; flow?: CardFlow };
 const names = (l: Actor[]) => l.map((x) => x.name).join(" and ");
+/** Done, but not merged yet. */
+function merger(c: Stands, latest: Revision): Next {
+  const { merging, landing } = c.flow!, who = merging?.no === latest.no ? merging.who : undefined;
+  return { kind: "merge", who: who ? [who] : [], text: landing ? `Not merged: ${landing}` : !who ? "To be merged" : who.id === YOU ? "Yours to merge" : `${who.name} merges it` };
+}
 export function nextStep(c: Stands, rules: Rules): Next | undefined {
   const flow = c.flow, latest = flow?.revisions?.at(-1);
-  if (c.state === "done") return latest?.own && flow!.landed !== latest.no ? { kind: "land", who: [], text: `Not in ${latest.name} yet${flow!.landing ? ": " + flow!.landing : ", on its way"}` } : undefined;
+  if (c.state === "done") return latest?.own && flow!.landed !== latest.no ? merger(c, latest) : undefined;
   const decisions = latest ? flow?.reviews?.[latest.no]?.decisions ?? [] : [], owner = c.who ?? latest?.by, mine = owner?.id === YOU;
   if (flow?.active) return { kind: "run", who: [flow.active.by], text: `${flow.active.by.name}'s worker is on it` };
   if (flow?.clash && flow.clash.no === latest?.no && owner) return { kind: "changes", who: [owner], text: `Clashes with newer changes in ${latest.name}: ${mine ? "your" : owner.name + "'s"} turn` };
@@ -73,7 +78,8 @@ export type FlowInput =
   | { action: "skill" }
   | { action: "detail"; card: string; revision?: number; offset?: number }
   /** nudge: the person has whoever is next called again, now. */
-  | { action: "status" | "stop" | "release" | "nudge"; card: string }
+  /** merge: what was approved goes into the branch the card started from. */
+  | { action: "status" | "stop" | "release" | "nudge" | "merge"; card: string }
   /** Without a card its title makes one. `ws`: an id, or a name when `dev` is left out; neither is needed when one workspace is linked. */
   | { action: "start"; card?: string; title?: string; dev?: string; ws?: string; text: string }
   /** An agent reads all of a card at once: its state, its worker, and the changes of the latest revision from `offset` on. */
@@ -99,7 +105,7 @@ export function flowInput(v: unknown): FlowInput | null {
     if (revision !== undefined && (!int(revision, FLOW.revisions) || !revision) || offset !== undefined && !int(offset, FLOW.comments)) return null;
     return { action, card, ...(typeof revision === "number" ? { revision } : {}), ...(typeof offset === "number" ? { offset } : {}) };
   }
-  if (action === "status" || action === "stop" || action === "release" || action === "nudge") return { action, card };
+  if (action === "status" || action === "stop" || action === "release" || action === "nudge" || action === "merge") return { action, card };
   if (action === "publish" || action === "tell") return text(message) ? { action, card, text: message } : null;
   if (action === "look") return int(offset ?? 0, FLOW.patch) ? { action, card, offset: (offset ?? 0) as number } : null;
   if (action === "review" && revision === undefined) return typeof pass === "boolean" && text(message) ? { action, card, pass, text: message } : null;
@@ -125,8 +131,8 @@ export function flowCoding(v: unknown): Coding | null {
 
 export type WorkspaceJob =
   | { do: "start"; run: string; ws: string; coding: Coding; text: string; previous?: string; /** Pictures of the card (ids), when it is kept on the same device. */ images?: string[]; /** The card's own copy to work in. */ tree?: string; /** Whose worker it is, and for which card. */ by?: Actor; card?: { id: string; title: string } }
-  /** land: the changes of that run go into the workspace, and the copy goes. untree: only that; `run` is the copy. */
-  | { do: "land"; run: string }
+  /** land: the changes of that run are merged, and the copy and its branch go. untree: only the copy; `run` is the copy. */
+  | { do: "land"; run: string; /** "#12 Page the board" */ name?: string }
   | { do: "untree"; run: string; ws: string }
   | { do: "status" | "stop"; run: string }
   | { do: "tell"; run: string; by: string; text: string }
@@ -144,7 +150,8 @@ function workerOf(by: unknown, card: unknown): { by: Actor; card: { id: string; 
 export function workspaceJob(v: unknown): WorkspaceJob | null {
   if (!obj(v) || !hex(v.run)) return null;
   const { run, ws, offset, source } = v;
-  if (v.do === "status" || v.do === "stop" || v.do === "land") return { do: v.do, run };
+  if (v.do === "status" || v.do === "stop") return { do: v.do, run };
+  if (v.do === "land") return v.name === undefined || text(v.name, 160) ? { do: v.do, run, ...(v.name === undefined ? {} : { name: v.name as string }) } : null;
   if (v.do === "untree") return id(ws, 32) ? { do: v.do, run, ws } : null;
   if (v.do === "tell") return text(v.text) && text(v.by, 80) ? { do: v.do, run, by: v.by, text: v.text } : null;
   if (v.do === "patch" && int(offset, FLOW.patch)) return { do: v.do, run, offset };

@@ -6,7 +6,7 @@ import { YOU } from "../shared/follow.ts";
 import { HOST, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
 import { type JobStatus, workspaceCall } from "./channelrunner.ts";
-import { brought, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
+import { copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
 import type { Logger } from "./log.ts";
@@ -88,29 +88,39 @@ export async function finished(logger: Logger, t: Thread, c: Card, work: Work, r
     ? `Your worker on #${c.id} failed.\n\n${told}\n\n[${fails >= FAILS ? "It failed again, so do not start it once more: tell the person in the channel what is in the way, beginning with \"CHANNEL:\"." : "See what went wrong, and start it again if you can put it right."}]`
     : `Your worker on #${c.id} "${c.title}" is done${result.bytes === undefined ? ". What it changed could not be saved as a revision" : " and changed no files"}.\n\n${told}\n\n[If that is the result, bring it to those who need it and set the card to done. If there is more to do, start the next step.]`);
 }
-/** A finished card: its approved changes go into the workspace and its copy goes. A device that is away or busy is asked again. */
-function bringIn(logger: Logger, t: Thread, c: Card, now: number) {
-  const flow = c.flow, latest = flow?.revisions?.at(-1), needs = latest?.own && flow!.landed !== latest.no, key = "land:" + t.id + c.id;
-  if (!flow || flow.active || !needs && !flow.copy || looking.has(key) || (later.get(key) ?? 0) > now) return;
+/** The coordinator merges, so that one keeps the overview of what goes in; without one whoever has the card. */
+handoff.merger = (t, c) => {
+  const member = (id?: string) => id && desks.presenceOf(t).some((p) => p.id === id) && personas.get(id), lead = member(t.lead), latest = c.flow?.revisions?.at(-1);
+  if (lead) return { id: lead.id, name: lead.name };
+  const own = c.who?.id === YOU ? undefined : member(c.who?.id) || member(latest?.by.id);
+  return own ? { id: own.id, name: own.name } : { id: YOU, name: "You" };
+};
+handoff.clashed = (logger, t, c, files) => {
+  const latest = c.flow!.revisions!.at(-1)!, owner = c.who && c.who.id !== YOU ? c.who : latest.by;
+  return hand(logger, t, c, owner, "Doroko", `#${c.id} "${c.title}" was approved, but it no longer fits ${latest.name}: others changed the same places in ${files.slice(0, 20).join(", ")}. Nothing was merged.\n\n[Put it right with work.start {"card": "${c.id}", "task": what both changes are meant to do, and that the marked conflicts are to be resolved and tested}. Its branch is brought up to date for that by itself.]`) ? owner.name : "";
+};
+/** A finished card: whoever merges is called, once per revision. One that has nothing to merge only loses its copy. */
+function finish(logger: Logger, t: Thread, c: Card, now: number) {
+  const flow = c.flow, latest = flow?.revisions?.at(-1), key = "land:" + t.id + c.id;
+  if (!flow || flow.active) return;
+  if (latest?.own && flow.landed !== latest.no) {
+    if (flow.merging?.no === latest.no || (later.get(key) ?? 0) > now) return;
+    const who = handoff.merger!(t, c);
+    if (who.id !== YOU && !hand(logger, t, c, who, "Doroko", `#${c.id} "${c.title}" is done and approved. Its branch${latest.branch ? " " + latest.branch : ""} in ${latest.name} is not merged yet.\n\n${latest.summary.slice(0, 600)}\n\n[Merge it now with work.merge {"card": "${c.id}"}. Wait only if another card has to go in first. If it says that changes of the person are in the way, never touch those: tell them in one line which files, beginning with "CHANNEL:". Merged: one line to the channel on what is new, beginning with "CHANNEL:".]`)) { later.set(key, now + 30_000); return; }
+    later.delete(key); delete flow.landing;
+    flow.merging = { no: latest.no, who }; t.rev++; chat.kit.save(t);
+    return;
+  }
+  if (!flow.copy || looking.has(key) || (later.get(key) ?? 0) > now) return;
   looking.add(key);
-  const at = flow.copy, card = () => t.board?.find((x) => x.id === c.id); // an edit meanwhile replaces the card
-  void (needs ? workspaceCall<{ files: number; conflicts: string[] }>(logger, latest.dev, { do: "land", run: latest.run }).then((r) => {
-    later.delete(key);
-    const c = card();
-    if (!c?.flow) return;
-    if (brought(t, c, latest.no, r)) { logger.info(`channel ${t.id}: card ${c.id} is in ${latest.name}`); return; }
-    const owner = c.who && c.who.id !== YOU ? c.who : latest.by;
-    hand(logger, t, c, owner, "Doroko", `#${c.id} "${c.title}" was approved, but its changes no longer fit ${latest.name}: others changed the same places in ${r.conflicts.slice(0, 20).join(", ")}. Nothing was overwritten.\n\n[Put it right with work.start {"card": "${c.id}", "task": what both changes are meant to do, and that the marked conflicts are to be resolved and tested}. Its copy is brought up to date for that by itself.]`);
-  }) : workspaceCall(logger, at!.dev, { do: "untree", run: copyKey(t.id, c.id), ws: at!.ws }).then(() => { later.delete(key); const flow = card()?.flow; if (flow) { delete flow.copy; chat.kit.save(t); } }))
-    .catch((e) => {
-      const why = (e as Error).message, flow = card()?.flow; later.set(key, Date.now() + 30_000);
-      if (needs && flow && flow.landing !== why) { flow.landing = why.slice(0, 160); t.rev++; chat.kit.save(t); logger.warn(`channel ${t.id}: card ${c.id} is not in its workspace yet: ${why}`); }
-    }).finally(() => looking.delete(key));
+  void workspaceCall(logger, flow.copy.dev, { do: "untree", run: copyKey(t.id, c.id), ws: flow.copy.ws })
+    .then(() => { later.delete(key); const f = t.board?.find((x) => x.id === c.id)?.flow; if (f) { delete f.copy; chat.kit.save(t); } }) // an edit meanwhile replaces the card
+    .catch(() => { later.set(key, Date.now() + 30_000); }).finally(() => looking.delete(key));
 }
 const looking = new Set<string>(), later = new Map<string, number>();
 export function lookAtWork(logger: Logger, now = Date.now()) {
   for (const t of threads.values()) if (isChannel(t) && !t.branch && !isPaused(t)) for (const c of t.board ?? []) {
-    if (c.state === "done") bringIn(logger, t, c, now);
+    if (c.state === "done") finish(logger, t, c, now);
     const work = c.flow?.active;
     if (!work || looking.has(work.run) || isDispatching(work.run) || (later.get(work.run) ?? 0) > now) continue;
     looking.add(work.run);
