@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "preact/hooks";
 import { Icon, type IconName } from "../icons.tsx";
 
-export type Suggestion = { id: string; label: string; hint?: string; icon?: IconName; filePath?: string };
+export type Suggestion = { id: string; label: string; hint?: string; icon?: IconName; filePath?: string; /** Stable recipient ID for a person suggestion; `id` remains the visible @handle. */ personId?: string };
 
 /**
  * The popup list under (or above) a text field: pick with arrow keys + Enter/Tab, a tap or click. It holds no state of its own;
@@ -16,7 +16,7 @@ export function SuggestList({ id, items, active, onPick, onHover, empty, above }
     <div class={"suggest" + (above ? " above" : "")}>
       <ul ref={ul} id={id} role="listbox" aria-label="Suggestions">
         {items.map((s, i) => (
-          <li key={s.id} id={`${id}-${i}`} role="option" aria-selected={i === active} class={"suggest-opt" + (i === active ? " active" : "")}
+          <li key={s.personId ?? s.id} id={`${id}-${i}`} role="option" aria-selected={i === active} class={"suggest-opt" + (i === active ? " active" : "")}
             onPointerDown={(e) => { e.preventDefault(); onPick(s); }} onPointerMove={() => onHover?.(i)}>
             {s.icon && <Icon name={s.icon} size={14} class="faint" />}
             <span class="truncate">{s.label}</span>

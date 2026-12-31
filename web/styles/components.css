@@ -190,6 +190,12 @@
 .sheet-lg .sheet-body { flex: 1; min-height: 0; overflow: hidden; }
 .sheet-lg.sheet-scrollable .sheet-body { overflow-y: auto; overscroll-behavior: contain; }
 @media (min-width: 900px) { .sheet-lg { width: min(760px, 94vw); height: min(80dvh, 680px); } .sheet-lg.sheet-big { width: min(1040px, 94vw); height: 90dvh; max-height: 90dvh; } }
+.sheet-board-detail, .sheet-channel-review { height: 94dvh; max-height: 94dvh; padding-bottom: var(--sab); }
+.sheet-board-detail.sheet-scrollable .sheet-body, .sheet-channel-review.sheet-scrollable .sheet-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+@media (min-width: 900px) {
+  .sheet-board-detail { width: min(1200px, calc(100vw - 64px)); height: min(900px, calc(100dvh - 64px)); }
+  .sheet-lg.sheet-channel-review { width: min(1500px, calc(100vw - 48px)); height: min(1050px, calc(100dvh - 48px)); max-height: 94dvh; }
+}
 .fb { display: flex; flex-direction: column; gap: var(--sp-2); flex: 1; min-height: 0; }
 .fb-crumbs { display: flex; align-items: center; gap: 2px; overflow-x: auto; white-space: nowrap; padding-bottom: 2px; flex-shrink: 0; }
 .crumb-wrap { display: inline-flex; align-items: center; gap: 2px; }

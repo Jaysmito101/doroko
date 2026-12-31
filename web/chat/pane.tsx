@@ -1,4 +1,4 @@
-import { handleOf, taggedIn } from "../../shared/persona.ts";
+import { handleOf } from "../../shared/persona.ts";
 import { ChatParticipants, usePeople } from "../persona.tsx";
 import { ChannelMark, ChannelSheet } from "../channel.tsx";
 import { BoardSheet } from "../board.tsx";
@@ -17,6 +17,7 @@ import { notifyAgentDone, useFocusView } from "../prefs.ts";
 import { closeLayer, go, linkedChat, openLayer, up, useRoute } from "../router.ts";
 import { BarHeader, Button, Empty, ErrorBox, IconButton, Notice, Sheet, Spinner } from "../ui.tsx";
 import { Composer, type Outgoing, type Prefill, type SlashCommand, quoted } from "./composer.tsx";
+import { sendThreadMessage } from "./send.ts";
 import { conversationMarkdown } from "./export.ts";
 import { fileSuggester } from "./file-suggester.ts";
 import { ContextSheet, GitChip, useGitStatus } from "./context.tsx";
@@ -253,8 +254,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
   const people = usePeople(devId, !!meta?.agents && !meta.agentsOut);
   const post = async (o: Outgoing, queue = false) => {
     if (!meta) return false;
-    const who = taggedIn(o.text, people, new Set(o.mentions));
-    const t = await sendMessage(devId, wsId, o, { agent: meta.agent, thread: threadId, ...(channel ? {} : choice.options), participate: !meta.mentor, ...(queue && !channel ? { queue } : {}), ...(who.ids.length ? { tag: who.ids, only: who.only } : {}) });
+    const t = await sendThreadMessage({ devId, wsId, threadId, agent: meta.agent, channel, mentor: meta.mentor, choice: choice.options, queue, people }, o);
     if (!t) return false;
     void refresh(); onChanged();
     return true;
@@ -439,7 +439,7 @@ export function ThreadPane({ devId, wsId, root, base, threadId, installed, sideT
           notice={<>{meta?.paused && <Notice action={<Button sm onClick={() => void post({ text: "Go on.", images: [], mentions: [] })}>Resume</Button>}>Paused. Nobody starts anything here until you write again.</Notice>}{meta?.limitWait && !meta.resolved && <AutoContinue checked={!!meta.autoContinue} disabled={savingContinue} wait={meta.limitWait} onChange={toggleContinue} />}
             {queued.length > 0 && <QueueList items={queued} running={running} onSend={(id) => void sendNow(id)} onRemove={(id, text) => void unqueue(id, text)}
             onEdit={(id, prompt) => queueCall("chat.queue.edit", { id, prompt })} onMove={(id, to) => queueCall("chat.queue.move", { id, to })} />}</>}
-          people={[...(people.length && meta && !meta.mentor && !channel ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), label: p.name, hint: p.home ? `invite to this chat · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={channel ? undefined : fileSuggester(devId, wsId)} allowImages={channel || info?.images !== false} placeholder={channel ? (meta?.branch ? "Reply in the thread…" : `Message #${meta?.title ?? "channel"}`) : meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.busyIn ? `Waits until “${meta.busyIn.title.replace(/^↳\s*/, "").slice(0, 40)}” is answered…` : meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.participants ? "Message the conversation…" : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
+          people={[...(people.length && meta && !meta.mentor && !channel ? [{ id: handleOf(name), label: name, hint: "the main agent of this chat", icon: "agent" as const }] : []), ...people.map((p) => ({ id: handleOf(p.name), personId: p.id, label: p.name, hint: p.home ? `invite to this chat · on ${p.home.name}` : "not started: open Agents to start it", icon: "smile" as const }))]} suggestFiles={channel ? undefined : fileSuggester(devId, wsId)} allowImages={channel || info?.images !== false} placeholder={channel ? (meta?.branch ? "Reply in the thread…" : `Message #${meta?.title ?? "channel"}`) : meta?.waiting ? "Answer above, or queue a message…" : running ? (meta?.busyIn ? `Waits until “${meta.busyIn.title.replace(/^↳\s*/, "").slice(0, 40)}” is answered…` : meta?.mentor ? "Queued messages won’t count toward progress…" : "Queue a message…") : meta?.participants ? "Message the conversation…" : check === "explain" || check === "review" ? "Explain your reasoning…" : check === "practice" ? "Show your attempt and how you checked it…" : `Message ${name || "the agent"}…`}
           tools={channel ? undefined : <>{model.chip}<WorkspaceChip devId={devId} wsId={meta?.ws ?? wsId} />{meta && !meta.resolved && <ContinueButton checked={!!meta.autoContinue} disabled={savingContinue} onChange={toggleContinue} />}</>}
           more={channel ? [] : [model.item, ...(meta && !meta.resolved && !savingContinue ? [continueItem(!!meta.autoContinue, toggleContinue)] : [])]} commands={commands} />}
       </div>}

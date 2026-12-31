@@ -67,8 +67,25 @@ test("requests are checked", () => {
   expect(v("channel.set", { thread: id, topic: " x " })).toEqual({ thread: id, agents: [], topic: "x" }); expect(v("channel.set", { topic: "x" })).toBeNull();
   const send = { ws: CHANNEL_WS, agent: CHANNEL_AGENT, prompt: "hi", thread: id, participate: true };
   expect(v("chat.send", send)).toMatchObject({ thread: id }); for (const bad of [{ thread: undefined }, { participate: undefined }, { agent: "codex" }, { queue: true }, { mentions: ["a.ts"] }]) expect(v("chat.send", { ...send, ...bad })).toBeNull();
+  expect(v("chat.send", { ...send, tag: [id] })).toMatchObject({ tag: [id] }); expect(v("chat.send", { ...send, tag: ["not-an-id"] })).toBeNull();
   expect(v("chat.send", { ...send, ws: "w1" })).toBeNull();
   const call = { op: "desk", q: "call", persona: id, prompt: "p", said: "", heard: "", title: "#a", thread: id, wsName: "" }; expect(validPeerOp({ ...call, channel: true })).toMatchObject({ channel: true }); expect(validPeerOp({ ...call, channel: "x" })).not.toHaveProperty("channel");
+});
+
+test("an ID-tagged channel message persists its invitee, joins them, and dispatches a read", async () => {
+  const t = chat.createChannel(log, { name: "tagged", agents: [ann.id] }), full = chat.kit.threads.get(t.id)!;
+  const dispatch = spyOn(desks, "checkConversation").mockImplementation(() => {});
+  try {
+    const r = await chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread: t.id, prompt: "Please check this, Benno", participate: true, tag: [ben.id] });
+    const said = full.turnList.find((x) => x.id === r.turn)!;
+    expect(said.message).toEqual({ invited: [ben.id] });
+    expect(chat.poll(t.id, 0).turns.find((x) => x.id === r.turn)?.message?.invited).toEqual([ben.id]);
+    expect(desks.meantFor(full, said)).toEqual([ben.id]);
+    expect(full.attendance).toHaveProperty(ben.id);
+    expect(full.turnList.some((x) => x.presence?.joined && x.presence.people.some((p) => p.id === ben.id))).toBe(true);
+    expect(dispatch).toHaveBeenCalledWith(log, full);
+    await expect(chat.converse(log, { ws: CHANNEL_WS, agent: CHANNEL_AGENT, thread: t.id, prompt: "Unknown recipient", participate: true, tag: ["e4".repeat(8)] })).rejects.toThrow("no session yet");
+  } finally { dispatch.mockRestore(); chat.del(log, t.id); }
 });
 
 test("linked workspaces are scoped to members, inherited in threads and cleared explicitly", async () => {

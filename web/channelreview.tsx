@@ -109,7 +109,7 @@ export function ChannelReview({ detail, revision, workspaces, call, face, onChan
       setTransfer(result.conflicts.length ? "Resolve conflicts in " + result.conflicts.join(", ") : "Shared " + result.files + " changed file(s) and " + result.commits + " commit(s) with " + w.name + (result.left ? ". Temporary branch remains: " + result.left : ""));
     } catch (e) { setTransfer((e as Error).message); } finally { setBusy(false); }
   };
-  return <Sheet title={"#" + card.id + " · " + card.title} onClose={onClose} large big scrollable>
+  return <Sheet title={"#" + card.id + " · " + card.title} onClose={onClose} large big scrollable className="sheet-channel-review">
     <div class="stack">
       {all.length > 1 && <Segmented label="Revision" value={String(revision)} options={all.slice(-6).map((r) => [String(r.no), "Revision " + r.no])} onChange={(v) => onPick(Number(v))} />}
       {(asked.length > 0 || left.length > 0) && <section class="round-asked"><h3>What had to change since revision {revision - 1}</h3>

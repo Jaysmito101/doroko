@@ -192,7 +192,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
       })}</div>
     </div>
   </Sheet>}
-  {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable>
+  {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable className="sheet-board-detail">
     {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :
       <div class="stack">
         <div class="board-acts"><Badge>{CARD_STATES[selected.state]}</Badge>{selected.who ? <span class="board-who first">{face(selected.who)}{selected.who.id === YOU ? "You" : selected.who.name}</span> : <span class="faint small">Unassigned</span>}

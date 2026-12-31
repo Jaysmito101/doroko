@@ -8,8 +8,10 @@ import { Menu, type MenuItem } from "../menu.tsx";
 import { type Picked, prepareFile } from "./images.ts";
 import { back, forward, fresh, remember } from "./history.ts";
 import { SuggestList, type Suggestion, suggestKey } from "./suggest.tsx";
+import { mentionsIn, selectedTagsIn, type OutgoingTag } from "./mentions.ts";
 
-export type Outgoing = { text: string; /** Pictures and files. */ images: Picked[]; mentions: string[]; /** How much of them has been sent, 0 to 1. */ onProgress?: (part: number) => void };
+export type { OutgoingTag } from "./mentions.ts";
+export type Outgoing = { text: string; /** Pictures and files. */ images: Picked[]; /** File paths referenced in the message. */ mentions: string[]; /** Selected people, paired with the visible handle that was inserted. */ tags?: OutgoingTag[]; /** How much of them has been sent, 0 to 1. */ onProgress?: (part: number) => void };
 /** Words to put in the box from outside (a starter, "edit and send again"). A new `n` applies it, even with the same text. */
 /** Text put in the box from outside; `append` keeps what was already typed. */
 export type Prefill = { text: string; n: number; append?: boolean };
@@ -37,15 +39,8 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
   return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : null;
 }
 
-/** Tagged files still present in the text, in order, without repeats. */
-export function mentionsIn(text: string, chosen: Set<string>): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(/(?:^|\s)@([^\s@]+)/g)) if (chosen.has(m[1]!) && !out.includes(m[1]!)) out.push(m[1]!);
-  return out;
-}
-
 /**
- * A rich prompt box: grows with its text, takes pasted/dropped/chosen images, completes @file tags from a search you provide, and sends with
+ * A rich prompt box: grows with its text, takes pasted/dropped/chosen images, completes people and file @tags, and sends with
  * Enter (desktop) or the button (always). While a reply runs the button stops it; type something and it sends that as a redirection, with Stop
  * beside it. `floating` is the chat's form (a card centred under the conversation; on phones one row, with the extras behind "+").
  * It knows nothing about agents: the owner decides what "send" does and what files can be suggested.
@@ -73,12 +68,13 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
   const local = useLocal(dev || "");
   const [dragging, setDragging] = useState(false);
   const chosen = useRef(new Set<string>());
+  const chosenPeople = useRef(new Map<string, string>());
   const box = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const token = useRef(0);
   const recall = useRef(fresh());
 
-  useEffect(() => { setText(readDraft(id)); setImages([]); chosen.current = new Set(); }, [id]);
+  useEffect(() => { setText(readDraft(id)); setImages([]); chosen.current = new Set(); chosenPeople.current = new Map(); }, [id]);
   useEffect(() => { writeDraft(id, text); }, [text, id]);
   useEffect(() => { if (box.current) fitDraft(box.current); }, [text]);
   // Opening or resizing a side panel can rewrap the draft without changing its text.
@@ -105,24 +101,28 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
   const [slashOff, setSlashOff] = useState(false);
   useEffect(() => { setSlashOff(false); setActive(0); }, [slashQ]);
   const slashOpen = slashItems.length > 0 && !slashOff;
-  const open = !slashOpen && !!m && !!suggestFiles && listShown;
+  const peopleEnabled = !!people?.length;
+  const canSuggestAt = !!suggestFiles || peopleEnabled;
+  const open = !slashOpen && !!m && canSuggestAt && listShown;
   useEffect(() => {
-    if (!m || !suggestFiles) { setListShown(false); return; }
+    if (!m || !canSuggestAt) { setListShown(false); return; }
     const my = ++token.current;
     const t = setTimeout(async () => {
+      const q = m.query.toLowerCase(), who = (people ?? []).filter((p) => p.id.toLowerCase().startsWith(q) || p.id.toLowerCase().includes("-" + q)).slice(0, 5);
       try {
-        const r = await suggestFiles(m.query);
+        const r = suggestFiles ? await suggestFiles(m.query) : [];
         if (my !== token.current) return;
-        const q = m.query.toLowerCase(), who = (people ?? []).filter((p) => p.id.toLowerCase().startsWith(q) || p.id.toLowerCase().includes("-" + q)).slice(0, 5);
         setItems([...who, ...r.slice(0, 8 - who.length).map((raw) => {
           const dir = raw.endsWith("/"), p = dir ? raw.slice(0, -1) : raw; // a folder is offered as "name/", tagged as its path
           return { id: p, filePath: p, label: (p.split("/").pop() ?? p) + (dir ? "/" : ""), hint: p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "", icon: dir ? ("folder" as const) : ("file" as const) };
         })]);
         setActive(0); setListShown(true);
-      } catch { if (my === token.current) setListShown(false); }
+      } catch {
+        if (my === token.current) { setItems(who); setActive(0); setListShown(peopleEnabled); }
+      }
     }, 120);
     return () => clearTimeout(t);
-  }, [m?.start, m?.query, !!suggestFiles]);
+  }, [m?.start, m?.query, !!suggestFiles, people]);
 
   const addFiles = async (files: Iterable<File>) => {
     for (const f of files) {
@@ -145,8 +145,8 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     if (!s || !m) return;
     const after = text.slice(caret);
     const next = text.slice(0, m.start) + "@" + s.id + " " + after.replace(/^\S*/, "");
-    if (s.filePath) chosen.current.add(s.filePath);
-    else chosen.current.delete(s.id);
+    if (s.filePath) { chosen.current.add(s.filePath); chosenPeople.current.delete(s.id); }
+    else if (s.personId) { chosen.current.delete(s.id); chosenPeople.current.set(s.id, s.personId); }
     setText(next); setListShown(false);
     const pos = m.start + s.id.length + 2;
     placeCaret(next, pos);
@@ -171,9 +171,9 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
     if (!canSend) return;
     setSending(true); setLaunched((n) => n + 1);
     try {
-      const ok = await (queueing ? onQueue! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current), ...(images.length ? { onProgress: setProgress } : {}) });
+      const ok = await (queueing ? onQueue! : onSend)({ text: text.trim(), images, mentions: mentionsIn(text, chosen.current), tags: selectedTagsIn(text, chosenPeople.current), ...(images.length ? { onProgress: setProgress } : {}) });
       if (ok !== false) {
-        saveHistory(remember(loadHistory(), text)); recall.current = fresh(); setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); }
+        saveHistory(remember(loadHistory(), text)); recall.current = fresh(); setText(""); writeDraft(id, ""); setImages([]); chosen.current = new Set(); chosenPeople.current = new Map(); }
     } finally { setSending(false); setProgress(null); }
   };
 
@@ -205,7 +205,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
         }
         e.preventDefault(); void addFiles(files); }}>
       {notice}
-      {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty="No matching files" />}
+      {open && <SuggestList id={id + "-sug"} items={items} active={active} onPick={pick} onHover={setActive} above empty={suggestFiles ? "No matching suggestions" : "No matching people"} />}
       {slashOpen && <SuggestList id={id + "-sug"} items={slashItems} active={active} onPick={pickSlash} onHover={setActive} above empty="No such command" />}
       <div class="composer-box">
         {images.length > 0 && (
@@ -219,7 +219,7 @@ export function Composer({ dev, workspace, id, onSend, onStop, onQueue, running,
           </div>
         )}
         <textarea ref={box} id={id} rows={1} value={text} maxLength={maxLength} disabled={disabled} aria-label="Message" placeholder={placeholder}
-          aria-haspopup={suggestFiles ? "listbox" : undefined} aria-expanded={suggestFiles ? open : undefined} aria-controls={open ? id + "-sug" : undefined} aria-autocomplete={suggestFiles ? "list" : undefined}
+          aria-haspopup={canSuggestAt ? "listbox" : undefined} aria-expanded={canSuggestAt ? open : undefined} aria-controls={open ? id + "-sug" : undefined} aria-autocomplete={canSuggestAt ? "list" : undefined}
           aria-activedescendant={open && items[active] ? `${id}-sug-${active}` : undefined}
           enterkeyhint={coarse() ? "enter" : "send"} autocapitalize="sentences"
           onInput={(e) => { const t = e.target as HTMLTextAreaElement; recall.current = fresh(); setText(t.value); setCaret(t.selectionStart ?? t.value.length); }}
