@@ -314,7 +314,8 @@ Loop
   $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $meName
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
-    -MultipleInstances IgnoreNew -StartWhenAvailable
+    -MultipleInstances IgnoreNew -StartWhenAvailable `
+    -Priority 4 # the default (7) also lowers disk and memory priority: a busy PC then stalls the daemon and its connections drop
   $principal = New-ScheduledTaskPrincipal -UserId $meName -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
   Ok "scheduled task '$TaskName' registered"
