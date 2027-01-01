@@ -49,7 +49,7 @@
   "web/styles/base.css": {"space":4,"text":1},
   "web/styles/bridge.css": {"space":124,"corner":2,"colour":2,"text":7},
   "web/styles/browser.css": {"space":1,"colour":1},
-  "web/styles/calendar.css": {"space":13,"text":1},
+  "web/styles/calendar.css": {"text":1},
   "web/styles/chat.css": {"text":25,"space":277,"colour":4,"corner":13},
   "web/styles/code.css": {"space":6,"text":2},
   "web/styles/codemirror.css": {"text":4,"space":20},
