@@ -13,6 +13,7 @@ import * as bridge from "./bridge/index.ts";
 import * as personas from "./persona.ts";
 import { handleOf, hostNames, refOf, taggedIn, HOST, ROUND, type PersonaRef } from "../shared/persona.ts";
 import { TALK_MAIN } from "./talkskill.ts";
+import { clockNote, gapLine, quietBefore } from "./timesense.ts";
 import { mentions as namesAgent } from "../shared/desk.ts";
 import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote, undecided } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
@@ -579,7 +580,7 @@ export const hostLabel = (t: Thread) => t.desk ? t.title : isChannel(t) ? "Someo
 export const attachedName = (a: Turn["attachments"][number]) => a.file ? a.name : `image-${a.id.slice(0, 6)}.${/\.(\w{1,5})$/.exec(a.name)?.[1] ?? "png"}`;
 export function saidHere(turns: Turn[], max = 16_000, host = "The agent", /** Gets the ones that fitted. */ used?: Turn[], /** The agent that reads this: its own lines say so. */ me?: string): string {
   const speaker = (x: Turn) => me && x.persona?.id === me && (x.guest || x.via === "persona") ? `You (${x.persona.name})` : !x.persona ? host : x.guest || x.via === "persona" || host === "The agent" || host === x.persona.name ? x.persona.name : `${host}, in the voice of ${x.persona.name}`;
-  const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s, out: string[] = [];
+  const cut = (s: string, n: number) => s.length > n ? s.slice(0, n) + "…" : s, out: string[] = []; let next: Turn | undefined;
   for (const x of [...turns].reverse()) {
     if (x.via === "compact" || x.presence) continue;
     const text = x.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
@@ -588,7 +589,8 @@ export function saidHere(turns: Turn[], max = 16_000, host = "The agent", /** Ge
     const asked = unprompted(x) ? "" : [cut(x.prompt, 3000), files].filter(Boolean).join(" ");
     const part = `${asked && `${x.via === "agent" ? "Another agent" : "The person"}: ${asked}\n\n`}${x.message ? "" : x.via === "call" ? "(answered in a side thread)" : `${speaker(x)}${x.overtaken && text ? " (written before the latest messages)" : ""}: ${cut(text, 5000) || (x.quiet ? "(no reply needed)" : "(no text reply)")}`}${nods(x) && `\n${nods(x)}`}`;
     if ((max -= part.length) < 0 && out.length) break;
-    out.unshift(part); used?.push(x);
+    const gap = next && gapLine(x, next); if (gap) out.unshift(gap);
+    out.unshift(part); used?.push(x); next = x;
   }
   return out.join("\n\n");
 }
@@ -1360,7 +1362,7 @@ export function appendConversationTurn(t: Thread, turn: Turn) {
 
 /** What the agent is told (never shown to the person) when a new message interrupted its reply. */
 const COMPACT_PROMPT = "[Compact this conversation. Write a summary that lets a fresh session continue the work without the earlier messages: the goal; " +
-  "decisions made and why; what is done and what is in progress; files changed; open problems and next steps; anything the user asked you to remember " +
+  "decisions made and why, and on which day; what is done and what is in progress; files changed; open problems and next steps; anything the user asked you to remember " +
   "or always do. Short bullet points, no preamble. Do not do any other work.]";
 const RECAP_MAX = 24_000;
 
@@ -1573,7 +1575,8 @@ function replay(t: Thread, used?: Turn[]): string {
   const parts: string[] = [], from: Turn[] = [];
   for (const turn of t.turnList.slice(t.compactedAt ?? 0).filter((x) => x.via !== "compact" && x.via !== "call" && !x.presence && x.state !== "running").slice(t.turnList.some((x) => x.guest) ? -4 - ROUND : -4)) {
     const reply = turn.blocks.filter((b): b is Extract<Block, { k: "text" }> => b.k === "text").map((b) => b.text).join("\n").trim();
-    parts.push(`${unprompted(turn) ? "" : `User: ${turn.prompt}`}${filesNote(turn.attachments.filter((x) => x.file && hasFile(x.id)).map((x) => chatFile(x.id)))}\n${turn.message || turn.quiet && !reply ? "" : `${turn.guest && turn.persona ? turn.persona.name : "Assistant"}: ${reply || "(no text reply)"}`}`);
+    const gap = from.length ? gapLine(from.at(-1)!, turn) : "";
+    parts.push(`${gap && gap + "\n\n"}${unprompted(turn) ? "" : `User: ${turn.prompt}`}${filesNote(turn.attachments.filter((x) => x.file && hasFile(x.id)).map((x) => chatFile(x.id)))}\n${turn.message || turn.quiet && !reply ? "" : `${turn.guest && turn.persona ? turn.persona.name : "Assistant"}: ${reply || "(no text reply)"}`}`);
     from.push(turn);
   }
   const s = parts.join("\n\n");
@@ -1742,6 +1745,8 @@ export function send(logger: Logger, a: SendArgs): ThreadSummary & { turn: strin
   if (!resume && RESUMES.has(a.agent)) forgetUsage(t.id);
   const limits = via === "compact" ? "" : usageNote(t.id, a.agent);
   if (limits) brief += limits + "\n\n";
+  const said = mine ? turn : a.participating ? missed.findLast((x) => hooks.desks?.fromPerson(x)) : undefined;
+  if (via !== "compact") brief += clockNote(now, said && quietBefore(t.turnList, said));
   // Last, right before the message: what counts now.
   if (recheck) brief += hooks.desks?.RECHECK_REPLY ?? "";
   if (a.exchange || a.participating && via === "round") brief += mainNote(t, a.exchange, mates);

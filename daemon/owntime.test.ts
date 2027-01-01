@@ -73,3 +73,25 @@ test("a wish to stay silent is seen without its brackets, and an answer about a 
   const turn = (text: string): any => ({ prompt: "", participating: true, state: "done", blocks: [{ k: "text", text }] });
   expect(desks.publicWork(turn("no reply").blocks, true)).toEqual([]); expect(desks.publicWork(turn("Fixed.").blocks, true)).toHaveLength(1); expect(quiet(turn("no reply"), { id: "a", name: "A" })).toBe(true);
 });
+
+test("who comes back after days is not met as if they had never left, nor as a stranger", async () => {
+  const p = P.all().find((x) => x.name === "Annika")!, d = [...chat.kit.threads.values()].find((t) => t.desk?.persona === p.id)! as any;
+  const quietFor = async () => { for (let i = 0; i < 400 && (d.running || d.turnList.at(-1)!.state === "running"); i++) await Bun.sleep(25); return readFileSync(asked, "utf8"); };
+  for (const x of d.turnList) { x.startedAt -= 50 * 3600_000; x.endedAt -= 50 * 3600_000; }
+  desks.talk(log, d, { prompt: "hey" }); const back = await quietFor();
+  expect(back).toContain("nobody had written here for 2 days"); expect(back).toContain("You remember all that came before"); expect(back).toContain("hey");
+  desks.talk(log, d, { prompt: "how are you?" }); const on = await quietFor();
+  expect(on).toContain("[It is "); expect(on).not.toContain("nobody had written here");
+}, 30_000);
+
+test("the coding agent of a normal chat hears the time and the gap, and nothing about how to feel about it", async () => {
+  const agents = await import("./agents.ts"), found = spyOn(agents, "findBinary").mockReturnValue("fake-cli"), dist = join(process.cwd(), "dist"), home = (mkdirSync(dist, { recursive: true }), mkdtempSync(join(dist, "owntime-"))), repo = join(home, "repo"); mkdirSync(repo); // AppData is protected
+  writeFileSync(join(configDir(), "workspaces.json"), JSON.stringify([{ id: "ws1", name: "repo", path: repo }])); writeFileSync(join(configDir(), "policy.json"), JSON.stringify({ roots: [home], agents: { enabled: true } }));
+  const named = hooks.desks; hooks.desks = undefined;
+  try {
+    const say = async (prompt: string, thread?: string) => { const s = chat.send(log, { ws: "ws1", agent: "claude-code", prompt, ...(thread ? { thread } : {}) } as any), t = chat.kit.threads.get(s.id)!; for (let i = 0; i < 400 && (t.running || t.turnList.at(-1)!.state === "running"); i++) await Bun.sleep(25); return { t, told: readFileSync(asked, "utf8") }; };
+    const first = await say("fix the map"); expect(first.told).toContain("[It is "); expect(first.told).not.toContain("nobody had written here");
+    for (const x of first.t.turnList) { x.startedAt -= 72 * 3600_000; x.endedAt -= 72 * 3600_000; }
+    const back = await say("go on", first.t.id); expect(back.told).toContain("nobody had written here for 3 days"); expect(back.told).not.toContain("You remember all");
+  } finally { hooks.desks = named; found.mockRestore(); rmSync(home, { recursive: true, force: true }); }
+}, 30_000);
