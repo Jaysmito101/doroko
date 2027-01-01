@@ -55,7 +55,7 @@ Flat and neutral, hairline borders, one accent colour, tight corners, compact pa
 
 ## The check
 
-`web/design.test.ts` fails when a file gets **more** handmade colours, text sizes, corners, spacing, bare buttons or native selects than it had. What was there before is counted in `web/design-baseline.json`, and that list may only shrink.
+`web/design.test.ts` fails when a file gets **more** handmade colours, text sizes, corners, spacing, bare buttons or native selects than it had. What was there before is counted in `web/design-baseline.json`, and that list may only shrink. Having fewer never fails: run `--update` when a cleanup is done, or leave it to the next one.
 
 - `bun scripts/design-check.ts` says what is new and where.
 - `bun scripts/design-check.ts --list web/styles/chat.css` lists everything handmade in a file, for a cleanup.

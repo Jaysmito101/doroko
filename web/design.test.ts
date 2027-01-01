@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { baseline, compare, countNow, finds, raised, report } from "../scripts/design-check.ts";
+import { baseline, cleaned, compare, countNow, finds, raised, report } from "../scripts/design-check.ts";
 import { TOKENS } from "./designtokens.ts";
 
 const read = (f: string) => readFileSync(join(import.meta.dir, f), "utf8").replace(/\r/g, "");
@@ -28,6 +28,8 @@ test("the check finds what is made by hand, and lets the rest be", () => {
 test("the list of old ones only shrinks", () => {
   const was = { "a.css": { space: 3 }, "b.css": { space: 1 } };
   expect(compare(was, { "a.css": { space: 1 }, "b.css": { space: 2, colour: 1 } })).toEqual({ more: [{ file: "b.css", kind: "colour", was: 0, now: 1 }, { file: "b.css", kind: "space", was: 1, now: 2 }], fewer: [{ file: "a.css", kind: "space", was: 3, now: 1 }] });
+  expect(report({ "a.css": { space: 3 } }, { "a.css": { space: 1 } })).toBe(""); // a cleanup never fails the build, written down or not
+  expect(cleaned({ "a.css": { space: 3 } }, { "a.css": { space: 1 } })).toContain("a.css space 3 -> 1");
   expect(raised(was, { "c.css": { space: 4 } })).toEqual([]); // moved to another file
   expect(raised(was, { "a.css": { space: 5 } })).toEqual(["space"]);
   expect(raised(baseline(), countNow())).toEqual([]);

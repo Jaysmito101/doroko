@@ -95,14 +95,18 @@ function changedLines(file: string): Set<number> | undefined {
 }
 /** What went wrong and what to do about it, in words an agent can follow; empty when all is well. */
 export function report(was = baseline(), now = countNow()): string {
-  const { more, fewer } = compare(was, now), out: string[] = [];
+  const { more } = compare(was, now), out: string[] = [];
   for (const c of more) {
     const all = finds(c.file, readFileSync(join(ROOT, c.file), "utf8")).filter((f) => f.kind === c.kind), changed = changedLines(c.file), mine = changed && all.filter((f) => changed.has(f.line)), show = mine?.length ? mine : all;
     out.push(`${c.file}: ${c.now - c.was} more than allowed (${c.was}). It has ${KINDS[c.kind]}`, ...show.slice(0, 8).map((f) => `  ${c.file}:${f.line}  ${f.text.replace(/\s+/g, " ").slice(0, 100)}`), ...(show.length > 8 ? [`  and ${show.length - 8} more: bun scripts/design-check.ts --list ${c.file}`] : []));
   }
   if (more.length) out.push("See docs/design.md. If one is right as it is, say why beside it: /* design-ok: the reason */", "If you only moved code to another file: bun scripts/design-check.ts --update");
-  else if (fewer.length) out.push(`Fewer handmade styles than written down, thank you: ${fewer.map((c) => `${c.file} ${c.kind} ${c.was} -> ${c.now}`).join(", ")}`, "Write it down, so they stay gone: bun scripts/design-check.ts --update");
   return out.join("\n");
+}
+/** What was cleaned up and is not written down yet. No reason to fail: several cleanups at once would trip over each other in that one file. */
+export function cleaned(was = baseline(), now = countNow()): string {
+  const { fewer } = compare(was, now);
+  return fewer.length ? `Fewer handmade styles than written down, thank you: ${fewer.map((c) => `${c.file} ${c.kind} ${c.was} -> ${c.now}`).join(", ")}\nWrite it down, so they stay gone: bun scripts/design-check.ts --update` : "";
 }
 
 if (import.meta.main) {
@@ -117,6 +121,6 @@ if (import.meta.main) {
   } else {
     const said = report();
     if (said) { console.error(said); process.exit(1); }
-    console.log("Nothing new beside the design system.");
+    console.log(cleaned() || "Nothing new beside the design system.");
   }
 }

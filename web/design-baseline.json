@@ -62,7 +62,7 @@
   "web/styles/layout.css": {"text":4,"space":1},
   "web/styles/learn.css": {"text":1},
   "web/styles/logs.css": {"space":1,"text":2,"colour":1},
-  "web/styles/persona.css": {"colour":3,"text":6,"space":23},
+  "web/styles/persona.css": {"colour":3},
   "web/styles/remote-desktop.css": {"space":35,"text":3,"colour":22},
   "web/styles/terminal.css": {"space":40,"colour":25,"text":1},
   "web/styles/workspace.css": {"corner":4,"text":8},
