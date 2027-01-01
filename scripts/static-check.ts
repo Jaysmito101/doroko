@@ -141,7 +141,7 @@ async function site() {
   // ---------- an account of its own ----------
   const p = await tab();
   ok(await p.until("!!document.querySelector('.land h1') && !!document.querySelector('iframe.land-app')"), "somebody new sees what Doroko is first (scripts/landing-check.ts)", await p.text());
-  await p.ev("document.querySelector('.land-top .btn').click()");
+  await p.ev("document.querySelector('.land-top .btn-primary').click()");
   ok(await p.has("Create new account") && !(await p.text()).includes("Scan QR code"), "the page opens from its folder and offers an account", await p.text());
   await p.shot("static-login");
   await p.press("Create new account (local)"); await p.until("!!document.querySelector('.recovery-code')");
