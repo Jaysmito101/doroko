@@ -185,7 +185,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
             const working = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
             return <div key={c.id} class={"board-card" + (working ? " board-card-working" : "")} draggable={s !== "cancelled"} onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
               <button type="button" class="board-open" onClick={() => { columnsBox.current?.querySelectorAll<HTMLElement>("[data-state]").forEach((el) => { scrolled.current[el.dataset.state as CardState] = el.scrollTop; }); setAdding(""); setOpen(c.id); }}>
-                <span class="board-id">#{c.id}</span><b title={compact ? c.title : undefined}>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
+                <span class="board-id">#{c.id}</span><b class="board-title" title={compact ? c.title : undefined}>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
                 {c.next && s !== "todo" && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
                 {(c.priority || c.who || !!c.files?.length) && <span class="board-meta">
                   {c.priority && <span class={`board-pri ${c.priority}`}>{PRIORITIES[c.priority]}</span>}
