@@ -82,6 +82,7 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: "0"
           TZ: UTC
+          DOROKO_PUBLIC_RELAYS: ${{ vars.DOROKO_PUBLIC_RELAYS }} # for the web app it carries
         run: |
           bun run build:daemon
           bun scripts/release.ts sbom --out dist/sbom.cdx.json

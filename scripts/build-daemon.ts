@@ -1,7 +1,8 @@
 // Reproducible, hardened cross-compilation for every supported daemon platform,
 // plus automatic Ed25519 signing during on-server deploys when DOROKO_RELEASE_PRIVATE_KEY is configured.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pack, PACK } from "../daemon/localsite.ts";
 import { defaultDaemonDir, packDaemonDir, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir } from "./release.ts";
 
 const TARGETS = [
@@ -13,6 +14,20 @@ const TARGETS = [
   ["darwin-x64", "bun-darwin-x64", "doroko-daemon-darwin-x64"],
   ["darwin-arm64", "bun-darwin-arm64", "doroko-daemon-darwin-arm64"],
 ] as const;
+
+/**
+ * The static web app in one file, for the daemon to carry and serve to browsers on its own device (daemon/localsite.ts). The same build as the
+ * public site, without what belongs to that one: it counts nothing, and where updates come from is the device's to say.
+ */
+export function packSite(): string {
+  const dir = resolve("dist/site"), env = { ...process.env, DOROKO_DIST: dir };
+  for (const k of ["DOROKO_RELEASES", "DOROKO_RELEASE_FILE", "DOROKO_SITE", "DOROKO_UMAMI_URL", "DOROKO_UMAMI_WEBSITE"]) delete (env as Record<string, string | undefined>)[k];
+  const p = Bun.spawnSync([process.execPath, "scripts/build-web.ts", "--static"], { env, stdout: "ignore", stderr: "inherit" });
+  if (p.exitCode !== 0) throw new Error("could not build the web app for the daemon");
+  const from = join(dir, "static"), out = join(dir, PACK), names = readdirSync(from).filter((f) => !f.startsWith("."));
+  writeFileSync(out, pack(new Map(names.map((f) => [f, readFileSync(join(from, f))]))));
+  return out;
+}
 
 if (import.meta.main) {
   const [major = 0, minor = 0, patch = 0] = Bun.version.split(".").map(Number);
@@ -30,6 +45,9 @@ if (import.meta.main) {
     ? ["--define", `process.env.DOROKO_RELEASE_PUBKEYS=${JSON.stringify(effectivePubkeysEnv)}`]
     : [];
 
+  const site = packSite();
+  console.log(`ok   web app for the daemon (${(readFileSync(site).length / 1048576).toFixed(1)} MB)`);
+
   let failed = 0;
   for (const [name, target, out] of TARGETS) {
     const p = Bun.spawnSync(
@@ -37,6 +55,8 @@ if (import.meta.main) {
         process.execPath,
         "build",
         "daemon/main.ts",
+        site,
+        "--asset-naming=[name].[ext]",
         "--compile",
         "--minify",
         "--bytecode",

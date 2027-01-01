@@ -3,7 +3,7 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { agentPolicy, allowedRoots, browserPolicy, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
+import { agentPolicy, allowedRoots, browserPolicy, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, SITE_PORT, sitePolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
@@ -155,6 +155,8 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   "agents.usageEvery": { type: "int", help: "agents are told how their plan's limits stand each time another this many percent are used (0-50, default 10; 0 = never)" },
   "browser.enabled": { type: "bool", help: "the dashboard may open a remote browser on this device: a headless browser here that can reach this device's own services and network (default off)" },
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
+  "web.enabled": { type: "bool", help: "serve the web app at an address only browsers on this device can open (default off; use: doroko web)" },
+  "web.port": { type: "int", help: `its port (1024-65535, default ${SITE_PORT}); another port is another address, where a browser has to get your account again` },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
   "desktop.control": { type: "bool", help: "also let that dashboard control this device's mouse and keyboard during screen sharing (default off)" },
@@ -179,6 +181,8 @@ export function getKey(key: string): unknown {
     case "agents.remoteShell": return a.remoteShell;
     case "agents.remoteMessages": return a.remoteMessages;
     case "agents.remoteFiles": return a.remoteFiles;
+    case "web.enabled": return sitePolicy().enabled;
+    case "web.port": return sitePolicy().port;
     case "files.write": return f.write;
     case "terminal.enabled": return terminalPolicy().enabled;
     case "desktop.enabled": return d.enabled;
@@ -192,7 +196,7 @@ export function getKey(key: string): unknown {
 export function setKey(key: string, value: string) {
   const k = KEYS[key]; if (!k) throw new Error(`unknown policy key "${key}" (see: doroko policy keys)`);
   if (k.type === "paths") throw new Error(`${key} holds folders: use ${key === "allowedRoots" ? "doroko allow / disallow" : "doroko deny / undeny"}`);
-  const v = key === "agents.usageEvery" ? parseCount(value, 0, 50) : k.type === "int" ? parseCount(value, 0, 100) : parseBool(value);
+  const v = key === "agents.usageEvery" ? parseCount(value, 0, 50) : key === "web.port" ? parseCount(value, 1024, 65535) : k.type === "int" ? parseCount(value, 0, 100) : parseBool(value);
   const p = readPolicy();
   const [a, b] = key.split(".");
   if (b) p[a!] = { ...(p[a!] && typeof p[a!] === "object" ? p[a!] : {}), [b]: v }; else p[a!] = v;
@@ -218,6 +222,7 @@ export function describePolicy(): string {
     `Git network        ${o.gitNetwork ? "allowed (fetch / pull / push / clone / submodules)" : "BLOCKED"}`,
     `Remote browser    ${browserPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a headless browser on this device)") : "off (turn on with: doroko browser on)"}`,
     `Remote shell       ${terminalPolicy().enabled ? (o.readOnly ? "ON in config, but blocked by Read-only mode" : "ON (the dashboard can open a terminal on this device)") : "OFF (the dashboard cannot open a terminal)"}`,
+    `Web app here       ${sitePolicy().enabled ? `ON at http://127.0.0.1:${sitePolicy().port} (only browsers on this device can open it)` : "off (turn on with: doroko web)"}`,
     `Agent sessions     ${a.enabled ? "ON (full CLI access in every mode)" : "off"}`,
     `Other devices' agents: run commands here   ${a.remoteShell ? (terminalPolicy().enabled && !o.readOnly ? "ALLOWED (each command approved where the agent runs)" : "on in config, but blocked by the remote shell / read-only settings") : "off"}`,
     `Other devices' agents: send files here      ${a.remoteFiles ? (!o.readOnly ? "ALLOWED (each file approved where the agent runs)" : "on in config, but blocked by the read-only setting") : "off"}`,

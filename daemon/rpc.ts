@@ -27,6 +27,7 @@ import { forgetFileList } from "./filelist.ts";
 import * as carry from "./carry.ts";
 import * as git from "./git.ts";
 import * as ops from "./gitops.ts";
+import { localOrigin } from "./localsite.ts";
 import { native, probe } from "./native.ts";
 import { appUrl, loadConfig } from "./config.ts";
 import { agentPolicy, filesPolicy, ownerPolicy } from "./policy.ts";
@@ -257,7 +258,7 @@ async function dispatch(logger: Logger, m: string, p: RpcParams): Promise<unknow
     case "peer.rpc": return peerruntime.node().handleRpc(p as any);
     case "desktop.monitors": return desktop.listMonitors();
     case "agent.models": return getAgentModels(p.agent as string);
-    case "local.probe": return probe(appUrl(loadConfig()));
+    case "local.probe": return probe(appUrl(loadConfig()), localOrigin);
     case "local.action": return native(root(), String(p.id), String(p.proof), String(p.action), String(p.path), Number(p.line));
     case "ws.list": return ws.list();
     case "ws.browse": return ws.browse(p.path as string, p.hidden === true);

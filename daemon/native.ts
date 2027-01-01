@@ -5,8 +5,8 @@ import { resolveIn, ownerPolicy, terminalPolicy } from "./policy.ts";
 
 const tickets = new Map<string, { proof: string; expires: number }>();
 let listener: ReturnType<typeof Bun.serve> | undefined;
-/** `app`: where the owner opens Doroko (daemon/config.ts, appUrl). */
-export function probe(app: string) {
+/** `app`: where the owner opens Doroko (daemon/config.ts, appUrl). `here`: the copy this device serves itself (daemon/localsite.ts), or "". */
+export function probe(app: string, here: () => string = () => "") {
   if (!app) throw new Error("this device does not know where you open Doroko");
   const origin = new URL(app).origin;
   listener ??= Bun.serve({
@@ -30,9 +30,10 @@ export function probe(app: string) {
           "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
         } });
       }
-      if (h.get("origin") !== origin || !["GET", "OPTIONS"].includes(req.method)) return denied();
+      const from = h.get("origin");
+      if (!from || (from !== origin && from !== here()) || !["GET", "OPTIONS"].includes(req.method)) return denied();
       return new Response(req.method === "GET" ? ticket.proof : null, { headers: {
-        "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET",
+        "Access-Control-Allow-Origin": from, "Access-Control-Allow-Methods": "GET",
         "Access-Control-Allow-Private-Network": "true", "Cache-Control": "no-store", "Content-Type": "text/plain",
       } });
     },

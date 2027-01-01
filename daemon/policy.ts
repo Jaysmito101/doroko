@@ -92,6 +92,14 @@ export function filesPolicy(): { write: boolean } {
   return { write: f?.write === true };
 }
 
+/** Where this device serves the web app to browsers on itself (daemon/localsite.ts). Below the ports systems hand out by themselves. */
+export const SITE_PORT = 27470;
+/** OFF unless the device owner turns it on (`doroko web`). */
+export function sitePolicy(): { enabled: boolean; port: number } {
+  const w = policyFile().web, port = w?.port;
+  return { enabled: w?.enabled === true, port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : SITE_PORT };
+}
+
 /** Desktop capture is local-owner opt-in, and is disabled by default. */
 /** Screen sharing (`desktop.enabled`) and, separately, mouse/keyboard control (`desktop.control`): both off unless the owner turns them on here. */
 export function remoteDesktopPolicy(): { enabled: boolean; control: boolean } {

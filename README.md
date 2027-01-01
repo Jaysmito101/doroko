@@ -119,7 +119,7 @@ What others can still see:
 
 - **Public relays** see IP addresses and when you connect, but can't read what they pass on.
 - **The site** counts visits and which features are used, anonymously, without cookies or your account ID. Do Not Track or Global Privacy Control turns that off.
-- **You trust whoever runs the site**, because its code handles your key. To rely only on yourself, host your own copy.
+- **You trust whoever runs the site**, because its code handles your key. To rely only on yourself, open the copy on your own computer or host one.
 
 | | Without a server | With your own server |
 |---|---|---|
@@ -128,6 +128,8 @@ What others can still see:
 | Adding another browser | `doroko account recover --relays` on a device, plus your recovery code | QR code, link or recovery code |
 | If a network blocks direct connections | Your own TURN relay | The server's relay or your own |
 | Device installs and updates | Signed GitHub releases | Your server, signed by you |
+
+**Open it from your own computer:** run `doroko web` on a computer with Doroko. It serves the same app at `http://127.0.0.1:27470`, to browsers on that computer only, and keeps working when the site is down. It is off until you run it. Your browser treats it as a new address, so get your account there once with your recovery code.
 
 **Host your own copy:** `bun run build:static` puts the site in `dist/static`, for any web host. The included GitHub workflow can publish it to GitHub Pages: see [the reference](docs/reference.md#without-a-server).
 

@@ -260,6 +260,22 @@ site too. Your account is then only in your browsers and on your devices. It dif
 
 The recovery file alone brings back the account there, but not where the devices are, so use a device when one still runs.
 
+**On a device itself:** every daemon carries the static version and can serve it to browsers on the same device. It is off until its owner turns it on
+there, and the dashboard cannot.
+
+```sh
+doroko web                      # serve it at http://127.0.0.1:27470 and open it (on: without opening it)
+doroko web --port 28000         # at another port, which is another address to the browser
+doroko web off
+```
+
+- The browser keeps your key for that address alone: choose *Use recovery code* there once, and run `doroko account recover --relays` on the device.
+- It finds devices through relays, like any static copy, so relays have to be on and it needs the internet to reach them.
+- It is always the version of the daemon, and is updated with it, by the same signed release. Devices added from it look for updates where this one does.
+- It only answers requests for `127.0.0.1` at its own port, with files. Nothing on the device can be read through it.
+- `doroko web` opens the browser only once the daemon proved to be the one answering. A bookmark has no such check: while Doroko is not running, another
+  program on the computer could take the port and show a page of its own. Do not use it on a computer you share with people you do not trust.
+
 **On GitHub Pages:** `.github/workflows/release.yml` does it all on every push to `main`: it tests, then builds, signs and publishes the daemon if the
 version in `package.json` has no release yet, then builds the site with links to that release and publishes it. Set up once on GitHub:
 
@@ -490,6 +506,7 @@ doroko network on|off        # block/allow git fetch, pull, push, clone and netw
 doroko agents on|off         # agent sessions with full CLI permissions
 doroko terminal on|off       # the dashboard's remote shell on this device (default on)
 doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
+doroko web [on|off]          # serve the web app to browsers on this device only (default off)
 doroko updates --remote on|off
 doroko policy                # everything above in one view
 doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset

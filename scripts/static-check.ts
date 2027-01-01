@@ -1,15 +1,17 @@
 // The web app without a server, in a real browser: the static build (build:web --static) on a plain file host under a folder, as on GitHub Pages,
 // two relays of our own (nothing here contacts a public one) and two real devices that were never told of a server. An account is made, both
-// devices are added by their one-time codes and used, the page starts again without its host, and the account is recovered in another browser.
+// devices are added by their one-time codes and used, the page starts again without its host, and the account is recovered in another browser, and
+// in one that opens the copy a device serves itself (`doroko web`) while the host is down.
 // A compiled older daemon installs the release the site offers. And with a Doroko server: a device that does not use it is added and listed all
 // the same, joins it, and leaves it. And a device that is removed while another one is off and a browser is closed: both must find the rest
 // again, though the removed one is the first they meet. Optional like ui-check.ts: without a browser it exits 0.
 //   bun scripts/static-check.ts [site | server | away]     (one part; they can run side by side)
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { findBrowser, launch } from "../daemon/browsercdp.ts";
+import { pack, PACK } from "../daemon/localsite.ts";
 import { buildName, platformKey } from "../shared/platform.ts";
 import { signManifest } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION } from "../shared/version.ts";
@@ -49,6 +51,10 @@ if (!withServer && !away) {
 const built = Bun.spawnSync([process.execPath, "scripts/build-web.ts", ...(withServer ? [] : ["--static"])], { cwd: root, env: { ...process.env, DOROKO_DIST: tmp, DOROKO_PUBLIC_RELAYS: relays.join(" "),
   ...(withServer ? {} : { DOROKO_SITE: HOME, DOROKO_UMAMI_URL: `http://127.0.0.1:${umami.port}`, DOROKO_UMAMI_WEBSITE: WEBSITE, ...(away ? {} : { DOROKO_RELEASE_PUBKEYS: keys, DOROKO_RELEASES: `http://127.0.0.1:${PORT}/releases`, DOROKO_RELEASE_FILE: join(tmp, "manifest.sig.json") }) }) }, stdout: "pipe", stderr: "inherit" });
 if (built.exitCode) { console.log(built.stdout.toString()); process.exit(1); }
+if (!withServer) { // what the daemon's build would put into it
+  process.env.DOROKO_SITE_PACK = join(tmp, PACK);
+  writeFileSync(process.env.DOROKO_SITE_PACK, pack(new Map(readdirSync(join(tmp, "static")).filter((f) => !f.startsWith(".")).map((f) => [f, readFileSync(join(tmp, "static", f))]))));
+}
 /** A host like GitHub Pages: files, no headers of ours, nothing outside the folder. Releases are elsewhere, and pointed on from there. */
 const asked: string[] = [];
 writeFileSync(join(tmp, "host.ts"), `Bun.serve({ port: ${PORT}, hostname: "127.0.0.1", async fetch(req) {
@@ -232,6 +238,25 @@ async function site() {
   await r.go("#/devices");
   ok(await wait(() => list(r).then((l) => Object.values(l).filter(Boolean).length === 3), 75_000), "with all devices online", [await list(r), await r.text()]);
   ok(!r.errors.length, "and no error on the page", r.errors);
+
+  // ---------- the copy a device serves itself ----------
+  const mine = PORT + 5000, local = `http://127.0.0.1:${mine}/`;
+  ok(await fetch(local).then(() => false, () => true), "a device serves no web app by itself");
+  const on = cli(alpha, "web", "on", "--port", String(mine)); await on.done;
+  ok(on.out.includes(local) && on.out.includes("account recover --relays"), "doroko web starts it and says what to do", on.out + alpha.log().slice(-500));
+  ok((await fetch(local + "release.sig.json")).ok, "it knows the newest release");
+  host.kill(); await host.exited;
+  const again = cli(alpha, "account", "recover", "--relays"); await wait(() => again.out.includes("Keep this running"), 30_000);
+  const l = await tab(local + "#recover");
+  ok(await l.ev("document.querySelector('meta[name=doroko-site]').content + '/'") === HOME, "its page names the site for devices added from there");
+  await l.type("#device-code", /([A-Z2-9]{4}-){4}[A-Z2-9]{4}/.exec(again.out)?.[0] ?? ""); await l.type("#code", code); await l.press("Restore identity");
+  ok(await l.until("!!document.querySelector('.nav')", 45_000), "the account opens there with the site down", await l.text());
+  await l.go("#/devices");
+  ok(await wait(() => list(l).then((x) => Object.values(x).filter(Boolean).length === 3), 75_000), "with all devices online", [await list(l), await l.text()]);
+  await l.shot("static-local");
+  ok(!l.errors.length, "and its rules block nothing it needs", l.errors);
+  await cli(alpha, "web", "off").done;
+  ok(await wait(() => fetch(local).then(() => false, () => true), 5000), "doroko web off stops it");
 }
 
 /** One device is removed while another is off and a browser is closed. Neither a server nor the local network helps them. */

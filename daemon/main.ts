@@ -22,7 +22,7 @@ import { sweepLeftovers } from "./browsercdp.ts";
 import { dropIdentity, fingerprint, loadIdentity } from "./identity.ts";
 import { TunnelManager, addTunnel, loadTunnels, readTunnelState, removeTunnel, setManager } from "./tunnel.ts";
 import { exposePort, unexposePort } from "./policycli.ts";
-import { tunnelPolicy } from "./policy.ts";
+import { sitePolicy, tunnelPolicy } from "./policy.ts";
 import { Logger, clearLogFiles, readLogEntries } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { updatePolicy } from "./policy.ts";
@@ -115,6 +115,22 @@ async function setupCmd(args: string[]) {
   throw new Error("nobody entered the code in time. Run doroko setup again for a new one.");
 }
 
+/** `doroko web [on | off] [--port N]`: the web app, served by this device to itself. */
+async function webCmd(args: string[]) {
+  const i = args.indexOf("--port"), port = i >= 0 ? args[i + 1] : undefined, [word, more] = args.filter((_, k) => i < 0 || (k !== i && k !== i + 1));
+  if (more || (word && !["on", "off"].includes(word)) || (i >= 0 && (!port || word === "off"))) throw new Error("usage: doroko web [on | off] [--port <number>]");
+  if (word === "off") { setKey("web.enabled", "off"); console.log("The web app is no longer served on this device. What your browser keeps for it stays there until you clear it."); return; }
+  if (!account.pinned()) throw new Error("this device belongs to no account yet. Add it first: Doroko shows the command under Devices → Add device");
+  const was = sitePolicy();
+  if (port) setKey("web.port", port);
+  if (!was.enabled) setKey("web.enabled", "on");
+  const site = await import("./localsite.ts"), now = sitePolicy(), address = await site.ready(now.port);
+  console.log(`Doroko is at ${address}\nOnly browsers on this device can open it. Stop it with: doroko web off`);
+  if (!was.enabled || was.port !== now.port) console.log("\nTo your browser this is a new address, so get your account there once: choose Use recovery code, and run here: doroko account recover --relays");
+  if (!meets(peerruntime.meetSettings())) console.log("\nThe app finds your devices through relays there, and those are off. Turn them on where you use Doroko now: Account → Finding devices.");
+  if (!word) { if (!site.openBrowser(address)) console.log("\nOpen that address in a browser on this device."); }
+}
+
 /** `doroko server [address | off]`: whether this device also connects to a Doroko server. */
 async function serverCmd(args: string[]) {
   const cfg = loadConfig(), to = args[0];
@@ -155,6 +171,7 @@ function run() {
   setTimeout(() => void import("./usagelog.ts").then((u) => u.catchUp(logger)), 90_000); // the chats are loaded by then
   void import("./cardtrees.ts").then((c) => { const go = () => void c.tidy(logger).catch(() => {}); setTimeout(go, 60_000); setInterval(go, 30 * 60_000); }); // copies of finished cards that were still in use
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
+  void import("./localsite.ts").then((s) => s.watch(logger)); // the web app for browsers on this device, when its owner wants that
   setup.watch(logger); // `doroko setup` waits for a browser through this daemon
   updaterequest.watch(logger); // `doroko update` in a terminal here asks the browsers through this daemon
   let attempt = 0;
@@ -492,6 +509,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko start | stop | restart
   doroko setup <account code> [--relay wss://…]   add this device without a Doroko server: prints a one-time code to enter in Doroko
   doroko server [address | off]   connect to a Doroko server too, or stop using one (then it is only found through relays)
+  doroko web [on|off] [--port N]   serve the web app on this device, to its own browsers only, and open it (on: without opening it; default off)
   doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
   doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
   doroko update [--check]   request trusted browser approval to update (--check only reports, --force requests reinstall)
@@ -534,6 +552,7 @@ async function main() {
     case "enroll": { const i = rest.indexOf("--server"); await enroll(rest[i + 1] ?? ""); return; }
     case "setup": return setupCmd(rest);
     case "server": return serverCmd(rest);
+    case "web": return webCmd(rest);
     case "version": case "--version": case "-v": console.log(VERSION); return;
     case "help": case "--help": case "-h": console.log(HELP); return;
     case "status": {
