@@ -5,7 +5,7 @@
 /* ---- navigation: bottom bar on phones, sidebar on desktop ---- */
 .nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; background: var(--surface); border-top: 1px solid var(--border); padding-bottom: var(--sab); }
 .nav .nav-brand, .nav .nav-foot, .nav .nav-toggle { display: none; }
-.nav-link { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; height: var(--nav-h); font-size: 11px; font-weight: 500; color: var(--text-3); }
+.nav-link { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-1); height: var(--nav-h); font-size: 11px; font-weight: 500; color: var(--text-3); }
 .nav-link[aria-current="page"] { color: var(--accent); font-weight: 600; background: var(--accent-soft); box-shadow: inset 0 2px var(--accent); }
 .nav-label-long { display: none; }
 /* phones: six targets fit the bottom bar; the rest are behind More */
@@ -13,7 +13,7 @@
 @media (max-width: 899px) { .nav .nav-wide { display: none; } }
 @media (min-width: 900px) { .nav .nav-more { display: none; } }
 .nav-search { background: none; border: 0; font: inherit; font-size: 11px; font-weight: 500; cursor: pointer; } .nav-kbd { display: none; }
-.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -.01em; }
+.brand { display: inline-flex; align-items: center; gap: var(--sp-2); font-weight: 650; letter-spacing: -.01em; }
 .brand svg { flex-shrink: 0; }
 
 /* ---- desktop top bar: where you are on the left, connection and account on the right (phones keep each page's header) ---- */
@@ -25,32 +25,32 @@
   /* the page's own title and buttons (its header is hidden on desktop) */
   .topbar-page { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-2); }
   .topbar-title { display: inline-flex; align-items: center; min-width: 0; max-width: 320px; color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
-  .topbar-title .topbar-sep { padding: 0 8px 0 0; }
+  .topbar-title .topbar-sep { padding: 0 var(--sp-2) 0 0; }
   .topbar-fill { flex: 1; }
-  .topbar-page .top-actions { gap: 4px; }
+  .topbar-page .top-actions { gap: var(--sp-1); }
   .main .top { display: none; } .main .viewer .top { display: flex; }
   /* a chat's header, moved into the bar */
-  .chat-head.in-bar { position: static; flex: 1; min-width: 0; min-height: 0; height: 100%; padding: 0; gap: 6px; border: 0; background: none; }
+  .chat-head.in-bar { position: static; flex: 1; min-width: 0; min-height: 0; height: 100%; padding: 0; gap: var(--sp-1); border: 0; background: none; }
   .chat-head.in-bar::before { content: "/"; padding-right: 2px; color: var(--text-3); }
   .chat-head.in-bar .chat-back { display: none; }
-  .chat-head.in-bar .chat-title { flex-direction: row; align-items: baseline; gap: 8px; }
+  .chat-head.in-bar .chat-title { flex-direction: row; align-items: baseline; gap: var(--sp-2); }
   .chat-head.in-bar .chat-title b { font-size: var(--fs-sm); }
   .chat-head.in-bar .btn-icon { width: 32px; min-height: 32px; }
   .topbar-crumb { display: inline-flex; align-items: center; min-width: 0; }
-  .topbar-sep { padding: 0 6px; color: var(--text-3); }
-  .topbar-link { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 260px; height: 28px; padding: 0 6px; border-radius: var(--r-2); color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
+  .topbar-sep { padding: 0 var(--sp-1); color: var(--text-3); }
+  .topbar-link { display: inline-flex; align-items: center; gap: var(--sp-1); min-width: 0; max-width: 260px; height: 28px; padding: 0 var(--sp-1); border-radius: var(--r-2); color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
   .topbar-link svg { flex: none; color: var(--text-3); }
   .topbar-link.here { color: var(--text); }
   a.topbar-link:hover { background: var(--surface-2); color: var(--text); }
   .topbar-actions { display: flex; align-items: center; gap: 2px; flex: none; }
   .topbar-actions .btn-icon { width: 32px; min-height: 32px; }
-  .topbar-conn { display: inline-flex; align-items: center; gap: 7px; margin-right: 8px; font-size: var(--fs-xs); color: var(--text-2); }
+  .topbar-conn { display: inline-flex; align-items: center; gap: var(--sp-2); margin-right: var(--sp-2); font-size: var(--fs-xs); color: var(--text-2); }
   .topbar-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .topbar-conn.ok .topbar-dot { background: var(--ok); }
   .topbar-conn.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
   /* the rail's logo sits level with the bar */
   .nav { padding-top: 0 !important; }
-  .nav .nav-brand { height: var(--topbar-h); padding-top: 0 !important; padding-bottom: 0 !important; margin-bottom: 8px; align-items: center; }
+  .nav .nav-brand { height: var(--topbar-h); padding-top: 0 !important; padding-bottom: 0 !important; margin-bottom: var(--sp-2); align-items: center; }
 }
 
 /* ---- page header ---- */
@@ -60,20 +60,20 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--border);
 }
-.top-titles { flex: 1; min-width: 0; padding: 6px 0; }
+.top-titles { flex: 1; min-width: 0; padding: var(--sp-1) 0; }
 .top-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top-sub { font-size: var(--fs-xs); color: var(--text-3); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.top-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.top-actions { display: flex; align-items: center; gap: var(--sp-1); flex-shrink: 0; }
 
 /* ---- page body ---- */
 .page { display: flex; flex-direction: column; gap: var(--sp-5); padding: var(--sp-4); max-width: 880px; margin: 0 auto; min-width: 0; }
 .grid { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
 .grid > * { min-width: 0; }
-.device-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-3); font-size: var(--fs-sm); }
+.device-meta { display: flex; flex-wrap: wrap; gap: 2px var(--sp-2); color: var(--text-3); font-size: var(--fs-sm); }
 
 /* ---- login ---- */
 .login { max-width: 380px; margin: 0 auto; padding: calc(9vh + var(--sat)) var(--sp-4) var(--sp-5); display: flex; flex-direction: column; gap: var(--sp-4); }
-.login-brand { display: flex; flex-direction: column; align-items: center; gap: 10px; font-size: var(--fs-xl); font-weight: 650; letter-spacing: -.02em; }
+.login-brand { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); font-size: var(--fs-xl); font-weight: 650; letter-spacing: -.02em; }
 .login-card { padding: var(--sp-5); }
 
 /* ---- workspace: one pane at a time on phones, list + viewer side by side on wide screens ---- */
@@ -89,7 +89,7 @@
 
 /* file paths */
 .fname { font-weight: 500; }
-.fdir { color: var(--text-3); font-size: var(--fs-sm); margin-left: 6px; }
+.fdir { color: var(--text-3); font-size: var(--fs-sm); margin-left: var(--sp-1); }
 .fpath { min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); }
 
 
@@ -97,14 +97,14 @@
 @media (min-width: 900px) {
   .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); padding-bottom: 0; }
   .nav { position: sticky; top: 0; height: 100dvh; flex-direction: column; border-top: 0; border-right: 1px solid var(--border); padding: var(--sp-4) var(--sp-3); gap: 2px; }
-  .nav .nav-brand { display: inline-flex; padding: 4px 10px 18px; font-size: var(--fs-lg); }
-  .nav-link { flex: none; flex-direction: row; justify-content: flex-start; gap: 10px; height: 36px; padding: 0 10px; border-radius: var(--r-2); font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
+  .nav .nav-brand { display: inline-flex; padding: var(--sp-1) var(--sp-2) var(--sp-4); font-size: var(--fs-lg); }
+  .nav-link { flex: none; flex-direction: row; justify-content: flex-start; gap: var(--sp-2); height: 36px; padding: 0 var(--sp-2); border-radius: var(--r-2); font-size: var(--fs-sm); font-weight: 500; color: var(--text-2); }
   .nav-label-short { display: none; } .nav-label-long { display: inline; }
   .nav-link[aria-current="page"] { box-shadow: inset 3px 0 var(--accent); }
   .nav-link:not([aria-current="page"]):hover { background: var(--surface-2); color: var(--text); }
-  .nav-search { width: 100%; font-size: var(--fs-sm); text-align: left; } .nav-kbd { display: inline-block; margin-left: auto; padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--r-1); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-3); }
+  .nav-search { width: 100%; font-size: var(--fs-sm); text-align: left; } .nav-kbd { display: inline-block; margin-left: auto; padding: 1px var(--sp-1); border: 1px solid var(--border); border-radius: var(--r-1); font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-3); }
   .nav .nav-toggle { display: flex; margin-top: auto; } .nav .nav-toggle + .nav-foot { margin-top: 0; }
-  .nav .nav-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 10px; border-top: 1px solid var(--border); color: var(--text-2); font-size: var(--fs-sm); }
+  .nav .nav-foot { display: flex; align-items: center; gap: var(--sp-2); margin-top: auto; padding: var(--sp-2); border-top: 1px solid var(--border); color: var(--text-2); font-size: var(--fs-sm); }
   .nav .nav-foot:hover, .nav .nav-foot[aria-current="page"] { color: var(--text); }
   .nav-avatar { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-2); background: var(--accent); color: var(--accent-fg); font-size: var(--fs-xs); font-weight: 700; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); }
@@ -136,7 +136,7 @@
 /* shown across the top while the browser has no connection */
 /* Connection trouble: a small floating pill that takes no space, so full-height views (chats) keep their layout.
    On the desktop the top bar already says it, so the pill is phone-only. */
-.offline { position: fixed; top: calc(var(--sat) + 8px); left: 50%; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 6px; max-width: calc(100vw - 24px); padding: 4px 10px; border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); border-radius: var(--r-3); background: var(--surface); color: var(--text-2); font-size: var(--fs-xs); box-shadow: var(--shadow-soft); pointer-events: none; }
+.offline { position: fixed; top: calc(var(--sat) + 8px); left: 50%; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: var(--sp-1); max-width: calc(100vw - 24px); padding: var(--sp-1) var(--sp-2); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); border-radius: var(--r-3); background: var(--surface); color: var(--text-2); font-size: var(--fs-xs); box-shadow: var(--shadow-soft); pointer-events: none; }
 .offline svg { flex: none; width: 13px; height: 13px; color: var(--warn); }
 @media (min-width: 900px) { .offline { display: none; } }
 
@@ -149,32 +149,32 @@
 /* desktop side panel as an icon rail (the default); the toggle at its foot opens it to icons with names */
 @media (min-width: 900px) {
   .app.nav-icons { grid-template-columns: 60px minmax(0, 1fr); }
-  .nav-icons .nav { padding-left: 8px; padding-right: 8px; align-items: center; }
-  .nav-icons .nav .nav-brand { padding: 4px 0 18px; } .nav-icons .nav-brand-text { display: none; }
+  .nav-icons .nav { padding-left: var(--sp-2); padding-right: var(--sp-2); align-items: center; }
+  .nav-icons .nav .nav-brand { padding: var(--sp-1) 0 var(--sp-4); } .nav-icons .nav-brand-text { display: none; }
   .nav-icons .nav-link { width: 40px; justify-content: center; padding: 0; }
   .nav-icons .nav-link > span:not(.nav-ico), .nav-icons .nav-kbd { display: none; }
-  .nav-icons .nav-toggle { margin-bottom: 4px; }
-  .nav-icons .nav .nav-foot { justify-content: center; padding: 10px 0; width: 100%; } .nav-icons .nav-foot .truncate { display: none; }
+  .nav-icons .nav-toggle { margin-bottom: var(--sp-1); }
+  .nav-icons .nav .nav-foot { justify-content: center; padding: var(--sp-2) 0; width: 100%; } .nav-icons .nav-foot .truncate { display: none; }
   .nav-link .nav-badge { right: -4px; }
 }
 
 /* the connection button and its per-device panel (topbar.tsx) */
 .conn { position: relative; }
-button.topbar-conn { background: none; border: 0; cursor: pointer; padding: 4px 6px; border-radius: var(--r-2); }
+button.topbar-conn { background: none; border: 0; cursor: pointer; padding: var(--sp-1) var(--sp-1); border-radius: var(--r-2); }
 button.topbar-conn:hover { background: var(--surface-2); color: var(--text); }
-.conn-relayed { padding: 1px 6px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: var(--r-1); color: var(--warn); white-space: nowrap; }
+.conn-relayed { padding: 1px var(--sp-1); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: var(--r-1); color: var(--warn); white-space: nowrap; }
 /* It can stay for long, so it is a small tab on the top edge that leaves the header readable. */
-a.offline { top: var(--sat); padding: 0 8px 1px; border-top: 0; border-radius: 0 0 var(--r-2) var(--r-2); color: var(--warn); font-size: 10px; line-height: 15px; text-decoration: none; pointer-events: auto; }
+a.offline { top: var(--sat); padding: 0 var(--sp-2) 1px; border-top: 0; border-radius: 0 0 var(--r-2) var(--r-2); color: var(--warn); font-size: 10px; line-height: 15px; text-decoration: none; pointer-events: auto; }
 a.offline svg { width: 10px; height: 10px; }
-.conn-devs { display: inline-flex; gap: 3px; margin-left: 4px; }
+.conn-devs { display: inline-flex; gap: var(--sp-1); margin-left: var(--sp-1); }
 .conn-dev { display: inline-block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); }
 .conn-dev.ok { background: var(--ok); } .conn-dev.warn { background: var(--warn); } .conn-dev.bad { background: var(--danger); } .conn-dev.off { background: var(--border-strong); }
-.conn-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; width: 320px; padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); box-shadow: var(--shadow); }
-.conn-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 8px; font-size: var(--fs-sm); }
+.conn-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; width: 320px; padding: var(--sp-1); border: 1px solid var(--border-strong); border-radius: var(--r-4); background: var(--surface); box-shadow: var(--shadow); }
+.conn-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1) var(--sp-2); padding: var(--sp-1) var(--sp-2); font-size: var(--fs-sm); }
 .conn-row a { color: var(--text); } .conn-row a:hover { text-decoration: underline; }
 .conn-what { color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .conn-err { grid-column: 2 / -1; color: var(--danger); font-size: var(--fs-xs); overflow-wrap: anywhere; }
-.conn-foot { margin: 4px 8px 4px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); }
-.conn-speed { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.conn-foot { margin: var(--sp-1) var(--sp-2) var(--sp-1); padding-top: var(--sp-1); border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); }
+.conn-speed { grid-column: 2 / -1; display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--text-2); font-variant-numeric: tabular-nums; }
 .conn-test { padding: 0; min-height: 0; font-size: var(--fs-xs); }
 .conn-speed { flex-wrap: wrap; } .conn-speed-err { overflow-wrap: anywhere; }
