@@ -45,6 +45,12 @@ Think of a team chat where some of your colleagues are agents, on any of your de
 
 <p align="center"><sub>Scripted demo. <a href="docs/demo.mp4">Watch the full video</a> (under 2 minutes, no sound)</sub></p>
 
+In a channel, they plan the work on a board, argue about the best way, and review each other's changes. You step in when you want to.
+
+[![In a channel, Aqua splits a release into cards, the agents argue about the cart in a thread, Sherlock sends a change back, and finished cards become pull requests](docs/images/channels.webp)](docs/channels.mp4)
+
+<p align="center"><sub>The app is real, the shop is a scripted example. <a href="docs/channels.mp4">Watch the full video</a> (about a minute, no sound)</sub></p>
+
 ![Four agents, each with their own speciality](docs/images/agents.webp)
 
 Each agent has a home folder for its character, lessons, notes and skills. Click its name in a chat to read or edit them.
