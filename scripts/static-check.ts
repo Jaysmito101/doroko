@@ -183,6 +183,30 @@ async function site() {
   bravo.run();
   ok(await wait(both, 75_000), "and comes back by itself", await list(p));
 
+  // ---------- a backup of all devices ----------
+  writeFileSync(join(alpha.dir, "personas-check.json"), "alpha's"); writeFileSync(join(bravo.dir, "personas-check.json"), "bravo's");
+  await p.go("#/account"); await p.ev("(() => { const was = URL.createObjectURL; URL.createObjectURL = (b) => { window.saved = b; return was(b); }; })()");
+  await p.press("Back up devices");
+  ok(await p.until("document.querySelectorAll('.item input[type=checkbox]:checked').length === 2"), "both devices can be backed up", await p.text());
+  const secret = await p.ev("document.querySelector('#backup-password').value") as string;
+  await p.shot("static-backup"); await p.press("Back up 2 devices");
+  ok(await p.until("!!document.querySelector('a[download$=\".doroko\"]')", 60_000), "and are, into one file", await p.text() + alpha.log().slice(-500));
+  await p.shot("static-backup-done");
+  const file = join(tmp, "all.doroko"), pass = join(tmp, "backup-password");
+  writeFileSync(file, Buffer.from(await p.ev("new Promise((done) => { const r = new FileReader(); r.onload = () => done(r.result.split(',')[1]); r.readAsDataURL(window.saved); })") as string, "base64")); writeFileSync(pass, secret);
+  ok(![alpha, bravo].some((x) => x.log().includes(secret)) && !/backup.start \{/.test(alpha.log()), "no password or key is in a log");
+  const inside = cli(alpha, "restore", file, "--list", "--password-file", pass); await inside.done;
+  ok(inside.out.includes(a) && inside.out.includes(b) && !inside.out.includes("with its keys"), "the file has both, without their keys", inside.out);
+  const key = readFileSync(join(bravo.dir, "identity.json"), "utf8");
+  writeFileSync(join(bravo.dir, "personas-check.json"), "changed since");
+  const back2 = cli(bravo, "restore", file, "--yes", "--password-file", pass); await back2.done;
+  ok(back2.p.exitCode === 0 && readFileSync(join(bravo.dir, "personas-check.json"), "utf8") === "bravo's" && readFileSync(join(bravo.dir, "identity.json"), "utf8") === key, "doroko restore picks this device's part, and the device keeps its key", back2.out);
+  const pid = () => JSON.parse(readFileSync(join(bravo.dir, "status.json"), "utf8")).pid as number; // what it started sees the local network: one of ours takes over
+  await wait(() => pid() !== bravo.up!.pid, 15_000); ok(pid() !== bravo.up!.pid, "and starts the daemon again", back2.out);
+  process.kill(pid()); await Bun.sleep(500); bravo.run();
+  await p.ev("document.querySelector('[aria-label=Close], .sheet-close')?.click()");
+  await p.go("#/devices"); ok(await wait(both, 75_000), "the restored device is back in the account", [await list(p), bravo.log().slice(-900)]);
+
   // ---------- a release ----------
   for (const [f, what] of [["install.sh", "RELAYS="], ["install.ps1", "$Relays"]] as const) {
     if (f === "install.ps1" && !plat.startsWith("windows")) continue;

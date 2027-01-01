@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -241,5 +241,24 @@ test("every device keeps the newest recovery copy its account signed", () => {
     a.merge(delta); b.merge(a.snapshot());
     expect(a.snapshot().recovery).toEqual(second);
     expect(difference(a.snapshot(), summarize(a.snapshot()), summarize(b.snapshot()))).toBeUndefined();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the settings of a backup are merged: what was lost comes back, what is newer stays", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mesh-"));
+  try {
+    const sk = ed25519.utils.randomSecretKey(), acct = Buffer.from(ed25519.getPublicKey(sk)).toString("hex");
+    const body = { v: 1, acct, kind: "device", pk: "a".repeat(64), dev: "a", label: "a", iat: 1 } as const;
+    const cred = { ...body, sig: Buffer.from(ed25519.sign(new TextEncoder().encode(credText(body)), sk)).toString("hex") };
+    const open = (file: string, of = acct) => new Replica(join(dir, file), () => ({ acct: of, cred }), () => {});
+    const now = open("now"), chat = "c".repeat(16), other = "d".repeat(16);
+    now.settings(["name", "a", "First"]); now.alerts({ chat: { id: chat, rule: "mute" } });
+    copyFileSync(join(dir, "now"), join(dir, "backup"));
+    now.settings(["name", "a", "Second"]); now.alerts({ chat: { id: chat, rule: "all" } }); now.alerts({ chat: { id: other, rule: "needed" } });
+    now.take(join(dir, "backup"));
+    expect(now.settings([])[0]!.name).toBe("Second");
+    expect(now.alerts().chats).toEqual({ [other]: "needed" }); // removed since, and it stays so
+    const fresh = open("fresh"); fresh.take(join(dir, "backup"));
+    expect([fresh.settings([])[0]!.name, fresh.alerts().chats]).toEqual(["First", { [chat]: "mute" }]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

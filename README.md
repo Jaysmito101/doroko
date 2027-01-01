@@ -200,6 +200,10 @@ The [reference](docs/reference.md#run) lists the rest.
 
 Without a server, new versions come from the GitHub releases. With your own, get the new code, then build and restart it with the same signing key. Each device shows **Update available**, and installs it only after you approve it in a trusted browser. Downloads are compressed to about a third of their size.
 
+### Backing up
+
+**Account → Backup** saves what Doroko keeps on all your devices in one encrypted file. On a device, `doroko backup` does the same for that one, with its keys, and `doroko restore <file>` puts a backup back. See [Backup and restore](docs/reference.md#backup-and-restore).
+
 ### If something doesn't work
 
 - **A device won't connect:** run `doroko doctor` on it, then `doroko logs -f`.

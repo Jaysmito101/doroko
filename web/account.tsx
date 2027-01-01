@@ -13,6 +13,7 @@ import { AccountKeySection } from "./accountkeyui.tsx";
 import type { ApprovalRequest } from "./accountkey.ts";
 import { FindDevices } from "./meetui.tsx";
 import { TurnRelays } from "./turnui.tsx";
+import { Backups } from "./backupui.tsx";
 import { startTour } from "./tour.ts";
 import { MentorSettings } from "./chat/mentor.tsx";
 
@@ -168,6 +169,7 @@ export function AccountPage({ onLogout, browserRequests }: { onLogout: () => voi
           <FindDevices />
           <TurnRelays />
           <DeviceKeys />
+          <Backups />
           <Notifications />
           {!STATIC && <UsageStatistics />}
           {UMAMI && <VisitStatistics />}

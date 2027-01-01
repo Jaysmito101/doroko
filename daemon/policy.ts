@@ -100,6 +100,9 @@ export function sitePolicy(): { enabled: boolean; port: number } {
   return { enabled: w?.enabled === true, port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : SITE_PORT };
 }
 
+/** A trusted browser may save an encrypted backup of this device (daemon/backup.ts), unless the owner turned that off here. */
+export const backupPolicy = (): { remote: boolean } => ({ remote: policyFile().backup?.remote !== false });
+
 /** Desktop capture is local-owner opt-in, and is disabled by default. */
 /** Screen sharing (`desktop.enabled`) and, separately, mouse/keyboard control (`desktop.control`): both off unless the owner turns them on here. */
 export function remoteDesktopPolicy(): { enabled: boolean; control: boolean } {

@@ -248,6 +248,13 @@ export class Replica {
   }
 
   snapshot() { return this.transaction().snapshot; }
+  /** What a backup of this file had for the same account (daemon/backup.ts). It is merged like a copy from another device, so nothing newer is undone. */
+  take(file: string) {
+    const db = new Database(file);
+    let row: { data: string } | null;
+    try { row = db.query("SELECT data FROM replicas WHERE root=?").get(this.current().acct) as { data: string } | null; } finally { db.close(true); }
+    if (row) this.merge(JSON.parse(row.data), true);
+  }
   /**
    * `behind`: whoever sends it has not heard of the latest removal, so how to find each other may come from the one that was removed: what
    * this device has of that stays.

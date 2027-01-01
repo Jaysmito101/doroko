@@ -33,6 +33,30 @@ With public relays on (see *Finding devices*), the code is longer (5 groups of 4
 
 A server upgraded from before 0.5.16 may still have its old copy, which opens with the recovery code alone. Once your devices have the copy, delete the server's under **Account → Account key**.
 
+### Backup and restore
+
+A backup holds everything Doroko keeps on a device: chats, channels and their cards, agents with their homes, notes, schedules, uploads, permissions and settings.
+
+- **All devices at once:** **Account → Backup → Back up devices** saves one encrypted file. Each device encrypts its own part, and neither the server nor the other devices can open it. Devices that are offline are not in it, and the sheet says so.
+- **One device, with its keys:** run `doroko backup` on it. Only this one can bring a device back as itself on another computer.
+
+```sh
+doroko backup [file]                    # asks for a password, or makes one
+doroko restore <file>                   # asks before it changes anything
+doroko restore <file> --list            # which devices are in it
+doroko restore <file> --device <name>   # one of several; without it, the part of this device
+doroko restore <file> --keys            # also take over the keys in the backup (the old device must not run Doroko any more)
+```
+
+Both take `--password-file <file>` for scripts, and `restore` takes `--yes`.
+
+- **Keep the password.** Nobody can open the file without it.
+- **Restoring happens only on the device,** never from the browser. The whole file is checked first. What was there before is kept in `before-restore-…` folders, which you can delete later.
+- A device that is already in your account **keeps its own keys** and its list of removed browsers and devices, so an old backup does not let a removed one back in. Settings your devices share are merged, and newer changes stay.
+- On a new computer, a backup from the browser needs the device added first (**Devices → Add device**). A backup with keys works by itself.
+- **Not in it:** your repositories, the working copies of cards (so commit what matters in them), `node_modules` in agents' homes, logs, and what the coding agents keep themselves, such as `~/.claude` and `~/.codex`.
+- To not let browsers make backups of a device, run `doroko policy set backup.remote off` there.
+
 ### Starting fresh
 
 Password accounts cannot be migrated. A new identity has its own browsers and devices. To replace a saved identity, sign out and choose **Create new account**.
@@ -507,6 +531,7 @@ doroko agents on|off         # agent sessions with full CLI permissions
 doroko terminal on|off       # the dashboard's remote shell on this device (default on)
 doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
 doroko web [on|off]          # serve the web app to browsers on this device only (default off)
+doroko policy set backup.remote off   # browsers cannot save an encrypted backup of this device (default on)
 doroko updates --remote on|off
 doroko policy                # everything above in one view
 doroko policy keys           # every setting; then: policy get <key> | policy set <key> on|off | policy reset

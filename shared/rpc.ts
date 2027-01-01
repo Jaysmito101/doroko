@@ -83,7 +83,7 @@ function remoteUrl(v: unknown): string | null {
 export const SPEED_MAX_BYTES = 8 * 1024 * 1024;
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
-  "net.speed": 90_000,
+  "net.speed": 90_000, "backup.read": 90_000,
   "channel.flow": 180_000, "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.carry.look": 60_000, "git.pr.ready": 60_000, "git.carry.find": 60_000, "git.carry.pack": 180_000, "git.carry.push": 240_000, "git.carry.drop": 70_000, "git.carry.apply": 300_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
   "git.commit": 60_000, "agents.usage": 90_000, "agents.detect": 30_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
@@ -291,6 +291,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!Array.isArray(p.choices) || p.choices.length < 1 || p.choices.length > 500 || !p.choices.every((c) => c === "ours" || c === "theirs" || c === "both")) return null;
       return { ws: w, path, choices: p.choices }; // block by block: the caller only ever picks sides, never supplies content
     }
+    case "backup.start": return [p.salt, p.part].every((x) => typeof x === "string" && /^[0-9a-f]{32}$/.test(x)) && typeof p.key === "string" && /^[0-9a-f]{64}$/.test(p.key) ? { key: p.key, salt: p.salt, part: p.part } : null;
+    case "backup.read": case "backup.end":
+      if (typeof p.id !== "string" || !/^[0-9a-f]{16}$/.test(p.id)) return null;
+      return method === "backup.end" ? { id: p.id } : Number.isSafeInteger(p.offset) && (p.offset as number) >= 0 ? { id: p.id, offset: p.offset } : null;
     case "git.pr.ready": { const w = ws(); return w ? { ws: w } : null; } // can finished cards become pull requests?
     case "git.carry.look": { // the files of a handover (shared/carry.ts)
       const w = ws(), branch = p.branch === undefined || p.branch === "" ? "" : refName(p.branch);

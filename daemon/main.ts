@@ -29,6 +29,8 @@ import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
+import { backupCmd, restoreCmd } from "./backupcli.ts";
+import { sweepBackups } from "./backup.ts";
 import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
 import { applyUpdate, assertSafeExecution, checkUpdate, cleanupOldBinary, getDaemonReleaseProof, requestCliApproval } from "./update.ts";
 import * as updaterequest from "./updaterequest.ts";
@@ -160,6 +162,7 @@ function run() {
   assertSafeExecution(logger);
   peerruntime.init(logger);
   sweepLeftovers(); // a browser left behind by an earlier crash
+  sweepBackups();
   const tunnels = new TunnelManager({ node: () => peerruntime.node(), logger });
   setManager(tunnels); // the dashboard lists and closes them through this
   keepUsageFresh();
@@ -510,6 +513,8 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko setup <account code> [--relay wss://…]   add this device without a Doroko server: prints a one-time code to enter in Doroko
   doroko server [address | off]   connect to a Doroko server too, or stop using one (then it is only found through relays)
   doroko web [on|off] [--port N]   serve the web app on this device, to its own browsers only, and open it (on: without opening it; default off)
+  doroko backup [file]      save everything Doroko has on this device in one encrypted file
+  doroko restore <file>     put a backup back on this device (--list: what is in it; --device <name>: which one of several)
   doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
   doroko doctor             check everything that can stop this device working (config, daemon, server, service, git, ...)
   doroko update [--check]   request trusted browser approval to update (--check only reports, --force requests reinstall)
@@ -553,6 +558,8 @@ async function main() {
     case "setup": return setupCmd(rest);
     case "server": return serverCmd(rest);
     case "web": return webCmd(rest);
+    case "backup": return backupCmd(rest);
+    case "restore": return restoreCmd(rest);
     case "version": case "--version": case "-v": console.log(VERSION); return;
     case "help": case "--help": case "-h": console.log(HELP); return;
     case "status": {
