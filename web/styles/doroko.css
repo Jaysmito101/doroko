@@ -16,11 +16,11 @@
 .machine[data-up="true"] .card { border-left-color: var(--ok); }
 .machine[data-up="true"] .card-title svg { color: var(--ok); }
 .machine .card-title { overflow-wrap: anywhere; }
-.machine > button { align-self: flex-end; margin: 0 10px 10px; }
+.machine > button { align-self: flex-end; margin: 0 var(--sp-2) var(--sp-2); }
 
 /* Network map: full screen, the graph fills what the connections panel leaves. Phones stack the two. */
 .sheet.sheet-full { width: 100%; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
-.sheet-full .sheet-head { padding-top: calc(10px + var(--sat)); }
+.sheet-full .sheet-head { padding-top: calc(var(--sp-2) + var(--sat)); }
 .sheet-full .sheet-body { flex: 1; min-height: 0; padding: 0; overflow: hidden; }
 .backdrop:has(> .sheet-full) { align-items: stretch; }
 .nmap { display: grid; grid-template-rows: minmax(320px, 56%) minmax(0, 1fr); height: 100%; min-height: 0; }
@@ -33,36 +33,36 @@
 .nmap h3 { margin: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
 .nmap-head { align-items: baseline; }
 .nmap-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: var(--r-3); }
-.nmap-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; min-width: 0; }
+.nmap-stats > div { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-2) var(--sp-3); min-width: 0; }
 .nmap-stats > div + div { border-left: 1px solid var(--border); }
 .nmap-stats strong { font: 700 1.25rem/1.2 var(--font-mono); }
 .nmap-stats small { font-size: .8rem; color: var(--text-3); font-weight: 500; }
 .nmap-stats span { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nmap-focus { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-3); }
+.nmap-focus { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-3); }
 .nmap-focus > .row { align-self: stretch; }
 .nmap-kind { width: 10px; height: 10px; border-radius: var(--r-1); background: var(--ok); flex: none; }
 .nmap-kind[data-kind="browser"] { background: var(--accent); } .nmap-kind[data-kind="server"] { background: var(--text); }
-.nmap .seg { display: flex; } .nmap .seg button { flex: 1; padding: 0 6px; }
+.nmap .seg { display: flex; } .nmap .seg button { flex: 1; padding: 0 var(--sp-1); }
 .nmap-server { margin: 0; border: 1px solid var(--border); border-radius: var(--r-3); font-size: var(--fs-sm); }
-.nmap-server > div { display: flex; gap: var(--sp-3); padding: 7px 12px; } .nmap-server > div + div { border-top: 1px solid var(--border); }
+.nmap-server > div { display: flex; gap: var(--sp-3); padding: var(--sp-2) var(--sp-3); } .nmap-server > div + div { border-top: 1px solid var(--border); }
 .nmap-server dt { flex: 0 0 88px; color: var(--text-3); } .nmap-server dd { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
-.nmap-name { display: flex; flex-direction: column; gap: 6px; padding-top: var(--sp-4); border-top: 1px solid var(--border); }
+.nmap-name { display: flex; flex-direction: column; gap: var(--sp-1); padding-top: var(--sp-4); border-top: 1px solid var(--border); }
 .nmap-name label { color: var(--text-2); }
 
 /* connections list */
 .nconn { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-3); overflow: hidden; }
 .nconn li + li { border-top: 1px solid var(--border); }
-.nconn-row { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 10px 12px 10px 14px; text-align: left; background: var(--surface); border: 0; color: var(--text); cursor: pointer; font: inherit;
+.nconn-row { display: flex; flex-direction: column; gap: var(--sp-1); width: 100%; padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-3); text-align: left; background: var(--surface); border: 0; color: var(--text); cursor: pointer; font: inherit;
   box-shadow: inset 2px 0 var(--border-strong); }
 .nconn-row[data-route="direct"] { box-shadow: inset 2px 0 var(--ok); }
 .nconn-row[data-route="relay"], .nconn-row[data-route="mesh"] { box-shadow: inset 2px 0 var(--accent); }
 .nconn-row[data-route="connecting"] { box-shadow: inset 2px 0 var(--warn); }
 .nconn-row:hover, .nconn-row:focus-visible { background: var(--surface-2); }
 .nconn-row[aria-pressed="true"] { background: var(--accent-soft); }
-.nconn-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.nconn-top { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .nconn-ends { flex: 1; min-width: 0; font-size: var(--fs-sm); }
 .nconn-ends b { font-weight: 600; }
-.nconn-ends i { font-style: normal; color: var(--text-3); margin: 0 6px; }
+.nconn-ends i { font-style: normal; color: var(--text-3); margin: 0 var(--sp-1); }
 .nconn-ms { font: 600 11px var(--font-mono); color: var(--text-2); flex: none; }
 .nconn-hop { font-size: var(--fs-xs); color: var(--text-2); overflow-wrap: anywhere; }
 
@@ -89,13 +89,13 @@
 .ngraph-node[data-sel] > rect:first-of-type, .ngraph-node:focus-visible > rect:first-of-type { stroke: var(--accent); stroke-width: 2; }
 .ngraph-node[data-pinned] > rect:first-of-type { stroke-dasharray: 4 3; }
 .ngraph-node:hover > rect:first-of-type { stroke: var(--text-3); }
-.ngraph-name { font-size: 13px; font-weight: 650; fill: var(--text); text-anchor: middle; dominant-baseline: middle; }
+.ngraph-name { font-size: var(--fs-sm); font-weight: 650; fill: var(--text); text-anchor: middle; dominant-baseline: middle; }
 .ngraph-detail { font-size: 10.5px; fill: var(--text-2); text-anchor: middle; dominant-baseline: middle; }
 .ngraph-tools { position: absolute; top: 12px; right: 12px; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-3); box-shadow: var(--shadow-soft); }
 .ngraph-tools .btn-icon { border-radius: 0; }
 .ngraph-tools .btn-icon + .btn-icon { border-top: 1px solid var(--border); }
-.ngraph-key { position: absolute; left: 12px; bottom: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--text-2); pointer-events: none; }
-.ngraph-key > span { display: inline-flex; align-items: center; gap: 6px; }
+.ngraph-key { position: absolute; left: 12px; bottom: 12px; right: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); color: var(--text-2); pointer-events: none; }
+.ngraph-key > span { display: inline-flex; align-items: center; gap: var(--sp-1); }
 .ngraph-key [data-route]::before { content: ""; width: 18px; border-top: 2px solid var(--ok); }
 .ngraph-key [data-route="relay"]::before { border-top: 2px dashed var(--accent); }
 .ngraph-key [data-route="server"]::before { border-top: 1px dashed var(--text-3); }
