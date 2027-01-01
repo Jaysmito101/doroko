@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pause, resume, saysStop } from "./pause.ts";
 import { randomBytes } from "node:crypto";
-import { AGENT_PREAMBLE, LIMITS, NOTE, RESOLVE_AFTER_MS, blockBytes, lastReplied, staysOpen, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
+import { AGENT_PREAMBLE, LIMITS, NOTE, RESOLVE_AFTER_MS, lastReplied, staysOpen, unprompted, type Block, type JournalPage, type LearnerRecord, type MentorProfile, type MentorState, type QueuedMessage, type Resolved, type RoundArgs, type SharedNote, type Thread, type ThreadPoll, type ThreadSummary, type ThreadTree, type TreeNode, type Turn } from "../shared/agentchat.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { mentorTurn, MENTOR_ROLE, MENTOR_RULES, RULES_CHANGED } from "./mentor.ts";
 import { closeThreads, importMentor, isOpen, mergeLegacy, startMentor, sweep } from "./mentor-record.ts";
@@ -27,6 +27,7 @@ import { CONNECTORS, findBinary } from "./agents.ts";
 import { AGY_SETTINGS, OPENCODE_FULL_ACCESS } from "./agentrun.ts";
 import { agentEnv } from "./agentenv.ts";
 import { parserFor, type AgentEvent } from "./agentparse.ts";
+import { trim } from "./turntrim.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { IMAGE_CHUNK, MAX_IMAGE, MAX_IMAGE_TOTAL } from "./fs.ts";
@@ -1582,15 +1583,6 @@ function replay(t: Thread, used?: Turn[]): string {
   const s = parts.join("\n\n");
   for (let i = parts.length - 1, room = 8000; i >= 0 && room > 0; room -= parts[i--]!.length + 2) used?.push(from[i]!);
   return s.length > 8000 ? s.slice(-8000) : s;
-}
-
-const turnBytes = (t: Turn) => t.blocks.reduce((n, b) => n + blockBytes(b), 0);
-function trim(t: Turn) {
-  while (turnBytes(t) > LIMITS.turnBytes && t.blocks.length > 1) {
-    const big = t.blocks.find((b) => b.k === "tool" && b.output.length > 200) as Extract<Block, { k: "tool" }> | undefined;
-    const drop = t.blocks.findIndex((b) => b.k !== "ask" && b.k !== "process" && b.k !== "checkpoint" && b.k !== "wait"); // open questions and live cards are never dropped
-    if (big) big.output = big.output.slice(0, 200) + "…"; else if (drop >= 0) t.blocks.splice(drop, 1); else break;
-  }
 }
 
 /** This device's queue (daemon/schedule.ts) learns when a reply it started has ended. */
