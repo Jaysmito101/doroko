@@ -1,24 +1,24 @@
 /* Diff and code viewers. Monospace, token-driven colours, horizontally scrollable on phones. */
-.dsummary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); padding: 10px var(--sp-3); font-size: var(--fs-sm); color: var(--text-2); }
+.dsummary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); color: var(--text-2); }
 .add-c { color: var(--ok); font-weight: 600; } .del-c { color: var(--danger); font-weight: 600; }
 .dfile { border-top: 1px solid var(--border); }
-.dfhead { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: 8px var(--sp-3); background: var(--surface); position: sticky; top: calc(var(--header-h) + var(--sat)); z-index: 5; cursor: pointer; border-bottom: 1px solid var(--border); }
+.dfhead { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: var(--sp-2) var(--sp-3); background: var(--surface); position: sticky; top: calc(var(--header-h) + var(--sat)); z-index: 5; cursor: pointer; border-bottom: 1px solid var(--border); }
 .dfhead svg { color: var(--text-3); flex-shrink: 0; }
 .dpath { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); font-family: var(--font-mono); }
 .dcount { font-size: var(--fs-xs); white-space: nowrap; }
 .dscroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.dtable, .ctable { min-width: max-content; font: 12.5px/1.55 var(--font-mono); font-variant-numeric: tabular-nums; }
+.dtable, .ctable { min-width: max-content; font: var(--fs-xs)/1.55 var(--font-mono); font-variant-numeric: tabular-nums; }
 .dl, .cl { display: flex; }
-.dn { flex: 0 0 auto; min-width: 3.4em; padding: 0 10px; text-align: right; color: var(--text-3); user-select: none; }
+.dn { flex: 0 0 auto; min-width: 3.4em; padding: 0 var(--sp-2); text-align: right; color: var(--text-3); user-select: none; }
 .ds { flex: 0 0 1.3em; text-align: center; user-select: none; }
 .dt { white-space: pre; padding-right: var(--sp-4); flex: 1; }
 .dl.add { background: var(--diff-add-bg); } .dl.del { background: var(--diff-del-bg); }
 .dl.add .ds, .dl.add .dt { color: var(--ok); } .dl.del .ds, .dl.del .dt { color: var(--danger); }
-.dhunk { padding: 3px var(--sp-3); color: var(--accent); background: var(--accent-soft); font: 12px var(--font-mono); position: sticky; left: 0; }
+.dhunk { padding: var(--sp-1) var(--sp-3); color: var(--accent); background: var(--accent-soft); font: var(--fs-xs) var(--font-mono); position: sticky; left: 0; }
 .dl2 { display: grid; grid-template-columns: 1fr 1fr; }
 .dl.half { min-width: 0; } .dl.half.empty { background: var(--surface-2); opacity: .6; }
 .dtable.split { min-width: 100%; }
-.codemeta { padding: 8px var(--sp-3); font-size: var(--fs-xs); color: var(--text-3); border-bottom: 1px solid var(--border); }
+.codemeta { padding: var(--sp-2) var(--sp-3); font-size: var(--fs-xs); color: var(--text-3); border-bottom: 1px solid var(--border); }
 .tk-c { color: var(--tk-comment); font-style: italic; } .tk-s { color: var(--tk-string); } .tk-n { color: var(--tk-number); } .tk-k { color: var(--tk-keyword); }
 
 /* soft-wrap mode (toggle in the viewers; default on for phones) */
@@ -32,7 +32,7 @@
 .dl.add .dw { background: color-mix(in srgb, var(--ok) 32%, transparent); }
 .dl.del .dw { background: color-mix(in srgb, var(--danger) 32%, transparent); }
 .cl.target { background: var(--warn-soft); box-shadow: inset 3px 0 0 var(--warn); }
-.dn-btn { background: none; border: 0; padding: 0 10px; font: inherit; color: inherit; text-align: right; cursor: pointer; }
+.dn-btn { background: none; border: 0; padding: 0 var(--sp-2); font: inherit; color: inherit; text-align: right; cursor: pointer; }
 @media (hover: hover) { .dn-btn:hover { color: var(--accent); } }
 
 /* step output: shell commands and diffs (web/chat/highlight.tsx) */

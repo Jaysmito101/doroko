@@ -11,13 +11,13 @@
 .logbar .seg { max-width: 100%; overflow-x: auto; }
 .logbar .seg button { white-space: nowrap; }
 
-.logrows { position: relative; flex: 1; min-height: 0; overflow-y: auto; font: 12.5px/1.5 var(--font-mono); font-variant-numeric: tabular-nums; }
+.logrows { position: relative; flex: 1; min-height: 0; overflow-y: auto; font: var(--fs-xs)/1.5 var(--font-mono); font-variant-numeric: tabular-nums; }
 .logrows.compact { flex: none; max-height: 260px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--surface-2); }
 .logday { position: sticky; top: 0; z-index: 1; padding: 4px var(--sp-3); font: 600 11px var(--font-sans); letter-spacing: .06em; text-transform: uppercase; color: var(--text-3); background: var(--surface-2); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .logmore { display: flex; justify-content: center; padding: var(--sp-2); border-bottom: 1px solid var(--border); font-family: var(--font-sans); }
 .logempty { padding: var(--sp-6) var(--sp-4); text-align: center; color: var(--text-3); font: var(--fs-sm) var(--font-sans); }
 
-.logrow { display: grid; grid-template-columns: 68px 44px minmax(0, 1fr); gap: 0 10px; align-items: baseline; padding: 2px var(--sp-3); border-left: 2px solid transparent; cursor: default; }
+.logrow { display: grid; grid-template-columns: 68px 44px minmax(0, 1fr); gap: 0 var(--sp-2); align-items: baseline; padding: 2px var(--sp-3); border-left: 2px solid transparent; cursor: default; }
 .logtime { color: var(--text-3); }
 .loglvl { font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--text-3); }
 .logmsg { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -30,14 +30,14 @@
 @media (hover: hover) { .logrow:hover { background: var(--surface-2); } .logrow.lv-warn:hover { background: var(--warn-soft); } .logrow.lv-error:hover { background: var(--danger-soft); } }
 
 .logjump { position: sticky; bottom: var(--sp-3); left: 100%; margin: 0 var(--sp-3) var(--sp-3) auto; display: flex; width: max-content; box-shadow: 0 4px 16px rgba(0, 0, 0, .35); z-index: 2; }
-.logfoot { display: flex; justify-content: space-between; gap: var(--sp-3); padding: 6px var(--sp-3); border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
+.logfoot { display: flex; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-1) var(--sp-3); border-top: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
 
 /* phones: time and level on one line, the message underneath, so long messages get the full width */
 @media (max-width: 700px) {
   .logtools { margin-left: 0; width: 100%; justify-content: space-between; }
-  .logrow { grid-template-columns: 64px 1fr; grid-template-areas: "time lvl" "msg msg"; padding: 4px var(--sp-3) 5px; }
+  .logrow { grid-template-columns: 64px 1fr; grid-template-areas: "time lvl" "msg msg"; padding: var(--sp-1) var(--sp-3) var(--sp-1); }
   .logtime { grid-area: time; } .loglvl { grid-area: lvl; } .logmsg { grid-area: msg; }
-  .logrows { font-size: 12px; }
+  .logrows { font-size: var(--fs-xs); }
 }
 @media (min-width: 900px) {
   .logpage { padding: var(--sp-4) var(--sp-5); }
