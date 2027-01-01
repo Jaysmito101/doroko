@@ -23,7 +23,7 @@ export function seriesOf(all: UsageHistory[], by: By): Series[] {
   const m = new Map<string, { name: string; total: Used; days: Map<number, Used> }>();
   for (const h of all) for (const d of h.days) {
     const id = by === "who" ? d.who : `${d.agent}/${d.model}`;
-    const name = by === "model" ? d.model.replace(/^.*\//, "") || `${AGENTS[d.agent] ?? d.agent}, default model` : d.who === "chats" ? "Your chats" : d.who === "background" ? "Behind the scenes" : h.names[d.who] ?? "Deleted agent";
+    const name = by === "model" ? d.model.replace(/^.*\//, "") || `${AGENTS[d.agent] ?? d.agent}, default model` : d.who === "chats" ? "Your chats" : d.who === "background" ? "Behind the scenes" : d.who === "editor" ? "Code editor" : h.names[d.who] ?? "Deleted agent";
     const s = m.get(id) ?? { name, total: none(), days: new Map<number, Used>() }; m.set(id, s);
     if (s.name === "Deleted agent") s.name = name;
     addUsed(s.total, d); s.days.set(d.day, addUsed(s.days.get(d.day) ?? none(), d));

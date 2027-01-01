@@ -3,6 +3,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pack, PACK } from "../daemon/localsite.ts";
+import { buildVscode } from "./build-vscode.ts";
 import { defaultDaemonDir, packDaemonDir, resolveBuildSigningConfig, scanDaemonDir, signDaemonDir, verifyDaemonDir } from "./release.ts";
 
 const TARGETS = [
@@ -48,6 +49,9 @@ if (import.meta.main) {
   const site = packSite();
   console.log(`ok   web app for the daemon (${(readFileSync(site).length / 1048576).toFixed(1)} MB)`);
 
+  const vscode = await buildVscode(); // `doroko vscode` installs it from there (daemon/editorinstall.ts)
+  console.log(`ok   extension for VS Code (${(readFileSync(vscode).length / 1024).toFixed(0)} KB)`);
+
   let failed = 0;
   for (const [name, target, out] of TARGETS) {
     const p = Bun.spawnSync(
@@ -55,7 +59,7 @@ if (import.meta.main) {
         process.execPath,
         "build",
         "daemon/main.ts",
-        site,
+        site, vscode,
         "--asset-naming=[name].[ext]",
         "--compile",
         "--minify",

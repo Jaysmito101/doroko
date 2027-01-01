@@ -100,6 +100,9 @@ export function sitePolicy(): { enabled: boolean; port: number } {
   return { enabled: w?.enabled === true, port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : SITE_PORT };
 }
 
+/** Code editors on this computer may connect once approved (daemon/editor.ts). OFF unless the device owner turns it on (`doroko vscode`). */
+export const editorPolicy = (): { enabled: boolean } => ({ enabled: policyFile().editor?.enabled === true });
+
 /** A trusted browser may save an encrypted backup of this device (daemon/backup.ts), unless the owner turned that off here. */
 export const backupPolicy = (): { remote: boolean } => ({ remote: policyFile().backup?.remote !== false });
 

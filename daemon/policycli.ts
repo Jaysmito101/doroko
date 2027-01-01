@@ -3,7 +3,7 @@ import { renameRetrying } from "./atomicfile.ts";
 import { dirname, join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { configDir } from "./paths.ts";
-import { backupPolicy, agentPolicy, allowedRoots, browserPolicy, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, SITE_PORT, sitePolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
+import { backupPolicy, editorPolicy, agentPolicy, allowedRoots, browserPolicy, denyDirs, filesPolicy, inDeny, isInside, ownerPolicy, remoteDesktopPolicy, SITE_PORT, sitePolicy, terminalPolicy, tunnelPolicy, updatePolicy } from "./policy.ts";
 
 /**
  * Local policy editing for the device owner (`doroko allow|disallow|agents|desktop|updates|policy`).
@@ -157,6 +157,7 @@ export const KEYS: Record<string, { type: "bool" | "paths" | "int"; help: string
   "terminal.enabled": { type: "bool", help: "the dashboard may open a remote shell (terminal) on this device (default on)" },
   "web.enabled": { type: "bool", help: "serve the web app at an address only browsers on this device can open (default off; use: doroko web)" },
   "web.port": { type: "int", help: `its port (1024-65535, default ${SITE_PORT}); another port is another address, where a browser has to get your account again` },
+  "editor.enabled": { type: "bool", help: "code editors on this computer may connect and use its chats, each after you approve it (default off; use: doroko vscode)" },
   "backup.remote": { type: "bool", help: "the dashboard may save an encrypted backup of what Doroko keeps on this device, without the device's keys (default on)" },
   "files.write": { type: "bool", help: "allow the dashboard Files IDE to edit, create, rename, and delete workspace files (default off)" },
   "desktop.enabled": { type: "bool", help: "allow an authenticated dashboard owner to start view-only screen sharing (default off)" },
@@ -184,6 +185,7 @@ export function getKey(key: string): unknown {
     case "agents.remoteFiles": return a.remoteFiles;
     case "web.enabled": return sitePolicy().enabled;
     case "web.port": return sitePolicy().port;
+    case "editor.enabled": return editorPolicy().enabled;
     case "backup.remote": return backupPolicy().remote;
     case "files.write": return f.write;
     case "terminal.enabled": return terminalPolicy().enabled;

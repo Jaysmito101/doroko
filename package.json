@@ -1,12 +1,13 @@
 {
   "name": "doroko",
   "private": true,
-  "version": "0.5.55",
+  "version": "0.5.56",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "build:web": "bun scripts/build-web.ts",
     "build:static": "bun scripts/build-web.ts --static",
+    "build:vscode": "bun scripts/build-vscode.ts",
     "build:daemon": "bun scripts/build-daemon.ts",
     "build": "bun run build:web && bun run build:daemon",
     "start": "bun server/index.ts",
@@ -53,6 +54,7 @@
   "devDependencies": {
     "@types/bun": "^1.4.4",
     "@types/d3-force": "3.0.10",
+    "@types/vscode": "1.90.0",
     "happy-dom": "^21.0.4",
     "typescript": "^7.0.2"
   },

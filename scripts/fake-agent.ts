@@ -19,6 +19,18 @@ const out = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const systemPrompt = flag("--append-system-prompt") ?? "";
 
+// A suggestion or a commit message (daemon/assist.ts): no tools, one answer in marks.
+const own = flag("--system-prompt") ?? "", mark = /<(insert|message)>/.exec(own)?.[1];
+if (mark) {
+  out({ type: "system", subtype: "init", session_id: sid, model: flag("--model") ?? "fake" });
+  out({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: prompt.length >> 2 } } } });
+  if (prompt.includes("SLOW")) await sleep(30_000);
+  if (prompt.includes("LIMIT")) { out({ type: "result", is_error: true, result: "You've hit your 5-hour limit" }); process.exit(1); }
+  const said = mark === "insert" ? "2 * (width + height);" : `feat: ${/^\+\+\+ b\/(.*)$/m.exec(prompt.slice(prompt.indexOf("## The changes")))?.[1]}\n\nCo-Authored-By: Fake <a@b.c>`;
+  out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `Here: <${mark}>${said}</${mark}>` } } });
+  out({ type: "result", result: "", total_cost_usd: 0.001, usage: { input_tokens: prompt.length >> 2, output_tokens: 9 } });
+  process.exit();
+}
 out({ type: "system", subtype: "init", session_id: sid });
 out({ type: "stream_event", event: { type: "message_start", message: { id: "msg_a" } } });
 out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });

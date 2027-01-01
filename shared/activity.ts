@@ -18,6 +18,8 @@ export const ACTIVITY = {
   turn_added: ["TURN relay added", ""],
   turn_removed: ["TURN relay removed", ""],
   meet_changed: ["How devices are found changed", ""],
+  editor_approved: ["Editor approved", "warn"],
+  editor_removed: ["Editor removed", ""],
   backup_made: ["Backup made", ""],
   backup_restored: ["Backup restored", "warn"],
 } as const satisfies Record<string, readonly [string, "" | "warn"]>;

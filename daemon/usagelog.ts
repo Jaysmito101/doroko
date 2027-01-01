@@ -84,8 +84,8 @@ export function used(t: Thread, turn: Turn) {
   try { const r = replyOf(t, turn), l = r && put(r); if (l) write([l]); } catch { /* the reply matters more than its count */ }
 }
 /** A small question Doroko asked by itself. */
-behind.count = (agent, model, usage) => {
-  try { const l = put({ id: crypto.randomUUID(), at: Date.now(), who: "background", agent, model, usage }); if (l) write([l]); } catch { /* as above */ }
+behind.count = (agent, model, usage, who = "background") => {
+  try { const l = put({ id: crypto.randomUUID(), at: Date.now(), who, agent, model, usage }); if (l) write([l]); } catch { /* as above */ }
 };
 /** What was used before there was a file, and what a crash kept from it. */
 export function catchUp(logger: Logger) {
@@ -101,7 +101,7 @@ export function history(tz: number, now = Date.now()): UsageHistory {
     const day = dayOf(l.at, tz), ago = today - day; if (ago >= RANGES.at(-1)!) continue;
     const model = l.m ?? "", key = [day, l.who, l.a, model].join("\n"), u = usedIn(l);
     const d = days.get(key) ?? { ...none(), day, who: l.who, agent: l.a, model }; days.set(key, addUsed(d, u));
-    if (l.who !== "chats" && l.who !== "background") names[l.who] ??= personas.get(l.who)?.name ?? "Deleted agent";
+    if (l.who !== "chats" && l.who !== "background" && l.who !== "editor") names[l.who] ??= personas.get(l.who)?.name ?? "Deleted agent";
     if (l.t) for (const n of RANGES) if (ago < n) {
       const t = threads.get(l.t), c = per[n].get(l.t) ?? { ...none(), thread: l.t, ws: l.ws ?? "", title: t?.title.slice(0, 100) ?? "Deleted chat", open: !!t };
       per[n].set(l.t, addUsed(c, u));

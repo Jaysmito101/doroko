@@ -29,6 +29,7 @@ import { updatePolicy } from "./policy.ts";
 import { runDoctor } from "./doctor.ts";
 import { KEYS, allowPath, denyPath, describePolicy, disallowPath, getKey, listAllowed, resetPolicy, setAgents, setFiles, setKey, setOwner, undenyPath } from "./policycli.ts";
 import { handleRpc } from "./rpc.ts";
+import { vscodeCmd } from "./editorcli.ts";
 import { backupCmd, restoreCmd } from "./backupcli.ts";
 import { sweepBackups } from "./backup.ts";
 import { installedExe, isInstalledBinary, serviceInstalled, startDaemon, stopDaemon, uninstall } from "./service.ts";
@@ -175,6 +176,7 @@ function run() {
   void import("./cardtrees.ts").then((c) => { const go = () => void c.tidy(logger).catch(() => {}); setTimeout(go, 60_000); setInterval(go, 30 * 60_000); }); // copies of finished cards that were still in use
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue
   void import("./localsite.ts").then((s) => s.watch(logger)); // the web app for browsers on this device, when its owner wants that
+  void import("./editor.ts").then((e) => e.watch(logger)); // code editors on this device, when its owner wants that
   setup.watch(logger); // `doroko setup` waits for a browser through this daemon
   updaterequest.watch(logger); // `doroko update` in a terminal here asks the browsers through this daemon
   let attempt = 0;
@@ -513,6 +515,7 @@ const HELP = `doroko ${VERSION}: Doroko device daemon and CLI
   doroko setup <account code> [--relay wss://…]   add this device without a Doroko server: prints a one-time code to enter in Doroko
   doroko server [address | off]   connect to a Doroko server too, or stop using one (then it is only found through relays)
   doroko web [on|off] [--port N]   serve the web app on this device, to its own browsers only, and open it (on: without opening it; default off)
+  doroko vscode [on|off]    use Doroko inside VS Code, Cursor, Windsurf or VSCodium: installs the extension and approves it (also: list, remove <number>)
   doroko backup [file]      save everything Doroko has on this device in one encrypted file
   doroko restore <file>     put a backup back on this device (--list: what is in it; --device <name>: which one of several)
   doroko logs [-f] [-n N]   daemon log (-f to follow); logs --clear [--yes] empties the local log file
@@ -558,6 +561,7 @@ async function main() {
     case "setup": return setupCmd(rest);
     case "server": return serverCmd(rest);
     case "web": return webCmd(rest);
+    case "vscode": return vscodeCmd(rest);
     case "backup": return backupCmd(rest);
     case "restore": return restoreCmd(rest);
     case "version": case "--version": case "-v": console.log(VERSION); return;

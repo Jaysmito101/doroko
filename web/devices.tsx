@@ -21,6 +21,7 @@ import { PairDevice } from "./pairui.tsx";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
 import { WorkspaceStoragePanel } from "./storage.tsx";
+import { Editors } from "./editors.tsx";
 import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Select, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = {
@@ -532,6 +533,8 @@ export function DevicePage({ id }: { id: string }) {
             </Section>
 
             {protocol >= 20 && <TunnelsSection id={id} online={d.online} />}
+
+            <Editors id={id} online={online} protocol={protocol} />
 
             <Section title="Agent tools" action={<LinkButton href={href(["d", id, "tools"])}>Open</LinkButton>}>
               {protocol < 17 ? <Notice tone="warn">Update this daemon to give agents questions, notifications, the calendar and your own tools.</Notice> : (

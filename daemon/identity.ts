@@ -56,7 +56,8 @@ export const hasIdentity = (dir: string) => existsSync(join(dir, "identity.json"
 
 export function verifySignature(publicHex: string, message: Uint8Array, sigHex: string): boolean {
   if (!/^[0-9a-f]{64}$/.test(publicHex) || !/^[0-9a-f]{128}$/.test(sigHex)) return false;
-  try { return ed25519.verify(unhex(sigHex), message, unhex(publicHex)); } catch { return false; }
+  // strict: the lenient rules also take a few worthless keys (all zeros, say) for which one signature fits every message
+  try { return ed25519.verify(unhex(sigHex), message, unhex(publicHex), { zip215: false }); } catch { return false; }
 }
 
 export { fingerprint } from "../shared/fingerprint.ts";

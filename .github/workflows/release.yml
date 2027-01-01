@@ -36,8 +36,9 @@ jobs:
       - run: bun audit
       - run: bun run typecheck
       - run: bun run build:web
+      - run: bun run build:vscode
       - name: Tests
-        run: bun scripts/test.ts shared/ web/ server/
+        run: bun scripts/test.ts shared/ web/ server/ vscode/
       - name: Daemon tests (reported, not required on Linux yet)
         continue-on-error: true
         run: bun scripts/test.ts daemon/
@@ -103,6 +104,7 @@ jobs:
           subject-path: |
             dist/daemon/doroko-daemon-*
             dist/daemon/manifest.sig.json
+            dist/vscode/doroko-vscode.vsix
             dist/sbom.cdx.json
       - name: Publish
         env:
@@ -110,7 +112,7 @@ jobs:
         run: |
           if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "an earlier run published it meanwhile"; exit 0; fi
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Doroko $VERSION" --generate-notes \
-            dist/daemon/doroko-daemon-* dist/daemon/manifest.json dist/daemon/manifest.sig.json dist/sbom.cdx.json
+            dist/daemon/doroko-daemon-* dist/daemon/manifest.json dist/daemon/manifest.sig.json dist/vscode/doroko-vscode.vsix dist/sbom.cdx.json
 
   site:
     needs: [verify, release]

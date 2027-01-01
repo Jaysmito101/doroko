@@ -15,6 +15,7 @@ import { pack, PACK } from "../daemon/localsite.ts";
 import { buildName, platformKey } from "../shared/platform.ts";
 import { signManifest } from "../shared/release.ts";
 import { DAEMON_VERSION, PROTOCOL_VERSION } from "../shared/version.ts";
+import { Client, newKey } from "../vscode/client.ts";
 import { testRelay } from "./test-relay.ts";
 
 if (!process.argv[2]) { // all parts, one after the other
@@ -182,6 +183,24 @@ async function site() {
   ok(await wait(async () => Object.values(await list(p)).filter(Boolean).length === 1, 60_000), "one that stops goes offline", await list(p));
   bravo.run();
   ok(await wait(both, 75_000), "and comes back by itself", await list(p));
+
+  // ---------- a code editor on a device ----------
+  await p.go(`#/d/${a}`);
+  ok(await p.has("doroko vscode"), "the device's page says how to use it in a code editor", await p.text());
+  await cli(alpha, "policy", "set", "editor.enabled", "on").done;
+  const ek = newKey(), editor = new Client({ dir: alpha.dir, name: "VS Code", key: async () => ek, known: () => undefined, learn() {}, changed() {} });
+  editor.start();
+  try {
+    ok(await wait(() => editor.status.s === "wait") && await p.has((editor.status as { code: string }).code), "an editor that asks is shown with the code it shows itself", [editor.status, await p.text()]);
+    await p.ev("[...document.querySelectorAll('.section-title, h2, h3')].find((x) => x.textContent.includes('Code editors'))?.scrollIntoView()");
+    await p.shot("static-editor-asks"); await p.press("Approve");
+    ok(await wait(() => editor.status.s === "ready") && await p.until("[...document.querySelectorAll('.item')].some((x) => /VS Code/.test(x.textContent) && /Connected/.test(x.textContent)) && !document.body.innerText.includes('wants to use its chats')"), "approved in the browser, it is connected", [editor.status, await p.text()]);
+    await p.ev("[...document.querySelectorAll('.section-title, h2, h3')].find((x) => x.textContent.includes('Code editors'))?.scrollIntoView()");
+    ok(Array.isArray((await editor.call("ws.list")).workspaces ?? await editor.call("ws.list")), "and gets the workspaces");
+    await p.shot("static-editor-on");
+    await p.ev("[...document.querySelectorAll('.item')].find((x) => /VS Code/.test(x.textContent) && /Connected/.test(x.textContent)).querySelector('button').click()");
+    ok(await wait(() => editor.status.s === "wait"), "removed there, it has to ask again", editor.status);
+  } finally { editor.stop(); }
 
   // ---------- a backup of all devices ----------
   writeFileSync(join(alpha.dir, "personas-check.json"), "alpha's"); writeFileSync(join(bravo.dir, "personas-check.json"), "bravo's");

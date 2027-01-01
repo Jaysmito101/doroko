@@ -22,10 +22,10 @@ const rooms = () => join(homedir(), ".doroko-agents");
 const ASIDE = "before-restore-", TEMP = "backup-tmp";
 
 /** Who this device is. A browser's backup goes without them, and a device that is in an account keeps its own: an old list of removed browsers must not come back. */
-const KEYS = new Set(["identity.json", "account.json", "config.json", "peers.json", "catchup.json", "meet.json"]);
+const KEYS = new Set(["identity.json", "account.json", "config.json", "peers.json", "catchup.json", "meet.json", "editors.json"]);
 /** Of the moment, of this installation, or (release-state.json) what stops an older Doroko from being installed. */
 const MOMENT = new Set(["status.json", "release-state.json", "release.sig.json", "update-request.json", "update-approval.json", "launch.vbs", "desktop-indicator.ps1",
-  "browser-session.json", "bridge", "tunnels-state.json", "asked.json", "leaving", "account-pair.json", "account-expect.json", "localsite.json", "setup.json",
+  "browser-session.json", "bridge", "tunnels-state.json", "asked.json", "leaving", "account-pair.json", "account-expect.json", "localsite.json", "setup.json", "editor.json", "editor.sock", "editor-tmp", "assist",
   "card-worktrees", "agent-worktrees", TEMP]);
 /** The same for both ways: what is not backed up is not taken from a file either (least of all a program). */
 function leftOut(name: string): boolean {

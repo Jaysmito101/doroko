@@ -1,0 +1,73 @@
+{
+  "name": "doroko",
+  "displayName": "Doroko",
+  "description": "Your Doroko agents, chats and channels beside your code.",
+  "publisher": "doroko",
+  "version": "0.0.0",
+  "license": "GPL-3.0-only",
+  "repository": { "type": "git", "url": "https://github.com/Jaysmito101/doroko.git" },
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["AI", "Chat"],
+  "keywords": ["agents", "claude code", "codex", "chat"],
+  "icon": "media/icon.png",
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onStartupFinished"],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": { "supported": false, "description": "Agents work on the files of a folder, so Doroko waits until you trust it." }
+  },
+  "contributes": {
+    "viewsContainers": { "activitybar": [{ "id": "doroko", "title": "Doroko", "icon": "media/doroko.svg" }] },
+    "views": { "doroko": [{ "type": "webview", "id": "doroko.chat", "name": "Chats", "icon": "media/doroko.svg" }] },
+    "commands": [
+      { "command": "doroko.ask", "title": "Ask an Agent About This", "category": "Doroko", "icon": "media/doroko.svg" },
+      { "command": "doroko.new", "title": "New Chat", "category": "Doroko", "icon": "$(add)" },
+      { "command": "doroko.chats", "title": "All Chats", "category": "Doroko", "icon": "$(list-unordered)" },
+      { "command": "doroko.reconnect", "title": "Connect", "category": "Doroko" },
+      { "command": "doroko.forget", "title": "Disconnect and Forget This Editor's Key", "category": "Doroko" },
+      { "command": "doroko.suggest", "title": "Suggest Code Here", "category": "Doroko", "icon": "$(sparkle)" },
+      { "command": "doroko.suggestions", "title": "Suggestions: Settings and What Was Sent", "category": "Doroko", "icon": "$(sparkle)" },
+      { "command": "doroko.suggestions.menu", "title": "Suggestions: Turn On or Off", "category": "Doroko" },
+      { "command": "doroko.commit", "title": "Write a Commit Message", "category": "Doroko", "icon": "$(sparkle)" }
+    ],
+    "keybindings": [
+      { "command": "doroko.ask", "key": "ctrl+alt+d", "mac": "cmd+alt+d", "when": "editorTextFocus" },
+      { "command": "doroko.suggest", "key": "ctrl+alt+space", "mac": "ctrl+alt+space", "when": "editorTextFocus && !editorReadonly" }
+    ],
+    "menus": {
+      "editor/context": [{ "command": "doroko.ask", "group": "1_doroko", "when": "resourceScheme == file" }],
+      "explorer/context": [{ "command": "doroko.ask", "group": "7_doroko", "when": "resourceScheme == file && !explorerResourceIsRoot" }],
+      "view/title": [
+        { "command": "doroko.new", "group": "navigation@1", "when": "view == doroko.chat" },
+        { "command": "doroko.chats", "group": "navigation@2", "when": "view == doroko.chat" },
+        { "command": "doroko.suggestions", "group": "navigation@3", "when": "view == doroko.chat" }
+      ],
+      "scm/title": [{ "command": "doroko.commit", "group": "navigation@-1", "when": "scmProvider == git" }]
+    },
+    "configuration": {
+      "title": "Doroko",
+      "properties": {
+        "doroko.notifications": { "scope": "application", "type": "boolean", "default": true, "description": "Tell me when an agent needs an answer." },
+        "doroko.suggestions.mode": { "scope": "application", "type": "string", "enum": ["off", "shortcut", "automatic"], "default": "shortcut", "enumDescriptions": ["No suggestions.", "Only when you press the shortcut.", "Also while you type, after a pause."], "description": "When an agent suggests code at the cursor. Every suggestion counts towards the limits of the plan it runs on." },
+        "doroko.suggestions.agent": { "scope": "application", "type": "string", "default": "", "description": "The coding agent that suggests, such as codex or claude-code. Empty: the quickest one installed." },
+        "doroko.suggestions.model": { "scope": "application", "type": "string", "default": "", "description": "Its model. Empty: a small, quick one." },
+        "doroko.suggestions.effort": { "scope": "application", "type": "string", "default": "", "description": "How much it thinks first. Empty: as little as possible." },
+        "doroko.suggestions.length": { "scope": "application", "type": "string", "enum": ["line", "block", "long"], "default": "block", "enumDescriptions": ["The rest of the line.", "Up to 12 lines.", "Up to 40 lines."], "description": "How long a suggestion may be." },
+        "doroko.suggestions.delay": { "scope": "application", "type": "number", "default": 500, "minimum": 200, "maximum": 5000, "description": "While you type: milliseconds without a key before it asks." },
+        "doroko.suggestions.languagesOff": { "scope": "application", "type": "array", "items": { "type": "string" }, "default": ["plaintext", "markdown", "log"], "description": "Languages without suggestions while you type." },
+        "doroko.suggestions.contextEdits": { "scope": "application", "type": "boolean", "default": true, "description": "It sees what you changed last." },
+        "doroko.suggestions.contextFiles": { "scope": "application", "type": "boolean", "default": true, "description": "It sees parts of other open files that fit." },
+        "doroko.suggestions.contextProblems": { "scope": "application", "type": "boolean", "default": true, "description": "It sees errors and warnings near the cursor." },
+        "doroko.suggestions.contextChat": { "scope": "application", "type": "boolean", "default": true, "description": "It sees the end of the chat that is open in the side bar, if that is about this folder." },
+        "doroko.suggestions.dailyLimit": { "scope": "application", "type": "number", "default": 300, "minimum": 0, "description": "While you type: at most this many a day. 0: no limit." },
+        "doroko.suggestions.pauseAt": { "scope": "application", "type": "number", "default": 85, "minimum": 1, "maximum": 100, "description": "While you type: pause when this many percent of the plan are used. 100: never." },
+        "doroko.commit.agent": { "scope": "application", "type": "string", "default": "", "description": "The coding agent that writes commit messages. Empty: the one for suggestions." },
+        "doroko.commit.model": { "scope": "application", "type": "string", "default": "", "description": "Its model. Empty: as for suggestions, or a small, quick one." },
+        "doroko.commit.effort": { "scope": "application", "type": "string", "default": "", "description": "How much it thinks first." },
+        "doroko.commit.history": { "scope": "application", "type": "number", "default": 15, "minimum": 0, "maximum": 30, "description": "How many earlier commit messages it sees." },
+        "doroko.commit.rules": { "scope": "application", "type": "string", "default": "", "editPresentation": "multilineText", "description": "How you want commit messages, in your words." }
+      }
+    }
+  }
+}

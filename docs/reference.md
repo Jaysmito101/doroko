@@ -33,6 +33,26 @@ With public relays on (see *Finding devices*), the code is longer (5 groups of 4
 
 A server upgraded from before 0.5.16 may still have its old copy, which opens with the recovery code alone. Once your devices have the copy, delete the server's under **Account → Account key**.
 
+### In your code editor
+
+```sh
+doroko vscode             # let editors connect, install the extension, and approve the editor
+doroko vscode on          # the same without waiting for an editor to approve
+doroko vscode list        # which editors are approved
+doroko vscode remove 1    # one of them can no longer connect
+doroko vscode off         # no editor can connect; takes the extension away again
+```
+
+- **Approve it once:** press *Connect* in the editor's side bar. It and Doroko show the same code; approve it in the terminal, or under **Code editors** on the device's page in Doroko.
+- **Updates:** the extension is part of the Doroko program, so the release signature covers it and it always fits. When Doroko is updated it installs the new one where you had it, and the editor asks to reload its window. If you removed the extension in the editor, it stays away.
+- **What it may do:** use the chats, channels and boards on that device, add the open folder as a workspace, and have agents work, which they do with full access as always. Not your account, settings, terminal, screen, secrets, or other devices. Deleting chats, forms, plans, reviews and secrets are left to the browser.
+- **Suggestions:** `Ctrl+Alt+Space` suggests code at the cursor; it can also suggest while you type (off until you choose it). One of your coding agents writes them, by default Codex with a small model, or else Claude Code with Haiku. It runs without tools, without your MCP servers, hooks and instructions, in an empty folder, and keeps no session. A helper waits ready for a few minutes, so an answer takes about a second. OpenCode and Antigravity work too, more slowly. Everything is set on the **Suggestions** page in the side bar or under `doroko.suggestions.*`; a project cannot change these settings. They count towards your plan, and show as **Code editor** in the usage graph.
+- **Commit messages:** the button above the message box in Source Control. It sees the staged changes (or all, if nothing is staged), up to 30 earlier messages without names and addresses, and the beginnings of the last three commits. `doroko.commit.rules` holds your own rules.
+- **What is sent:** the **Suggestions** page shows each request to the letter. Files that may hold secrets, files Git ignores, and folders that are not in Doroko are refused on the device itself. A secret written in the middle of ordinary code is not recognized.
+- **How it connects:** over a named pipe (Windows) or socket file (macOS, Linux) of your own user, which no web page or other computer can reach. Its name is new at each start and kept in Doroko's private folder. Both sides prove they have their key each time. It is off until you turn it on. Like everything on a computer, it does not protect you from a malicious program that runs as you.
+- **Remote SSH, WSL and containers:** the extension runs where the folder is, and uses the Doroko there. Run `doroko vscode on` there and install the `.vsix` in that window.
+- Each [release](https://github.com/Jaysmito101/doroko/releases) has `doroko-vscode.vsix` too, for *Extensions → … → Install from VSIX*. `bun run build:vscode` makes it from source.
+
 ### Backup and restore
 
 A backup holds everything Doroko keeps on a device: chats, channels and their cards, agents with their homes, notes, schedules, uploads, permissions and settings.
@@ -531,6 +551,7 @@ doroko agents on|off         # agent sessions with full CLI permissions
 doroko terminal on|off       # the dashboard's remote shell on this device (default on)
 doroko desktop on|off        # allow/disable view-only remote screen sharing (default off)
 doroko web [on|off]          # serve the web app to browsers on this device only (default off)
+doroko vscode [on|off|list]  # let code editors on this device use its chats, each after you approve it (default off)
 doroko policy set backup.remote off   # browsers cannot save an encrypted backup of this device (default on)
 doroko updates --remote on|off
 doroko policy                # everything above in one view

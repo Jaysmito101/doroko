@@ -1,10 +1,10 @@
 // The unit tests, each file in a process of its own. Many set up a home and settings before they load the daemon, so in one process they depend on
 // the order the files come in, which is another one on Linux. Several run at once, and one that hangs is stopped and named.
-//   bun scripts/test.ts [folder or part of a file name ...]     (default: shared daemon web server)
+//   bun scripts/test.ts [folder or part of a file name ...]     (default: shared daemon web server vscode)
 import { availableParallelism } from "node:os";
 import { Glob } from "bun";
 
-const want = process.argv.slice(2), all = [...new Glob("{shared,daemon,web,server}/**/*.test.ts").scanSync(".")].map((f) => f.replaceAll("\\", "/")).sort();
+const want = process.argv.slice(2), all = [...new Glob("{shared,daemon,web,server,vscode}/**/*.test.ts").scanSync(".")].map((f) => f.replaceAll("\\", "/")).sort();
 const files = want.length ? all.filter((f) => want.some((w) => f.includes(w.replaceAll("\\", "/")))) : all, left = [...files], failed: string[] = [];
 if (!files.length) { console.error("no such tests"); process.exit(1); }
 const LIMIT_MS = Number(process.env.DOROKO_TEST_LIMIT_MS) || 180_000;

@@ -11,7 +11,7 @@ import { CONNECTORS, findBinary } from "./agents.ts";
  * tool at all, and with anything that would need approval refused. Nothing here ever gets the full access a chat has.
  */
 export type Engine = { agent: string; model?: string };
-export type Answer = { text: string; tokens: number; cost: number; model?: string };
+export type Answer = { text: string; tokens: number; cost: number; model?: string; spent?: { input: number; output: number; cached: number; cost?: number } };
 const TIMEOUT = 180_000;
 
 export const binaryOf = (agent: string) => { const c = CONNECTORS.find((x) => x.id === agent), bin = c && findBinary(c); return bin && !(process.platform === "win32" && /\.(cmd|bat)$/i.test(bin)) ? bin : null; };
@@ -48,8 +48,8 @@ export function lockedArgs(e: Engine, system: string, web: boolean): { args: str
 }
 
 /** Who counts what these questions use (usagelog.ts, which needs the agents). */
-export const behind: { count?: (agent: string, model: string | undefined, usage: { input: number; output: number; cached: number; cost?: number }) => void } = {};
-export async function ask(engine: Engine, system: string, prompt: string, web: boolean, signal?: AbortSignal): Promise<Answer> {
+export const behind: { count?: (agent: string, model: string | undefined, usage: { input: number; output: number; cached: number; cost?: number }, who?: "background" | "editor") => void } = {};
+export async function ask(engine: Engine, system: string, prompt: string, web: boolean, signal?: AbortSignal, who?: "editor"): Promise<Answer> {
   const bin = binaryOf(engine.agent), parse = parserFor(engine.agent);
   if (!bin || !parse) throw new Error("that agent is not installed on this device");
   const e = { ...engine, model: engine.model ?? defaultModel(engine.agent) };
@@ -82,6 +82,6 @@ export async function ask(engine: Engine, system: string, prompt: string, web: b
     if (forget) await Bun.spawn([bin, ...forget], { cwd, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true }).exited;
     if (engine.agent === "claude-code" && !got.tokens) throw new Error(got.text.trim().slice(0, 200) || "the model was not reached"); // a usage limit is written as if it were the answer
     if (acted) throw new Error("the background agent tried to use a tool it was not given"); // nothing it says is kept
-    return got;
-  } finally { behind.count?.(engine.agent, got.model, spent); try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open somewhere: the system clears its temporary folder */ } }
+    return { ...got, spent };
+  } finally { behind.count?.(engine.agent, got.model, spent, who); try { rmSync(cwd, { recursive: true, force: true }); } catch { /* still open somewhere: the system clears its temporary folder */ } }
 }
