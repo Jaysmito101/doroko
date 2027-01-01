@@ -7,16 +7,18 @@ export type Actor = { id: string; name: string };
 export type Rules = { reviews: number; owner: boolean; reviewers: string[] };
 export const DEFAULT_RULES: Rules = { reviews: 0, owner: false, reviewers: [] };
 export type Work = Pick<ChannelWorkspace, "dev" | "ws" | "name" | "device"> & { run: string; by: Actor; thread?: string };
-export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[]; /** Made in the card's own copy, on this branch: it is merged when the card is done. */ own?: true; branch?: string };
+export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[]; /** Made in the card's own copy, on this branch: it goes into the project when the card is done. */ own?: true; branch?: string };
 export type Comment = { id: string; by: Actor; at: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string; resolved?: boolean };
 export type Decision = { by: Actor; at: number; pass: boolean; text: string };
 export type Review = { comments: Comment[]; decisions: Decision[] };
 export type CardFlow = { active?: Work; revisions?: Revision[]; reviews?: Record<number, Review>; /** The thread its work is talked over in. */ thread?: string; /** Runs that failed in a row. */ failed?: number; /** Who has been called to look at a revision, so that nobody is called twice. */ asked?: { revision: number; who: Actor[] };
   /** What the last worker said when it ended without a revision. */ report?: { at: number; by: Actor; state: "done" | "stopped" | "error"; text: string };
   /** Where the card's own copy is, while there is one. */ copy?: { dev: string; ws: string };
-  /** The revision that was merged. */ landed?: number; /** Why the latest could not be yet. */ landing?: string; /** Who was called to merge it. */ merging?: { no: number; who: Actor };
+  /** The revision that was merged, or is in a pull request. */ landed?: number; /** Why the latest could not be yet. */ landing?: string; /** Who was called to merge it, or to see why there is no pull request (`pr`). */ merging?: { no: number; who: Actor; pr?: true };
+  /** Its pull request, and the revision in it. */ pr?: { no: number; number: number; url: string }; /** Who finished it: it is done as soon as its pull request is open. */ closing?: Actor;
   /** The revision that did not fit the workspace any more, and where. */ clash?: { no: number; files: string[] };
   /** How often somebody was reminded of the step it is at (daemon/followup.ts). */ nudged?: { step: string; n: number; at: number } };
+export const PULL_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/\d{1,10}$/;
 export type Coding = { agent: string; model?: string; effort?: string };
 
 export function blockers(rules: Rules, revision?: Revision, review?: Review): string[] {
@@ -29,18 +31,24 @@ export function blockers(rules: Rules, revision?: Revision, review?: Review): st
 }
 
 /** What has to happen next on a card, and who does it. The board, the agents' notes and the reminders all go by this. */
-export type Next = { kind: "run" | "assign" | "start" | "work" | "changes" | "review" | "approve" | "finish" | "merge"; who: Actor[]; text: string };
-type Stands = { state: string; who?: Actor; flow?: CardFlow };
+export type Next = { kind: "run" | "assign" | "start" | "work" | "changes" | "review" | "approve" | "finish" | "merge" | "wait"; who: Actor[]; text: string; /** By a pull request. */ pr?: true };
+type Stands = { state: string; who?: Actor; flow?: CardFlow; after?: string[] };
+/** The cards this one waits for that are not finished, or not merged yet: a new worker would not have their changes. */
+export function waitsFor<C extends Stands & { id: string }>(c: Stands, board: readonly C[]): C[] {
+  return (c.after ?? []).flatMap((id) => board.find((x) => x.id === id) ?? []).filter((x) => { const r = x.flow?.revisions?.at(-1); return x.state !== "done" || !!r?.own && x.flow!.landed !== r.no; });
+}
 const names = (l: Actor[]) => l.map((x) => x.name).join(" and ");
-/** Done, but not merged yet. */
+/** Done, but not merged yet; or finished, and its pull request is not open yet. */
 function merger(c: Stands, latest: Revision): Next {
   const { merging, landing } = c.flow!, who = merging?.no === latest.no ? merging.who : undefined;
+  if (c.flow!.closing || merging?.pr) return { kind: "merge", who: who ? [who] : [], text: landing ? `No pull request yet: ${landing}` : "Opening the pull request", pr: true };
   return { kind: "merge", who: who ? [who] : [], text: landing ? `Not merged: ${landing}` : !who ? "To be merged" : who.id === YOU ? "Yours to merge" : `${who.name} merges it` };
 }
-export function nextStep(c: Stands, rules: Rules): Next | undefined {
+export function nextStep(c: Stands, rules: Rules, /** For what it waits for. */ board: readonly (Stands & { id: string })[] = []): Next | undefined {
   const flow = c.flow, latest = flow?.revisions?.at(-1);
   if (c.state === "cancelled") return undefined;
-  if (c.state === "done") return latest?.own && flow!.landed !== latest.no ? merger(c, latest) : undefined;
+  if (latest?.own && flow!.landed !== latest.no && (c.state === "done" || flow!.closing && !flow!.active)) return merger(c, latest);
+  if (c.state === "done") return undefined;
   const decisions = latest ? flow?.reviews?.[latest.no]?.decisions ?? [] : [], owner = c.who ?? latest?.by, mine = owner?.id === YOU;
   if (flow?.active) return { kind: "run", who: [flow.active.by], text: `${flow.active.by.name}'s worker is on it` };
   if (flow?.clash && flow.clash.no === latest?.no && owner) return { kind: "changes", who: [owner], text: `Clashes with newer changes in ${latest.name}: ${mine ? "your" : owner.name + "'s"} turn` };
@@ -54,6 +62,9 @@ export function nextStep(c: Stands, rules: Rules): Next | undefined {
     }
     if (open.length) return { kind: "approve", who: [{ id: YOU, name: "You" }], text: "Waits for your approval" };
   }
+  const before = !latest && c.state !== "review" ? waitsFor(c, board) : [], gone = before.filter((x) => x.state === "cancelled"), nos = (l: { id: string }[]) => l.map((x) => "#" + x.id).join(", ");
+  if (gone.length) return { kind: "wait", who: owner ? [owner] : [], text: `Waits for ${nos(gone)}, which ${gone.length === 1 ? "was" : "were"} cancelled` };
+  if (before.length) return { kind: "wait", who: [], text: `Waits for ${nos(before)}` };
   if (!owner) return { kind: "assign", who: [], text: "Nobody has it yet" };
   if (c.state === "review") return { kind: "finish", who: [owner], text: `Ready: ${mine ? "you close" : owner.name + " closes"} it` };
   return c.state === "todo" ? { kind: "start", who: [owner], text: mine ? "Yours to start" : `${owner.name} starts it` } : { kind: "work", who: [owner], text: mine ? "You are on it" : `${owner.name} has it, no worker is running` };
@@ -79,7 +90,7 @@ export type FlowInput =
   | { action: "skill" }
   | { action: "detail"; card: string; revision?: number; offset?: number }
   /** nudge: the person has whoever is next called again, now. */
-  /** merge: what was approved goes into the branch the card started from. */
+  /** merge: what was approved goes into the branch the card started from, or into a pull request for it. */
   | { action: "status" | "stop" | "release" | "nudge" | "merge"; card: string }
   /** Without a card its title makes one. `ws`: an id, or a name when `dev` is left out; neither is needed when one workspace is linked. */
   | { action: "start"; card?: string; title?: string; dev?: string; ws?: string; text: string }
@@ -134,6 +145,8 @@ export type WorkspaceJob =
   | { do: "start"; run: string; ws: string; coding: Coding; text: string; previous?: string; /** Pictures of the card (ids), when it is kept on the same device. */ images?: string[]; /** The card's own copy to work in. */ tree?: string; /** Whose worker it is, and for which card. */ by?: Actor; card?: { id: string; title: string } }
   /** land: the changes of that run are merged, and the copy and its branch go. untree: only the copy; `run` is the copy. */
   | { do: "land"; run: string; /** "#12 Page the board" */ name?: string }
+  /** pr: they become a pull request on GitHub; the copy goes. */
+  | { do: "pr"; run: string; name: string; title: string; text: string }
   | { do: "untree"; run: string; ws: string }
   | { do: "status" | "stop"; run: string }
   | { do: "tell"; run: string; by: string; text: string }
@@ -153,6 +166,7 @@ export function workspaceJob(v: unknown): WorkspaceJob | null {
   const { run, ws, offset, source } = v;
   if (v.do === "status" || v.do === "stop") return { do: v.do, run };
   if (v.do === "land") return v.name === undefined || text(v.name, 160) ? { do: v.do, run, ...(v.name === undefined ? {} : { name: v.name as string }) } : null;
+  if (v.do === "pr") return text(v.name, 160) && text(v.title, 140) && text(v.text, 4000) ? { do: v.do, run, name: v.name, title: v.title, text: v.text } : null;
   if (v.do === "untree") return id(ws, 32) ? { do: v.do, run, ws } : null;
   if (v.do === "tell") return text(v.text) && text(v.by, 80) ? { do: v.do, run, by: v.by, text: v.text } : null;
   if (v.do === "patch" && int(offset, FLOW.patch)) return { do: v.do, run, offset };

@@ -9,16 +9,17 @@ import { lookAt } from "./calendar/carry.ts";
 import { Icon } from "./icons.tsx";
 import { Avatar, usePeople } from "./persona.tsx";
 import { href } from "./router.ts";
-import { Button, Disclosure, Field, IconButton, Notice, Select, Sheet } from "./ui.tsx";
+import { Button, Disclosure, Field, IconButton, Notice, Segmented, Select, Sheet } from "./ui.tsx";
 
 /** The first protocol with channels (shared/version.ts). */
 export const CHANNELS_FROM = 63;
 const WORKSPACES_FROM = 65;
 const FLOW_FROM = 66;
 const LEAD_FROM = 71;
+const PULLS_FROM = 75;
 
 const workspaceKey = (w: ChannelWorkspace) => w.dev + "/" + w.ws;
-const cleanLinks = (links: ChannelWorkspace[]) => links.map(({ role, direct, ...w }) => ({ ...w, ...(role?.trim() ? { role: role.trim() } : {}), ...(direct ? { direct } : {}) }));
+const cleanLinks = (links: ChannelWorkspace[]) => links.map(({ role, direct, pr, ...w }) => ({ ...w, ...(role?.trim() ? { role: role.trim() } : {}), ...(direct ? { direct } : pr ? { pr } : {}) }));
 
 function ReviewRules({ rules, members, onChange }: { rules: Rules; members: { id: string; name: string }[]; onChange: (rules: Rules) => void }) {
   return <div class="stack">
@@ -40,7 +41,21 @@ const LeadPick = ({ people, value, onChange }: { people: { id: string; name: str
   <Field label="Coordinator" id="ch-lead" hint="Makes and hands out the cards, follows up on them, and brings decisions to you.">
     <Select id="ch-lead" value={value} onChange={onChange} options={[{ value: "", label: "Nobody" }, ...people.map((p) => ({ value: p.id, label: p.name }))]} /></Field>;
 
-function WorkspacePicks({ dir, links, onChange }: { dir: Directory; links: ChannelWorkspace[]; onChange: (links: ChannelWorkspace[]) => void }) {
+/** How finished cards get into the project. A pull request needs the GitHub CLI on the workspace's device, which is asked here. */
+function FinishPick({ w, onChange }: { w: ChannelWorkspace; onChange: (pr: boolean) => void }) {
+  const [can, setCan] = useState<{ ok: boolean; why?: string; repo?: string }>();
+  useEffect(() => {
+    let current = true;
+    void rpc<{ ok: boolean; why?: string; repo?: string }>(w.dev, "git.pr.ready", { ws: w.ws }).catch((e) => ({ ok: false, why: (e as Error).message })).then((r) => { if (current) setCan(r); });
+    return () => { current = false; };
+  }, [w.dev, w.ws]);
+  return <div class="channel-finish">
+    {(can?.ok || w.pr) && <Segmented label={"When a card in " + w.name + " is approved"} value={w.pr ? "pr" : "merge"} options={[["merge", "Merge here"], ["pr", "Pull request"]]} onChange={(v) => onChange(v === "pr")} />}
+    <p class="small faint">{!can ? "Checking for pull requests…" : !can.ok ? `Pull requests are not available: ${can.why}.` : w.pr ? `Doroko opens a pull request on ${can.repo}, and the card is done with that.` : "The coordinator merges the card on this device. Nothing is pushed."}</p>
+  </div>;
+}
+
+function WorkspacePicks({ dir, links, onChange, pulls }: { dir: Directory; /** The channel's device knows pull requests. */ pulls: boolean; links: ChannelWorkspace[]; onChange: (links: ChannelWorkspace[]) => void }) {
   const [info, setInfo] = useState<Record<string, WorkspaceInfo | null>>({});
   const available = dir.devices.filter((d) => d.online && d.protocol >= WORKSPACES_FROM);
   const choices = available.flatMap((d) => dir.ws(d.id).map((w) => ({ dev: d.id, device: d.name, ws: w.id, name: w.name })))
@@ -74,7 +89,8 @@ function WorkspacePicks({ dir, links, onChange }: { dir: Directory; links: Chann
         <IconButton icon="x" label={"Unlink " + w.name + " on " + w.device} onClick={() => onChange(links.filter((x) => x !== w))} />
         <input value={w.role ?? ""} aria-label={"Role of " + w.name + " on " + w.device} maxLength={CHANNEL.role}
           placeholder="Role (optional), e.g. Frontend" onInput={(e) => { const role = e.currentTarget.value; onChange(links.map((x) => x === w ? { ...w, role } : x)); }} />
-        {result?.repo && <label class="channel-copies small"><input type="checkbox" checked={!w.direct} onChange={(e) => { const { direct: _, ...rest } = w; onChange(links.map((x) => x === w ? e.currentTarget.checked ? rest : { ...rest, direct: true } : x)); }} /> Own branch for each card, merged and deleted after it is done</label>}
+        {result?.repo && <label class="channel-copies small"><input type="checkbox" checked={!w.direct} onChange={(e) => { const { direct: _, pr: _pr, ...rest } = w; onChange(links.map((x) => x === w ? e.currentTarget.checked ? rest : { ...rest, direct: true } : x)); }} /> Own branch for each card</label>}
+        {result?.repo && !w.direct && pulls && available.some((d) => d.id === w.dev && d.protocol >= PULLS_FROM) && <FinishPick w={w} onChange={(on) => { const { pr: _, ...rest } = w; onChange(links.map((x) => x === w ? on ? { ...rest, pr: true } : rest : x)); }} />}
       </div>;
     })}
   </div>;
@@ -128,7 +144,7 @@ export function NewChannelSheet({ dir, onClose, onOpen }: { dir: Directory; onCl
         <Field label="Name" id="ch-name" hint={clean && clean !== name.trim() ? `#${clean}` : undefined}><input id="ch-name" ref={box} value={name} maxLength={80} placeholder="release-plans" autocomplete="off" onInput={(e) => setName(e.currentTarget.value)} /></Field>
         <Field label="What it is for (optional)" id="ch-topic"><input id="ch-topic" value={topic} maxLength={CHANNEL.topic} placeholder="Ship 1.0 by Friday" autocomplete="off" onInput={(e) => setTopic(e.currentTarget.value)} /></Field>
         {usable.length > 1 && <Field label="Kept on" id="ch-dev" hint="Agents on your other devices can join too."><Select id="ch-dev" value={dev} onChange={(v) => { setDev(v); setAgents([]); }} options={usable.map((d) => ({ value: d.id, label: d.name }))} /></Field>}
-        {canLink ? <WorkspaceSection dir={dir} links={links} onChange={setLinks} /> : <Notice tone="warn">Update this device to link workspaces.</Notice>}
+        {canLink ? <WorkspaceSection dir={dir} links={links} onChange={setLinks} pulls={usable.some((d) => d.id === dev && d.protocol >= PULLS_FROM)} /> : <Notice tone="warn">Update this device to link workspaces.</Notice>}
         {usable.some((d) => d.id === dev && d.protocol >= FLOW_FROM) && <Disclosure title="Reviews" meta="Optional">
           <ReviewRules rules={rules} onChange={setRules} members={[]} />
         </Disclosure>}
@@ -162,7 +178,7 @@ export function ChannelSheet({ dev, meta, onClose, onChanged }: { dev: string; m
     <form class="stack" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <Field label="What it is for" id="ch-topic"><input id="ch-topic" value={topic} maxLength={CHANNEL.topic} autocomplete="off" onInput={(e) => setTopic(e.currentTarget.value)} /></Field>
       {meta.channelRules && <LeadPick people={canLead} value={lead} onChange={setLead} />}
-      {meta.channelWorkspaces && <WorkspaceSection dir={dir} links={links} onChange={setLinks} />}
+      {meta.channelWorkspaces && <WorkspaceSection dir={dir} links={links} onChange={setLinks} pulls={dir.devices.some((d) => d.id === dev && d.protocol >= PULLS_FROM)} />}
       {meta.channelRules && <Disclosure title="Reviews" meta={rules.reviews || rules.owner ? "Required" : "Optional"}>
         <ReviewRules rules={rules} onChange={setRules} members={meta.participants ?? []} />
       </Disclosure>}

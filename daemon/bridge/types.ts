@@ -64,7 +64,7 @@ export type TeamHooks = {
 export type PollInput = PollChange | { id?: string };
 export type ThreadsInput = { id?: string; title?: string; resolve?: boolean; result?: string; search?: string };
 export type NoteInput = { id?: string; title?: string; text?: string; delete?: boolean };
-export type BoardInput = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority; who?: string; /** One file to add: how the one that asks calls it. */ file?: string; /** Its name, when `file` is only an id. */ name?: string };
+export type BoardInput = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority; who?: string; /** "3, 5" or "none". */ after?: string; /** One file to add: how the one that asks calls it. */ file?: string; /** Its name, when `file` is only an id. */ name?: string };
 /** How a session shows things in its conversation (chat mode only; other modes leave these out). */
 export type BridgeHooks = {
   /** Set: this session is an agent's, and sees only what registry.ts lists for one. */

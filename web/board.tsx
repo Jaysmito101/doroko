@@ -1,7 +1,8 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ThreadSummary } from "../shared/agentchat.ts";
-import { CARD, CARD_STATES, PRIORITIES, eventText, quickMoveState, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
+import { PULL_URL } from "../shared/channelflow.ts";
+import { CARD, CARD_STATES, PRIORITIES, eventText, needing, quickMoveState, type Card, type CardEvent, type CardFile, type CardState, type Priority } from "../shared/channel.ts";
 import { YOU } from "../shared/follow.ts";
 import { ago, fmtSize, rpc, toast } from "./api.ts";
 import { MediaCard, MediaThumb } from "./chat/bridgeblocks.tsx";
@@ -15,7 +16,7 @@ import { ChannelReview, Rounds, cardFlow, type CardDetail } from "./channelrevie
 import { Markdown } from "./chat/Markdown.tsx";
 import { Badge, Button, IconButton, Segmented, Select, Sheet, useDesktop } from "./ui.tsx";
 
-type Change = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority | null; who?: string; add?: string[]; drop?: string[]; remove?: true };
+type Change = { id?: string; title?: string; note?: string; state?: CardState; priority?: Priority | null; who?: string; after?: string[]; add?: string[]; drop?: string[]; remove?: true };
 type Option = { value: string; label: string };
 const LEVELS: Option[] = [{ value: "", label: "No priority" }, ...Object.entries(PRIORITIES).map(([value, label]) => ({ value, label }))];
 const EMPTY = { todo: "Nothing waiting", doing: "Nobody is on anything", review: "No revisions to review", done: "Nothing finished yet", cancelled: "No cancelled cards" };
@@ -59,17 +60,23 @@ function History({ dev, thread, card, face }: { dev: string; thread: string; car
   </section>;
 }
 
+/** What a card waits for, or what waits for it. */
+const Linked = ({ title, cards, onOpen }: { title: string; cards: Card[]; onOpen: (id: string) => void }) => !cards.length ? null : <section class="board-linked" aria-label={title}><h4>{title}</h4>
+  <div class="board-assets">{cards.map((c) => <Button sm class="board-link" key={c.id} icon={c.state === "done" ? "check" : c.state === "cancelled" ? "x" : "history"} onClick={() => onOpen(c.id)}><span class="truncate">#{c.id} {c.title}</span><span class="faint">{CARD_STATES[c.state]}</span></Button>)}</div></section>;
 /** A card being written (`state`: the column it goes in) or changed. Files of a new one are sent with it, those of an old one at once. */
-function CardForm({ dev, card, state: column, people, onSave, onClose, children }: { /** Under the buttons. */ children?: ComponentChildren; dev: string; card?: Card; state: CardState; people: Option[]; onSave: (c: Change) => Promise<boolean>; onClose: () => void }) {
+function CardForm({ dev, card, cards, state: column, people, onSave, onClose, children }: { /** Under the buttons. */ children?: ComponentChildren; dev: string; card?: Card; /** The whole board. */ cards: Card[]; state: CardState; people: Option[]; onSave: (c: Change) => Promise<boolean>; onClose: () => void }) {
   const was = { title: card?.title ?? "", note: card?.note ?? "", priority: card?.priority ?? "", who: card?.who?.id ?? "" };
   const [title, setTitle] = useState(was.title), [note, setNote] = useState(was.note), [state, setState] = useState(column), [priority, setPriority] = useState<string>(was.priority), [who, setWho] = useState(was.who), [files, setFiles] = useState<File[]>([]), [sure, setSure] = useState(false), [busy, setBusy] = useState(false);
+  const before = (card?.after ?? []).filter((id) => cards.some((c) => c.id === id)), [after, setAfter] = useState(before);
+  const late = useMemo(() => card ? needing(cards, card.id) : new Set<string>(), [cards, card?.id]);
+  const possible = cards.filter((c) => c.id !== card?.id && !after.includes(c.id) && !late.has(c.id) && c.state !== "done" && c.state !== "cancelled");
   const first = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null);
   useEffect(() => { if (!card) first.current?.focus(); }, []);
   const known = !card?.who || people.some((p) => p.value === card.who!.id) ? people : [...people, { value: card.who.id, label: `${card.who.name} (left)` }];
   const run = async (f: () => Promise<boolean>, close: boolean) => { if (busy) return; setBusy(true); let ok = false; try { ok = await f(); } catch (e) { toast((e as Error).message, true); } if (ok && close) onClose(); else setBusy(false); };
   const save = () => {
     if (!title.trim()) return;
-    const c: Change = { ...(title.trim() !== was.title ? { title: title.trim() } : {}), ...(note.trim() !== was.note ? { note: note.trim() } : {}), ...(!card || state !== card.state ? { state } : {}), ...(priority !== was.priority ? { priority: (priority || null) as Priority | null } : {}), ...(who !== was.who ? { who } : {}) };
+    const c: Change = { ...(title.trim() !== was.title ? { title: title.trim() } : {}), ...(note.trim() !== was.note ? { note: note.trim() } : {}), ...(!card || state !== card.state ? { state } : {}), ...(priority !== was.priority ? { priority: (priority || null) as Priority | null } : {}), ...(who !== was.who ? { who } : {}), ...(after.join() !== before.join() ? { after } : {}) };
     if (card && !Object.keys(c).length) return onClose();
     void run(async () => { const add = card ? [] : await upload(dev, files); return onSave({ ...(card ? { id: card.id } : {}), ...c, ...(add.length ? { add } : {}) }); }, true);
   };
@@ -87,7 +94,9 @@ function CardForm({ dev, card, state: column, people, onSave, onClose, children 
       <Select sm label="Whose it is" value={who} onChange={setWho} disabled={card?.state === "cancelled"} options={known} />
       <Select sm label="Priority" value={priority} onChange={setPriority} options={LEVELS} />
     </div>
-    {who !== was.who && who && who !== YOU && state !== "done" && state !== "cancelled" && <span class="faint small">{people.find((p) => p.value === who)?.label} is told in the channel and starts.</span>}
+    {(possible.length > 0 || after.length > 0) && after.length < CARD.after && <Select sm search label="Waits for" value="" placeholder={after.length ? "Waits for another card too…" : "Waits for another card… (optional)"} empty="No other open cards" options={possible.map((c) => ({ value: c.id, label: `#${c.id} ${c.title}` }))} onChange={(id) => setAfter([...after, id])} />}
+    {after.length > 0 && <div class="board-assets">{after.map((id) => <div class="board-asset" key={id}><span class="board-chip"><Icon name="history" size={14} /><span class="truncate">After #{id} {cards.find((c) => c.id === id)?.title}</span></span><IconButton icon="x" label={`Do not wait for #${id}`} disabled={busy} onClick={() => setAfter(after.filter((x) => x !== id))} /></div>)}</div>}
+    {who !== was.who && who && who !== YOU && state !== "done" && state !== "cancelled" && <span class="faint small">{people.find((p) => p.value === who)?.label} {after.some((id) => cards.find((c) => c.id === id)?.state !== "done") ? "is called when the cards it waits for are finished." : "is told in the channel and starts."}</span>}
     {!!card?.files?.length && <div class="board-assets">{card.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void run(() => onSave({ id: card.id, drop: [f.id] }), false)} />)}</div>}
     {files.length > 0 && <div class="board-assets">{files.map((f, i) => <div class="board-asset" key={i}><span class="board-chip"><Icon name={kindIcon(f.type)} size={14} /><span class="truncate">{f.name}</span><span class="faint">{fmtSize(f.size)}</span></span><IconButton icon="x" label={`Remove ${f.name}`} disabled={busy} onClick={() => setFiles(files.filter((x) => x !== f))} /></div>)}</div>}
     <div class="board-acts">
@@ -144,6 +153,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
     const timer = selected?.flow?.active ? window.setInterval(refresh, 4000) : undefined;
     return () => { alive = false; window.clearInterval(timer); };
   }, [dev, meta.id, open, selected?.at, meta.channelRules]);
+  const openCard = (id: string) => { closeCard(); setOpen(id); };
   const update = (r: CardDetail) => { setDetail(r); onChanged(); };
   const people = [{ value: "", label: "Nobody yet" }, { value: YOU, label: "You" }, ...members.map((p) => ({ value: p.id, label: p.name }))];
   const put = async (c: Change) => {
@@ -152,7 +162,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
   };
   const face = (who: { id: string }) => { const p = memberById.get(who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
   const [busyMerge, setBusyMerge] = useState(false);
-  const merge = () => { setBusyMerge(true); void call<CardDetail & { next?: string }>({ action: "merge", card: open }).then((r) => { if (r.card) update(r); toast(r.card?.flow?.clash ? "It clashes with newer changes: nothing was merged" : "Merged, not pushed"); }, (e) => toast((e as Error).message, true)).finally(() => setBusyMerge(false)); };
+  const merge = () => { setBusyMerge(true); void call<CardDetail & { next?: string }>({ action: "merge", card: open }).then((r) => { if (r.card) update(r); toast(r.card?.flow?.clash ? "It clashes with newer changes: nothing was merged" : r.card?.flow?.pr ? `Pull request #${r.card.flow.pr.number} is open` : "Merged, not pushed"); }, (e) => toast((e as Error).message, true)).finally(() => setBusyMerge(false)); };
   const nudge = () => void call({ action: "nudge", card: open }).then((r) => { update(r); toast("Called"); }, (e) => toast((e as Error).message, true));
   return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big className="sheet-board">
     <div class="board-shell">
@@ -179,17 +189,18 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
         {folded ? <Button ghost class="board-unfold" aria-expanded={false} aria-label={`Show ${CARD_STATES[s]}, ${list.length} cards`} onClick={() => setFold((now) => ({ ...now, [s]: false }))}><span class="board-count">{list.length}</span><span class="board-fold-name">{CARD_STATES[s]}</span></Button> : <>
         <header><h3>{CARD_STATES[s]}</h3><span class="board-count">{list.length}</span>{desk && <IconButton icon="minus" label={`Fold ${CARD_STATES[s]}`} aria-expanded={true} onClick={() => setFold((now) => ({ ...now, [s]: true }))} />}{s !== "cancelled" && <IconButton icon="plus" label={`Add a card to ${CARD_STATES[s]}`} onClick={() => { setOpen(""); setAdding(s); }} />}</header>
         <div class="board-list" data-state={s}>
-          {adding === s && <CardForm key="new" dev={dev} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
+          {adding === s && <CardForm key="new" dev={dev} cards={cards} state={s} people={people} onSave={put} onClose={() => setAdding("")} />}
           {!list.length && adding !== s && <p class="board-none">{narrowed ? "No matching cards" : EMPTY[s]}</p>}
           {visible.map((c) => {
             const working = s === "doing" && memberById.get(c.who?.id ?? "")?.status === "working";
             return <div key={c.id} class={"board-card" + (working ? " board-card-working" : "")} draggable={s !== "cancelled"} onDragStart={(e) => e.dataTransfer?.setData("text/plain", c.id)}>
               <button type="button" class="board-open" onClick={() => { columnsBox.current?.querySelectorAll<HTMLElement>("[data-state]").forEach((el) => { scrolled.current[el.dataset.state as CardState] = el.scrollTop; }); setAdding(""); setOpen(c.id); }}>
                 <span class="board-id">#{c.id}</span><b class="board-title" title={compact ? c.title : undefined}>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
-                {c.next && s !== "todo" && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
-                {(c.priority || c.who || !!c.files?.length) && <span class="board-meta">
+                {c.next && (s !== "todo" || c.next.kind === "wait") && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
+                {(c.priority || c.who || c.flow?.pr || !!c.files?.length) && <span class="board-meta">
                   {c.priority && <span class={`board-pri ${c.priority}`}>{PRIORITIES[c.priority]}</span>}
                   {!!c.files?.length && <span class="board-clip" title={c.files.map((f) => f.name).join(", ")}><Icon name="attach" size={12} />{c.files.length}<span class="sr-only"> attached</span></span>}
+                  {c.flow?.pr && <span class="board-clip"><Icon name="merge" size={12} />PR #{c.flow.pr.number}</span>}
                   {c.who && <span class="board-who">{face(c.who)}<span class="truncate">{c.who.id === YOU ? "You" : c.who.name}</span></span>}
                 </span>}
               </button>
@@ -203,11 +214,11 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
     </div>
   </Sheet>}
   {selected && revision === undefined && <Sheet title={"#" + selected.id + " · " + selected.title} onClose={closeCard} large scrollable className="sheet-board-detail">
-    {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :
+    {editing || !meta.channelRules ? <CardForm key={selected.id} dev={dev} cards={cards} card={selected} state={selected.state} people={people} onSave={put} onClose={() => meta.channelRules ? setEditing(false) : closeCard()} /> :
       <div class="stack">
         <div class="board-acts"><Badge>{CARD_STATES[selected.state]}</Badge>{selected.who ? <span class="board-who first">{face(selected.who)}{selected.who.id === YOU ? "You" : selected.who.name}</span> : <span class="faint small">Unassigned</span>}
           {selected.priority && <span class={`board-pri ${selected.priority}`}>{PRIORITIES[selected.priority]}</span>}
-          <Button sm ghost onClick={() => setEditing(true)}>Edit</Button>{selected.state !== "done" && selected.state !== "cancelled" && <><Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button><Button sm danger disabled={!!selected.flow?.active || !detail} title={selected.flow?.active ? "Stop the worker and free its workspace first" : undefined} onClick={() => void put({ id: selected.id, state: "cancelled" })}>Cancel card</Button></>}</div>
+          <Button sm ghost onClick={() => setEditing(true)}>Edit</Button>{selected.flow?.pr && PULL_URL.test(selected.flow.pr.url) && <a class="btn btn-sm" href={selected.flow.pr.url} target="_blank" rel="noreferrer">Pull request #{selected.flow.pr.number}<Icon name="external" size={14} /></a>}{selected.state !== "done" && selected.state !== "cancelled" && <><Button sm disabled={!!selected.flow?.active || !detail} onClick={() => void put({ id: selected.id, state: "done" })}>Mark done</Button><Button sm danger disabled={!!selected.flow?.active || !detail} title={selected.flow?.active ? "Stop the worker and free its workspace first" : undefined} onClick={() => void put({ id: selected.id, state: "cancelled" })}>Cancel card</Button></>}</div>
         {selected.next && <section class={"card-now" + tone(selected)}>
           <div><b>{nextText(selected)}</b>{selected.next.stuck && <p class="small">{selected.next.text}. Reminders did not help.</p>}
             {selected.flow?.active && <p class="small faint">{selected.flow.active.name} · {selected.flow.active.device} · {worker?.state ?? "Checking…"}{workerThread && <> · <a href={href(["c", selected.flow.active.dev, selected.flow.active.ws, workerThread])}>Open worker chat</a></>}</p>}
@@ -215,10 +226,12 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
           {selected.flow?.active ? worker?.state === "running"
               ? <Button sm danger onClick={() => void call<{ state: string; note?: string }>({ action: "stop", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Stop worker</Button>
               : <Button sm disabled={!worker} onClick={() => void call({ action: "release", card: selected.id }).then(update, (e) => toast(e.message, true))}>Free workspace</Button>
-            : <>{selected.next.kind === "merge" && <Button sm disabled={!detail || busyMerge} onClick={merge}>Merge</Button>}{!["approve", "assign"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : selected.next.kind === "merge" ? `Ask ${selected.next.who[0]?.name ?? "again"}` : "Resume work"}</Button>}</>}
+            : <>{selected.next.kind === "merge" && <Button sm disabled={!detail || busyMerge} onClick={merge}>{!selected.next.pr ? "Merge" : busyMerge ? "Opening…" : "Open pull request"}</Button>}{!["approve", "assign", "wait"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : selected.next.kind === "merge" ? `Ask ${selected.next.who[0]?.name ?? "again"}` : "Resume work"}</Button>}</>}
         </section>}
         {selected.note && <p class="channel-task-note">{selected.note}</p>}
         {!!selected.files?.length && <div class="board-assets">{selected.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void put({ id: selected.id, drop: [f.id] })} />)}</div>}
+        <Linked title="Has to be finished first" cards={cards.filter((c) => selected.after?.includes(c.id))} onOpen={openCard} />
+        <Linked title="Needed by" cards={cards.filter((c) => c.after?.includes(selected.id))} onOpen={openCard} />
         {detail?.card.flow?.report && <section class="card-report"><h4>{detail.card.flow.report.state === "error" ? "The last worker failed" : detail.card.flow.report.state === "stopped" ? "The last worker was stopped" : "The last worker's report"} <span class="faint">{ago(detail.card.flow.report.at)}</span></h4><div class="round-text"><Markdown text={detail.card.flow.report.text} /></div></section>}
         {detail?.card.id === selected.id && <Rounds detail={detail} call={call} face={face} onOpen={setRevision} onChange={update} />}
         <History dev={dev} thread={meta.id} card={selected} face={face} />

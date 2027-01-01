@@ -1,17 +1,18 @@
 import { randomBytes } from "node:crypto";
 import type { Thread } from "../shared/agentchat.ts";
 import { type Card, isChannel } from "../shared/channel.ts";
-import { type Actor, DEFAULT_RULES, blockers, type Work } from "../shared/channelflow.ts";
+import { type Actor, DEFAULT_RULES, blockers, type Revision, type Work } from "../shared/channelflow.ts";
 import { YOU } from "../shared/follow.ts";
 import { HOST, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
 import { type JobStatus, workspaceCall } from "./channelrunner.ts";
-import { copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
+import { bring, byPull, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
 import type { Logger } from "./log.ts";
 import { isPaused, resume } from "./pause.ts";
 import * as personas from "./persona.ts";
+import { notify } from "./watch.ts";
 
 /**
  * Work on a card goes from hand to hand without anybody keeping watch. When a worker ends, its changes are saved for review and its workspace is free;
@@ -99,12 +100,26 @@ handoff.clashed = (logger, t, c, files) => {
   const latest = c.flow!.revisions!.at(-1)!, owner = c.who && c.who.id !== YOU ? c.who : latest.by;
   return hand(logger, t, c, owner, "Doroko", `#${c.id} "${c.title}" was approved, but it no longer fits ${latest.name}: others changed the same places in ${files.slice(0, 20).join(", ")}. Nothing was merged.\n\n[Put it right with work.start {"card": "${c.id}", "task": what both changes are meant to do, and that the marked conflicts are to be resolved and tested}. Its branch is brought up to date for that by itself.]`) ? owner.name : "";
 };
+/** A card that is finished by a pull request: Doroko opens it. Whoever would merge is only called when that fails. */
+function pull(logger: Logger, t: Thread, c: Card, latest: Revision, key: string) {
+  const who = handoff.merger!(t, c);
+  looking.add(key);
+  void bring(logger, t, c, latest, c.flow!.closing ?? who).catch((e: Error) => {
+    const now = t.board?.find((x) => x.id === c.id), flow = now?.flow;
+    logger.warn(`channel ${t.id}: no pull request for card ${c.id}: ${e.message}`);
+    if (!now || !flow || flow.active || flow.landed === latest.no || flow.revisions?.at(-1)?.no !== latest.no || now.state !== "done" && !flow.closing) return;
+    flow.merging = { no: latest.no, who, pr: true }; t.rev++; chat.kit.save(t); notify(t.ws, "chat");
+    if (who.id !== YOU) hand(logger, t, now, who, "Doroko", `#${c.id} "${c.title}" is approved, but its pull request could not be opened: ${e.message.slice(0, 300)}\n\n[If that has passed, try again with work.merge {"card": "${c.id}"}. Never push or commit anything of the person for it, and do not sign in anywhere. If it needs them, tell them in one line what to do, beginning with "CHANNEL:".]`);
+  }).finally(() => looking.delete(key));
+}
 /** A finished card: whoever merges is called, once per revision. One that has nothing to merge only loses its copy. */
 function finish(logger: Logger, t: Thread, c: Card, now: number) {
   const flow = c.flow, latest = flow?.revisions?.at(-1), key = "land:" + t.id + c.id;
   if (!flow || flow.active) return;
+  if (flow.closing && !byPull(t, latest)) { delete flow.closing; delete flow.merging; delete flow.landing; c.state = "done"; c.at = now; t.rev++; chat.kit.save(t); notify(t.ws, "chat"); } // the workspace merges again
   if (latest?.own && flow.landed !== latest.no) {
     if (flow.merging?.no === latest.no || (later.get(key) ?? 0) > now) return;
+    if (byPull(t, latest)) { if (!looking.has(key) && !isDispatching(t.id + ":" + c.id)) pull(logger, t, c, latest, key); return; }
     const who = handoff.merger!(t, c);
     if (who.id !== YOU && !hand(logger, t, c, who, "Doroko", `#${c.id} "${c.title}" is done and approved. Its branch${latest.branch ? " " + latest.branch : ""} in ${latest.name} is not merged yet.\n\n${latest.summary.slice(0, 600)}\n\n[Merge it now with work.merge {"card": "${c.id}"}. Wait only if another card has to go in first. If it says that changes of the person are in the way, never touch those: tell them in one line which files, beginning with "CHANNEL:". Merged: one line to the channel on what is new, beginning with "CHANNEL:".]`)) { later.set(key, now + 30_000); return; }
     later.delete(key); delete flow.landing;
@@ -120,7 +135,7 @@ function finish(logger: Logger, t: Thread, c: Card, now: number) {
 const looking = new Set<string>(), later = new Map<string, number>();
 export function lookAtWork(logger: Logger, now = Date.now()) {
   for (const t of threads.values()) if (isChannel(t) && !t.branch && !isPaused(t)) for (const c of t.board ?? []) {
-    if (c.state === "done") finish(logger, t, c, now);
+    if (c.state === "done" || c.flow?.closing) finish(logger, t, c, now);
     const work = c.flow?.active;
     if (!work || looking.has(work.run) || isDispatching(work.run) || (later.get(work.run) ?? 0) > now) continue;
     looking.add(work.run);

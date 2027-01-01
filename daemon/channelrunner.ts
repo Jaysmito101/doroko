@@ -8,6 +8,7 @@ import { FLOW } from "../shared/channelflow.ts";
 import * as chat from "./agentchat.ts";
 import * as lock from "./agentlock.ts";
 import * as carry from "./carry.ts";
+import type { Pull } from "./cardpr.ts";
 import * as trees from "./cardtrees.ts";
 import { isRepoRoot, runGit } from "./git.ts";
 import type { Logger } from "./log.ts";
@@ -22,7 +23,7 @@ export type JobStatus = {
   state: "waiting" | "running" | "done" | "stopped" | "error";
   thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[]; /** Made in the card's own copy, on this branch. */ own?: true; branch?: string;
 };
-type Stored = JobStatus & { key?: string; commit?: string; landed?: true; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
+type Stored = JobStatus & { key?: string; commit?: string; landed?: true; pr?: Pull; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
 const started = new Map<string, Promise<JobStatus>>();
 type Start = Extract<WorkspaceJob, { do: "start" }>;
 const queued = new Map<string, { job: Start; logger: Logger; at: number; remote: boolean; note?: string }>();
@@ -71,7 +72,7 @@ function save(run: string, data: Stored) {
 }
 function status(run: string): JobStatus {
   const pending = queued.get(run);
-  const { patch: _, key: _key, commit: _commit, landed: _landed, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
+  const { patch: _, key: _key, commit: _commit, landed: _landed, pr: _pr, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
   if (record.state === "running" && !started.has(run) && !record.thread) return { ...record, state: "error", note: "The device restarted before the worker opened." };
   if (record.state === "running" && record.thread && !chat.kit.threads.get(record.thread)?.running) {
     return { ...record, state: "error", note: "The worker ended without saving its result." };
@@ -164,13 +165,15 @@ export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = fa
     chat.tell(record.thread, job.by, job.text);
     return { state: "running", note: "The worker reads it before its next step. If it ends first, its report says so." };
   }
-  if (job.do === "land") {
+  if (job.do === "land" || job.do === "pr") {
     const record = read(job.run);
     if (!record?.ws || !record.key || !record.tree) throw new Error("This revision has no branch of its own");
     if (ownerPolicy().readOnly) throw new Error("This device is read-only");
-    if (record.landed) return { files: 0, conflicts: [] } satisfies trees.Merged;
-    const r = await trees.land(get(record.ws), record.key, { commit: record.commit, tree: record.tree, name: job.name ?? "card" });
-    if (!r.conflicts.length) save(job.run, { ...record, landed: true });
+    if (record.landed) return { files: 0, conflicts: [], ...(record.pr ? { pr: record.pr } : {}) } satisfies trees.Merged;
+    if (job.do === "pr" && !ownerPolicy().gitNetwork) throw new Error("Network Git operations are switched off on the device of this workspace");
+    const w = get(record.ws), rev = { commit: record.commit, tree: record.tree, name: job.name ?? "card" };
+    const r = job.do === "pr" ? await trees.propose(w, record.key, { ...rev, title: job.title, text: job.text }) : await trees.land(w, record.key, rev);
+    if (!r.conflicts.length) save(job.run, { ...record, landed: true, ...(r.pr ? { pr: r.pr } : {}) });
     return r;
   }
   if (job.do === "untree") {
@@ -251,7 +254,7 @@ async function dispatch(logger: Logger, job: Start): Promise<JobStatus> {
 /** What a worker for a card has to know about itself. It once waited for a thread and an answer that could never come. */
 export const workerNote = (by: string) => `[You are the worker of ${by}, an agent in a channel. Nobody reads along here: you cannot post in the channel or its threads, so open none and ask nothing. Do not wait for a review, an approval or an answer: they come after you, on the card. Your work is over with this reply, so finish it completely and leave nothing for later. Your last message is your report, and ${by} brings it to the others. If the task wants a plan or a discussion first, read what you need, change nothing, and end with the complete plan and any open questions. Otherwise do the work, and decide small things yourself. You test it too, nobody does that after you: run the checks and tests it touches, try what you changed the way it is used, and fix what breaks. For something visible, look at it (a screenshot, sent with media.send). Your report says what changed, exactly what you ran and what came out, and what you could not test. Never say it works when you have not seen it work.]\n\n`;
 /** The worker's own copy of the project. */
-const copyNote = (path: string, { branch, clash, dirty }: trees.Copy) => `[You work in your own copy of the project, made for this card: the folder you are in, on the branch ${branch}. All you change there becomes the card's revision, and nothing else does; it is merged when the card is done.${dirty ? ` It starts from the last commit: ${dirty} ${dirty === 1 ? "file" : "files"} in the project's own folder ${dirty === 1 ? "has" : "have"} changes nobody committed, which you do not have. If the task needs them, say so in your report.` : ""} So never change the project's own folder (${path}); read there what the copy lacks, as it has no ignored files: install the packages first if you need them. Do not commit (that happens when you end), and do not switch, make or merge branches or worktrees.${clash ? ` The project has changed since the last revision, and the two do not fit together. Both are in your copy, with conflict markers in: ${clash.slice(0, 30).join(", ")}. Resolve them first, so that both changes still do what they were meant to, and test it.` : ""}]\n\n`;
+const copyNote = (path: string, { branch, clash, dirty }: trees.Copy) => `[You work in your own copy of the project, made for this card: the folder you are in, on the branch ${branch}. All you change there becomes the card's revision, and nothing else does; it goes into the project when the card is done.${dirty ? ` It starts from the last commit: ${dirty} ${dirty === 1 ? "file" : "files"} in the project's own folder ${dirty === 1 ? "has" : "have"} changes nobody committed, which you do not have. If the task needs them, say so in your report.` : ""} So never change the project's own folder (${path}); read there what the copy lacks, as it has no ignored files: install the packages first if you need them. Do not commit (that happens when you end), and do not switch, make or merge branches or worktrees.${clash ? ` The project has changed since the last revision, and the two do not fit together. Both are in your copy, with conflict markers in: ${clash.slice(0, 30).join(", ")}. Resolve them first, so that both changes still do what they were meant to, and test it.` : ""}]\n\n`;
 export async function workspaceCall<T>(logger: Logger, dev: string, job: WorkspaceJob): Promise<T> {
   if (dev === loadConfig().deviceId) return await onWorkspace(logger, job) as T;
   return ask<T>(await openChannel({ id: dev }), { op: "query", q: "workspaceJob", job });

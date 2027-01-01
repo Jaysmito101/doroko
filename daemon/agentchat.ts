@@ -17,8 +17,8 @@ import { clockNote, gapLine, quietBefore } from "./timesense.ts";
 import { mentions as namesAgent } from "../shared/desk.ts";
 import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sentAway, type Emote, undecided } from "../shared/follow.ts";
 import { CAL_LIMITS } from "../shared/calendar.ts";
-import { dropCopy, checkCardFlow } from "./channelflow.ts";
-import { DEFAULT_RULES, type Rules } from "../shared/channelflow.ts";
+import { closes, dropCopy, checkCardFlow } from "./channelflow.ts";
+import { DEFAULT_RULES, type Rules, nextStep } from "../shared/channelflow.ts";
 import { CHANNEL_AGENT, CHANNEL_WS, CARD, withoutQA, boardView, changeBoard, channelName, isChannel, type ChannelWorkspace, type Card, type CardChange, type CardEvent, type CardFile } from "../shared/channel.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
@@ -1263,8 +1263,8 @@ export function cardFile(path: string, name: string): CardFile {
 /** Add, change or (the person) delete a card on a channel's board. */
 export function setCard(t: Thread, c: CardChange, by: CardEvent["by"]): Card[] {
   if (!isChannel(t) || t.branch) throw new Error("only a channel has a board");
-  const before = boardFiles(t), copy = c.remove && t.board?.find((card) => card.id === c.id)?.flow?.copy;
-  try { checkCardFlow(t, t.board?.find((card) => card.id === c.id), c, by); t.board = changeBoard(t.board ?? [], c, by, Date.now(), String((t.cardCount ?? 0) + 1)); if (!c.id) t.cardCount = (t.cardCount ?? 0) + 1; } catch (e) { dropFiles((c.add ?? []).map((f) => f.id)); throw e; }
+  const before = boardFiles(t), had = t.board?.find((card) => card.id === c.id), copy = c.remove && t.board?.find((card) => card.id === c.id)?.flow?.copy;
+  try { checkCardFlow(t, had, c, by); const end = closes(t, had, c, by); t.board = changeBoard(t.board ?? [], end.state ? { ...c, state: end.state } : c, by, Date.now(), String((t.cardCount ?? 0) + 1)); end.after(); if (!c.id) t.cardCount = (t.cardCount ?? 0) + 1; } catch (e) { dropFiles((c.add ?? []).map((f) => f.id)); throw e; }
   if (copy) dropCopy(t.id, c.id!, copy);
   dropFiles(before); // those it no longer has
   t.rev++; save(t); notify(t.ws, "chat");
@@ -1289,7 +1289,7 @@ export async function personsCard(logger: Logger, { thread, who, add = [], ...c 
   catch (e) { dropFiles(files.map((f) => f.id)); throw e; } finally { add.forEach(removeFile); }
   const before = new Set(t.board?.map((x) => x.id)), board = setCard(t, { ...c, ...(files.length ? { add: files } : {}), ...(who === undefined ? {} : { who: to ?? (who ? { id: YOU, name: "You" } : null) }) }, { id: YOU, name: "You" });
   const card = board.find((x) => c.id ? x.id === c.id : !before.has(x.id));
-  if (to && card && card.state !== "done" && card.state !== "cancelled" && had?.who?.id !== to.id)
+  if (to && card && card.state !== "done" && card.state !== "cancelled" && had?.who?.id !== to.id && !(nextStep(card, t.channelRules ?? DEFAULT_RULES, board)?.kind === "wait"))
     await converse(logger, { ws: t.ws, agent: t.agent, thread: t.id, participate: true, tag: [to.id], images: (card.files ?? []).filter((f) => f.kind === "image" && f.size <= LIMITS.imageBytes).slice(0, LIMITS.inlineImages).map((f) => f.id), prompt: `@${handleOf(to.name)} card #${card.id} on the board is yours: "${card.title}"${card.note ? `\n\n${card.note}` : ""}${card.files?.length ? `\n\nFiles on the card: ${card.files.map((f) => f.name).join(", ")}` : ""}` });
   return { board: boardView(board, t.channelRules) };
 }

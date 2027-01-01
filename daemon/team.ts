@@ -6,7 +6,7 @@ import { isPollId, pollChange, pollText } from "../shared/poll.ts";
 import { allPolls, changePoll } from "./polls.ts";
 import { channelFlow } from "./channelflow.ts";
 import { DEFAULT_RULES } from "../shared/channelflow.ts";
-import { CARD, type CardChange, type CardFile, type Priority, boardText, eventText, isCardState, isChannel, isPriority } from "../shared/channel.ts";
+import { cardIds, CARD, type CardChange, type CardFile, type Priority, boardText, eventText, isCardState, isChannel, isPriority } from "../shared/channel.ts";
 import { EMOTES, FOLLOW, REACTIONS, YOU, isEmote, reacted } from "../shared/follow.ts";
 import { line } from "../shared/lessons.ts";
 import { handleOf, refOf } from "../shared/persona.ts";
@@ -187,9 +187,10 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (!hit) throw new ApiError(404, card ? `that card has ${card.files?.length ? `these files: ${card.files.map((f) => f.name).join(", ")}` : "no files"}` : "that card is not on the board (any more)");
       return { id: hit.id, name: hit.name, size: hit.size };
     },
-    board: async ({ who: whose, file, name, ...input }) => {
+    board: async ({ who: whose, file, name, after, ...input }) => {
       open();
       const root = channelOf(), me = personas.get(who.persona!)!, c: CardChange = input;
+      if (after !== undefined) { const l = cardIds(after); if (!l) throw new ApiError(400, `"after" has the numbers of at most ${CARD.after} cards, as in "3, 5", or "none"`); c.after = l; }
       if (file !== undefined) {
         if (c.id ? !root.board?.some((x) => x.id === c.id) : !c.title) throw new ApiError(404, "say which card the file goes on: its id, or a title for a new one");
         if (!who.file) throw new ApiError(409, "files cannot be added from here");
@@ -199,7 +200,7 @@ export function team(logger: Logger, t: Thread, turnId: () => string, who: Who, 
       if (c.id && whose === undefined && Object.entries(c).every(([k, x]) => k === "id" || x === undefined)) { // only looking at one
         const one = root.board?.find((x) => x.id === c.id); if (!one) throw new ApiError(404, "that card is not on the board (any more)");
         const said = (n: { id: string; name: string }) => n.id === YOU ? "The person" : n.name;
-        return `${boardText([one], { done: 1, cancelled: 1, note: CARD.note, max: 9000 })}\n\nWhat happened to it:\n${(one.log ?? []).slice(-25).map((e) => `- ${new Date(e.at).toISOString().slice(0, 16).replace("T", " ")} ${said(e.by)} ${eventText(e).replace("gave it to You", "took it")}${e.text ? `: ${line(e.text, 200)}` : ""}`).join("\n")}`;
+        return `${boardText([one], { of: root.board, rules: root.channelRules ?? DEFAULT_RULES, done: 1, cancelled: 1, note: CARD.note, max: 9000 })}\n\nWhat happened to it:\n${(one.log ?? []).slice(-25).map((e) => `- ${new Date(e.at).toISOString().slice(0, 16).replace("T", " ")} ${said(e.by)} ${eventText(e).replace("gave it to You", "took it")}${e.text ? `: ${line(e.text, 200)}` : ""}`).join("\n")}`;
       }
       if (whose !== undefined || Object.values(c).some((x) => x !== undefined)) {
         const had = root.board?.find((x) => x.id === c.id), q = whose?.trim().replace(/^@/, "").toLowerCase(), here = desks.presenceOf(root);
@@ -294,7 +295,7 @@ export async function asked(h: TeamHooks, v: { do?: unknown; input?: unknown }):
   if (v.do === "wait") return h.wait(text(i.id, 60), sec);
   if (v.do === "board") {
     if (i.state !== undefined && !isCardState(i.state) || i.priority !== undefined && !isPriority(i.priority)) throw new Error("invalid request");
-    return h.board({ ...(i.id === undefined ? {} : { id: text(i.id, 10) }), ...(i.priority === undefined ? {} : { priority: i.priority as Priority }), ...(i.title === undefined ? {} : { title: text(i.title, CARD.title) }), ...(i.note === undefined ? {} : { note: i.note === "" ? "" : text(i.note, CARD.note) }), ...(i.state === undefined ? {} : { state: i.state }), ...(i.who === undefined ? {} : { who: text(i.who, 60) }), ...(i.file === undefined ? {} : { file: text(i.file, 16), name: text(i.name, 200) }) });
+    return h.board({ ...(i.id === undefined ? {} : { id: text(i.id, 10) }), ...(i.priority === undefined ? {} : { priority: i.priority as Priority }), ...(i.title === undefined ? {} : { title: text(i.title, CARD.title) }), ...(i.note === undefined ? {} : { note: i.note === "" ? "" : text(i.note, CARD.note) }), ...(i.state === undefined ? {} : { state: i.state }), ...(i.who === undefined ? {} : { who: text(i.who, 60) }), ...(i.after === undefined ? {} : { after: text(i.after, 150) }), ...(i.file === undefined ? {} : { file: text(i.file, 16), name: text(i.name, 200) }) });
   }
   if (v.do === "poll") {
     const change = pollChange(i), only = Object.keys(i).every((k) => k === "id") && (i.id === undefined || isPollId(i.id));

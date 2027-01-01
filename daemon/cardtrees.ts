@@ -4,6 +4,7 @@ import * as lock from "./agentlock.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { eol, snapshot } from "./carry.ts";
 import { exec, isRepoRoot, operation, runGit } from "./git.ts";
+import * as pr from "./cardpr.ts";
 import type { Logger } from "./log.ts";
 import { configDir } from "./paths.ts";
 import { isInside } from "./policy.ts";
@@ -13,7 +14,7 @@ import { get, type Workspace } from "./workspaces.ts";
  * Every card has its own branch, checked out in its own copy of the project: a Git worktree in Doroko's folder. The branch starts at the last commit of the
  * workspace; each worker's changes become a commit on it. Its workers change only that copy, so a revision holds only their work and cards run side by
  * side. When the card is done, the channel's coordinator merges the approved revision into the branch the card started from (never a push), and the copy
- * and the branch are deleted. A merge that does not fit touches nothing: the copy is brought up to date for the next worker, with the conflicts marked.
+ * and the branch are deleted. Or it is pushed to GitHub as a pull request (cardpr.ts): then only the copy goes, as the branch is needed if more is asked for there. A merge that does not fit touches nothing: the copy is brought up to date for the next worker, with the conflicts marked.
  */
 type Meta = {
   ws: string; at: number;
@@ -22,11 +23,13 @@ type Meta = {
   /** The commit its changes are counted from. */ base: string;
   /** Its last commit. */ tip: string;
   /** It did not fit the workspace in these files. */ clash?: string[];
+  /** The commit it has to fit, when that is not the branch here. */ to?: string;
+  /** Its last commit that went into a pull request. */ pr?: string;
   /** From 0.5.47: the commit of the revision it had then. */ first?: string;
   /** It is merged: only the folder and the branch may be left. */ over?: true;
 };
 export type Copy = { path: string; branch: string; /** What its changes are counted from. */ head: string; tree: string; /** Files with conflicts to resolve. */ clash?: string[]; /** Changes in the workspace nobody committed: they are not in the copy. */ dirty: number };
-export type Merged = { files: number; conflicts: string[]; /** The merge. */ commit?: string; /** Where it went. */ into?: string; /** The branch stays: it has more than what was approved. */ kept?: string };
+export type Merged = { files: number; conflicts: string[]; /** The merge. */ commit?: string; /** Where it went. */ into?: string; /** The branch stays: it has more than what was approved. */ kept?: string; /** The pull request it is in. */ pr?: pr.Pull };
 /** Its folder is deep, and packages make it deeper than Windows takes by default. */
 const LONG = ["-c", "core.longpaths=true"];
 const SLOW = 180_000, IDLE = 30 * 24 * 3600_000, OID = /^[0-9a-f]{40,64}$/;
@@ -124,6 +127,7 @@ export const prepare = (w: Workspace, key: string, name: string): Promise<Copy |
     m = await upgrade(w, key, name);
     if (existsSync(path)) await runGit(path, [...LONG, ...await eol(path), "reset", "-q", "--hard"], { timeout: SLOW }); // all of it is on the branch
   }
+  if (m?.pr && !existsSync(path) && await within(w.path, m.pr, head)) { await gone(w, key); m = undefined; } // its pull request was merged
   if (!m || m.over) {
     const branch = await freeName(w, key, name), from = await here(w.path);
     await add(w, path, ["--no-track", "-b", branch, path, head]);
@@ -135,13 +139,14 @@ export const prepare = (w: Workspace, key: string, name: string): Promise<Copy |
     }
     if (m.clash) {
       m = await save(path, m, (await snapshot(path)).tree);
-      const to = (m.from && await commitOf(w.path, ref(m.from))) || head, r = await merge(w.path, m.tip, to);
+      const to = m.to && await commitOf(w.path, m.to) || (m.from && await commitOf(w.path, ref(m.from))) || head, r = await merge(w.path, m.tip, to);
       const tip = await commit(path, r.tree, [m.tip, to], `Merge ${m.from ?? short(to)} into ${m.branch}${r.clash.length ? "\n\nWith conflicts, resolved in the next commit." : ""}`);
       await runGit(path, [...LONG, ...await eol(path), "reset", "-q", "--hard", tip], { timeout: SLOW });
-      const { clash: _, ...rest } = m;
+      const { clash: _, to: _to, ...rest } = m;
       m = { ...rest, base: to, tip }; marked = r.clash;
     }
-    m = { ...m, name, at: Date.now() };
+    const { pr: _pr, ...rest } = m;
+    m = { ...rest, name, at: Date.now() };
   }
   write(w.id, key, m);
   const dirty = (await runGit(w.path, [...await eol(w.path), "status", "--porcelain", "-z", "--no-renames"], { timeout: SLOW })).split("\0").filter(Boolean).length;
@@ -192,6 +197,49 @@ export const land = (w: Workspace, key: string, rev: { commit?: string; /** Of a
   const kept = await gone(w, key).catch(() => undefined); // a program may still have it open: tidy() comes back for it
   return { ...out, ...(kept ? { kept } : {}) };
 });
+/** The card is finished: the approved commit becomes a pull request for the branch the card started from, or goes into the one it has. Nothing changes in the workspace. */
+export const propose = (w: Workspace, key: string, rev: { commit?: string; tree?: string; name: string; title: string; text: string }): Promise<Merged> => inTurn(w.id, async () => {
+  let m = read(w.id, key);
+  if (!m) throw new Error("the card's copy is missing on this device");
+  if (m.over) { await gone(w, key).catch(() => {}); return { files: 0, conflicts: [] }; } // it was merged before
+  if (lock.active(lockOf(key))) throw new Error("a worker is still on it");
+  if (!m.branch) m = await upgrade(w, key, rev.name, rev.tree);
+  if (m.clash && !rev.commit) return { files: 0, conflicts: m.clash };
+  const approved = rev.commit ?? m.first;
+  if (!approved) throw new Error("this revision has no commit");
+  const hub = await pr.hubOf(w.path, m.from), { main } = await pr.reach(hub), into = m.from ?? main, onto = await pr.fetchBase(w.path, hub, into);
+  // Commits the person has not pushed would be published with it, and nobody approved those here.
+  const ahead = Number((await runGit(w.path, ["rev-list", "--count", m.base, "^" + onto])).trim());
+  if (ahead) throw new Error(`${into} has ${ahead} ${ahead === 1 ? "commit" : "commits"} that ${ahead === 1 ? "is" : "are"} not on GitHub, and the pull request would publish ${ahead === 1 ? "it" : "them"} too: push ${into} first`);
+  let out: Merged;
+  if (await within(w.path, approved, onto)) out = { files: 0, conflicts: [], into };
+  else {
+    const r = await merge(w.path, onto, approved);
+    if (r.clash.length) { write(w.id, key, { ...m, clash: r.clash, to: onto, at: Date.now() }); return { files: 0, conflicts: r.clash }; }
+    const files = (await runGit(w.path, ["diff", "--name-only", "--no-renames", "-z", onto, r.tree], { timeout: SLOW })).split("\0").filter(Boolean);
+    await pr.push(w.path, hub, approved, m.branch);
+    out = { files: files.length, conflicts: [], commit: short(approved), into, pr: await pr.request(hub, { branch: m.branch, into, title: pr.forGitHub(rev.title, w.path), text: pr.forGitHub(rev.text, w.path) }) };
+  }
+  write(w.id, key, { ...m, pr: approved, at: Date.now() });
+  await closeCopy(w, key).catch(() => {}); // a program may still have it open: tidy() comes back for it
+  return out;
+});
+/** Only the folder goes; all that is in it is on the branch. */
+async function closeCopy(w: Workspace, key: string) {
+  const m = read(w.id, key), path = placeOf(w.id, key);
+  if (!m || !existsSync(path)) return;
+  write(w.id, key, { ...await save(path, m, (await snapshot(path)).tree), at: m.at });
+  await wipe(w, path);
+}
+/** What is left of a card with a pull request: its branch goes once it is merged, or after a month, as GitHub has it. Not when it has more than that. */
+async function afterPull(w: Workspace, key: string, now: number): Promise<boolean> {
+  await closeCopy(w, key);
+  const m = read(w.id, key)!, tip = await commitOf(w.path, ref(m.branch));
+  if (tip && (tip !== m.pr || now - m.at < IDLE && !(await within(w.path, tip, m.from && await commitOf(w.path, ref(m.from)) || "HEAD")))) return false;
+  if (tip) await runGit(w.path, ["update-ref", "-d", ref(m.branch), tip]);
+  rmSync(placeOf(w.id, key) + ".json", { force: true });
+  return true;
+}
 /** The folder, then the branch, unless it has something that is nowhere else. Gives the name of a branch that stays. */
 async function gone(w: Workspace | undefined, key: string, ws = w!.id): Promise<string | undefined> {
   const m = read(ws, key), path = placeOf(ws, key);
@@ -215,10 +263,11 @@ export async function tidy(logger: Logger, now = Date.now()) {
   try { folders = readdirSync(home()); } catch { return; }
   for (const ws of folders) for (const f of readdirSync(join(home(), ws)).filter((x) => /^[0-9a-f]{16}\.json$/.test(x))) {
     const key = f.slice(0, 16), m = read(ws, key), path = placeOf(ws, key);
-    if (!m || !m.over && (now - m.at < IDLE || !existsSync(path)) || lock.active(lockOf(key))) continue;
+    if (!m || !m.over && !m.pr && (now - m.at < IDLE || !existsSync(path)) || lock.active(lockOf(key))) continue;
     try {
       await inTurn(ws, async () => {
         let w: Workspace | undefined; try { w = get(ws); } catch { if (!m.over) return; /* the workspace was removed from Doroko, the work stays */ }
+        if (m.pr && !m.over) { if (w && read(ws, key)?.pr && !lock.active(lockOf(key)) && await afterPull(w, key, now)) logger.info(`the branch of ${ws}/${key} was deleted`); return; }
         if (m.over) { await gone(w, key, ws); logger.info(`the copy ${ws}/${key} was deleted`); return; }
         write(ws, key, { ...await save(path, m, (await snapshot(path)).tree), at: m.at });
         await wipe(w, path);

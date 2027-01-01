@@ -46,3 +46,16 @@ test("an older state value round-trips without being coerced", () => {
   const edited = changeBoard(persisted.board, { id: "1", note: "Details remain editable" }, by, 2, "2");
   expect(edited[0]).toMatchObject({ state: "cancelled", note: "Details remain editable" });
 });
+
+test("a card waits for others until they are done and merged, and never in a circle", async () => {
+  const { nextStep } = await import("./channelflow.ts"), { cardIds } = await import("./channel.ts"), ann = { id: "ab".repeat(8), name: "Annika" }, rules = { reviews: 0, owner: false, reviewers: [] };
+  let b: Card[] = []; const put = (c: Parameters<typeof changeBoard>[1]) => { b = changeBoard(b, c, ann, b.length + 1, String(b.length + 1)); }, card = (id: string) => b.find((c) => c.id === id)!, next = (id: string) => nextStep(card(id), rules, b);
+  put({ title: "one", who: ann }); put({ title: "two", who: ann, after: ["1"] }); put({ title: "three", after: ["2", "1", "2"] });
+  expect([card("3").after, next("2")!.text, next("3")]).toEqual([["1", "2"], "Waits for #1", { kind: "wait", who: [], text: "Waits for #1, #2" }]);
+  expect(() => put({ id: "1", after: ["3"] })).toThrow("#3 waits for #1 already"); expect(() => put({ id: "1", after: ["1"] })).toThrow("itself"); expect(() => put({ id: "1", after: ["9"] })).toThrow("#9 is not on the board");
+  put({ id: "1", state: "done" }); expect([next("2")!.kind, next("3")!.text]).toEqual(["start", "Waits for #2"]);
+  card("1").flow = { revisions: [{ no: 1, own: true } as any] }; expect(next("2")!.kind).toBe("wait"); card("1").flow!.landed = 1; expect(next("2")!.kind).toBe("start"); // done is not merged yet
+  put({ id: "2", state: "cancelled" }); expect(next("3")!.text).toBe("Waits for #2, which was cancelled"); put({ id: "3", after: ["1"] }); expect(next("3")!.kind).toBe("assign"); expect(card("3").log!.at(-1)!.what).toBe("made it wait for #1");
+  put({ id: "1", remove: true }); expect(card("3")).not.toHaveProperty("after");
+  expect([cardIds("3, #5 3"), cardIds("none"), cardIds(""), cardIds("all")]).toEqual([["3", "5"], [], null, null]);
+});

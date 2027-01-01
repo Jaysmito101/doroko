@@ -29,13 +29,14 @@ const spent = (c: Card, next: Next) => next.kind === "changes" && c.flow!.revisi
 
 /** Whom to remind of a card now, if anybody. */
 export function due(t: Thread, c: Card, now: number): { to: Actor; next: Next; n: number } | undefined {
-  const next = nextStep(c, rulesOf(t)), lead = leadOf(t);
-  if (!next || ["run", "approve"].includes(next.kind) || now - c.at > WAIT.old) return;
+  const next = nextStep(c, rulesOf(t), t.board), lead = leadOf(t);
+  const since = Math.max(c.at, ...(c.after ?? []).map((id) => t.board!.find((x) => x.id === id)?.at ?? 0)); // free since the last of them
+  if (!next || ["run", "approve"].includes(next.kind) || next.kind === "wait" && !/cancelled$/.test(next.text) || now - since > WAIT.old) return;
   const step = stepOf(c, next), n = c.flow?.nudged?.step === step ? c.flow.nudged.n : 0, at = c.flow?.thread ? threads.get(c.flow.thread) : undefined, last = at?.turnList.at(-1);
   if (n >= NUDGES || last?.state === "running" || next.who.some((x) => x.id === YOU)) return;
-  const quiet = now - Math.max(c.at, n ? c.flow!.nudged!.at : 0, last ? last.postedAt ?? last.endedAt : 0);
+  const quiet = now - Math.max(since, n ? c.flow!.nudged!.at : 0, last ? last.postedAt ?? last.endedAt : 0);
   if (next.kind === "assign") return lead && !n && quiet >= WAIT.assign ? { to: lead, next, n: NUDGES - 1 } : undefined; // once: a list of things for later is no trouble
-  const wait = n === 0 ? last?.state === "stopped" ? WAIT.stopped : next.kind === "start" ? WAIT.start : WAIT.still : n === 1 ? WAIT.lead : WAIT.person;
+  const wait = n === 0 ? last?.state === "stopped" ? WAIT.stopped : next.kind === "start" ? c.after?.length && since > c.at ? 0 : WAIT.start : WAIT.still : n === 1 ? WAIT.lead : WAIT.person;
   if (quiet < wait) return;
   const doer = next.who.find((x) => member(t, x.id));
   if (spent(c, next)) return { to: doer ?? lead ?? NOBODY, next, n: NUDGES - 1 };
@@ -55,16 +56,17 @@ function stands(c: Card): string {
   ].join("\n\n");
 }
 const DO: Record<Next["kind"], (c: Card) => string> = {
+  wait: (c) => `That card never ends. If the work still makes sense, take it off with chat.board {"id": "${c.id}", "after": the others or "none"}; if not, cancel this one too.`,
   run: () => "", approve: () => "", assign: () => "",
   start: (c) => `Start it now with work.start {"card": "${c.id}", "task"}.`,
   work: (c) => `Go on now with work.start {"card": "${c.id}", "task"}, or finish the card if there is nothing left to do.`,
   changes: (c) => `Fix it now with work.start {"card": "${c.id}", "task": all that has to change}, or say what you see differently.`,
   review: (c) => `Read it with work.look {"card": "${c.id}"} and decide now with work.review {"card": "${c.id}", "pass", "text"}.`,
-  merge: (c) => `Merge it now with work.merge {"card": "${c.id}"}. Changes of the person that are in the way are theirs: never touch them.`,
+  merge: (c) => c.flow?.closing || c.flow?.merging?.pr ? `Its pull request could not be opened. Try again with work.merge {"card": "${c.id}"}; if it needs the person, tell them what to do.` : `Merge it now with work.merge {"card": "${c.id}"}. Changes of the person that are in the way are theirs: never touch them.`,
   finish: (c) => `Look it over with work.look {"card": "${c.id}"}, set the card to done and tell the channel in a line what is new, beginning with "CHANNEL:".`,
 };
 function words(c: Card, x: { to: Actor; next: Next; n: number }): string {
-  const mine = x.next.who.some((w) => w.id === x.to.id), known = stands(c), head = `#${c.id} "${c.title}" stands still. ${x.next.text}.${known ? `\n\n${known}` : ""}\n\n`;
+  const mine = x.next.who.some((w) => w.id === x.to.id), known = stands(c), head = `${x.next.kind === "start" && !x.n && c.after?.length ? `#${c.id} "${c.title}" can start: ${c.after.map((y) => "#" + y).join(", ")} ${c.after.length === 1 ? "is" : "are"} done` : `#${c.id} "${c.title}" stands still`}. ${x.next.text}.${known ? `\n\n${known}` : ""}\n\n`;
   if (spent(c, x.next)) return `${head}[This went round too often, so start nothing. Tell the person in one or two lines what keeps failing and what they have to decide, beginning with "CHANNEL:".]`;
   if (x.n >= NUDGES - 1) return `${head}[It was brought up before and nothing came of it. ${mine ? DO[x.next.kind](c) + " If you cannot, t" : "If you can get it going, do. Otherwise t"}ell the person in one or two lines what is in the way and what you need from them, beginning with "CHANNEL:". You are not reminded again.]`;
   if (mine) return `${head}[You are next. ${DO[x.next.kind](c)} If something is in the way, say here in a line what, and @name whoever can help. If the person said to wait with this, answer (no reply).]`;
@@ -92,7 +94,7 @@ export function followUp(logger: Logger, now = Date.now()) {
     if (!lead || !loose.length || busy.has(lead.id) || called.has(lead.id)) continue;
     called.add(lead.id);
     const some = loose.slice(0, 10);
-    for (const c of some) mark(t, c, nextStep(c, rulesOf(t))!, NUDGES, now);
+    for (const c of some) mark(t, c, nextStep(c, rulesOf(t), t.board)!, NUDGES, now);
     try {
       desks.call(logger, t, lead.id, { from: "Doroko", said: "", prompt: `Nobody has ${some.length === 1 ? "this card" : "these cards"} yet:\n${some.map((c) => `- #${c.id} ${c.title}${c.note ? ` (${c.note.replace(/\s+/g, " ").slice(0, 160)})` : ""}`).join("\n")}\n\n[You coordinate this channel. Give each to whoever fits best (chat.board {"id", "who"}) and tell them here in one message with their @name what to begin with. What is meant for later stays as it is. If none is for now, answer (no reply).]` });
     } catch (e) { logger.warn(`channel ${t.id}: the coordinator was not called: ${(e as Error).message}`); }
@@ -101,7 +103,7 @@ export function followUp(logger: Logger, now = Date.now()) {
 /** The person wants it to go on now: whoever is next is called again, from the beginning. */
 handoff.nudge = (logger, t, c) => {
   resume(logger, t);
-  const next = nextStep(c, rulesOf(t)); if (!next) return false;
+  const next = nextStep(c, rulesOf(t), t.board); if (!next) return false;
   delete c.flow?.nudged;
   if (next.kind === "review" && !next.who.length) return onward(logger, t, c, "Doroko").length > 0;
   const to = next.who.find((x) => x.id !== YOU && member(t, x.id)) ?? leadOf(t);

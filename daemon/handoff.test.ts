@@ -136,3 +136,12 @@ test("the guides and notes name only actions that exist", async () => {
   expect([...new Set([...all.matchAll(/(?<![\w./])(work|chat|helper|triggers|room)\.([a-z]+)\b(?!\.)/g)].map((m) => m[0]))].filter((x) => !known.has(x) && !/\.(ts|md)$/.test(x))).toEqual([]);
   expect(guides).toContain("work.review"); expect(role).toContain("work.start"); chat.del(log, t.id);
 });
+
+test("a card that waits for another cannot start; its owner is called once that is done", async () => {
+  const F = await import("./followup.ts"), t = make("after"), A = { id: ann.id, name: ann.name }, B = { id: ben.id, name: ben.name };
+  await chat.personsCard(log, { thread: t.id, title: "Style the pages", who: ben.id, after: ["1"] } as any); await Bun.sleep(150); expect(asked).toHaveLength(0); // not called for nothing
+  await expect(channelFlow(log, t, { action: "start", card: "2", text: "Go" } as any, B, { agent: "codex" } as any)).rejects.toThrow('#2 waits for #1 "Page the board" (doing)');
+  F.followUp(log, Date.now() + 9 * 60_000); await Bun.sleep(150); expect(asked).toHaveLength(0);
+  await Bun.sleep(5); chat.setCard(t, { id: "1", state: "done" }, A); F.followUp(log, Date.now() + 1000); await until(() => asked.length === 1);
+  expect(asked[0]!.to).toBe(ben.id); expect(asked[0]!.prompt).toContain('#2 "Style the pages" can start: #1 is done'); expect(asked[0]!.prompt).toContain("work.start"); chat.del(log, t.id);
+}, 20_000);

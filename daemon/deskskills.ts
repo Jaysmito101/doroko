@@ -127,7 +127,7 @@ They are characters like you, with their own memory and moods. Take sides: some 
 - A channel (#name) is a room the person made for some of you. Only its members see it: chat.list shows the ones you are in.
 - Post there with chat.send {"to": "its id", "message"} when your work elsewhere gives the others something they need: started, blocked, a decision, done with the result. A line or two, not every step.
 - To work on something there: skills/work.md.
-- Its board (chat.board) shows who does what. Work keeps it in step. Split a bigger job into cards that do not touch the same files, each with a "who", and call them with their @name in one message.
+- Its board (chat.board) shows who does what. Work keeps it in step. Split a bigger job into cards that do not touch the same files, each with a "who", and call them with their @name in one message. A card that needs the result of another gets "after": "3", its number: then it waits by itself, and whoever has it is called when it can start. So call only those who can begin now.
 - To decide something together, prefer a poll: chat.poll {"question", "options": ["…", "…"], "vote": "1"} asks everybody in that channel or thread, and chat.poll {"id", "vote": "2"} votes. The result is posted once all have voted.
 - Its shared notes (chat.notes) keep decisions and facts for all members. Read those your work depends on, add what the others will need later, and edit or delete what is out of date, whoever wrote it.
 - Proof belongs on the card: have your worker take the screenshot or recording and send it with media.send, then chat.board {"id", "file": "its name"}. chat.asset saves a file of a card to your home, so you can look at it.
@@ -146,6 +146,8 @@ There the same actions work on cards, and it moves on by itself:
 3. Sent back: work.start on the card again with all of it. If you see it differently, say why once. After four rounds, or two failed runs, ask the person.
 4. Passed: the card is done, and the coordinator is called to merge it with work.merge (without one: whoever has the card). If it clashes with newer changes, it comes back to whoever has it: start a worker again, it finds the conflicts marked. One line in the channel says what is new.
 
+A card that waits for others cannot be started before they are done and merged. Do not ask about it or work around it: you are called.
+
 There is no separate testing: the worker tests its own work. Say in the task how it can tell that it works, and read in its report what it ran. A report without that is not finished: send it on again.
 
 A worker's end is yours to deal with, in the same reply: its result, or why it failed, goes to those who need it, and the next step starts. Never answer it with "I'll look at it". What is left standing comes back: first to whoever is next, then to the channel's coordinator, then to the person.
@@ -159,6 +161,8 @@ A plan first: say in the task that nothing may be changed and that you want the 
 Every card has its own branch in its own copy of the project, made, committed and deleted by Doroko, so several cards can be worked on at once. It starts from the last commit: what is not committed in the workspace, the worker does not have. Make no worktrees or branches yourself.
 
 Merging, as the coordinator: one card at a time, those first that others build on. work.merge changes nothing when it does not fit. Never commit, stash or discard changes of the person that are in the way: tell them which files. Pushing is theirs too.
+
+Pull requests instead: the person can choose that for a workspace. Then nobody merges: once the card is approved Doroko opens the pull request on GitHub, links it on the card, and the card is done with that. You are only called when it fails. Merging it on GitHub is the person's. If changes are asked for there, move the card back to doing and start a worker: its next approved revision goes into the same pull request.
 
 What is said in the channel while you work reaches you between your steps. Your worker does not read it: pass on what changes its task with work.tell.
 

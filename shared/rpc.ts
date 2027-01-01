@@ -84,7 +84,7 @@ export const SPEED_MAX_BYTES = 8 * 1024 * 1024;
 
 export const RPC_TIMEOUT_MS: Record<string, number> = {
   "net.speed": 90_000,
-  "channel.flow": 180_000, "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.carry.look": 60_000, "git.carry.find": 60_000, "git.carry.pack": 180_000, "git.carry.push": 240_000, "git.carry.drop": 70_000, "git.carry.apply": 300_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
+  "channel.flow": 180_000, "desktop.monitors": 30_000, "git.fetch": 90_000, "git.pull": 90_000, "git.push": 90_000, "git.carry.look": 60_000, "git.pr.ready": 60_000, "git.carry.find": 60_000, "git.carry.pack": 180_000, "git.carry.push": 240_000, "git.carry.drop": 70_000, "git.carry.apply": 300_000, "git.submodule.add": 180_000, "git.submodule.init": 300_000, "git.submodule.update": 300_000,
   "git.commit": 60_000, "agents.usage": 90_000, "agents.detect": 30_000, "agent.models": 90_000, "continuous.start": 90_000, "continuous.approve": 240_000, "continuous.publish": 90_000, "continuous.patch.edit": 120_000, "workspace.storage": 180_000, "workspace.git.maintain": 620_000, "tools.run": 610_000, "chat.send": 30_000, "chat.queue.send": 30_000, "chat.undo": 60_000, "chat.checkpoint.restore": 180_000, "chat.secret": 30_000, "desktop.start": 60_000, "chat.export": 60_000, "chat.import": 60_000, "chat.native.list": 30_000, "chat.native.import": 60_000, "e2e.rpc": 620_000, "peer.open": 30_000, "peer.rpc": 170_000,
 };
 export const RPC_DEFAULT_TIMEOUT_MS = 20_000;
@@ -291,6 +291,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (!Array.isArray(p.choices) || p.choices.length < 1 || p.choices.length > 500 || !p.choices.every((c) => c === "ours" || c === "theirs" || c === "both")) return null;
       return { ws: w, path, choices: p.choices }; // block by block: the caller only ever picks sides, never supplies content
     }
+    case "git.pr.ready": { const w = ws(); return w ? { ws: w } : null; } // can finished cards become pull requests?
     case "git.carry.look": { // the files of a handover (shared/carry.ts)
       const w = ws(), branch = p.branch === undefined || p.branch === "" ? "" : refName(p.branch);
       if (!w || branch === null) return null;
@@ -580,9 +581,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         const label = (x: unknown, max: number): x is string => typeof x === "string" && !!x.trim() && x.length <= max && !CTRL.test(x);
         for (const w of p.workspaces) {
           if (!isObj(w) || typeof w.dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(w.dev) || typeof w.ws !== "string" || !ID.test(w.ws)
-            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role)) || w.direct !== undefined && w.direct !== true
+            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role)) || w.direct !== undefined && w.direct !== true || w.pr !== undefined && w.pr !== true
             || workspaces.some((x) => x.dev === w.dev && x.ws === w.ws)) return null;
-          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}), ...(w.direct ? { direct: true as const } : {}) });
+          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}), ...(w.direct ? { direct: true as const } : w.pr ? { pr: true as const } : {}) });
         }
       }
       const rules = p.rules === undefined ? undefined : flowRules(p.rules);
@@ -610,8 +611,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       if (p.title === undefined ? !card : typeof p.title !== "string" || !p.title.trim() || p.title.length > CARD.title || CTRL.test(p.title)) return null;
       if (p.note !== undefined && (typeof p.note !== "string" || p.note.length > CARD.note || /[\x00-\x08\x0b-\x1f\x7f]/.test(p.note))) return null;
       if (p.state !== undefined && !isCardState(p.state) || p.priority !== undefined && p.priority !== null && !isPriority(p.priority)) return null;
+      if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= CARD.after && p.after.every((x) => typeof x === "string" && /^[1-9]\d{0,8}$/.test(x)))) return null; // the cards it waits for
       if (p.who !== undefined && p.who !== "" && p.who !== YOU && !(typeof p.who === "string" && HEX16.test(p.who))) return null;
-      return { thread: p.thread, ...(card ? { id: card } : {}), ...(p.title === undefined ? {} : { title: p.title }), ...(p.note === undefined ? {} : { note: p.note }), ...(p.state === undefined ? {} : { state: p.state }), ...(p.priority === undefined ? {} : { priority: p.priority }), ...(p.who === undefined ? {} : { who: p.who }), ...(add.length ? { add } : {}), ...(drop.length ? { drop } : {}) };
+      return { thread: p.thread, ...(card ? { id: card } : {}), ...(p.title === undefined ? {} : { title: p.title }), ...(p.note === undefined ? {} : { note: p.note }), ...(p.state === undefined ? {} : { state: p.state }), ...(p.priority === undefined ? {} : { priority: p.priority }), ...(p.who === undefined ? {} : { who: p.who }), ...(p.after === undefined ? {} : { after: p.after }), ...(add.length ? { add } : {}), ...(drop.length ? { drop } : {}) };
     }
     case "chat.agentsOut": return typeof p.thread === "string" && HEX16.test(p.thread) && typeof p.out === "boolean" ? { thread: p.thread, out: p.out } : null;
     case "persona.vote":

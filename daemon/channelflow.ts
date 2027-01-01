@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Merged } from "./cardtrees.ts";
 import { LIMITS, type Thread } from "../shared/agentchat.ts";
 import { boardText, isChannel, type Card, type ChannelWorkspace } from "../shared/channel.ts";
-import { blockers, DEFAULT_RULES, FLOW, type Actor, type Coding, type FlowInput, type Review, type Revision, type Work } from "../shared/channelflow.ts";
+import { blockers, waitsFor, DEFAULT_RULES, FLOW, PULL_URL, type Actor, type CardFlow, type Coding, type FlowInput, type Review, type Revision, type Work } from "../shared/channelflow.ts";
 import { allPolls } from "./polls.ts";
 import { YOU } from "../shared/follow.ts";
 import type { CarryResult } from "../shared/carry.ts";
@@ -71,13 +71,32 @@ function allowed(t: Thread, by: Actor, revision: Revision) {
   if (by.id === revision.by.id || (list?.length && !list.includes(by.id))) throw new Error("This revision needs somebody else to review it");
 }
 
+/** Whether a revision goes into the project by a pull request, as chosen for its workspace. */
+export const byPull = (t: Thread, r?: Revision) => !!r?.own && !!t.channelWorkspaces?.some((w) => w.dev === r.dev && w.ws === r.ws && w.pr);
+/** Somebody finishes a card: with a pull request to come it waits in Review, and is done once that is open. Any other move calls that off. Gives the change to make, and what to do once it is made. */
+export function closes(t: Thread, c: Card | undefined, a: { state?: Card["state"]; remove?: true }, by: Actor): { state?: "review"; after(): void } {
+  const flow = c?.flow, latest = flow?.revisions?.at(-1);
+  if (a.state === "done" && flow && latest && c.state !== "done" && flow.landed !== latest.no && byPull(t, latest)) return { state: "review", after() { close(flow, by); } };
+  return { after() { if (flow?.closing && a.state !== undefined) reopen(flow); } };
+}
+function close(flow: CardFlow, by: Actor) { flow.closing = { id: by.id, name: by.name }; delete flow.landing; delete flow.merging; delete flow.nudged; }
+function reopen(flow: CardFlow) { if (!flow.closing) return; delete flow.closing; delete flow.landing; delete flow.merging; }
+
 /** What came of merging a finished card. False: it does not fit, and goes back to whoever has it. */
 export function brought(t: Thread, c: Card, no: number, r: Merged, by: Actor): boolean {
   const flow = c.flow!, where = flow.revisions!.find((x) => x.no === no)!.name;
-  delete flow.landing; delete flow.merging;
+  const closing = !!flow.closing, { pr } = r, pull = closing || byPull(t, flow.revisions!.find((x) => x.no === no));
+  delete flow.landing; delete flow.merging; delete flow.closing;
+  if (!r.conflicts.length && pull) {
+    if (pr && !PULL_URL.test(pr.url)) throw new Error("The device gave an address that is no pull request");
+    flow.landed = no; delete flow.copy; delete flow.clash; if (closing && c.state === "review") c.state = "done";
+    if (pr) flow.pr = { no, number: pr.number, url: pr.url };
+    change(t, c, by, pr ? `${pr.had ? "updated" : "opened"} pull request #${pr.number} with revision ${no}` : `finished it: ${r.into ?? where} on GitHub has revision ${no} already`, pr?.url);
+    return true;
+  }
   if (!r.conflicts.length) { flow.landed = no; delete flow.copy; delete flow.clash; change(t, c, by, `merged revision ${no} into ${r.into ?? where}`, r.commit ? `${r.files} ${r.files === 1 ? "file" : "files"}, commit ${r.commit}, not pushed` : "Everything was there already"); return true; }
-  flow.clash = { no, files: r.conflicts.slice(0, 50) }; if (c.state === "done") c.state = "doing";
-  change(t, c, by, `could not merge revision ${no} into ${where}: it clashes with newer changes`, r.conflicts.join(", "));
+  flow.clash = { no, files: r.conflicts.slice(0, 50) }; if (c.state === "done" || closing) c.state = "doing";
+  change(t, c, by, `could not merge revision ${no} into ${where}: it clashes with newer changes${pull ? " on GitHub" : ""}`, r.conflicts.join(", "));
   return false;
 }
 /** A run is over: its changes become a revision (`summary`), and the workspace is free again. */
@@ -88,7 +107,7 @@ export function settle(t: Thread, c: Card, work: Work, result: JobStatus, by: Ac
     const revisions = flow.revisions ??= [];
     if (revisions.length >= FLOW.revisions) throw new Error("This card has reached its revision limit");
     revisions.push({ ...work, thread: result.thread, no: revisions.length + 1, at: Date.now(), summary, base: result.base, head: result.head, bytes: result.bytes, files: result.files ?? [], ...(result.own ? { own: true as const, ...(result.branch ? { branch: result.branch } : {}) } : {}) });
-    c.state = "review";
+    c.state = "review"; reopen(flow);
   }
   delete flow.active;
   const said = result.note?.trim();
@@ -101,6 +120,10 @@ function decided(logger: Logger, t: Thread, c: Card, by: Actor, pass: boolean, t
   if (c.state === "cancelled") return "The card was cancelled; this review no longer applies.";
   const revision = c.flow!.revisions!.at(-1)!, rules = t.channelRules ?? DEFAULT_RULES, open = blockers(rules, revision, c.flow!.reviews?.[revision.no]);
   if (!open.length && c.flow!.active) return "Approved. A worker is still running on this card, so it is not done yet.";
+  if (!open.length && byPull(t, revision) && c.flow!.landed !== revision.no) {
+    close(c.flow!, by); t.rev++; kit.save(t); notify(t.ws, "chat");
+    return "Nothing is missing any more: Doroko opens the pull request now, and the card is done with that. Tell the channel in one line what is new, beginning with \"CHANNEL:\".";
+  }
   if (!open.length) { c.state = "done"; change(t, c, by, "finished it"); const to = handoff.merger?.(t, c); return "Nothing is missing any more: the card is done." + (to && revision.own ? to.id === by.id ? ` You coordinate here, so merge it now with work.merge {"card": "${c.id}"}.` : ` ${to.id === YOU ? "The person" : to.name} merges it.` : "") + " Tell the channel in one line what is new, beginning with \"CHANNEL:\"."; }
   const to = handoff.decided?.(logger, t, c, by, pass, text) ?? [];
   if (to.length) return `${to.join(" and ")} ${to.length === 1 ? "has" : "have"} been called to go on with it. Add nothing, or a line if there is more to say.`;
@@ -115,10 +138,13 @@ async function start(logger: Logger, t: Thread, card: Card, a: Extract<FlowInput
   if (!coding || by.id === YOU) throw new Error("Assign the card to an agent to start work");
   if (card.state === "cancelled") throw new Error("A cancelled card cannot be started");
   if (card.state === "done") throw new Error("Reopen the card before starting work");
+  if (dispatching.has(t.id + ":" + card.id)) throw new Error("Its changes are being brought in right now: try again in a minute");
   const latest = card.flow?.revisions?.at(-1);
   if (card.who && card.who.id !== by.id) {
     throw new Error("This card is assigned to " + card.who.name);
   }
+  const before = latest || card.flow?.active ? [] : waitsFor(card, t.board ?? []);
+  if (before.length) throw new Error(`#${card.id} waits for ${before.map((x) => `#${x.id} "${x.title.slice(0, 60)}" (${x.state === "done" ? "done, not merged yet" : x.state})`).join(", ")}. ${before.some((x) => x.state === "cancelled") ? "What was cancelled never ends: take it off with chat.board {\"id\", \"after\"} if the work still makes sense." : "You are called when it can start."}`.slice(0, 900));
   const target = choose(t, a, card.flow?.active ?? latest);
   const flow = card.flow ??= {};
   const current = flow.active;
@@ -131,15 +157,16 @@ async function start(logger: Logger, t: Thread, card: Card, a: Extract<FlowInput
   const work: Work = current ?? { run, name, device, ws, dev, by };
   if (!current) {
     flow.active = work;
-    card.who = by; card.state = "doing"; delete flow.report;
+    card.who = by; card.state = "doing"; delete flow.report; reopen(flow);
     change(t, card, by, "claimed " + name + " on " + device);
   }
   const pictures = (card.files ?? []).filter((f) => f.kind === "image" && f.size <= LIMITS.imageBytes).slice(0, LIMITS.inlineImages).map((f) => f.id);
+  const on = (card.after ?? []).flatMap((id) => t.board!.find((x) => x.id === id) ?? []).map((x) => `#${x.id} ${x.title}${x.flow?.pr ? ` (in the pull request ${x.flow.pr.url}, which may not be merged: if your copy lacks it, change nothing and say so)` : ""}`).join("; ").slice(0, 700);
   dispatching.add(run);
   try {
     const result = work.thread
       ? await workspaceCall<JobStatus>(logger, dev, { do: "status", run })
-      : await workspaceCall<JobStatus>(logger, dev, { do: "start", run, ws, coding, by, card: { id: card.id, title: card.title }, ...(target.direct && !(flow.copy?.dev === dev && flow.copy.ws === ws) ? {} : { tree: copyKey(t.id, card.id) }), ...(latest && latest.dev === dev && latest.ws === ws ? { previous: latest.run } : {}), ...(dev === loadConfig().deviceId && pictures.length ? { images: pictures } : {}), text: ("Card #" + card.id + ": " + card.title + "\n" + (card.note ?? "") + "\n\n" + a.text) });
+      : await workspaceCall<JobStatus>(logger, dev, { do: "start", run, ws, coding, by, card: { id: card.id, title: card.title }, ...(target.direct && !(flow.copy?.dev === dev && flow.copy.ws === ws) ? {} : { tree: copyKey(t.id, card.id) }), ...(latest && latest.dev === dev && latest.ws === ws ? { previous: latest.run } : {}), ...(dev === loadConfig().deviceId && pictures.length ? { images: pictures } : {}), text: ("Card #" + card.id + ": " + card.title + "\n" + (card.note ?? "") + (on ? "\nIt builds on: " + on : "") + "\n\n" + a.text).slice(0, 4000) });
     if (result.own) flow.copy = { dev, ws };
     if (result.thread && work.thread !== result.thread) {
       work.thread = result.thread;
@@ -147,6 +174,24 @@ async function start(logger: Logger, t: Thread, card: Card, a: Extract<FlowInput
     }
     return { ...result, work, card: card.id, next: "It works by itself from here. Do not wait or check on it: when it ends, Doroko saves its changes for review and calls whoever is next. Say in a line what you started, and finish." };
   } finally { dispatching.delete(run); }
+}
+
+/** The approved revision goes where it belongs: into the branch the card started from, or into a pull request. */
+export async function bring(logger: Logger, t: Thread, c: Card, latest: Revision, by: Actor) {
+  const key = t.id + ":" + c.id, pull = byPull(t, latest), name = `#${c.id} ${c.title}`.slice(0, 160);
+  if (dispatching.has(key)) throw new Error(pull ? "Its pull request is being opened already" : "It is being merged already");
+  dispatching.add(key);
+  try {
+    const r = await workspaceCall<Merged>(logger, latest.dev, pull ? { do: "pr", run: latest.run, name, title: c.title, text: latest.summary } : { do: "land", run: latest.run, name }), now = t.board?.find((x) => x.id === c.id); // an edit meanwhile replaces the card
+    if (!now?.flow) return { state: "merged", ...r };
+    if (brought(t, now, latest.no, r, by)) return { ...(by.id === YOU ? detail(t, now, by) : { state: r.pr ? "pull request" : "merged", ...(r.pr ? { url: r.pr.url } : {}), into: r.into, files: r.files, commit: r.commit }), ...(r.kept ? { kept: `The branch ${r.kept} stays: it has changes after the approved revision.` } : {}), next: (r.pr ? "" : "Nothing was pushed. ") + "Tell the channel in one line what is in now, beginning with \"CHANNEL:\"." };
+    const who = handoff.clashed?.(logger, t, now, r.conflicts);
+    return { ...(by.id === YOU ? detail(t, now, by) : { state: "clash", files: r.conflicts.slice(0, 50) }), next: `Nothing was changed. ${who ? who + " has been called to put it right" : "Nobody could be called: @name whoever has the card"}; it comes back to you when it is done.` };
+  } catch (e) {
+    const why = (e as Error).message.slice(0, 200), flow = t.board?.find((x) => x.id === c.id)?.flow;
+    if (flow && flow.landing !== why) { flow.landing = why; t.rev++; kit.save(t); notify(t.ws, "chat"); }
+    throw e;
+  } finally { dispatching.delete(key); }
 }
 
 /** All card mutations happen on the channel's hosting daemon. The target daemon owns execution and the saved patch. */
@@ -165,9 +210,11 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
       tools: [
         "work.start {title, task} for something new, {card, task} for a card. The worker sees nothing of this channel. A busy workspace queues it. You are not needed while it works.",
         "What follows happens by itself: each card has its own copy of the project, on its own branch, so cards can run at the same time. The changes become a revision and a reviewer is called. When the card is done, the coordinator is called to merge it (without one: whoever has the card), and the copy and its branch are deleted. If something is wrong, it comes back to whoever did it.",
+        ...(links.some((w) => w.pr) ? ["Workspaces with pr: true are not merged here. Doroko opens a pull request on GitHub for the approved revision, and the card is done with that. The person merges it there."] : []),
+        "A card can wait for others: chat.board {id, after: \"3, 5\"}. It cannot start before they are done and merged, and whoever has it is called then.",
         "Cancelled cards are terminal: do not start or review them, and do not merge or delete their work. Their revisions and branch stay available to inspect or share.",
         "work.look {card}: everything on a card, with the changes to review. work.review {card, pass, text}: your verdict.",
-        "work.merge {card}: merge a finished card, when you are called to.",
+        "work.merge {card}: merge a finished card (or open its pull request again, if that failed), when you are called to.",
         "work.tell {card, text}: something for your worker while it runs. work.stop {card}: end it. work.share {card, revision, workspace}: bring a revision to another linked workspace.",
         "chat.poll: the preferred way to vote on anything. chat.notes: decisions and facts to keep. chat.board: the cards. chat.asset: a card's files. chat.threads: the threads.",
       ],
@@ -202,27 +249,15 @@ export async function channelFlow(logger: Logger, t: Thread, a: FlowInput, by: A
     return detail(t, c, by);
   }
   if (a.action === "merge") {
-    const latest = c.flow?.revisions?.at(-1), key = t.id + ":" + c.id;
+    const latest = c.flow?.revisions?.at(-1), pull = byPull(t, latest);
     if (c.state === "cancelled") throw new Error("A cancelled card cannot be merged");
     if (!latest?.own) throw new Error("This card has no branch of its own: there is nothing to merge");
-    if (c.flow!.landed === latest.no) return { state: "merged", note: `Revision ${latest.no} is merged already.` };
+    if (c.flow!.landed === latest.no) return { state: "merged", note: `Revision ${latest.no} is ${c.flow!.pr?.no === latest.no ? `in ${c.flow!.pr.url}` : "merged"} already.` };
     if (work) throw new Error("A worker is still on it");
-    if (c.state !== "done") throw new Error("Only a card that is done is merged" + (blockers(t.channelRules ?? DEFAULT_RULES, latest, c.flow!.reviews?.[latest.no]).map((x) => ": " + x)[0] ?? ""));
+    if (c.state !== "done" && !c.flow!.closing) throw new Error("Only a card that is done is merged" + (blockers(t.channelRules ?? DEFAULT_RULES, latest, c.flow!.reviews?.[latest.no]).map((x) => ": " + x)[0] ?? ""));
     const to = handoff.merger?.(t, c);
-    if (by.id !== YOU && to && to.id !== by.id) throw new Error(to.id === YOU ? "The person merges here" : `${to.name} merges here: @name them if it is urgent`);
-    if (dispatching.has(key)) throw new Error("It is being merged already");
-    dispatching.add(key);
-    try {
-      const r = await workspaceCall<Merged>(logger, latest.dev, { do: "land", run: latest.run, name: `#${c.id} ${c.title}` }), now = t.board?.find((x) => x.id === c.id); // an edit meanwhile replaces the card
-      if (!now?.flow) return { state: "merged", ...r };
-      if (brought(t, now, latest.no, r, by)) return { ...(by.id === YOU ? detail(t, now, by) : { state: "merged", into: r.into, files: r.files, commit: r.commit }), ...(r.kept ? { kept: `The branch ${r.kept} stays: it has changes after the approved revision.` } : {}), next: "Nothing was pushed. Tell the channel in one line what is in now, beginning with \"CHANNEL:\"." };
-      const who = handoff.clashed?.(logger, t, now, r.conflicts);
-      return { ...(by.id === YOU ? detail(t, now, by) : { state: "clash", files: r.conflicts.slice(0, 50) }), next: `Nothing was changed. ${who ? who + " has been called to put it right" : "Nobody could be called: @name whoever has the card"}; it comes back to you when it is done.` };
-    } catch (e) {
-      const why = (e as Error).message.slice(0, 200), flow = t.board?.find((x) => x.id === c.id)?.flow;
-      if (flow && flow.landing !== why) { flow.landing = why; t.rev++; kit.save(t); notify(t.ws, "chat"); }
-      throw e;
-    } finally { dispatching.delete(key); }
+    if (by.id !== YOU && to && to.id !== by.id) throw new Error(pull && !c.flow!.landing ? "Doroko opens the pull request by itself" : to.id === YOU ? "The person merges here" : `${to.name} merges here: @name them if it is urgent`);
+    return bring(logger, t, c, latest, by);
   }
   if (a.action === "stop") {
     if (!work) return { state: "ended", note: `Nothing is running on #${c.id}: its last worker has already ended. There is nothing to stop.` };
