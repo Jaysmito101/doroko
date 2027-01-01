@@ -47,27 +47,32 @@ writeFileSync(join(outDir, "sw.js"), `const version = "doroko-shell-${hash.diges
 
 /**
  * The page starts web/main.tsx: with this many chunks Bun (1.3.0) can name another one there, which leaves the page empty. So the right one is looked up
- * by words only main.tsx has. It names the others it needs only once it has arrived itself; named in the page, they all come at once.
+ * by words only main.tsx has. It names the others it needs only once it has arrived itself; named in the page, they all come at once. So
+ * does the first page (web/landing.tsx), which is small and what somebody new waits for.
  */
 function startWith(words: string) {
   const index = join(outDir, "index.html"), html = readFileSync(index, "utf8"), script = /(<script type="module"[^>]*src="\.\/)([^"]+\.js)"/, all = new Set<string>();
   const text = (f: string) => readFileSync(join(outDir, f), "utf8"), mains = readdirSync(outDir).filter((f) => /^index-[a-z0-9]+\.js$/.test(f) && text(f).includes(words)), main = mains[0];
   if (mains.length !== 1 || !main || !script.test(html)) { console.error("cannot tell which script starts the app:", mains); process.exit(1); }
   for (const todo = [main]; todo.length;) for (const m of text(todo.pop()!).matchAll(/(?:from|import)\s*"\.\/([^"]+\.js)"/g)) if (m[1] !== main && !all.has(m[1]!)) { all.add(m[1]!); todo.push(m[1]!); }
+  const first = readdirSync(outDir).find((f) => f.endsWith(".js") && f !== main && !all.has(f) && text(f).includes("land-app"));
+  if (!first) { console.error("cannot tell which script is the first page"); process.exit(1); }
+  all.add(first);
   writeFileSync(index, html.replace(script, (_, before) => `${before}${main}"`).replace("</head>", () => [...all].map((f) => `<link rel="modulepreload" crossorigin href="./${f}">`).join("") + "</head>"));
 }
 
 /**
  * The sample of the app on the first page: the same components, where only what talks to devices and to this browser's keys is swapped for made-up
  * data (web/demo). A part of the app that needs something the stand-ins lack stops the build here, so the sample cannot fall behind.
- * One plain script: it runs in a frame without an origin, which may not load modules from a static host.
+ * One plain script: it runs in a frame without an origin, which may not load modules from a static host. So parts the app fetches when they are
+ * first used would all be in it, and a browser keeps nothing for such a frame: every visit loads it again. What the sample never shows stays out.
  */
 async function sample() {
-  const { DEMO_RULES } = await import("../server/csp.ts"), stand = new Set(["live", "accountkey", "chats-cache", "rtcrpc"]), own = resolve("web/demo");
+  const { DEMO_RULES } = await import("../server/csp.ts"), stand = new Set(["live", "accountkey", "chats-cache", "rtcrpc"]), absent = /\/(patchedit|CodeGuide|pairqr|githubclient|grammars\/(?!javascript|json|highlight)\w+)\.tsx?$|^driver\.js$/, own = resolve("web/demo");
   const built = await Bun.build({
     entrypoints: ["web/demo/main.tsx"], outdir: outDir, naming: "demo-[hash].[ext]", target: "browser", format: "iife", minify: true,
     define: Object.fromEntries(Object.entries(define).map(([k, v]) => [k, JSON.stringify(v)])),
-    plugins: [{ name: "stand-ins", setup(b) { b.onResolve({ filter: /^\.\.?\/.*\.ts$/ }, (a) => {
+    plugins: [{ name: "stand-ins", setup(b) { b.onResolve({ filter: absent }, (a) => a.kind === "dynamic-import" ? { path: join(own, "absent.ts") } : undefined); b.onResolve({ filter: /^\.\.?\/.*\.ts$/ }, (a) => {
       const to = resolve(dirname(a.importer), a.path), name = basename(to, ".ts");
       return dirname(to) === resolve("web") && stand.has(name) ? { path: join(own, name + ".ts") } : undefined;
     }); } }],

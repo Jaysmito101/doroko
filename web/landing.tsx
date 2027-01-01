@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { BASE, RELEASES } from "./build.ts";
 import { COUNTED, happened, sawWelcome } from "./usage.ts";
 import { Icon, Logo } from "./icons.tsx";
@@ -10,7 +10,7 @@ import { LOGIN } from "./welcome.ts";
  * The frame gets no origin and no network: it can neither read what this browser keeps for Doroko nor send anything.
  */
 export function Landing() {
-  const frame = useRef<HTMLIFrameElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null), [there, setThere] = useState(false);
   useEffect(sawWelcome, []);
   useEffect(() => { // all it can ask for is what the button here does, and say that it was tried
     let tried = false;
@@ -35,6 +35,7 @@ export function Landing() {
       </div>
     </header>
     <p class="land-note"><Icon name="message" size={13} /><span>A sample to try. Nothing you type is sent.{COUNTED && " Visits and clicks are counted anonymously."}</span></p>
-    <iframe ref={frame} class="land-app" title="A sample of Doroko" src={`${BASE}demo.html?theme=${getTheme()}`} sandbox="allow-scripts" referrerpolicy="no-referrer" />
+    {!there && <p class="loading land-wait" role="status">Opening the sample…</p>}
+    <iframe ref={frame} onLoad={() => setThere(true)} class={"land-app" + (there ? "" : " is-loading")} title="A sample of Doroko" src={`${BASE}demo.html?theme=${getTheme()}`} sandbox="allow-scripts" referrerpolicy="no-referrer" />
   </main>;
 }

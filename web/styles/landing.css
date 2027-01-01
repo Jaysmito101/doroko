@@ -10,6 +10,8 @@
 .land-note { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0; padding: 4px 16px; border-block: 1px solid var(--border); font-size: var(--fs-xs); color: var(--text-2); }
 .land-note svg { flex: none; }
 .land-app { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--bg); }
+.land-app.is-loading { flex: none; height: 0; }
+.land-wait { flex: 1; margin: 0; text-align: center; }
 @media (max-width: 640px) {
   .land-top { gap: 10px; padding: 10px 12px; }
   .land-top { flex-wrap: wrap; }
