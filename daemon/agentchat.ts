@@ -19,7 +19,7 @@ import { type Receipt, QUIET, REACTIONS, YOU, onlySentAway, quiet, reacted, sent
 import { CAL_LIMITS } from "../shared/calendar.ts";
 import { closes, dropCopy, checkCardFlow } from "./channelflow.ts";
 import { DEFAULT_RULES, type Rules, nextStep } from "../shared/channelflow.ts";
-import { CHANNEL_AGENT, CHANNEL_WS, CARD, withoutQA, boardView, changeBoard, channelName, isChannel, type ChannelWorkspace, type Card, type CardChange, type CardEvent, type CardFile } from "../shared/channel.ts";
+import { CHANNEL_AGENT, CHANNEL_WS, CARD, withoutQA, finishOnBoard, boardView, changeBoard, channelName, isChannel, type ChannelWorkspace, type Card, type CardChange, type CardEvent, type CardFile } from "../shared/channel.ts";
 import { transcriptMarkdown } from "../shared/transcript.ts";
 import { hostname } from "node:os";
 import { chatFile, removeFile } from "./chatfiles.ts";
@@ -94,6 +94,7 @@ function load() {
           if (changed) { turn.rev = ++t.rev; fixed = true; }
         }
         if (withoutQA(t)) fixed = true;
+        if (finishOnBoard(t)) fixed = true;
         if (t.proc) { stopOrphan(t.proc); delete t.proc; fixed = true; } // the agent the previous daemon started may still be working
         if (t.running) fixed = true;
         t.running = false;
@@ -1247,7 +1248,10 @@ export function setChannel(logger: Logger, a: { thread: string; topic?: string; 
   if (a.lead && !a.agents.includes(a.lead) && !hooks.desks?.presenceOf(t).some((p) => p.id === a.lead)) throw new Error("that agent is not in this channel: add it first");
   seatInvited(logger, t, a.agents);
   if (a.lead !== undefined && a.lead !== (t.lead ?? "")) { if (a.lead) t.lead = a.lead; else delete t.lead; }
-  if (a.rules) t.channelRules = a.rules;
+  if (a.rules) {
+    const other = a.rules.finish !== t.channelRules?.finish; t.channelRules = a.rules;
+    if (other) for (const c of t.board ?? []) { const f = c.flow; if (f && f.landed !== f.revisions?.at(-1)?.no) { delete f.merging; delete f.landing; } } // what is done and waits goes the new way
+  }
   if (a.workspaces !== undefined) { if (a.workspaces.length) t.channelWorkspaces = a.workspaces; else delete t.channelWorkspaces; }
   if (a.topic !== undefined) { if (a.topic) t.topic = a.topic; else delete t.topic; }
   t.rev++; save(t); notify(t.ws, "chat");

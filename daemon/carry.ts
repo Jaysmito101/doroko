@@ -85,7 +85,7 @@ export async function look(w: Workspace, ask?: { branch: string; commits: string
   const [list, files, remotes, branch] = await Promise.all([
     head ? runGit(root, ["rev-list", "-n", String(CARRY.commits), head]) : "", changed(root, conf), remotesOf(root), current(root),
   ]);
-  const out: CarryLook = { repo: true, branch: refName(branch) ?? "", commits: list.split("\n").filter(Boolean), changes: files.filter((f) => !isSecret(f)).length, remotes, busy: !!active(w.id) };
+  const out: CarryLook = { repo: true, branch: refName(branch) ?? "", commits: list.split("\n").filter(Boolean), changes: files.filter((f) => !isSecret(f)).length, remotes, busy: !!active(w.id), ...(existsSync(join(root, ".gitmodules")) ? { modules: true as const } : {}) };
   if (!ask || !head) return out;
   const tip = ask.branch ? await commitAt(root, `refs/heads/${ask.branch}`) : head;
   const known = new Set((await runGit(root, ["rev-list", "-n", "40000", ...(tip ? [tip] : ["HEAD", "--branches", "--remotes", "--tags"])], { timeout: SLOW })).split("\n"));

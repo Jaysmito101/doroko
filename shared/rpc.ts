@@ -312,7 +312,7 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
     case "backup.read": case "backup.end":
       if (typeof p.id !== "string" || !/^[0-9a-f]{16}$/.test(p.id)) return null;
       return method === "backup.end" ? { id: p.id } : Number.isSafeInteger(p.offset) && (p.offset as number) >= 0 ? { id: p.id, offset: p.offset } : null;
-    case "git.pr.ready": { const w = ws(); return w ? { ws: w } : null; } // can finished cards become pull requests?
+    case "git.pr.ready": { const w = ws(); return w ? { ws: w } : null; } // what can become of finished cards here: a branch, a push, a pull request?
     case "git.carry.look": { // the files of a handover (shared/carry.ts)
       const w = ws(), branch = p.branch === undefined || p.branch === "" ? "" : refName(p.branch);
       if (!w || branch === null) return null;
@@ -602,9 +602,9 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
         const label = (x: unknown, max: number): x is string => typeof x === "string" && !!x.trim() && x.length <= max && !CTRL.test(x);
         for (const w of p.workspaces) {
           if (!isObj(w) || typeof w.dev !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(w.dev) || typeof w.ws !== "string" || !ID.test(w.ws)
-            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role)) || w.direct !== undefined && w.direct !== true || w.pr !== undefined && w.pr !== true
+            || !label(w.device, 100) || !label(w.name, 128) || (w.role !== undefined && !label(w.role, CHANNEL.role)) || w.direct !== undefined && w.direct !== true
             || workspaces.some((x) => x.dev === w.dev && x.ws === w.ws)) return null;
-          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}), ...(w.direct ? { direct: true as const } : w.pr ? { pr: true as const } : {}) });
+          workspaces.push({ dev: w.dev, ws: w.ws, device: w.device.trim(), name: w.name.trim(), ...(typeof w.role === "string" ? { role: w.role.trim() } : {}), ...(w.direct ? { direct: true as const } : {}) });
         }
       }
       const rules = p.rules === undefined ? undefined : flowRules(p.rules);

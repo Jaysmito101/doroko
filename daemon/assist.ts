@@ -20,7 +20,7 @@ import { diffTrees, headTree, treeNow } from "./worktree.ts";
  * question and ends, for Codex a program that opens a new empty conversation for each. They end after some minutes without a question.
  */
 type Heard = { text: string; first?: number; model?: string; usage: Assisted["usage"] };
-type Ask = { system: string; prompt: string; model?: string; effort?: string; signal: AbortSignal };
+type Ask = { /** Not for the person's editor: one of Doroko's own questions. */ own?: boolean; system: string; prompt: string; model?: string; effort?: string; signal: AbortSignal };
 const IDLE_MS = 4 * 60_000, MOST_MS = 90_000, MOST_AT_ONCE = 4;
 const home = () => { const d = join(configDir(), "assist"); mkdirSync(d, { recursive: true, mode: 0o700 }); return d; };
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
@@ -51,7 +51,7 @@ function askClaude(a: Ask, again: boolean): Promise<Heard> {
   const t0 = performance.now(), got: Heard = { text: "", usage: { input: 0, output: 0, cached: 0 } };
   return new Promise<Heard>((done, fail) => {
     let over = false;
-    const end = (e?: Error) => { if (over) return; over = true; a.signal.removeEventListener("abort", stop); s.proc.kill(); count("claude-code", got); if (e) fail(e); else done(got); if (again) setTimeout(() => { try { if (!spare && !resting) spare = claude(a.system, a.model, a.effort); } catch { /* the next question says why */ } }, 50); };
+    const end = (e?: Error) => { if (over) return; over = true; a.signal.removeEventListener("abort", stop); s.proc.kill(); count("claude-code", got, a.own); if (e) fail(e); else done(got); if (again) setTimeout(() => { try { if (!spare && !resting) spare = claude(a.system, a.model, a.effort); } catch { /* the next question says why */ } }, 50); };
     const stop = () => end(new Error("stopped"));
     a.signal.addEventListener("abort", stop, { once: true });
     s.gone = () => end(new Error("Claude Code ended without an answer"));
@@ -124,13 +124,13 @@ async function askCodex(a: Ask, again: boolean): Promise<Heard> {
       c.call("turn/start", { threadId: id, effort: a.effort ?? "low", input: [{ type: "text", text: a.prompt, text_elements: [] }] }).then((r) => { turn = r?.turn?.id ?? ""; if (a.signal.aborted) stop(); }, fail);
     });
   } finally {
-    c.threads.delete(id); count("codex", got);
+    c.threads.delete(id); count("codex", got, a.own);
     void c.call("thread/unsubscribe", { threadId: id }).catch(() => {});
     if (again && !c.dead && !resting && !c.next) { const next = openThread(c, a); next.catch(() => {}); c.next = { key, id: next }; }
   }
 }
 /** One that was stopped did cost something too, as far as it was said. */
-const count = (agent: string, g: Heard) => { const { cost, ...u } = g.usage; if (u.input || u.output || u.cached) behind.count?.(agent, g.model, { ...u, ...(cost ? { cost } : {}) }, "editor"); };
+const count = (agent: string, g: Heard, own?: boolean) => { const { cost, ...u } = g.usage; if (u.input || u.output || u.cached) behind.count?.(agent, g.model, { ...u, ...(cost ? { cost } : {}) }, own ? "background" : "editor"); };
 
 // ---------- asking ----------
 let idle: ReturnType<typeof setTimeout> | undefined, resting = false;
@@ -143,19 +143,19 @@ export function rest() {
 const open = new Map<string, AbortController>();
 export const cancel = (id: string) => { open.get(id)?.abort(); return {}; };
 const plan = (agent: string) => { const w = knownUsage(agent)?.windows.map((x) => x.usedPercent).filter(Number.isFinite); return w?.length ? Math.round(Math.max(...w)) : undefined; };
-async function run(id: string, c: Choice, system: string, prompt: string, ready: boolean): Promise<Omit<Assisted, "text" | "pieces" | "left">> {
+async function run(id: string, c: Choice, system: string, prompt: string, ready: boolean, own?: boolean): Promise<Omit<Assisted, "text" | "pieces" | "left">> {
   if (!agentPolicy().enabled) throw new Error("agents are off on this device (turn them on there: doroko agents on)");
   if (open.has(id)) throw new Error("already asked");
   if (open.size >= MOST_AT_ONCE) throw new Error("device busy");
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), MOST_MS), t0 = performance.now();
   open.set(id, stop); resting = false; clearTimeout(idle);
   try {
-    const a: Ask = { system, prompt, signal: stop.signal, ...(c.model ? { model: c.model } : {}), ...(c.effort ? { effort: c.effort } : {}) };
+    const a: Ask = { ...(own ? { own } : {}), system, prompt, signal: stop.signal, ...(c.model ? { model: c.model } : {}), ...(c.effort ? { effort: c.effort } : {}) };
     let got: Heard;
     if (c.agent === "claude-code") got = await askClaude(a, ready);
     else if (c.agent === "codex") got = await askCodex(a, ready);
     else { // started for this one question
-      const r = await askOnce({ agent: c.agent, ...(c.model ? { model: c.model } : {}) }, system, prompt, false, stop.signal, "editor");
+      const r = await askOnce({ agent: c.agent, ...(c.model ? { model: c.model } : {}) }, system, prompt, false, stop.signal, own ? undefined : "editor");
       got = { text: r.text, usage: r.spent ?? { input: 0, output: 0, cached: 0 }, ...(r.model ? { model: r.model } : {}) };
       if (stop.signal.aborted) throw new Error("stopped");
     }
@@ -238,3 +238,8 @@ const QUICK: Record<string, string> = { codex: "gpt-6-luna", "claude-code": "hai
 const place = (id: string) => { const i = Object.keys(QUICK).indexOf(id); return i < 0 ? 9 : i; };
 export const agents = (): AssistAgent[] => CONNECTORS.filter((c) => binaryOf(c.id)).map((c) => { const used = plan(c.id); return { id: c.id, name: c.name, ready: !!QUICK[c.id], ...(QUICK[c.id] ? { quick: QUICK[c.id] } : {}), ...(used === undefined ? {} : { plan: used }) }; })
   .sort((a, b) => place(a.id) - place(b.id)); // the quickest first
+/** One question of Doroko's own to a quick model without tools, as for a suggestion. */
+export async function once(system: string, prompt: string): Promise<string> {
+  const a = agents().find((x) => x.quick); if (!a) throw new Error("neither Codex nor Claude Code is installed on this device");
+  return (await run("own-" + crypto.randomUUID(), { agent: a.id, model: a.quick! }, system, prompt, false, true)).raw;
+}

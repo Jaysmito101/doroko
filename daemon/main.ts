@@ -171,7 +171,7 @@ function run() {
   logger.info(`encryption key for channels to your other devices: ${fingerprint(peerruntime.identity().publicHex)} (doroko fingerprint)`);
   continuous.recover(logger);
   recoverContinuations(logger);
-  void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./handoff.ts").then((h) => setInterval(() => h.lookAtWork(logger), 4000)); void import("./followup.ts").then((f) => setInterval(() => f.followUp(logger), 30_000)); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
+  void import("./desks.ts").then((d) => { d.recover(logger); d.startTicks(logger); void import("./handoff.ts").then((h) => setInterval(() => h.lookAtWork(logger), 4000)); void import("./pullwatch.ts").then((p) => setInterval(() => p.watchPulls(logger), 10_000)); void import("./followup.ts").then((f) => setInterval(() => f.followUp(logger), 30_000)); void import("./notices.ts").then((n) => n.start()); }); // agents: what waited, and speaking up
   setTimeout(() => void import("./usagelog.ts").then((u) => u.catchUp(logger)), 90_000); // the chats are loaded by then
   void import("./cardtrees.ts").then((c) => { const go = () => void c.tidy(logger).catch(() => {}); setTimeout(go, 60_000); setInterval(go, 30 * 60_000); }); // copies of finished cards that were still in use
   void import("./schedule.ts").then((s) => s.start(logger)); // this device's own calendar and agent queue

@@ -12,11 +12,11 @@ export const CHANNEL_AGENT = "channel";
 export const CHANNEL = { name: 40, topic: 250, members: 30, workspaces: 12, role: 60 } as const;
 
 /** Only ids select a workspace. The labels also let a person recognise it while its device is offline. */
-export type ChannelWorkspace = { dev: string; ws: string; device: string; name: string; role?: string; /** Workers change the folder itself, not a copy for each card (daemon/cardtrees.ts). */ direct?: true; /** A finished card becomes a pull request on GitHub, and is not merged here (daemon/cardpr.ts). */ pr?: true };
-export type WorkspaceInfo = { repo: boolean; keys: string[]; commits: string[]; branch: string; changes: number; busy: boolean };
+export type ChannelWorkspace = { dev: string; ws: string; device: string; name: string; role?: string; /** Workers change the folder itself, not a copy for each card (daemon/cardtrees.ts). */ direct?: true };
+export type WorkspaceInfo = { repo: boolean; keys: string[]; commits: string[]; branch: string; changes: number; busy: boolean; /** It has Git submodules: cards get no branch of their own. */ modules?: true };
 /** Never send remote URLs, paths or credentials to the other device. */
-export const workspaceInfo = ({ repo, remotes, commits, branch, changes, busy }: CarryLook): WorkspaceInfo =>
-  ({ repo, keys: remotes.map((r) => r.key), commits, branch, changes, busy });
+export const workspaceInfo = ({ repo, remotes, commits, branch, changes, busy, modules }: CarryLook): WorkspaceInfo =>
+  ({ repo, keys: remotes.map((r) => r.key), commits, branch, changes, busy, ...(modules ? { modules } : {}) });
 /** Pairwise evidence only. A fork can share history without sharing a remote. */
 export function repoMatch(a?: WorkspaceInfo, b?: WorkspaceInfo) {
   if (!a?.repo || !b?.repo) return;
@@ -91,8 +91,16 @@ export const eventText = (e: CardEvent) => e.what === `gave it to ${e.by.name}` 
 /** The board as it is sent around: without what is only read card by card. */
 export const boardView = (board: Card[], rules: Rules = DEFAULT_RULES): Card[] => board.map((card) => {
   const { log: _log, flow, ...c } = card, next = nextStep(card, rules, board);
-  return { ...c, ...(flow ? { flow: { active: flow.active, revisions: flow.revisions?.slice(-1), ...(flow.pr ? { pr: flow.pr } : {}) } } : {}), ...(next ? { next: { ...next, ...(stuck(card, next) ? { stuck: true as const } : {}) } } : {}) };
+  return { ...c, ...(flow ? { flow: { active: flow.active, revisions: flow.revisions?.slice(-1), ...(flow.pr ? { pr: flow.pr } : {}), ...(flow.left ? { left: flow.left } : {}) } } : {}), ...(next ? { next: { ...next, ...(stuck(card, next) ? { stuck: true as const } : {}) } } : {}) };
 });
+/** Until 0.5.57 each workspace said whether its cards become pull requests; now the board does. Where only some did, cards are merged here: that publishes nothing. */
+export function finishOnBoard(t: { channelWorkspaces?: ChannelWorkspace[]; channelRules?: Rules }): boolean {
+  const links = (t.channelWorkspaces ?? []) as (ChannelWorkspace & { pr?: true })[];
+  if (!links.some((w) => w.pr)) return false;
+  if (links.every((w) => w.pr || w.direct)) t.channelRules = { ...(t.channelRules ?? DEFAULT_RULES), finish: "pr" };
+  for (const w of links) delete w.pr;
+  return true;
+}
 /** Boards of 0.5.46 and before had a QA column, testers and their verdicts. True when something was changed. */
 export function withoutQA(t: { board?: Card[]; channelRules?: Rules }): boolean {
   let did = false;

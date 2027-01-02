@@ -12,6 +12,7 @@ import { Icon } from "./icons.tsx";
 import { useFlag } from "./prefs.ts";
 import { href } from "./router.ts";
 import { RefAvatar } from "./persona.tsx";
+import { FinishSheet, finishAct, finishName } from "./boardfinish.tsx";
 import { ChannelReview, Rounds, cardFlow, type CardDetail } from "./channelreview.tsx";
 import { Markdown } from "./chat/Markdown.tsx";
 import { Badge, Button, IconButton, Segmented, Select, Sheet, useDesktop } from "./ui.tsx";
@@ -57,6 +58,16 @@ function History({ dev, thread, card, face }: { dev: string; thread: string; car
     {err ? <p class="faint small">{err}</p> : !log ? <p class="faint small">Loading…</p> : <ol>{[...log].reverse().map((e, i) => <li key={log.length - i}>
       {face(e.by)}<span><b>{e.by.name}</b> {eventText(e)}{e.text && <q>{e.text}</q>}</span><time class="faint" dateTime={new Date(e.at).toISOString()} title={new Date(e.at).toLocaleString()}>{ago(e.at)}</time>
     </li>)}</ol>}
+  </section>;
+}
+
+/** What people asked for on the card's pull request, as its agent gets it. */
+function FromGitHub({ card }: { card: Card }) {
+  const { asks, pr } = card.flow ?? {};
+  if (!asks && !pr?.held) return null;
+  return <section class="board-linked" aria-label="From GitHub"><h4>From GitHub</h4>
+    {asks?.list.map((a) => <div key={a.n}><p class="small faint">{a.by}{a.file && ` · ${a.file}${a.line ? `:${a.line}` : ""}`}{a.outside && " · from outside, put in other words by a check"}</p><div class="round-text"><Markdown text={a.text} /></div></div>)}
+    {!!pr?.held && <p class="small faint">{pr.held === 1 ? "1 comment from outside was" : pr.held + " comments from outside were"} kept from the agents: {pr.held === 1 ? "it was" : "they were"} not clearly about the code. {PULL_URL.test(pr.url) && <a href={pr.url} target="_blank" rel="noreferrer">Read on GitHub</a>}</p>}
   </section>;
 }
 
@@ -160,10 +171,11 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
     try { setMine((await rpc<{ board: Card[] }>(dev, "channel.card", { thread: meta.id, ...c })).board); onChanged(); return true; }
     catch (e) { toast((e as Error).message, true); onChanged(); return false; }
   };
-  const face = (who: { id: string }) => { const p = memberById.get(who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
-  const [busyMerge, setBusyMerge] = useState(false);
-  const merge = () => { setBusyMerge(true); void call<CardDetail & { next?: string }>({ action: "merge", card: open }).then((r) => { if (r.card) update(r); toast(r.card?.flow?.clash ? "It clashes with newer changes: nothing was merged" : r.card?.flow?.pr ? `Pull request #${r.card.flow.pr.number} is open` : "Merged, not pushed"); }, (e) => toast((e as Error).message, true)).finally(() => setBusyMerge(false)); };
+  const face = (who: { id: string }) => { if (who.id === "github") return <Icon name="github" size={18} />; const p = memberById.get(who.id); return p ? <RefAvatar dev={dev} p={p} size={18} /> : <span class={who.id === YOU ? "board-you" : "board-you gone"} aria-hidden="true">{who.id === YOU ? "Y" : "?"}</span>; };
+  const [busyMerge, setBusyMerge] = useState(false), [finishing, setFinishing] = useState(false);
+  const merge = () => { setBusyMerge(true); void call<CardDetail & { next?: string }>({ action: "merge", card: open }).then((r) => { if (r.card) update(r); toast(r.card?.flow?.clash ? "It clashes with newer changes: nothing was merged" : r.card?.flow?.pr && r.card.flow.pr.no === r.card.flow.landed ? `Pull request #${r.card.flow.pr.number} is open` : r.card?.flow?.left ? r.card.flow.left.remote ? `Pushed to ${r.card.flow.left.remote}` : "The branch stays, not merged" : "Merged, not pushed"); }, (e) => toast((e as Error).message, true)).finally(() => setBusyMerge(false)); };
   const nudge = () => void call({ action: "nudge", card: open }).then((r) => { update(r); toast("Called"); }, (e) => toast((e as Error).message, true));
+  if (finishing) return <FinishSheet dev={dev} meta={meta} onClose={() => setFinishing(false)} onChanged={onChanged} />;
   return <>{!selected && <Sheet title={`#${meta.title} board`} onClose={onClose} large big className="sheet-board">
     <div class="board-shell">
       <div class="board-toolbar">
@@ -179,6 +191,7 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
           {narrowed && <Button sm ghost icon="x" onClick={() => pick({ query: "", who: "", priority: "" })}>Clear</Button>}
         </div>
         {meta.lead && memberById.get(meta.lead) && <span class="board-lead" title="Coordinates this channel">{face({ id: meta.lead })}<span class="truncate">{memberById.get(meta.lead)!.name} coordinates</span></span>}
+        {meta.channelRules && !!meta.channelWorkspaces?.length && <Button sm ghost icon="merge" onClick={() => setFinishing(true)}>When done: {finishName(meta)}</Button>}
         <span class="board-total" aria-live="polite">{narrowed ? `${matchCount} of ${cards.length} cards` : `${cards.length} cards`}</span>
       </div>
       <div ref={columnsBox} class={"board" + (compact ? " compact" : "")}>{STATES.map((s) => {
@@ -197,10 +210,11 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
               <button type="button" class="board-open" onClick={() => { columnsBox.current?.querySelectorAll<HTMLElement>("[data-state]").forEach((el) => { scrolled.current[el.dataset.state as CardState] = el.scrollTop; }); setAdding(""); setOpen(c.id); }}>
                 <span class="board-id">#{c.id}</span><b class="board-title" title={compact ? c.title : undefined}>{c.title}</b>{c.note && <span class="board-note">{c.note}</span>}
                 {c.next && (s !== "todo" || c.next.kind === "wait") && <span class={"board-next" + tone(c)}>{nextText(c)}</span>}
-                {(c.priority || c.who || c.flow?.pr || !!c.files?.length) && <span class="board-meta">
+                {(c.priority || c.who || c.flow?.pr || c.flow?.left || !!c.files?.length) && <span class="board-meta">
                   {c.priority && <span class={`board-pri ${c.priority}`}>{PRIORITIES[c.priority]}</span>}
                   {!!c.files?.length && <span class="board-clip" title={c.files.map((f) => f.name).join(", ")}><Icon name="attach" size={12} />{c.files.length}<span class="sr-only"> attached</span></span>}
                   {c.flow?.pr && <span class="board-clip"><Icon name="merge" size={12} />PR #{c.flow.pr.number}</span>}
+                  {c.flow?.left && <span class="board-clip" title={c.flow.left.branch}><Icon name="merge" size={12} />{c.flow.left.remote ? `On ${c.flow.left.remote}` : "Branch"}</span>}
                   {c.who && <span class="board-who">{face(c.who)}<span class="truncate">{c.who.id === YOU ? "You" : c.who.name}</span></span>}
                 </span>}
               </button>
@@ -226,8 +240,9 @@ export function BoardSheet({ dev, meta, onClose, onChanged }: { dev: string; met
           {selected.flow?.active ? worker?.state === "running"
               ? <Button sm danger onClick={() => void call<{ state: string; note?: string }>({ action: "stop", card: selected.id }).then(setWorker, (e) => toast(e.message, true))}>Stop worker</Button>
               : <Button sm disabled={!worker} onClick={() => void call({ action: "release", card: selected.id }).then(update, (e) => toast(e.message, true))}>Free workspace</Button>
-            : <>{selected.next.kind === "merge" && <Button sm disabled={!detail || busyMerge} onClick={merge}>{!selected.next.pr ? "Merge" : busyMerge ? "Opening…" : "Open pull request"}</Button>}{!["approve", "assign", "wait"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : selected.next.kind === "merge" ? `Ask ${selected.next.who[0]?.name ?? "again"}` : "Resume work"}</Button>}</>}
+            : <>{selected.next.kind === "merge" && <Button sm disabled={!detail || busyMerge} onClick={merge}>{busyMerge ? "One moment…" : finishAct(selected.next)}</Button>}{!["approve", "assign", "wait"].includes(selected.next.kind) && !selected.next.who.some((x) => x.id === YOU) && <Button sm primary onClick={nudge}>{selected.next.kind === "review" ? "Ask again" : selected.next.kind === "start" ? "Start now" : selected.next.kind === "merge" ? `Ask ${selected.next.who[0]?.name ?? "again"}` : "Resume work"}</Button>}</>}
         </section>}
+        {detail?.card.id === selected.id && <FromGitHub card={detail.card} />}
         {selected.note && <p class="channel-task-note">{selected.note}</p>}
         {!!selected.files?.length && <div class="board-assets">{selected.files.map((f) => <Asset key={f.id} dev={dev} f={f} onDrop={() => void put({ id: selected.id, drop: [f.id] })} />)}</div>}
         <Linked title="Has to be finished first" cards={cards.filter((c) => selected.after?.includes(c.id))} onOpen={openCard} />

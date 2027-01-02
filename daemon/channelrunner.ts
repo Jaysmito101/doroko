@@ -9,6 +9,7 @@ import * as chat from "./agentchat.ts";
 import * as lock from "./agentlock.ts";
 import * as carry from "./carry.ts";
 import type { Pull } from "./cardpr.ts";
+import * as review from "./cardreview.ts";
 import * as trees from "./cardtrees.ts";
 import { isRepoRoot, runGit } from "./git.ts";
 import type { Logger } from "./log.ts";
@@ -23,7 +24,7 @@ export type JobStatus = {
   state: "waiting" | "running" | "done" | "stopped" | "error";
   thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[]; /** Made in the card's own copy, on this branch. */ own?: true; branch?: string;
 };
-type Stored = JobStatus & { key?: string; commit?: string; landed?: true; pr?: Pull; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
+type Stored = JobStatus & { key?: string; commit?: string; landed?: true; pr?: Pull; left?: trees.Merged["left"]; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
 const started = new Map<string, Promise<JobStatus>>();
 type Start = Extract<WorkspaceJob, { do: "start" }>;
 const queued = new Map<string, { job: Start; logger: Logger; at: number; remote: boolean; note?: string }>();
@@ -72,7 +73,7 @@ function save(run: string, data: Stored) {
 }
 function status(run: string): JobStatus {
   const pending = queued.get(run);
-  const { patch: _, key: _key, commit: _commit, landed: _landed, pr: _pr, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
+  const { patch: _, key: _key, commit: _commit, landed: _landed, pr: _pr, left: _left, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
   if (record.state === "running" && !started.has(run) && !record.thread) return { ...record, state: "error", note: "The device restarted before the worker opened." };
   if (record.state === "running" && record.thread && !chat.kit.threads.get(record.thread)?.running) {
     return { ...record, state: "error", note: "The worker ended without saving its result." };
@@ -165,16 +166,22 @@ export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = fa
     chat.tell(record.thread, job.by, job.text);
     return { state: "running", note: "The worker reads it before its next step. If it ends first, its report says so." };
   }
-  if (job.do === "land" || job.do === "pr") {
+  if (job.do === "land" || job.do === "pr" || job.do === "keep") {
     const record = read(job.run);
     if (!record?.ws || !record.key || !record.tree) throw new Error("This revision has no branch of its own");
     if (ownerPolicy().readOnly) throw new Error("This device is read-only");
-    if (record.landed) return { files: 0, conflicts: [], ...(record.pr ? { pr: record.pr } : {}) } satisfies trees.Merged;
-    if (job.do === "pr" && !ownerPolicy().gitNetwork) throw new Error("Network Git operations are switched off on the device of this workspace");
+    if (record.landed) return { files: 0, conflicts: [], ...(record.pr ? { pr: record.pr } : {}), ...(record.left ? { left: record.left } : {}) } satisfies trees.Merged;
+    if ((job.do === "pr" || job.do === "keep" && job.push) && !ownerPolicy().gitNetwork) throw new Error("Network Git operations are switched off on the device of this workspace");
     const w = get(record.ws), rev = { commit: record.commit, tree: record.tree, name: job.name ?? "card" };
-    const r = job.do === "pr" ? await trees.propose(w, record.key, { ...rev, title: job.title, text: job.text }) : await trees.land(w, record.key, rev);
-    if (!r.conflicts.length) save(job.run, { ...record, landed: true, ...(r.pr ? { pr: r.pr } : {}) });
+    const r = job.do === "pr" ? await trees.propose(w, record.key, { ...rev, title: job.title, text: job.text }) : job.do === "keep" ? await trees.leave(w, record.key, rev, job.push) : await trees.land(w, record.key, rev);
+    if (!r.conflicts.length) save(job.run, { ...record, landed: true, ...(r.pr ? { pr: r.pr } : {}), ...(r.left ? { left: r.left } : {}) });
     return r;
+  }
+  if (job.do === "pull" || job.do === "answer") {
+    const record = read(job.run);
+    if (!record?.ws || !record.key || !record.pr) throw new Error("This revision has no pull request");
+    const w = get(record.ws);
+    return job.do === "pull" ? review.news(logger, w, record.key, job.run, record.pr.number, job, job.ack) : review.answer(logger, w, record.key, record.pr.number, job);
   }
   if (job.do === "untree") {
     if (lock.active(trees.lockOf(job.run))) throw new Error("A worker is still in it");

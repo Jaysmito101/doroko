@@ -1,7 +1,7 @@
 /** Files that travel with a handover: the working folder of one copy of a repository put into another copy of it (daemon/carry.ts). */
 export type CarryRemote = { name: string; /** Says which repository it is without giving its address away: equal keys are the same one. */ key: string; host: string; /** The https address to clone it from, without anyone's sign-in. */ clone?: string };
 export type CarryLook = {
-  repo: boolean;
+  repo: boolean; /** It has Git submodules. */ modules?: true;
   /** The branch checked out ("" when there is none, or its name is one Doroko does not pass around). */
   branch: string; /** Its newest commits, newest first. */ commits: string[];
   /** Changed files that are not committed (secret files are never counted or moved). */ changes: number;

@@ -119,8 +119,17 @@ button.seen-by { min-width: 0; min-height: 28px; padding: 2px 0; border: 0; back
 .channel-workspace { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--sp-1); overflow-wrap: anywhere; font-size: var(--fs-sm); }
 .channel-workspace input { grid-column: 1 / -1; }
 .channel-copies { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--sp-1); }
-.channel-finish { grid-column: 1 / -1; display: grid; gap: var(--sp-1); justify-items: start; }
-.channel-finish p { margin: 0; }
+.finish-pick { display: flex; align-items: flex-start; gap: var(--sp-3); min-height: var(--hit); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-3); font-weight: normal; cursor: pointer; }
+.finish-hear { display: grid; gap: var(--sp-2); min-width: 0; margin: 0; padding: 0; border: 0; }
+.finish-hear legend { padding: 0 0 var(--sp-1); font-weight: 600; }
+.finish-hear p { margin: 0; }
+.finish-hear label { display: flex; align-items: center; gap: var(--sp-2); }
+.finish-hear input { flex: none; width: auto; margin: 0; }
+.finish-pick b { color: var(--text); }
+.finish-pick:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.finish-pick:has(input:disabled) { cursor: default; }
+.finish-pick input { flex: none; width: auto; margin: var(--sp-1) 0 0; }
+.finish-pick p { margin: 0; }
 .channel-copies input { flex: none; width: auto; margin: 0; }
 .channel-picks { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-3); overflow: hidden; }
 .channel-pick { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 46px; padding: var(--sp-1) var(--sp-2); border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }

@@ -3,7 +3,7 @@ import { type Card, isChannel } from "../shared/channel.ts";
 import { type Actor, DEFAULT_RULES, type Next, NUDGES, nextStep, stepOf } from "../shared/channelflow.ts";
 import { YOU } from "../shared/follow.ts";
 import * as chat from "./agentchat.ts";
-import { handoff } from "./channelflow.ts";
+import { asksText, handoff } from "./channelflow.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
 import { FAILS, ROUNDS, hand, onward, reviewCall } from "./handoff.ts";
@@ -25,7 +25,7 @@ const member = (t: Thread, id: string) => personas.get(id) && desks.presenceOf(t
 const leadOf = (t: Thread): Actor | undefined => t.lead && member(t, t.lead) ? { id: t.lead, name: personas.get(t.lead)!.name } : undefined;
 const NOBODY: Actor = { id: "", name: "" };
 /** It went round often enough: only the person can say how to go on. */
-const spent = (c: Card, next: Next) => next.kind === "changes" && c.flow!.revisions!.length >= ROUNDS && !c.flow!.reviews?.[c.flow!.revisions!.length]?.decisions.some((d) => !d.pass && d.by.id === YOU) || next.kind === "work" && (c.flow?.failed ?? 0) >= FAILS;
+const spent = (c: Card, next: Next) => next.kind === "changes" && c.flow?.pr?.round && c.flow.pr.no === c.flow.revisions?.at(-1)?.no ? c.flow.pr.round > ROUNDS : next.kind === "changes" && c.flow!.revisions!.length >= ROUNDS && !c.flow!.reviews?.[c.flow!.revisions!.length]?.decisions.some((d) => !d.pass && d.by.id === YOU) || next.kind === "work" && (c.flow?.failed ?? 0) >= FAILS;
 
 /** Whom to remind of a card now, if anybody. */
 export function due(t: Thread, c: Card, now: number): { to: Actor; next: Next; n: number } | undefined {
@@ -51,6 +51,7 @@ function stands(c: Card): string {
   const f = c.flow, latest = f?.revisions?.at(-1), no = latest ? f?.reviews?.[latest.no]?.decisions.filter((d) => !d.pass) ?? [] : [];
   return [
     ...(f?.clash && f.clash.no === latest?.no ? [`Revision ${latest.no} was approved, but could not be merged: others changed the same places in ${f.clash.files.slice(0, 20).join(", ")}. The next worker finds both in its copy, with the conflicts marked.`] : []),
+    ...(f?.asks && f.asks.no === latest?.no ? [asksText(f.asks.list)] : []),
     ...no.map((d) => `${d.by.name} asked for this on revision ${latest!.no}:\n${d.text.slice(0, 1200)}`),
     ...(f?.report ? [`The last worker ${f.report.state === "error" ? "failed" : f.report.state === "stopped" ? "was stopped" : "ended without a revision"}. Its report:\n${f.report.text.slice(0, 1200)}`] : []),
   ].join("\n\n");
@@ -62,7 +63,7 @@ const DO: Record<Next["kind"], (c: Card) => string> = {
   work: (c) => `Go on now with work.start {"card": "${c.id}", "task"}, or finish the card if there is nothing left to do.`,
   changes: (c) => `Fix it now with work.start {"card": "${c.id}", "task": all that has to change}, or say what you see differently.`,
   review: (c) => `Read it with work.look {"card": "${c.id}"} and decide now with work.review {"card": "${c.id}", "pass", "text"}.`,
-  merge: (c) => c.flow?.closing || c.flow?.merging?.pr ? `Its pull request could not be opened. Try again with work.merge {"card": "${c.id}"}; if it needs the person, tell them what to do.` : `Merge it now with work.merge {"card": "${c.id}"}. Changes of the person that are in the way are theirs: never touch them.`,
+  merge: (c) => c.flow?.closing || c.flow?.merging?.pr ? `Doroko could not do that by itself. Try again with work.merge {"card": "${c.id}"}; if it needs the person, tell them what to do.` : `Merge it now with work.merge {"card": "${c.id}"}. Changes of the person that are in the way are theirs: never touch them.`,
   finish: (c) => `Look it over with work.look {"card": "${c.id}"}, set the card to done and tell the channel in a line what is new, beginning with "CHANNEL:".`,
 };
 function words(c: Card, x: { to: Actor; next: Next; n: number }): string {

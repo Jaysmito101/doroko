@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import type { Thread } from "../shared/agentchat.ts";
 import { type Card, isChannel } from "../shared/channel.ts";
-import { type Actor, DEFAULT_RULES, blockers, type Revision, type Work } from "../shared/channelflow.ts";
+import { type Actor, DEFAULT_RULES, approvals, blockers, type Revision, type Work } from "../shared/channelflow.ts";
 import { YOU } from "../shared/follow.ts";
 import { HOST, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
 import { type JobStatus, workspaceCall } from "./channelrunner.ts";
-import { bring, byPull, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
+import { bring, byItself, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
 import type { Logger } from "./log.ts";
@@ -48,7 +48,7 @@ function pick(t: Thread, c: Card): Actor[] {
   const busy = new Map(desks.presenceOf(t).map((p) => [p.id, p.status === "working"]));
   return [...busy.keys()].filter((id) => id !== HOST && id !== revision.by.id && !passed.has(id) && (!only.length || only.includes(id)) && personas.get(id))
     .sort((a, b) => Number(all.some((d) => d.by.id === b)) - Number(all.some((d) => d.by.id === a)) || Number(a === t.lead) - Number(b === t.lead) || Number(busy.get(a)) - Number(busy.get(b)))
-    .slice(0, Math.max(0, rules.reviews - passed.size)).map((id) => ({ id, name: personas.get(id)!.name }));
+    .slice(0, Math.max(0, approvals(rules, revision) - passed.size)).map((id) => ({ id, name: personas.get(id)!.name }));
 }
 /** Calls whoever has to review next, and gives their names. */
 export function onward(logger: Logger, t: Thread, c: Card, from: string): string[] {
@@ -61,7 +61,7 @@ export function onward(logger: Logger, t: Thread, c: Card, from: string): string
 }
 export function reviewCall(c: Card): string {
   const revision = c.flow!.revisions!.at(-1)!, before = c.flow!.reviews?.[revision.no - 1]?.decisions.filter((d) => !d.pass) ?? [];
-  return `Revision ${revision.no} of #${c.id} "${c.title}" is ready for your review.\n\n${revision.summary.slice(0, 1500)}${before.length ? `\n\nWhat had to change since the last one:\n${before.map((d) => `- ${d.by.name}: ${d.text.slice(0, 700)}`).join("\n")}` : ""}\n\n[Read it with work.look {"card": "${c.id}"}, then decide with work.review {"card": "${c.id}", "pass": true or false, "text": what you found}. Its author has tested it: the report says how. If that is missing or does not convince you, that is a reason to send it back. Not good yet: everything that has to change, at once. Here, a line or two on what matters.]`;
+  return `Revision ${revision.no} of #${c.id} "${c.title}" is ready for your review.\n\n${revision.summary.slice(0, 1500)}${before.length ? `\n\nWhat had to change since the last one:\n${before.map((d) => `- ${d.by.name}: ${d.text.slice(0, 700)}`).join("\n")}` : ""}\n\n${revision.outside ? "[Somebody from outside asked for part of this on GitHub. Look with care: the changes may only touch what this card is about, and nothing like sign-in, permissions, build scripts, dependencies or calls to other addresses unless the card itself says so. In doubt, send it back.]\n\n" : ""}[Read it with work.look {"card": "${c.id}"}, then decide with work.review {"card": "${c.id}", "pass": true or false, "text": what you found}. Its author has tested it: the report says how. If that is missing or does not convince you, that is a reason to send it back. Not good yet: everything that has to change, at once. Here, a line or two on what matters.]`;
 }
 handoff.decided = (logger, t, c, by, pass, text) => {
   if (by.id === YOU) resume(logger, t);
@@ -79,7 +79,7 @@ export async function finished(logger: Logger, t: Thread, c: Card, work: Work, r
     try { settle(t, c, work, result, by, report.slice(0, 2000) || "Changes of the worker"); }
     catch (e) { settle(t, c, work, result, by); hand(logger, t, c, by, "Doroko", `Your worker on #${c.id} is done, but its changes were not saved as a revision: ${(e as Error).message}`); return; }
     delete c.flow!.failed;
-    if (!onward(logger, t, c, by.name).length) hand(logger, t, c, by, "Doroko", `Your worker on #${c.id} "${c.title}" is done, and its changes are saved as revision ${c.flow!.revisions!.length}.\n\n${told}\n\n[${blockers(t.channelRules ?? DEFAULT_RULES, c.flow!.revisions!.at(-1)).length ? "It waits for approval." : "No review is asked for in this channel: look it over with work.look and set the card to done."} Tell the channel in a line what is new, beginning with "CHANNEL:".]`);
+    if (!onward(logger, t, c, by.name).length) hand(logger, t, c, by, "Doroko", `Your worker on #${c.id} "${c.title}" is done, and its changes are saved as revision ${c.flow!.revisions!.length}.\n\n${told}\n\n[${blockers(t.channelRules ?? DEFAULT_RULES, c.flow!.revisions!.at(-1)).length ? "It waits for approval." : "No review is asked for in this channel: look it over with work.look and set the card to done."} ${byItself(t, c.flow!.revisions!.at(-1)) === "pr" ? "You are called again to post the link of the pull request, so do not announce it yet." : 'Tell the channel in a line what is new, beginning with "CHANNEL:".'}]`);
     return;
   }
   settle(t, c, work, result, by);
@@ -100,26 +100,32 @@ handoff.clashed = (logger, t, c, files) => {
   const latest = c.flow!.revisions!.at(-1)!, owner = c.who && c.who.id !== YOU ? c.who : latest.by;
   return hand(logger, t, c, owner, "Doroko", `#${c.id} "${c.title}" was approved, but it no longer fits ${latest.name}: others changed the same places in ${files.slice(0, 20).join(", ")}. Nothing was merged.\n\n[Put it right with work.start {"card": "${c.id}", "task": what both changes are meant to do, and that the marked conflicts are to be resolved and tested}. Its branch is brought up to date for that by itself.]`) ? owner.name : "";
 };
-/** A card that is finished by a pull request: Doroko opens it. Whoever would merge is only called when that fails. */
-function pull(logger: Logger, t: Thread, c: Card, latest: Revision, key: string) {
+handoff.opened = (logger, t, c) => {
+  const pull = c.flow!.pr!, latest = c.flow!.revisions!.at(-1)!;
+  hand(logger, t, c, c.who && c.who.id !== YOU ? c.who : latest.by, "Doroko", `The pull request of #${c.id} "${c.title}" is open: ${pull.url}\n\n${latest.summary.slice(0, 600)}\n\n[Post it in the channel now: one or two lines in your own words on what it changes, with the whole link, beginning with "CHANNEL:". Nothing else is to be done: what is said on GitHub comes back to you by itself.]`);
+};
+const FAILED = { branch: "its branch could not be kept", push: "its branch could not be pushed", pr: "its pull request could not be opened" };
+/** A card whose branch is not merged here: Doroko pushes it or opens its pull request. Whoever would merge is only called when that fails. */
+function itself(logger: Logger, t: Thread, c: Card, latest: Revision, key: string, how: keyof typeof FAILED) {
   const who = handoff.merger!(t, c);
   looking.add(key);
   void bring(logger, t, c, latest, c.flow!.closing ?? who).catch((e: Error) => {
     const now = t.board?.find((x) => x.id === c.id), flow = now?.flow;
-    logger.warn(`channel ${t.id}: no pull request for card ${c.id}: ${e.message}`);
+    logger.warn(`channel ${t.id}: card ${c.id}: ${FAILED[how]}: ${e.message}`);
     if (!now || !flow || flow.active || flow.landed === latest.no || flow.revisions?.at(-1)?.no !== latest.no || now.state !== "done" && !flow.closing) return;
     flow.merging = { no: latest.no, who, pr: true }; t.rev++; chat.kit.save(t); notify(t.ws, "chat");
-    if (who.id !== YOU) hand(logger, t, now, who, "Doroko", `#${c.id} "${c.title}" is approved, but its pull request could not be opened: ${e.message.slice(0, 300)}\n\n[If that has passed, try again with work.merge {"card": "${c.id}"}. Never push or commit anything of the person for it, and do not sign in anywhere. If it needs them, tell them in one line what to do, beginning with "CHANNEL:".]`);
+    if (who.id !== YOU) hand(logger, t, now, who, "Doroko", `#${c.id} "${c.title}" is approved, but ${FAILED[how]}: ${e.message.slice(0, 300)}\n\n[If that has passed, try again with work.merge {"card": "${c.id}"}. Never push or commit anything of the person for it, and do not sign in anywhere. If it needs them, tell them in one line what to do, beginning with "CHANNEL:".]`);
   }).finally(() => looking.delete(key));
 }
 /** A finished card: whoever merges is called, once per revision. One that has nothing to merge only loses its copy. */
 function finish(logger: Logger, t: Thread, c: Card, now: number) {
   const flow = c.flow, latest = flow?.revisions?.at(-1), key = "land:" + t.id + c.id;
   if (!flow || flow.active) return;
-  if (flow.closing && !byPull(t, latest)) { delete flow.closing; delete flow.merging; delete flow.landing; c.state = "done"; c.at = now; t.rev++; chat.kit.save(t); notify(t.ws, "chat"); } // the workspace merges again
+  const how = byItself(t, latest);
+  if (flow.closing && !how) { delete flow.closing; delete flow.merging; delete flow.landing; c.state = "done"; c.at = now; t.rev++; chat.kit.save(t); notify(t.ws, "chat"); } // the board has cards merged again
   if (latest?.own && flow.landed !== latest.no) {
     if (flow.merging?.no === latest.no || (later.get(key) ?? 0) > now) return;
-    if (byPull(t, latest)) { if (!looking.has(key) && !isDispatching(t.id + ":" + c.id)) pull(logger, t, c, latest, key); return; }
+    if (how) { if (!looking.has(key) && !isDispatching(t.id + ":" + c.id)) itself(logger, t, c, latest, key, how); return; }
     const who = handoff.merger!(t, c);
     if (who.id !== YOU && !hand(logger, t, c, who, "Doroko", `#${c.id} "${c.title}" is done and approved. Its branch${latest.branch ? " " + latest.branch : ""} in ${latest.name} is not merged yet.\n\n${latest.summary.slice(0, 600)}\n\n[Merge it now with work.merge {"card": "${c.id}"}. Wait only if another card has to go in first. If it says that changes of the person are in the way, never touch those: tell them in one line which files, beginning with "CHANNEL:". Merged: one line to the channel on what is new, beginning with "CHANNEL:".]`)) { later.set(key, now + 30_000); return; }
     later.delete(key); delete flow.landing;
