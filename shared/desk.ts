@@ -30,7 +30,7 @@ export type DeskJob = {
   prompt: string; /** What the person themselves wrote: only that can name an errand's destination. */ said: string;
   /** Work chosen after reading an open conversation. The prompt is private to this run. */
   participation?: "work" | "room"; /** It reads what was said after this. */ after?: number; /** Nothing new from the person: only agents wrote. */ quietly?: true;
-  images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Started again because the device restarted in the middle. */ restarts?: number; /** Another agent asked, not the person: its name. */ from?: string; /** It is only asked whether it wants to join that chat. */ invite?: true;
+  images?: string[]; files?: string[]; mentions?: string[]; next?: string[]; left?: number; errands?: number; /** Started again because the device restarted in the middle. */ restarts?: number; /** Put back because the plan's usage ran out in the middle, this often. */ limits?: number; /** Another agent asked, not the person: its name. */ from?: string; /** It is only asked whether it wants to join that chat. */ invite?: true;
   /** A chat on another device: that device sent what was said there, and runs the helpers itself. */
   remote?: { delegated?: true; place: DeskPlace; heard: string; hints?: true; /** Who else is there or can be called. */ team?: string; /** What is attached there: fetched from that device when it is needed. */ attached?: Handed[] };
 };

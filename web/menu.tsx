@@ -1,4 +1,5 @@
 import type { ComponentChildren } from "preact";
+import { createPortal } from "preact/compat";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useBackCloses } from "./gestures.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -51,7 +52,8 @@ export function Menu({ label, title, items, icon = "more", class: cls, face, not
       {face ? <button type="button" class="menu-face" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={!!open} onClick={show}>{face}</button>
         : <IconButton icon={icon} label={label} aria-haspopup="menu" aria-expanded={!!open} onClick={show} />}
       {open === "pop" && <div class="menu-pop" role="menu" aria-label={title} ref={pop} style={pos}>{note && <p class="menu-note">{note}</p>}{list}</div>}
-      {open === "sheet" && <Sheet title={title} onClose={() => setOpen("")}><div class="menu-list">{note && <p class="menu-note">{note}</p>}{list}</div></Sheet>}
+      {/* Not inside its button's place: a header with a blurred background would hold it in. */}
+      {open === "sheet" && createPortal(<Sheet title={title} onClose={() => setOpen("")}><div class="menu-list">{note && <p class="menu-note">{note}</p>}{list}</div></Sheet>, document.body)}
     </span>
   );
 }

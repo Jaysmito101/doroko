@@ -6,7 +6,6 @@ import { NetworkMap } from "./networkmap.tsx";
 import { useEffect, useState } from "preact/hooks";
 import { ago, api, rpc, setShared, toast, useLoad } from "./api.ts";
 import { validateSignedReleaseShape } from "../shared/release.ts";
-import { UsageDetails } from "./agentusage.tsx";
 import { useAgentUsage } from "./agentusagekept.ts";
 import { Icon } from "./icons.tsx";
 import { go, href, useRoute } from "./router.ts";
@@ -18,10 +17,11 @@ import { SpeedLine } from "./topbar.tsx";
 import { usePageTitle } from "./prefs.ts";
 import { approveUpdate, localState, myAccountCode, pushRevocations, revoke } from "./accountkey.ts";
 import { PairDevice } from "./pairui.tsx";
+import { Menu } from "./menu.tsx";
 import { FolderBrowser } from "./folders.tsx";
 import { LogPreview } from "./logs.tsx";
-import { WorkspaceStoragePanel } from "./storage.tsx";
-import { Editors } from "./editors.tsx";
+import { type Agent, AgentCards, Tiles, WorkspaceCards, type Ws } from "./devicecards.tsx";
+import { EditorsAsking, EditorsList, useEditors } from "./editors.tsx";
 import { Badge, Button, Card, Disclosure, Dot, Empty, ErrorBox, Field, Header, IconButton, LinkButton, List, Notice, Section, Segmented, Select, Sheet, Spinner, Stat, Stats } from "./ui.tsx";
 
 export type Device = {
@@ -37,6 +37,8 @@ export type Device = {
   pk?: string; member?: boolean;
 };
 const seen = (at: number) => at ? "Seen " + ago(at) : "Offline";
+/** As people call it, not as Node does. */
+const OS: Record<string, string> = { win32: "Windows", darwin: "macOS", linux: "Linux", freebsd: "FreeBSD" };
 const canUpdateRemotely = (d: Device) => (d.protocol ?? 1) >= DIRECT_UPDATE_PROTOCOL;
 
 /**
@@ -201,9 +203,6 @@ export function DevicesPage() {
 }
 
 // ---------------- device detail ----------------
-type Agent = { id: string; name: string; installed: boolean; path: string; version: string; hasConfig: boolean; sessions?: boolean; note?: string };
-type Ws = { id: string; name: string; path: string; isGit: boolean; state?: string };
-
 function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () => void; onAdded: () => void }) {
   const [mode, setMode] = useState<"browse" | "clone">("browse");
   const [url, setUrl] = useState("");
@@ -234,45 +233,6 @@ function AddWorkspace({ devId, onClose, onAdded }: { devId: string; onClose: () 
         </div>
       )}
     </Sheet>
-  );
-}
-
-type WsStatus = { branch: string; ahead: number; behind: number; entries: unknown[] };
-
-/** One workspace row: name, branch and change count (loaded lazily, one at a time, so the daemon is never flooded). */
-function WorkspaceRow({ devId, w, index, onRemove }: { devId: string; w: Ws; index: number; onRemove: (w: Ws) => void }) {
-  const [st, setSt] = useState<WsStatus | null>(null);
-  useEffect(() => {
-    if (!w.isGit || w.state) return;
-    let dead = false;
-    const t = setTimeout(async () => {
-      try { const r = await rpc<WsStatus>(devId, "git.status", { ws: w.id }); if (!dead) setSt(r); } catch {}
-    }, 250 * index); // stagger: the daemon serves a few requests at a time
-    return () => { dead = true; clearTimeout(t); };
-  }, [devId, w.id, w.isGit, w.state]);
-  const open = w.state ? undefined : href(["d", devId, "w", w.id, "files"]);
-  return (
-    <div>
-      <div class="item">
-        <a class="item-link" href={open} aria-disabled={!open}>
-          <span class="item-main">
-            <span class="item-title cluster"><Icon name={w.isGit ? "branch" : "folder"} size={16} />{w.name}</span>
-            <span class="item-sub mono truncate" title={w.path}>{w.state ? (w.state === "cloning" ? "Cloning…" : w.state) : w.path}</span>
-          </span>
-          <span class="item-end">
-            {st && <Badge tone="neutral" mono>{st.branch === "(detached)" ? "detached" : st.branch}</Badge>}
-            {st && st.entries.length > 0 && <Badge tone="warn">{st.entries.length} change{st.entries.length === 1 ? "" : "s"}</Badge>}
-            {st && st.ahead > 0 && <Badge tone="accent">↑{st.ahead}</Badge>}
-            {st && st.behind > 0 && <Badge tone="accent">↓{st.behind}</Badge>}
-            {open && <Icon name="chevron-right" size={16} />}
-          </span>
-        </a>
-        {!w.state && <IconButton icon="trash" label={`Remove ${w.name}`} onClick={() => onRemove(w)} />}
-      </div>
-      {!w.state && <Disclosure flat icon="drive" title="Storage" meta={<span class="small">Free up space</span>}>
-        <WorkspaceStoragePanel devId={devId} wsId={w.id} />
-      </Disclosure>}
-    </div>
   );
 }
 
@@ -322,7 +282,7 @@ function MetLine({ id }: { id: string }) {
   return i.state === "open" && i.met ? <span class="faint xs">{metText(i.met)}</span> : null;
 }
 
-function TunnelsSection({ id, online }: { id: string; online: boolean }) {
+export function TunnelsSection({ id, online }: { id: string; online: boolean }) {
   const t = useLoad<TunnelInfo | null>(() => (online ? rpc<TunnelInfo>(id, "tunnel.status") : Promise.resolve(null)), [id, online], 4000);
   const [busy, setBusy] = useState("");
   const run = async (label: string, method: string, params: Record<string, unknown>, ok: string) => {
@@ -334,11 +294,11 @@ function TunnelsSection({ id, online }: { id: string; online: boolean }) {
   const none = !d || (!d.opened.length && !d.exposed.length);
   const unsupported = !!t.error && /invalid|unknown/i.test(t.error);
   if (unsupported || (!online) || (!d && !t.error)) return unsupported ? null : (
-    <Section title="Tunnels"><p class="faint xs">{online ? "Loading…" : "Shown when the device is online."}</p></Section>
+    <Section title="On this device"><p class="faint xs">{online ? "Loading…" : "Shown when the device is online."}</p></Section>
   );
   const total = d ? d.opened.length + d.exposed.length : 0;
   return (
-    <Section title="Tunnels" action={d && total > 0 ? <Button sm ghost danger icon="x" disabled={!!busy}
+    <Section title="On this device" action={d && total > 0 ? <Button sm ghost danger icon="x" disabled={!!busy}
       onClick={() => { if (confirm("Close every tunnel on this device? Tunnels opened here are removed, nothing stays exposed, and open connections end at once.")) void run("all", "tunnel.killAll", {}, "All tunnels closed"); }}>Close all</Button> : undefined}>
       {t.error && !d && <ErrorBox msg={t.error} retry={t.reload} />}
       {d && none && <p class="faint xs">No tunnels. Expose a port on this device with <code>doroko expose &lt;port&gt;</code>, or open another device's port here with <code>doroko tunnel add &lt;device&gt; &lt;port&gt;</code>. Everything is end-to-end encrypted{STATIC ? "." : ": this server only relays it."}</p>}
@@ -373,6 +333,8 @@ function TunnelsSection({ id, online }: { id: string; online: boolean }) {
   );
 }
 
+const inUse = (t: TunnelInfo) => [t.opened.length && `${t.opened.length} opened here`, t.exposed.length && `${t.exposed.length} ${t.exposed.length === 1 ? "port" : "ports"} exposed`].filter(Boolean).join(", ") || "None open";
+
 export function DevicePage({ id }: { id: string }) {
   const dev = useLoad(async () => {
     const r = await api<Device[]>("/api/devices");
@@ -392,6 +354,9 @@ export function DevicePage({ id }: { id: string }) {
   useEffect(() => { const f = (e: Event) => { if ((e as CustomEvent).detail === id) void asks.reload(); }; addEventListener("doroko:update", f); return () => removeEventListener("doroko:update", f); }, [id]);
   const [picking, setPicking] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [sheet, setSheet] = useState<"" | "tunnels" | "editors" | "details">("");
+  const editors = useEditors({ id, online, protocol });
+  const tunnels = useLoad<TunnelInfo | null>(() => (online && protocol >= 20 ? rpc<TunnelInfo>(id, "tunnel.status") : Promise.resolve(null)), [id, online, protocol, sheet], 15_000);
   const [updating, setUpdating] = useState(0); // time the update was requested; the device restarts, so this shows "Updating…" until its version changes
   useEffect(() => { setUpdating(0); }, [dev.data?.version]);
   useEffect(() => { if (!updating) return; const t = setTimeout(() => setUpdating(0), 4 * 60_000); return () => clearTimeout(t); }, [updating]);
@@ -460,13 +425,16 @@ export function DevicePage({ id }: { id: string }) {
   if (dev.loading && !dev.data) return <><Header title="Device" showBack /><Spinner /></>;
   if (!dev.data) return <><Header title="Device" showBack /><div class="page"><ErrorBox msg="Device not found." /></div></>;
   const d = dev.data;
-  const installed = agents.data?.filter((a) => a.installed).length ?? 0;
   return (
     <>
-      <Header title={d.name} sub={`${d.os}/${d.arch} · v${d.version || "?"}`} showBack>
+      <Header title={d.name} showBack>
         {d.online && <LocalBadge dev={d.id} verify />}
-        <Badge tone={d.online ? "ok" : "neutral"}><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Badge>
-        <IconButton icon="pencil" label="Rename device" onClick={() => setRenaming(true)} />
+        <Menu label="Manage device" title={d.name} items={[
+          { icon: "pencil", label: "Rename", onClick: () => setRenaming(true) },
+          (d.online || d.refused) && canUpdateRemotely(d) && !updating && !cliRequest && { icon: "refresh", label: d.freshness === "current" ? "Reinstall daemon" : "Update daemon", hint: d.freshness === "current" ? `v${d.version} again, if something is broken` : d.latest ? `To v${d.latest}` : undefined, onClick: () => void updateDaemon(d.freshness === "current") },
+          d.online && { icon: "power", label: "Uninstall from device", hint: "Takes Doroko off the machine itself", danger: true, onClick: () => void uninstallDevice() },
+          { icon: "trash", label: "Remove from account", hint: "Also works while it is offline", danger: true, onClick: () => void forceRemove() },
+        ]} />
       </Header>
       <div class="page wide">
         {!d.online && !d.refused && <Notice tone="warn">Offline{d.last_seen ? ` since ${ago(d.last_seen)}` : ""}. It reconnects automatically; workspaces and agents load once it is back.</Notice>}
@@ -488,91 +456,65 @@ export function DevicePage({ id }: { id: string }) {
           <Notice tone="accent">This device runs a newer daemon (v{d.version}, protocol {d.protocol}) than {STATIC ? "the latest release" : "the server"} (v{d.latest}).{!STATIC && " Update the server to match."}</Notice>
         )}
 
+        <EditorsAsking editors={editors} />
 
-        <Stats>
-          <Stat label="Status"><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Stat>
-          <Stat label="Workspaces">{d.online ? (wss.data?.length ?? "…") : "–"}</Stat>
-          <Stat label="Agents">{d.online ? (agents.data ? `${installed} of ${agents.data.length}` : "…") : "–"}</Stat>
-          <Stat label="Connection"><span class="stack tight"><ConnectionRoute id={id} online={d.online} />{d.online && <MetLine id={id} />}{d.online && <SpeedLine id={id} />}</span></Stat>
-          <Stat label="Daemon">v{d.version || "?"}{cliRequest ? <Badge tone="warn">CLI update requested</Badge> : d.freshness === "outdated" && <Badge tone="warn">Update</Badge>}</Stat>
-        </Stats>
-
-        <div class="cols">
-          <div class="stack loose">
-            <Section title="Workspaces" action={d.online && <Button sm primary icon="plus" onClick={() => setPicking(true)}>Add workspace</Button>}>
-              {wss.error && <ErrorBox msg={wss.error} retry={wss.reload} />}
-              {wss.data && wss.data.length > 0 && <List>{wss.data.map((w, i) => <WorkspaceRow key={w.id} devId={id} w={w} index={i} onRemove={removeWs} />)}</List>}
-              {wss.data?.length === 0 && <Card><Empty icon="folder" title="No workspaces yet">
-                <p class="small">Add a folder or clone a repo to browse code and manage git from here.</p>
-                <Button primary icon="plus" onClick={() => setPicking(true)}>Add workspace</Button>
-              </Empty></Card>}
-              {!d.online && <p class="faint small">Workspaces are listed when the device is online.</p>}
-            </Section>
-
-            <Section title="Agents" action={online && protocol >= 4 && <Button sm disabled={usage.busy} onClick={() => void usages.refresh()}>{usage.busy ? "Checking…" : "Refresh usage"}</Button>}>
-              {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
-              {online && protocol < 4 && <Notice tone="warn">Update this daemon to protocol 4 to read CLI usage and run Antigravity sessions.</Notice>}
-              {online && protocol >= 4 && protocol < 5 && <Notice tone="accent">Update this daemon to protocol 5 to load CLI model catalogs and choose a model or reasoning level in the Agent tab.</Notice>}
-              {usage.error && <ErrorBox msg={usage.error} retry={() => void usages.refresh()} />}
-              {agents.data && (
-                <div class="list">
-                  {agents.data.map((a) => (
-                    <Disclosure flat key={a.id} icon="agent" title={a.name}
-                      meta={<><span class="small">{a.installed ? (a.version.replace(/\s*\(.*\)/, "") || "installed") : "not found"}</span>{a.installed && a.sessions === false && <Badge>Detection only</Badge>}<Badge tone={a.installed ? "ok" : "neutral"}>{a.installed ? "Installed" : "Missing"}</Badge></>}>
-                      {a.installed ? (
-                        <div class="stack tight">
-                          {protocol >= 4 && <UsageDetails usage={usage.list?.find((u) => u.id === a.id)} loading={usage.busy} />}
-                          <dl class="kv"><dt>Version</dt><dd>{a.version || "unknown"}</dd><dt>Path</dt><dd class="mono">{a.path}</dd><dt>Configured</dt><dd>{a.hasConfig ? "Yes (has been run on this device)" : "Not yet"}</dd>{a.note && <><dt>Sessions</dt><dd>{a.note}</dd></>}</dl>
-                        </div>
-                      ) : <p class="faint small">Not detected on this device (PATH and common install locations were searched).</p>}
-                    </Disclosure>
-                  ))}
-                </div>
-              )}
-              <p class="faint xs">The device checks usage by itself every few minutes. <a href={href(["usage"])}>See all devices</a>. Run full-access sessions from a workspace's Agent tab.</p>
-            </Section>
-
-            {protocol >= 20 && <TunnelsSection id={id} online={d.online} />}
-
-            <Editors id={id} online={online} protocol={protocol} />
-
-            <Section title="Agent tools" action={<LinkButton href={href(["d", id, "tools"])}>Open</LinkButton>}>
-              {protocol < 17 ? <Notice tone="warn">Update this daemon to give agents questions, notifications, the calendar and your own tools.</Notice> : (
-                <div class="list">
-                  <a class="item item-link" href={href(["d", id, "tools"])}><span class="item-lead"><Icon name="tool" size={16} /><span class="item-main"><span class="item-title">Tools & skills</span><span class="item-sub">Scripts, web requests and instructions agents can use</span></span></span><Icon name="chevron-right" size={16} /></a>
-                  <a class="item item-link" href={href(["calendar"])}><span class="item-lead"><Icon name="calendar" size={16} /><span class="item-main"><span class="item-title">Calendar</span><span class="item-sub">Agent tasks at a set time, once or repeating, on every device</span></span></span><Icon name="chevron-right" size={16} /></a>
-                </div>
-              )}
-            </Section>
+        <div class="dev-id">
+          <span class="dev-id-icon"><Icon name="desktop" size={24} /></span>
+          <div class="dev-id-main">
+            <div class="cluster"><h2 class="dev-id-name">{d.name}</h2><Badge tone={d.online ? "ok" : "neutral"}><Dot on={d.online} />{d.online ? "Online" : "Offline"}</Badge></div>
+            <div class="dev-facts faint small">
+              <span>{OS[d.os] ?? d.os} {d.arch}</span>
+              <span>v{d.version || "?"}{cliRequest ? <span class="warn-text">, update asked for in a terminal</span> : d.freshness === "outdated" ? <span class="warn-text">, v{d.latest} is available</span> : d.freshness === "current" && ", up to date"}</span>
+              {d.online && <><ConnectionRoute id={id} online /><MetLine id={id} /><SpeedLine id={id} /></>}
+            </div>
           </div>
-
-          <aside class="stack">
-            <Disclosure icon="info" title="Device details" defaultOpen={typeof matchMedia === "function" && matchMedia("(min-width: 1000px)").matches}>
-              <dl class="kv">
-                <dt>Name</dt><dd>{d.name}</dd>
-                <dt>System</dt><dd>{d.os}/{d.arch}</dd>
-                <dt>Daemon</dt><dd>v{d.version || "?"} <span class="faint">(protocol {d.protocol ?? 1})</span></dd>
-                {(!STATIC || d.latest) && <><dt>{STATIC ? "Latest release" : "Server offers"}</dt><dd>v{d.latest || "?"}</dd></>}
-                <dt>Last seen</dt><dd>{d.online ? "now" : d.last_seen ? ago(d.last_seen) + " ago" : "not known"}</dd>
-                <dt>ID</dt><dd class="mono">{d.id}</dd>
-                <dt>Encryption key</dt><dd>{d.fingerprint ? <><span class="mono">{d.fingerprint}</span><span class="faint xs"> · compare with <span class="mono">doroko fingerprint</span> on the device. Agents on your devices use it for end-to-end encrypted messages and commands.</span></> : <span class="faint">none yet (update the device)</span>}</dd>
-              </dl>
-            </Disclosure>
-            <Disclosure icon="terminal" title="Daemon log"><LogPreview id={id} /></Disclosure>
-            <Disclosure icon="settings" title="Manage device">
-              <div class="stack tight">
-                <Button block icon="pencil" onClick={() => setRenaming(true)}>Rename</Button>
-                <Button block icon="check" disabled={!(d.online || d.refused) || !canUpdateRemotely(d) || !!updating || !!cliRequest} onClick={() => updateDaemon(d.freshness === "current")}>
-                  {d.freshness === "current" ? "Reinstall daemon" : "Update daemon"}
-                </Button>
-                <Button block danger icon="power" onClick={uninstallDevice} disabled={!d.online}>Uninstall from device</Button>
-                <Button block danger ghost icon="trash" onClick={forceRemove}>Remove from account</Button>
-              </div>
-              <p class="faint xs"><span class="bold">Uninstall</span> removes Doroko from the machine itself (it must be online). <span class="bold">Remove from account</span> works even when it is offline: your browsers and other devices stop accepting it right away. The device learns about it when it next connects (<code>doroko status</code> shows it) and can finish with <code>doroko uninstall</code>.</p>
-            </Disclosure>
-          </aside>
+          {d.online && <Button primary icon="plus" onClick={() => setPicking(true)}>Add workspace</Button>}
         </div>
+
+        <Section title={wss.data?.length ? `Workspaces · ${wss.data.length}` : "Workspaces"}>
+          {wss.error && <ErrorBox msg={wss.error} retry={wss.reload} />}
+          {d.online && !wss.data && !wss.error && <Spinner />}
+          {d.online && wss.data && wss.data.length > 0 && <WorkspaceCards devId={id} list={wss.data} onRemove={removeWs} />}
+          {d.online && wss.data?.length === 0 && !wss.loading && <Card><Empty icon="folder" title="No workspaces yet">
+            <p class="small">Add a folder or clone a repo to chat with agents about it, browse its code and manage Git from here.</p>
+          </Empty></Card>}
+          {!d.online && <p class="faint small">Workspaces are listed when the device is online.</p>}
+        </Section>
+
+        <Section title="Agents" action={online && protocol >= 4 && <Button sm ghost icon="refresh" disabled={usage.busy} onClick={() => void usages.refresh()}>{usage.busy ? "Checking…" : "Refresh usage"}</Button>}>
+          {agents.error && <ErrorBox msg={agents.error} retry={agents.reload} />}
+          {online && protocol < 4 && <Notice tone="warn">Update this daemon to protocol 4 to read CLI usage and run Antigravity sessions.</Notice>}
+          {online && protocol >= 4 && protocol < 5 && <Notice tone="accent">Update this daemon to protocol 5 to load CLI model catalogs and choose a model or reasoning level in the Agent tab.</Notice>}
+          {usage.error && <ErrorBox msg={usage.error} retry={() => void usages.refresh()} />}
+          {d.online ? agents.data && <AgentCards list={agents.data} usage={protocol >= 4 ? usage.list : undefined} loading={usage.busy} /> : <p class="faint small">Agents are listed when the device is online.</p>}
+          {d.online && <p class="faint xs">Usage is checked every few minutes. <a href={href(["usage"])}>See all devices</a></p>}
+        </Section>
+
+        <Section title="This device">
+          {protocol < 17 && <Notice tone="warn">Update this daemon to give agents questions, notifications, the calendar and your own tools.</Notice>}
+          <Tiles items={[
+            protocol >= 17 && { icon: "tool", title: "Tools & skills", sub: "What agents can use here", href: href(["d", id, "tools"]) },
+            protocol >= 17 && { icon: "calendar", title: "Calendar", sub: "Agent tasks at a set time", href: href(["calendar"]) },
+            protocol >= 20 && { icon: "link", title: "Tunnels", sub: !d.online ? "Shown when it is online" : tunnels.data ? inUse(tunnels.data) : "Ports between your devices", onClick: () => setSheet("tunnels") },
+            !!editors.data && { icon: "code", title: "Code editors", sub: editors.data.trusted.map((x) => x.name).join(", ") || "Doroko inside VS Code and others", onClick: () => setSheet("editors") },
+            { icon: "terminal", title: "Daemon log", sub: "What Doroko did here", href: href(["d", id, "logs"]) },
+            { icon: "info", title: "Details", sub: "Device ID and encryption key", onClick: () => setSheet("details") },
+          ]} />
+        </Section>
       </div>
+      {sheet === "tunnels" && <Sheet title="Tunnels" onClose={() => setSheet("")}><TunnelsSection id={id} online={d.online} /></Sheet>}
+      {sheet === "editors" && <Sheet title="Code editors" onClose={() => setSheet("")}><EditorsList editors={editors} /></Sheet>}
+      {sheet === "details" && <Sheet title="Details" onClose={() => setSheet("")}><div class="stack">
+        <dl class="kv">
+          {!d.online && <><dt>Last seen</dt><dd>{d.last_seen ? ago(d.last_seen) : "not known"}</dd></>}
+          <dt>Doroko</dt><dd>v{d.version || "?"} <span class="faint">(protocol {d.protocol ?? 1})</span></dd>
+          {(!STATIC || d.latest) && <><dt>{STATIC ? "Latest release" : "Server offers"}</dt><dd>v{d.latest || "?"}</dd></>}
+          <dt>System</dt><dd>{d.os}/{d.arch}</dd>
+          <dt>Device ID</dt><dd class="mono">{d.id}</dd>
+          <dt>Encryption key</dt><dd>{d.fingerprint ? <span class="mono">{d.fingerprint}</span> : <span class="faint">none yet (update the device)</span>}</dd>
+        </dl>
+        {d.fingerprint && <p class="faint small">To be sure it is this device, compare the key with what <code>doroko fingerprint</code> says there. Agents on your devices use it for end-to-end encrypted messages and commands.</p>}
+      </div></Sheet>}
       {picking && <AddWorkspace devId={id} onClose={() => setPicking(false)} onAdded={wss.reload} />}
       {renaming && <RenameSheet current={d.name} onClose={() => setRenaming(false)} onSave={rename} />}
     </>

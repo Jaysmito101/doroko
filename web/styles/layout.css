@@ -69,6 +69,29 @@
 .page { display: flex; flex-direction: column; gap: var(--sp-5); padding: var(--sp-4); max-width: 880px; margin: 0 auto; min-width: 0; }
 .grid { display: grid; gap: var(--sp-3); grid-template-columns: minmax(0, 1fr); }
 .grid > * { min-width: 0; }
+/* a device's page */
+.dev-id { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.dev-id-icon { display: grid; place-items: center; width: 48px; height: 48px; border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface-2); color: var(--accent); }
+.dev-id-main { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.dev-id-name { margin: 0; font-size: var(--fs-lg); font-weight: 650; overflow-wrap: anywhere; }
+.dev-facts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); }
+.dev-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+/* Many projects or agents scroll in their own place, so that the rest of the page stays near. A cut row shows that there is more. */
+.dev-scroll { max-height: min(560px, 62dvh); overflow-y: auto; } .dev-scroll.dev-agents { max-height: min(360px, 50dvh); }
+.dev-card .limits { max-height: 168px; overflow-y: auto; }
+.dev-card { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); }
+.dev-card-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; min-height: var(--ctl-h-sm); }
+.dev-card-head + .truncate { margin-top: calc(-1 * var(--sp-2)); }
+.dev-card-head > b { flex: none; max-width: 70%; }
+.dev-card-state { display: flex; align-items: center; gap: var(--sp-2); min-height: 22px; }
+.dev-branch { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-1); } .dev-branch svg { flex: none; }
+.dev-card-go { display: flex; gap: var(--sp-2); margin-top: auto; padding-top: var(--sp-2); border-top: 1px solid var(--border); } .dev-card-go .btn { flex: 1; }
+.dev-card .limit { grid-template-columns: 1fr auto auto; gap: var(--sp-1) var(--sp-2); }
+.dev-card .limit progress { grid-area: 2 / 1 / 3 / -1; } .dev-card .limit b { grid-area: 1 / 2; } .dev-card .limit-reset { grid-area: 1 / 3; }
+.dev-tiles > .item { border: 1px solid var(--border); border-radius: var(--r-3); background: var(--surface); } .dev-tiles > .item > svg { flex: none; color: var(--text-3); }
+@media (max-width: 639px) { .dev-id > .btn { width: 100%; } }
+@media (min-width: 640px) { .dev-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { .dev-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .device-meta { display: flex; flex-wrap: wrap; gap: 2px var(--sp-2); color: var(--text-3); font-size: var(--fs-sm); }
 
 /* ---- login ---- */

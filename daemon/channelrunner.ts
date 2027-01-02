@@ -12,6 +12,9 @@ import type { Pull } from "./cardpr.ts";
 import * as review from "./cardreview.ts";
 import * as trees from "./cardtrees.ts";
 import { isRepoRoot, runGit } from "./git.ts";
+import { getAgentUsage } from "./agentusage.ts";
+import { CHECK_INTERVAL, LIMIT_TRIES, againAt, limitWait, nextCheck } from "./chatlimits.ts";
+import { clockAt } from "../shared/channelflow.ts";
 import type { Logger } from "./log.ts";
 import { writeAtomic } from "./atomicfile.ts";
 import { loadConfig } from "./config.ts";
@@ -22,9 +25,11 @@ import { ask, openChannel } from "./bridge/capabilities/peerutil.ts";
 
 export type JobStatus = {
   state: "waiting" | "running" | "done" | "stopped" | "error";
-  thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[]; /** Made in the card's own copy, on this branch. */ own?: true; branch?: string;
+  thread?: string; note?: string; base?: string; head?: string; bytes?: number; files?: string[]; /** Made in the card's own copy, on this branch. */ own?: true; branch?: string; /** Waiting for its plan's usage, until then. */ until?: number;
 };
-type Stored = JobStatus & { key?: string; commit?: string; landed?: true; pr?: Pull; left?: trees.Merged["left"]; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean };
+/** The worker ran out of usage: what it takes to go on. */
+type Paused = { job: Extract<WorkspaceJob, { do: "start" }>; at: number; check?: true; ended: number; tries: number; base?: { head: string; tree: string }; tree?: string };
+type Stored = JobStatus & { key?: string; commit?: string; landed?: true; pr?: Pull; left?: trees.Merged["left"]; patch?: string; ws?: string; tree?: string; baseTree?: string; cleanBase?: boolean; paused?: Paused };
 const started = new Map<string, Promise<JobStatus>>();
 type Start = Extract<WorkspaceJob, { do: "start" }>;
 const queued = new Map<string, { job: Start; logger: Logger; at: number; remote: boolean; note?: string }>();
@@ -73,7 +78,8 @@ function save(run: string, data: Stored) {
 }
 function status(run: string): JobStatus {
   const pending = queued.get(run);
-  const { patch: _, key: _key, commit: _commit, landed: _landed, pr: _pr, left: _left, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note };
+  const { patch: _, key: _key, commit: _commit, landed: _landed, pr: _pr, left: _left, ws: _ws, tree: _tree, baseTree: _baseTree, cleanBase: _clean, paused, ...record } = read(run) ?? { state: "waiting" as const, note: pending?.note } as Stored;
+  if (paused) return { ...record, until: paused.at };
   if (record.state === "running" && !started.has(run) && !record.thread) return { ...record, state: "error", note: "The device restarted before the worker opened." };
   if (record.state === "running" && record.thread && !chat.kit.threads.get(record.thread)?.running) {
     return { ...record, state: "error", note: "The worker ended without saving its result." };
@@ -82,7 +88,8 @@ function status(run: string): JobStatus {
 }
 
 async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>): Promise<JobStatus> {
-  if (read(job.run)) return status(job.run);
+  const before = read(job.run), cont = before?.paused; // it goes on after its usage ran out
+  if (before && !cont) return status(job.run);
   if (ownerPolicy().readOnly || !agentPolicy().enabled) throw new Error("Agent work is disabled on this device");
   const w = get(job.ws), owner = "channel:" + job.run;
   let copy: trees.Copy | undefined;
@@ -107,11 +114,14 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     const prior = job.previous && read(job.previous);
     const previous = copy ? { head: copy.head, tree: copy.tree } : prior && prior.ws === w.id && prior.base && prior.baseTree ? { head: prior.base, tree: prior.baseTree } : undefined;
     if (job.previous && !previous) throw new Error("Previous revision baseline is unavailable");
-    const origin = previous ?? base;
+    // in the project's own folder: all since it first began, unless somebody else changed something there meanwhile
+    const origin = previous ?? (cont?.base && base && cont.tree === base.tree ? cont.base : base);
     const cleanBase = !!origin && (await runGit(root, ["rev-parse", origin.head + "^{tree}"])).trim() === origin.tree;
     save(job.run, { state: "running" });
+    const task = (job.by ? workerNote(job.by.name) + (copy ? copyNote(w.path, copy) : "") : "") + job.text, on = cont && before.thread && chat.kit.threads.has(before.thread) ? before.thread : undefined;
     const result = chat.send(logger, {
-      ...job.coding, ws: w.id, ...(job.images?.length ? { images: job.images } : {}), prompt: (job.by ? workerNote(job.by.name) + (copy ? copyNote(w.path, copy) : "") : "") + job.text, via: "agent", ...(job.by ? { by: job.by.name } : {}),
+      ...job.coding, ws: w.id, ...(job.images?.length ? { images: job.images } : {}), ...(on ? { thread: on, interrupted: task } : {}),
+      prompt: on ? "Your plan's usage ran out, and it is available again now. Go on where you stopped: see first what is already done, and do not do it twice. Finish the whole task, and end with your report on all of it." : (cont ? "[A worker before you ran out of usage in the middle of this. What it did is still here: look at it first, and go on from there.]\n\n" : "") + task, via: "agent", ...(job.by ? { by: job.by.name } : {}),
       workspaceJob: { id: owner, ...(copy ? { tree: copy.path, lock: trees.lockOf(job.tree!) } : {}), finish: async (thread, turn) => {
         const said = (l: typeof turn.blocks) => l.filter((b) => b.k === "text" || b.k === "error").map((b) => b.text).join("\n").trim();
         const note = (said(turn.blocks.slice(turn.blocks.findLastIndex((b) => b.k === "tool") + 1)) || said(turn.blocks)).slice(-4000); // its final words are the report
@@ -127,6 +137,13 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
             if (copy && prior && prior.key === job.tree && prior.tree === now.tree && prior.baseTree === origin.tree) end.bytes = 0; // nothing new since the last revision
           } catch (e) { end.note += "\nCould not capture the patch: " + (e as Error).message; }
         }
+        const wait = turn.state === "error" && (cont?.tries ?? 0) < LIMIT_TRIES ? limitWait({ ...turn, via: undefined }) : undefined;
+        if (wait) {
+          const at = againAt(wait, cont?.tries ?? 0, Date.now());
+          save(job.run, { state: "waiting", thread: thread.id, note: `Its plan's usage ran out. It goes on by itself at ${clockAt(at)}.`, paused: { job, at, ended: turn.endedAt, tries: (cont?.tries ?? 0) + 1, ...(wait.kind === "check" ? { check: true as const } : {}), ...(!copy && origin && end.tree ? { base: { head: origin.head, tree: origin.tree }, tree: end.tree } : {}) } });
+          logger.info(`worker ${job.run} is out of usage and goes on at ${new Date(at).toISOString()}`);
+          return;
+        }
         save(job.run, end);
       } },
     });
@@ -139,9 +156,25 @@ async function start(logger: Logger, job: Extract<WorkspaceJob, { do: "start" }>
     throw e;
   } finally { if (!launched) lock.release(owner); }
 }
+const waking = new Set<string>();
+/** A worker that ran out of usage goes on once its time has come. Whoever has the card asks for its state every few seconds, so this survives a restart without a clock of its own. */
+function wake(logger: Logger, run: string, remote: boolean) {
+  const paused = read(run)?.paused;
+  if (!paused || paused.at > Date.now() || waking.has(run) || started.has(run) || ownerPolicy().readOnly || !agentPolicy().enabled || remote && !agentPolicy().remoteMessages) return;
+  waking.add(run);
+  void (async () => {
+    if (paused.check && paused.job.coding?.agent) { // no time was given: see whether there is any usage again
+      const [usage] = await getAgentUsage(paused.job.coding.agent, true).catch(() => []), next = usage?.windows.length ? nextCheck(usage.windows, { id: "", endedAt: paused.ended } as Parameters<typeof nextCheck>[1], Math.max(Date.now(), paused.ended + CHECK_INTERVAL)) : undefined;
+      const now = read(run);
+      if (now?.paused?.at !== paused.at) return; // stopped meanwhile
+      if (next) { save(run, { ...now, note: `Its plan's usage ran out. It goes on by itself at ${clockAt(next.at)}.`, paused: { ...paused, at: next.at } }); return; }
+    }
+    await dispatch(logger, paused.job);
+  })().catch((e: Error) => { logger.warn(`worker ${run} could not go on: ${e.message}`); if (read(run)?.paused) save(run, { state: "error", note: `Its plan's usage ran out, and it could not go on afterwards: ${e.message}` }); }).finally(() => waking.delete(run));
+}
 export type PatchChunk = { data: string; next: number | null; base: string };
 export async function onWorkspace(logger: Logger, job: WorkspaceJob, remote = false): Promise<unknown> {
-  if (job.do === "status") return status(job.run);
+  if (job.do === "status") { wake(logger, job.run, remote); return status(job.run); }
   if (job.do === "patch") {
     const record = read(job.run);
     if (!record?.patch || !record.base) throw new Error("This run has no saved patch");

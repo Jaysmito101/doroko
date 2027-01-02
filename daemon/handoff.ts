@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import type { Thread } from "../shared/agentchat.ts";
 import { type Card, isChannel } from "../shared/channel.ts";
-import { type Actor, DEFAULT_RULES, approvals, blockers, type Revision, type Work } from "../shared/channelflow.ts";
+import { type Actor, DEFAULT_RULES, approvals, clockAt, blockers, type Revision, type Work } from "../shared/channelflow.ts";
 import { YOU } from "../shared/follow.ts";
 import { HOST, refOf } from "../shared/persona.ts";
 import * as chat from "./agentchat.ts";
 import { type JobStatus, workspaceCall } from "./channelrunner.ts";
-import { bring, byItself, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
+import { bring, byItself, change, copyKey, handoff, isDispatching, settle } from "./channelflow.ts";
 import { threads } from "./chatstate.ts";
 import * as desks from "./desks.ts";
 import type { Logger } from "./log.ts";
@@ -47,7 +47,7 @@ function pick(t: Thread, c: Card): Actor[] {
   const passed = new Set((c.flow!.reviews?.[revision.no]?.decisions ?? []).filter((d) => d.pass && (!only.length || only.includes(d.by.id))).map((d) => d.by.id));
   const busy = new Map(desks.presenceOf(t).map((p) => [p.id, p.status === "working"]));
   return [...busy.keys()].filter((id) => id !== HOST && id !== revision.by.id && !passed.has(id) && (!only.length || only.includes(id)) && personas.get(id))
-    .sort((a, b) => Number(all.some((d) => d.by.id === b)) - Number(all.some((d) => d.by.id === a)) || Number(a === t.lead) - Number(b === t.lead) || Number(busy.get(a)) - Number(busy.get(b)))
+    .sort((a, b) => Number(desks.outUntil(a) > 0) - Number(desks.outUntil(b) > 0) || Number(all.some((d) => d.by.id === b)) - Number(all.some((d) => d.by.id === a)) || Number(a === t.lead) - Number(b === t.lead) || Number(busy.get(a)) - Number(busy.get(b)))
     .slice(0, Math.max(0, approvals(rules, revision) - passed.size)).map((id) => ({ id, name: personas.get(id)!.name }));
 }
 /** Calls whoever has to review next, and gives their names. */
@@ -73,7 +73,15 @@ handoff.decided = (logger, t, c, by, pass, text) => {
 
 /** One card whose worker may have ended. */
 export async function finished(logger: Logger, t: Thread, c: Card, work: Work, result: JobStatus) {
-  if (result.state === "waiting" || result.state === "running" || c.flow?.active !== work) return;
+  if (c.flow?.active !== work) return;
+  if (result.state === "waiting" || result.state === "running") {
+    const until = result.state === "waiting" && Number.isSafeInteger(result.until) ? result.until : undefined;
+    if (until === work.until) return;
+    const had = work.until; if (until) work.until = until; else delete work.until;
+    change(t, c, work.by, until ? had ? undefined : "has a worker that ran out of usage" : "has the worker going on", until ? `It goes on by itself at ${clockAt(until)}` : undefined);
+    return;
+  }
+  delete work.until;
   const by = work.by, report = (result.note ?? "").trim(), told = report.slice(0, 1800) || "It left no report.";
   if (result.state === "done" && result.bytes) {
     try { settle(t, c, work, result, by, report.slice(0, 2000) || "Changes of the worker"); }

@@ -54,6 +54,11 @@ export function limitWait(turn: Turn): Wait | undefined {
     : { turn: turn.id, kind: "check", at: turn.endedAt };
 }
 
+/** So often in a row work is taken up again after a limit. */
+export const LIMIT_TRIES = 12;
+/** When to try again. Without a time in the error it is tried ever less often. */
+export const againAt = (wait: Wait, tries: number, now: number) => wait.kind === "reset" ? Math.max(wait.at, now + 1000) : now + Math.min(120, 15 * 2 ** tries) * 60_000;
+
 /** No time in the error. Check only this agent and wait out all exhausted windows. */
 export function nextCheck(windows: AgentUsageWindow[], turn: Turn, now: number): Wait | undefined {
   const full = windows.filter((w) => w.usedPercent >= 100);

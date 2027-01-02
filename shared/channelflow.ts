@@ -10,7 +10,9 @@ export const FINISHES = ["merge", "branch", "push", "pr"] as const;
 export type Finish = (typeof FINISHES)[number];
 export type Rules = { reviews: number; owner: boolean; reviewers: string[]; /** Left out: merge. */ finish?: Exclude<Finish, "merge">; /** Who is heard on its pull requests. bots: review bots too. team: nobody without write access to the repository. */ bots?: true; team?: true };
 export const DEFAULT_RULES: Rules = { reviews: 0, owner: false, reviewers: [] };
-export type Work = Pick<ChannelWorkspace, "dev" | "ws" | "name" | "device"> & { run: string; by: Actor; thread?: string };
+export type Work = Pick<ChannelWorkspace, "dev" | "ws" | "name" | "device"> & { run: string; by: Actor; thread?: string; /** Its plan's usage ran out: it goes on by itself then. */ until?: number };
+/** A time of day, with the day when that is not soon. */
+export const clockAt = (at: number, now = Date.now()) => new Date(at).toLocaleString([], { ...(at - now > 20 * 3600_000 ? { weekday: "short" as const } : {}), hour: "2-digit", minute: "2-digit" });
 export type Revision = Work & { no: number; at: number; summary: string; base: string; head: string; bytes: number; files: string[]; /** People without write access on GitHub asked for some of it, so somebody has to look at it. */ outside?: true; /** Made in the card's own copy, on this branch: it goes into the project when the card is done. */ own?: true; branch?: string };
 export type Comment = { id: string; by: Actor; at: number; text: string; file?: string; line?: number; side?: "before" | "after"; parent?: string; resolved?: boolean };
 export type Decision = { by: Actor; at: number; pass: boolean; text: string };
@@ -65,7 +67,7 @@ export function nextStep(c: Stands, rules: Rules, /** For what it waits for. */ 
   if (latest?.own && flow!.landed !== latest.no && (c.state === "done" || flow!.closing && !flow!.active)) return merger(c, latest, rules.finish);
   if (c.state === "done") return undefined;
   const decisions = latest ? flow?.reviews?.[latest.no]?.decisions ?? [] : [], owner = c.who ?? latest?.by, mine = owner?.id === YOU;
-  if (flow?.active) return { kind: "run", who: [flow.active.by], text: `${flow.active.by.name}'s worker is on it` };
+  if (flow?.active) return { kind: "run", who: [flow.active.by], text: flow.active.until ? `Out of usage: ${flow.active.by.name}'s worker goes on at ${clockAt(flow.active.until)}` : `${flow.active.by.name}'s worker is on it` };
   if (flow?.clash && flow.clash.no === latest?.no && owner) return { kind: "changes", who: [owner], text: `Clashes with newer changes in ${latest.name}: ${mine ? "your" : owner.name + "'s"} turn` };
   if (flow?.asks && flow.asks.no === latest?.no && c.state !== "review" && owner) return { kind: "changes", who: [owner], text: `${flow.asks.list.length === 1 ? "A comment" : flow.asks.list.length + " comments"} on GitHub: ${mine ? "your" : owner.name + "'s"} turn` };
   const pull = c.state === "review" ? openPull(flow) : undefined;

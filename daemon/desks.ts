@@ -31,7 +31,8 @@ import * as bridge from "./bridge/index.ts";
 import { ask as askPeer, openChannel } from "./bridge/capabilities/peerutil.ts";
 import { ApiError, withMcpContent, type MindHooks, type TeamHooks } from "./bridge/types.ts";
 import { asked, team } from "./team.ts";
-import { limitWait } from "./chatlimits.ts";
+import { LIMIT_TRIES, againAt, limitWait } from "./chatlimits.ts";
+import { clockAt } from "../shared/channelflow.ts";
 import type { Logger } from "./log.ts";
 import { canBeMind, mindArgs, toolOf } from "./mindengine.ts";
 import { configDir } from "./paths.ts";
@@ -969,9 +970,27 @@ function held(d: DeskThread) {
   const r = running.get(d.desk.persona), limit = (d.desk.limitUntil ?? 0) > Date.now();
   d.desk.jobs.forEach((j, i) => {
     const t = threads.get(j.thread), turn = t?.turnList.find((x) => x.id === j.turn);
-    const why = limit ? `Out of quota until ${new Date(d.desk.limitUntil!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : r ? `Busy${r.turn.place && r.job.thread !== j.thread ? ` in "${one(r.turn.place.title, 40)}"` : " with the message before"}${i ? `, ${i} waiting ahead` : ""}` : "Waiting for a free place on this device";
+    const why = limit ? `Out of quota until ${clockAt(d.desk.limitUntil!)}` : r ? `Busy${r.turn.place && r.job.thread !== j.thread ? ` in "${one(r.turn.place.title, 40)}"` : " with the message before"}${i ? `, ${i} waiting ahead` : ""}` : "Waiting for a free place on this device";
     if (t && turn && turn.held !== why) { turn.held = why; touchTurn(t, turn); }
   });
+}
+/** Until when an agent that lives here has no usage left, or 0. */
+export const outUntil = (persona: string): number => { const at = deskOf(persona)?.desk.limitUntil ?? 0; return at > Date.now() ? at : 0; };
+/**
+ * Its plan's usage ran out in the middle of an answer. The message goes back to the front of the queue, which waits for the reset, and is taken up again then.
+ * An invitation is not work, and its own time is no hurry. False: it stays as it is.
+ */
+export function putBack(d: DeskThread, job: DeskJob, turn: Turn, place: { t: Thread; turn: Turn } | undefined, own: boolean, now = Date.now()): boolean {
+  if (job.kind === "compact" || job.invite || job.participation === "room" || (job.limits ?? 0) >= LIMIT_TRIES) return false;
+  const wait = limitWait({ ...turn, guest: undefined, via: undefined });
+  if (!wait) return false;
+  d.desk.limitUntil = againAt(wait, job.limits ?? 0, now);
+  if (!own) { d.turnList = d.turnList.filter((x) => x !== turn); d.turns = d.turnList.length; }
+  for (const x of [...(own ? [turn] : []), ...(place ? [place.turn] : [])]) { x.state = "running"; x.endedAt = 0; x.blocks = []; }
+  if (d.session) d.desk.daemon = DAEMON_VERSION; // it began or went on under this one: the half-done work in it is not to be forgotten
+  const { next: _, ...rest } = job;
+  d.desk.jobs.unshift({ ...rest, limits: (job.limits ?? 0) + 1 });
+  return true;
 }
 const waits = new Map<string, ReturnType<typeof setTimeout>>();
 function later(logger: Logger, d: DeskThread, ms: number) { clearTimeout(waits.get(d.id)); const x = setTimeout(() => { waits.delete(d.id); pump(logger, d); }, Math.min(ms, 3600_000)); x.unref?.(); waits.set(d.id, x); }
@@ -1170,7 +1189,7 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
     const extra = [...(job.mentions ?? []).map((m) => `workspace file ${m}`), ...(job.files ?? []).map((f) => chat.kit.chatFile(f).path)];
     const text = (how.system || (resume && d.personaKey === key) ? "" : `[Who you are, from Doroko: ${system}]\n\n`) + (before ? `[From your earlier sessions:\n${before}]\n\n` : "") + (resume ? "" : roomNote(persona)) + update
       + (job.kind === "compact" ? COMPACT : mail(d, turn, mine) + news + briefing(d, job, where, target, !!resume, there) + watchNote(d, where) + thoughtNote(d, where)
-        + (job.restarts ? "[The device restarted while you were answering this, and you start on it again. Find out what was already done before you have anything done twice.]\n\n" : "") + (personas.reminded({ lessons: rooms.hasRoom(persona) ? notes.allLessons(rooms.roomOf(persona)) : p.lessons }, (job.participation ? job.said : job.prompt) || job.said, known, notes.LESSONS)
+        + (job.limits ? "[Your plan's usage ran out while you were answering this, and it is available again now. Go on where you stopped: see first what was already done, so that nothing is done twice. What you wrote then was not shown, so answer in full.]\n\n" : "") + (job.restarts ? "[The device restarted while you were answering this, and you start on it again. Find out what was already done before you have anything done twice.]\n\n" : "") + (personas.reminded({ lessons: rooms.hasRoom(persona) ? notes.allLessons(rooms.roomOf(persona)) : p.lessons }, (job.participation ? job.said : job.prompt) || job.said, known, notes.LESSONS)
         + (learns && !job.invite ? notes.feelings(at) + (job.participation === "room" ? "" : firstTakes(persona, reachable(), `${place?.t.desk ? place.t.title : ""} ${job.from ?? ""} ${job.remote?.heard ?? ""} ${job.prompt}`, notes.people(at))) : "") + budget + reminder + (job.remote?.heard.startsWith("[It is ") ? "" : timeNote(room ?? target ?? d, Date.now(), freshHere, !!job.from || !!job.remote || job.participation === "room")) + (job.from || !job.said || job.quietly ? "" : actionHint(job.said, p.name, learns))
         + (hints ? "[This is a Mentor Mode chat, where the person is learning. The mentor allows hints only: guide them with a question or a pointer, never the answer or finished code. You have no worker now.]\n\n" : "")
         + (job.from && job.from !== "Scheduled task" ? askedBy(job.from) : "") + (job.prompt || (place || job.kind === "talk" ? "[Your turn. Answer what the last message to you asks, or else the person's message, taking in all that was said since. What you or others already said here stands: build on it instead of saying it again. Talk as in a chat: short, to the point someone just made, and say so when you are convinced. Once you all agree, one of you says the conclusion. With nothing new to add, write exactly (no reply).]" : ""))
@@ -1259,6 +1278,13 @@ async function run(logger: Logger, d: DeskThread, job: DeskJob, place?: { t: Thr
       if (!own) d.turnList = d.turnList.filter((x) => x !== turn); else { turn.state = "running"; turn.blocks = []; }
       finished();
       return void await run(logger, d, job, place, own, true);
+    }
+    if (state === "error" && putBack(d, job, turn, place, !!own)) {
+      logger.info(`agent ${persona} is out of usage and goes on at ${new Date(d.desk.limitUntil!).toISOString()}`);
+      held(d); save(d); if (place) { touchTurn(place.t, place.turn); save(place.t); } else if (own) touchTurn(d, turn);
+      finished();
+      if (job.next?.length && !job.participation && !job.remote) nextIn(logger, place?.t ?? d, "", persona, { said: job.said, next: job.next, left: job.left }); // the others do not wait for it
+      return pump(logger, d);
     }
     if (job.remote) {
       ended.set(job.id, turn);

@@ -75,6 +75,26 @@ test("a card that stands still comes back to its owner, then the coordinator, th
   pause.pause(log, t, "wait"); later(60 * MIN); await Bun.sleep(150); expect(asked).toHaveLength(5); chat.del(log, t.id);
 }, 20_000);
 
+test("whoever is at work, here or in another channel, is not reminded of other cards, and nobody else is asked about them", async () => {
+  const F = await import("./followup.ts"), MIN = 60_000, t = make("busy"), A = { id: ann.id, name: ann.name }, other = make("elsewhere"); chat.setChannel(log, { thread: t.id, agents: [], lead: carla.id });
+  other.board[0].flow = { active: { run: "ab".repeat(8), name: "app", device: "Desk", dev: DEV, ws: "app", by: A } }; const now = Date.now();
+  for (const m of [12, 40, 90]) { F.followUp(log, now + m * MIN); await Bun.sleep(60); } expect(asked).toHaveLength(0);
+  delete other.board[0].flow.active; chat.del(log, other.id); F.followUp(log, now + 92 * MIN); await Bun.sleep(100); expect(asked).toHaveLength(0); // it has just ended
+  F.followUp(log, now + 94 * MIN); await until(() => asked.length === 1); expect(asked[0]!.to).toBe(ann.id); expect(asked[0]!.prompt).toContain('#1 "Page the board" stands still'); chat.del(log, t.id);
+}, 20_000);
+
+test("a worker that ran out of usage keeps its card, which says when it goes on; for a long time without usage the coordinator is asked", async () => {
+  const F = await import("./followup.ts"), { nextStep } = await import("../shared/channelflow.ts"), MIN = 60_000, t = make("spent"), c = t.board[0], run = "ce".repeat(8), back = Date.now() + 90 * MIN; chat.setChannel(log, { thread: t.id, agents: [], lead: carla.id });
+  c.flow = { active: { run, name: "app", device: "Desk", dev: DEV, ws: "app", by: { id: ann.id, name: ann.name } } }; const work = c.flow.active;
+  await H.finished(log, t, c, work, { state: "waiting", until: back }); await H.finished(log, t, c, work, { state: "waiting", until: back }); expect(nextStep(c, t.channelRules)!.text).toStartWith("Out of usage: Annika's worker goes on at "); expect(c.log.filter((x: any) => /ran out of usage/.test(x.what))).toHaveLength(1);
+  await H.finished(log, t, c, work, { state: "running" }); expect(nextStep(c, t.channelRules)!.text).toBe("Annika's worker is on it"); expect(asked).toHaveLength(0); delete c.flow;
+  const out = spyOn(desks, "outUntil").mockImplementation((id) => id === ann.id ? Date.now() + 120 * MIN : 0);
+  try {
+    F.followUp(log, Date.now() + 15 * MIN); await Bun.sleep(80); expect(asked).toHaveLength(0); // back soon
+    out.mockImplementation((id) => id === ann.id ? Date.now() + 3 * 24 * 60 * MIN : 0); F.followUp(log, Date.now() + 20 * MIN); await until(() => asked.length === 1); expect(asked[0]!.to).toBe(carla.id); expect(asked[0]!.prompt).toContain("Out of usage: Annika until ");
+  } finally { out.mockRestore(); } chat.del(log, t.id);
+}, 20_000);
+
 test("what a restart or a stop swallowed is called again; changes asked for stay visible wherever the card is put", async () => {
   const F = await import("./followup.ts"), { nextStep } = await import("../shared/channelflow.ts"), MIN = 60_000, t = make("lost", { reviews: 1, owner: false, reviewers: [ben.id] }), me = { id: ben.id, name: ben.name };
   await ends(t, { state: "done", note: "Done.", ...SAVED }); await until(() => asked.length === 1);
