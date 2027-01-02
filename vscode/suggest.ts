@@ -1,25 +1,26 @@
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { ThreadPoll } from "../shared/agentchat.ts";
-import { isLength, type AssistAgent, type Assisted, type Length, type Piece } from "../shared/assist.ts";
+import { MOST_LINES, type AssistAgent, type Assisted, type Change, type Piece } from "../shared/assist.ts";
 import type { Client } from "./client.ts";
-import { Edits, goodSpot, pauseAfter, related, rest, words, type Ghost } from "./context.ts";
+import { Edits, goodSpot, pauseAfter, related, rest, typedOn, words, type Ghost, type Place } from "./context.ts";
+import { nextEdits } from "./edits.ts";
 import { inside, same } from "./places.ts";
 
 /** One request, for the list in the side bar. Kept in memory only, until the window closes. */
 export type Entry = {
   n: number; at: number; kind: "code" | "commit"; where: string; by: "you" | "itself"; agent: string;
   state: "asking" | "offered" | "used" | "nothing" | "stopped" | "failed"; error?: string; model?: string; ms?: number; first?: number;
-  usage?: Assisted["usage"]; pieces?: Assisted["pieces"]; left?: string[]; text?: string;
+  usage?: Assisted["usage"]; pieces?: Assisted["pieces"]; left?: string[]; text?: string; changes?: Change[]; /** Where it was, to go back there. */ uri?: string; line?: number;
 };
 export type Detail = { n: number; system: string; prompt: string; raw: string };
-export const KEYS = ["suggestions.mode", "suggestions.agent", "suggestions.model", "suggestions.effort", "suggestions.length", "suggestions.delay", "suggestions.languagesOff", "suggestions.contextEdits", "suggestions.contextFiles",
+export const KEYS = ["suggestions.mode", "suggestions.agent", "suggestions.model", "suggestions.effort", "suggestions.maxLines", "suggestions.edits", "suggestions.delay", "suggestions.languagesOff", "suggestions.contextEdits", "suggestions.contextFiles",
   "suggestions.contextProblems", "suggestions.contextChat", "suggestions.dailyLimit", "suggestions.pauseAt", "commit.agent", "commit.model", "commit.effort", "commit.history", "commit.rules"] as const;
 export type Key = (typeof KEYS)[number];
 export type AssistView = { settings: Record<Key, any>; agents: AssistAgent[]; entries: Entry[]; today: number; /** Why it does not suggest by itself now. */ paused?: string; lang?: string };
 
 type Repo = { rootUri: vscode.Uri; inputBox: { value: string }; ui?: { selected: boolean } };
-const BEFORE = 6000, AFTER = 2000, TODAY = "doroko.today";
+const BEFORE = 7000, AFTER = 6000, TODAY = "doroko.today";
 
 export function suggestions(ctx: vscode.ExtensionContext, client: Client, changed: () => void, open: () => void) {
   const conf = <T,>(k: Key) => vscode.workspace.getConfiguration("doroko").get<T>(k)!;
@@ -37,12 +38,13 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
     const limit = conf<number>("suggestions.dailyLimit"), used = agents.find((a) => a.id === chosen("suggestions")?.agent)?.plan, at = conf<number>("suggestions.pauseAt");
     return limit > 0 && today() >= limit ? `today's limit of ${limit} is reached` : used !== undefined && at < 100 && used >= at ? `${used}% of the plan is used` : Date.now() < until ? `it failed: ${lastError}` : undefined;
   };
+  let soon: ReturnType<typeof setTimeout> | undefined, slow = false;
   const tell = () => {
     const mode = conf<string>("suggestions.mode"), c = chosen("suggestions"), why = mode === "automatic" ? paused() : undefined;
-    bar.text = working ? "$(loading~spin) Suggest" : mode === "off" ? "$(circle-slash) Suggest" : why ? "$(debug-pause) Suggest" : mode === "automatic" ? "$(sparkle) Suggest" : "$(keyboard) Suggest";
+    bar.text = working && slow ? "$(loading~spin) Suggest" : mode === "off" ? "$(circle-slash) Suggest" : why ? "$(debug-pause) Suggest" : mode === "automatic" ? "$(sparkle) Suggest" : "$(keyboard) Suggest";
     bar.tooltip = `Doroko suggestions: ${mode === "off" ? "off" : mode === "automatic" ? "while you type" : "on the shortcut"}${c ? `\n${c.name}${c.model ? `, ${c.model}` : ""}` : ""}${why ? `\nPaused: ${why}` : ""}`;
     if (ready()) bar.show(); else bar.hide();
-    changed();
+    clearTimeout(soon); soon = setTimeout(changed, 120); // the page is not drawn anew for every step of it
   };
   const look = async () => { if (ready()) try { agents = await client.call<AssistAgent[]>("assist.agents"); } catch { /* an older Doroko, or later */ } tell(); };
   const timer = setInterval(() => void look(), 5 * 60_000);
@@ -51,10 +53,10 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
   /** Asks, writes down what happened, and can be stopped. */
   async function ask(method: "assist.complete" | "assist.commit", e: Entry, p: Record<string, unknown>, token: vscode.CancellationToken): Promise<Assisted | null> {
     const id = randomBytes(8).toString("hex"), stop = token.onCancellationRequested(() => void client.call("assist.cancel", { id }).catch(() => {}));
-    working++; tell();
+    working++; const late = setTimeout(() => { slow = true; tell(); }, 600); tell();
     try {
       const r = await client.call<Assisted>(method, { ...p, id }, 125_000);
-      Object.assign(e, { state: token.isCancellationRequested ? "stopped" : r.text ? "offered" : "nothing", model: r.model, ms: r.ms, first: r.first, usage: r.usage, pieces: r.pieces, left: r.left, text: r.text.slice(0, 2000) } satisfies Partial<Entry>);
+      Object.assign(e, { state: token.isCancellationRequested ? "stopped" : r.text || r.changes ? "offered" : "nothing", model: r.model, ms: r.ms, first: r.first, usage: r.usage, pieces: r.pieces, left: r.left, text: r.text.slice(0, 4000), changes: r.changes } satisfies Partial<Entry>);
       details.set(e.n, { n: e.n, system: r.system, prompt: r.prompt, raw: r.raw });
       const a = agents.find((x) => x.id === r.agent); if (a && r.plan !== undefined) a.plan = r.plan;
       failures = 0; until = 0;
@@ -64,7 +66,7 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
       if (token.isCancellationRequested) { e.state = "stopped"; return null; }
       e.state = "failed"; e.error = why;
       throw x;
-    } finally { working--; stop.dispose(); tell(); }
+    } finally { working--; clearTimeout(late); if (!working) slow = false; stop.dispose(); tell(); }
   }
 
   // ---------- what it sees beside the file ----------
@@ -82,7 +84,7 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
   };
   const placeOf = (doc: vscode.TextDocument) => { const f = doc.uri.scheme === "file" ? vscode.workspace.getWorkspaceFolder(doc.uri) : undefined, path = f && inside(f.uri.fsPath, doc.uri.fsPath); return path ? { root: f.uri.fsPath, path } : null; };
   async function around(doc: vscode.TextDocument, pos: vscode.Position, root: string, before: string, after: string): Promise<Piece[]> {
-    const more: Piece[] = [], from = pos.line - before.split("\n").length + 1, to = pos.line + after.split("\n").length - 1;
+    const more: Piece[] = [];
     const docs = new Map<string, { doc: vscode.TextDocument; path: string }>();
     const tabs = new Set(vscode.window.tabGroups.all.flatMap((g) => g.tabs).flatMap((t) => t.input instanceof vscode.TabInputText ? [t.input.uri.toString()] : []));
     for (const d of vscode.workspace.textDocuments) { const p = placeOf(d); if (p && p.root === root && tabs.has(d.uri.toString())) docs.set(d.uri.toString(), { doc: d, path: p.path }); }
@@ -91,10 +93,7 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
       const near = words(before.slice(-1500) + after.slice(0, 500)), found = [...docs.values()].filter((d) => d.doc !== doc && d.doc.lineCount < 20_000).flatMap((d) => { const r = related(d.doc.getText(), near); return r ? [{ ...r, path: d.path }] : []; });
       for (const r of found.sort((a, b) => b.score - a.score).slice(0, 3)) more.push({ what: `Open file, from line ${r.from}`, path: r.path, text: r.text.slice(0, 1800) });
     }
-    if (conf("suggestions.contextEdits")) for (const e of edits.recent({ file: doc.uri.toString(), from, to }, 4)) {
-      const d = docs.get(e.file); if (!d || e.line >= d.doc.lineCount) continue;
-      more.push({ what: "Changed a moment ago", path: d.path, text: d.doc.getText(new vscode.Range(Math.max(0, e.line - 3), 0, e.line + 4, 0)).slice(0, 600) });
-    }
+    if (conf("suggestions.contextEdits")) for (const e of edits.recent(5).reverse()) { const d = docs.get(e.file); if (d) more.push({ what: `Changed ${Math.max(1, Math.round((Date.now() - e.at) / 1000))} s ago`, path: d.path, text: e.text }); }
     if (conf("suggestions.contextProblems")) {
       const bad = vscode.languages.getDiagnostics(doc.uri).filter((x) => x.severity <= vscode.DiagnosticSeverity.Warning && Math.abs(x.range.start.line - pos.line) <= 12).slice(0, 5);
       if (bad.length) more.push({ what: "Problems near the cursor", text: bad.map((x) => `line ${x.range.start.line + 1}: ${x.message.slice(0, 200)}`).join("\n") });
@@ -103,41 +102,74 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
   }
 
   // ---------- at the cursor ----------
-  let ghost: Ghost | undefined, none = "";
-  const item = (text: string, pos: vscode.Position, id: number) => [new vscode.InlineCompletionItem(text, new vscode.Range(pos, pos), { command: "doroko.suggested", title: "", arguments: [id] })];
-  const provider: vscode.InlineCompletionItemProvider = {
-    async provideInlineCompletionItems(doc, pos, c, token) {
-      const mode = conf<string>("suggestions.mode"), you = c.triggerKind === vscode.InlineCompletionTriggerKind.Invoke, at = ready() && mode !== "off" ? placeOf(doc) : null;
-      if (!at) return null;
-      const all = doc.getText().replaceAll("\r\n", "\n"), offset = doc.getText(new vscode.Range(new vscode.Position(0, 0), pos)).replaceAll("\r\n", "\n").length, before = all.slice(0, offset), after = all.slice(offset), uri = doc.uri.toString();
-      const left = rest(ghost, uri, before, after);
-      if (left) return item(left, pos, ghost!.n); // typed along with it
-      if (left === "" && !you) return null;
-      const who = chosen("suggestions"), here = `${uri}\n${offset}\n${all}`;
-      if (!who) return null;
-      if (!you) {
-        if (mode !== "automatic" || none === here || c.selectedCompletionInfo || conf<string[]>("suggestions.languagesOff").includes(doc.languageId) || !goodSpot(before, after) || paused()) return null;
-        await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(200, conf<number>("suggestions.delay") || 500))));
-        if (token.isCancellationRequested) return null;
-        void ctx.globalState.update(TODAY, { day: day(), n: today() + 1 });
-      }
-      const b = before.slice(-BEFORE), a = after.slice(0, AFTER), more = await around(doc, pos, at.root, b, a), length = conf<Length>("suggestions.length");
-      if (token.isCancellationRequested) return null;
-      const e = keep({ kind: "code", where: `${at.path}:${pos.line + 1}`, by: you ? "you" : "itself", agent: who.name, ...(who.model ? { model: who.model } : {}) });
+  const plain = (doc: vscode.TextDocument) => doc.getText().replaceAll("\r\n", "\n"), see = () => { for (const ed of vscode.window.visibleTextEditors) if (placeOf(ed.document)) edits.see(ed.document.uri.toString(), plain(ed.document)); };
+  const placeAt = (doc: vscode.TextDocument, pos: vscode.Position): Place => { const all = plain(doc), at = doc.getText(new vscode.Range(new vscode.Position(0, 0), pos)).replaceAll("\r\n", "\n").length; return { uri: doc.uri.toString(), before: all.slice(0, at), after: all.slice(at) }; };
+  let ghost: Ghost | undefined, held: { n: number; changes: Change[] } | undefined, none = "", lists = "";
+  /** The one request under way. It goes on while the person types what it may say, so each key does not start another. */
+  let going: { at: Place; stop: vscode.CancellationTokenSource; done: Promise<unknown> } | undefined;
+  const next = nextEdits(ctx, (id) => { const e = entries.find((x) => x.n === id); if (e) e.state = "used"; tell(); });
+  const quit = () => { going?.stop.cancel(); going = undefined; };
+  const allowed = (lang: string) => conf<string>("suggestions.mode") === "automatic" && !conf<string[]>("suggestions.languagesOff").includes(lang) && !paused();
+  const wait = () => Math.min(5000, Math.max(150, conf<number>("suggestions.delay") || 350));
+  async function request(doc: vscode.TextDocument, pos: vscode.Position, at: Place, you: boolean, only: boolean): Promise<void> {
+    const place = placeOf(doc), who = chosen("suggestions"); if (!place || !who) return;
+    quit(); next.drop();
+    const stop = new vscode.CancellationTokenSource(), key = JSON.stringify(at);
+    const mine: NonNullable<typeof going> = going = { at, stop, done: Promise.resolve() };
+    mine.done = (async () => {
+      if (!you) void ctx.globalState.update(TODAY, { day: day(), n: today() + 1 });
+      const before = at.before.slice(-BEFORE), after = at.after.slice(0, AFTER), more = await around(doc, pos, place.root, before, after); if (stop.token.isCancellationRequested) return;
+      const e = keep({ kind: "code", where: `${place.path}:${pos.line + 1}`, by: you ? "you" : "itself", agent: who.name, uri: at.uri, line: pos.line, ...(who.model ? { model: who.model } : {}) });
       try {
-        const r = await ask("assist.complete", e, { root: at.root, path: at.path, lang: doc.languageId, before: b, after: a, more, length: isLength(length) ? length : "block", agent: who.agent, model: who.model, effort: who.effort }, token);
-        if (!r) return null;
-        if (!r.text) { none = here; if (you) vscode.window.setStatusBarMessage("Doroko: no suggestion here", 4000); return null; }
-        ghost = { uri, before, after, text: r.text, n: e.n };
-        return item(r.text, pos, e.n);
+        const r = await ask("assist.complete", e, { root: place.root, path: place.path, lang: doc.languageId, before, after, more, lines: Math.min(MOST_LINES, Math.max(1, Math.round(conf<number>("suggestions.maxLines")) || 20)), edits: conf<boolean>("suggestions.edits"), ...(only ? { only: true } : {}), agent: who.agent, model: who.model, effort: who.effort }, stop.token);
+        if (!r) return;
+        if (r.text) { ghost = { ...at, text: r.text, n: e.n }; held = r.changes ? { n: e.n, changes: r.changes } : undefined; return; }
+        none = key;
+        const ed = vscode.window.activeTextEditor; // what it belongs to has to be as it was
+        if (r.changes && ed?.document === doc && JSON.stringify(placeAt(doc, ed.selection.active)) === key && next.show(ed, r.changes, e.n)) return;
+        e.state = "nothing"; tell();
+        if (you) vscode.window.setStatusBarMessage("Doroko: no suggestion here", 4000);
       } catch (x) {
         const why = (x as Error).message;
         if (you) void vscode.window.showWarningMessage(`Doroko could not suggest anything: ${why}`);
-        else if (/never sent|not sent/.test(why)) none = here; // this file only
+        else if (/never sent|not sent/.test(why)) none = key;
         else { lastError = why; until = Date.now() + pauseAfter(++failures); tell(); }
-        return null;
+      } finally { if (going === mine) going = undefined; }
+    })();
+    return mine.done as Promise<void>;
+  }
+  const provider: vscode.InlineCompletionItemProvider = {
+    async provideInlineCompletionItems(doc, pos, c, token) {
+      const mode = conf<string>("suggestions.mode"), you = c.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
+      if (!ready() || mode === "off" || !placeOf(doc)) return null;
+      const at = placeAt(doc, pos), offer = () => {
+        const left = rest(ghost, at); if (!left?.text) return null;
+        const pick = c.selectedCompletionInfo; // the list of words is open: only what goes on from its choice
+        let text = left.text, range = new vscode.Range(pos, pos.translate(0, left.over));
+        if (pick) { const typed = doc.getText(new vscode.Range(pick.range.start, pos)); if (!(typed + text).startsWith(pick.text)) return null; text = typed + text; range = new vscode.Range(pick.range.start, range.end); }
+        return [new vscode.InlineCompletionItem(text, range, { command: "doroko.suggested", title: "", arguments: [ghost!.n] })];
+      };
+      const had = offer(); if (had) return had;
+      if (mode !== "automatic" && !you) return null;
+      if (going && typedOn(going.at, at)) { await Promise.race([going.done, new Promise((r) => token.onCancellationRequested(r))]); if (token.isCancellationRequested) return null; const now = offer(); if (now) return now; }
+      if (!you) {
+        if (c.selectedCompletionInfo || none === JSON.stringify(at) || !allowed(doc.languageId) || !goodSpot(at.before, at.after)) return null;
+        await new Promise((r) => setTimeout(r, wait())); if (token.isCancellationRequested) return null;
       }
+      await Promise.race([request(doc, pos, at, you, false), new Promise((r) => token.onCancellationRequested(r))]);
+      return token.isCancellationRequested ? null : offer();
     },
+  };
+  /** After a change to code that was there, what follows from it elsewhere. Where something is being written the provider above asks. */
+  let pausing: ReturnType<typeof setTimeout> | undefined;
+  const later = (ed: vscode.TextEditor) => {
+    clearTimeout(pausing);
+    pausing = setTimeout(() => {
+      if (!ready() || ed !== vscode.window.activeTextEditor || !ed.selection.isEmpty || !conf<boolean>("suggestions.edits") || !allowed(ed.document.languageId)) return;
+      const pos = ed.selection.active, at = placeAt(ed.document, pos), last = edits.recent(1)[0], key = JSON.stringify(at);
+      if (!last || last.file !== at.uri || !/^- .*\S/m.test(last.text) || none === key || lists === last.text || goodSpot(at.before, at.after) || rest(ghost, at)?.text || (going && typedOn(going.at, at))) return;
+      lists = last.text; void request(ed.document, pos, at, false, true);
+    }, wait() + 250);
   };
 
   // ---------- commit messages ----------
@@ -187,16 +219,29 @@ export function suggestions(ctx: vscode.ExtensionContext, client: Client, change
     await vscode.commands.executeCommand("editor.action.inlineSuggest.trigger");
   };
   for (const [id, run] of Object.entries({ "doroko.suggest": suggest, "doroko.commit": commit, "doroko.suggestions.menu": menu, "doroko.suggestions": open,
-    "doroko.suggested": (id: number) => { const e = entries.find((x) => x.n === id); if (e) e.state = "used"; ghost = undefined; tell(); } })) ctx.subscriptions.push(vscode.commands.registerCommand(id, run as (...a: any[]) => unknown));
-  ctx.subscriptions.push(bar, { dispose: () => { clearInterval(timer); writing?.cancel(); } },
+    "doroko.suggested": (id: number) => { const e = entries.find((x) => x.n === id); if (e) e.state = "used"; const c = held?.n === id ? held : undefined; ghost = undefined; held = undefined; tell(); const ed = vscode.window.activeTextEditor; if (c && ed) setTimeout(() => next.show(ed, c.changes, id), 30); } })) ctx.subscriptions.push(vscode.commands.registerCommand(id, run as (...a: any[]) => unknown));
+  ctx.subscriptions.push(bar, { dispose: () => { clearInterval(timer); clearTimeout(pausing); clearTimeout(soon); quit(); writing?.cancel(); } },
     vscode.languages.registerInlineCompletionItemProvider({ scheme: "file" }, provider),
-    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration("doroko")) { ghost = undefined; none = ""; tell(); } }),
+    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration("doroko")) { ghost = undefined; none = ""; lists = ""; tell(); } }),
     vscode.window.onDidChangeActiveTextEditor(() => changed()),
-    vscode.workspace.onDidChangeTextDocument((e) => { const c = e.contentChanges.at(-1); if (c && c.text.length < 2000 && c.rangeLength < 2000 && vscode.window.visibleTextEditors.some((x) => x.document === e.document) && placeOf(e.document)) edits.note(e.document.uri.toString(), c.range.start.line); }));
+    vscode.window.onDidChangeVisibleTextEditors(see),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      const c = e.contentChanges.at(-1), uri = e.document.uri.toString(); if (!c || !placeOf(e.document)) return;
+      const ed = vscode.window.visibleTextEditors.find((x) => x.document === e.document), text = plain(e.document);
+      if (!ed || c.text.length > 5000 || c.rangeLength > 5000) return edits.see(uri, text); // it was loaded again, or changed by something else
+      edits.note(uri, c.range.start.line, text);
+      if (next.own) clearTimeout(pausing); // a change it suggested itself asks for nothing more, and neither do spaces
+      else if (ed === vscode.window.activeTextEditor && (c.rangeLength || c.text.trim())) later(ed);
+    }));
+  see();
   return {
     look, set,
     view: (): AssistView => { const why = paused(), l = lang(); return { settings: Object.fromEntries(KEYS.map((k) => [k, conf(k)])) as Record<Key, unknown>, agents, entries, today: today(), ...(why ? { paused: why } : {}), ...(l ? { lang: l } : {}) }; },
     detail: (id: number) => details.get(id),
+    goto: async (id: number) => {
+      const e = entries.find((x) => x.n === id); if (!e?.uri) return;
+      const at = new vscode.Position(e.line ?? 0, 0); await vscode.window.showTextDocument(vscode.Uri.parse(e.uri), { selection: new vscode.Range(at, at) });
+    },
     clear: () => { entries.length = 0; details.clear(); tell(); },
     chat: (id?: string) => { if (id !== chat.id) chat = { ...(id ? { id } : {}), at: 0, text: "", root: "" }; },
   };

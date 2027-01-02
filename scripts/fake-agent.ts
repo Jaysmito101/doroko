@@ -26,7 +26,9 @@ if (mark) {
   out({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: prompt.length >> 2 } } } });
   if (prompt.includes("SLOW")) await sleep(30_000);
   if (prompt.includes("LIMIT")) { out({ type: "result", is_error: true, result: "You've hit your 5-hour limit" }); process.exit(1); }
-  const said = mark === "insert" ? "2 * (width + height);" : `feat: ${/^\+\+\+ b\/(.*)$/m.exec(prompt.slice(prompt.indexOf("## The changes")))?.[1]}\n\nCo-Authored-By: Fake <a@b.c>`;
+  if (/const again/.test(prompt)) await sleep(900);
+  const change = (o: string, n: string) => `<edit>\n<old>\n${o}\n</old>\n<new>\n${n}\n</new>\n</edit>`;
+  const said = prompt.includes("## Now\n") ? `</insert>${change("  return width * height;", "  return wide * height;")}${change("console.log(area(3, 4));", "const size = area(3, 4);\nif (size > 0) console.log(size);")}<insert>` : mark === "insert" ? "2 * (width + height);" : `feat: ${/^\+\+\+ b\/(.*)$/m.exec(prompt.slice(prompt.indexOf("## The changes")))?.[1]}\n\nCo-Authored-By: Fake <a@b.c>`;
   out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `Here: <${mark}>${said}</${mark}>` } } });
   out({ type: "result", result: "", total_cost_usd: 0.001, usage: { input_tokens: prompt.length >> 2, output_tokens: 9 } });
   process.exit();

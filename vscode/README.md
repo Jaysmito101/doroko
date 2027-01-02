@@ -21,9 +21,11 @@ That installs or updates the extension, and asks you to approve the editor by co
 
 ## Suggestions and commit messages
 
-They are written by the coding agents you already have in Doroko, on their plan. No other key or model is needed. Click **Suggest** in the status bar to turn them on or off. *Model, context, and what was sent…* there lets you choose the agent, model and thinking, the length, and what it may see: other open files, your last edits, errors, and the chat that is open.
+They are written by the coding agents you already have in Doroko, on their plan. No other key or model is needed. Click **Suggest** in the status bar to turn them on or off. *Model, context, and what was sent…* there lets you choose the agent, model and thinking, the most lines (up to 300), and what it may see: other open files, your last edits, errors, and the chat that is open.
 
 **Behind the scenes** on that page lists each request: what it saw, what was left out, the exact text sent and the answer, the time, tokens and cost. It is not saved.
+
+It also suggests changes in lines that are already there, for example where a name you just changed is used. What goes is red, what comes is green: `Tab` takes it and shows the next one, `Escape` drops them. If it is out of sight, the first `Tab` goes there.
 
 Suggestions while you type are off until you choose them. They stop at a daily limit, and when most of the plan is used. Files with secrets and files Git ignores are never sent.
 

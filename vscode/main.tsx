@@ -28,6 +28,18 @@ function useTick(f: () => Promise<number | void>, deps: unknown[]) {
 }
 const ago = (t: number) => { const m = Math.max(0, Math.round((Date.now() - t) / 60_000)); return m < 1 ? "now" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
 
+// ---------- small parts ----------
+const ICONS = { down: "m4 6 4 4 4-4", back: "M10 3 5 8l5 5", hash: "M6 2 5 14M11 2l-1 12M2.5 5.5h11M2.5 10.5h11", send: "M8 13V3M4 7l4-4 4 4", stop: "M4.5 4.5h7v7h-7z", check: "m3 8.5 3 3 7-7", x: "m4 4 8 8M12 4l-8 8", warn: "M8 2.5 14 13H2zM8 6.5v3M8 11v.4", dash: "M4 8h8", pen: "m3 13 1-3 7-7 2 2-7 7z", out: "M9 3h4v4M13 3 7.500 8.500M11 9v4H3V5h4", search: "M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM10 10l3.5 3.5" };
+const Icon = ({ n, c = "" }: { n: keyof typeof ICONS; c?: string }) => <svg class={"icon " + c} viewBox="0 0 16 16" aria-hidden="true"><path d={ICONS[n]} /></svg>;
+/** A part that folds, as in the editor's own side bar. It stays as it was left. */
+function Fold({ id, title, note, children }: { id: string; title: string; note?: ComponentChildren; children: ComponentChildren }) {
+  const [shut, setShut] = useState<boolean>(!!host.getState()?.shut?.[id]);
+  return <section>
+    <button class="fold" aria-expanded={!shut} onClick={() => { const s = host.getState() ?? {}; host.setState({ ...s, shut: { ...s.shut, [id]: !shut } }); setShut(!shut); }}><Icon n="down" c={shut ? "shut" : ""} /><span class="title">{title}</span>{note !== undefined && <span class="dim">{note}</span>}</button>
+    {!shut && children}
+  </section>;
+}
+
 // ---------- text ----------
 /** A file as agents name it: with a folder or a line, or an ending; no spaces. */
 const isRef = (s: string) => s.length < 200 && !/:\/\//.test(s) && /^(?:\.\/)?(?:[\w@.+-]+[\\/])*[\w@.+-]*\.[A-Za-z]\w{0,9}(?::\d+(?:[:-]\d+)?)?$/.test(s);
@@ -99,6 +111,12 @@ function PartView({ b, root, thread, web }: { b: Part; root?: string; thread: st
     default: return null;
   }
 }
+/** What was done without a word in between goes together. */
+function steps(all: Part[]): Part[][] { const out: Part[][] = []; for (const b of all) { const last = out.at(-1); if (b.k === "tool" && last?.[0]!.k === "tool") last.push(b); else out.push([b]); } return out; }
+function Steps({ all, running, children }: { all: Part[]; running: boolean; children: ComponentChildren }) {
+  const tools = all as Extract<Part, { k: "tool" }>[], bad = tools.filter((b) => b.status === "error").length, last = tools.at(-1)!, live = running && last.status !== "ok" && last.status !== "error";
+  return <details class="steps"><summary><Icon n="down" c="shut" /><span class="title">{live ? <>{last.name} <span class="dim">{gist(last.input)}</span></> : `${tools.length} steps`}</span><span class="dim">{bad ? `${bad} failed` : live ? tools.length : ""}</span></summary>{children}</details>;
+}
 function Message({ x, t, name, root, web, open }: { x: Turn; t: ThreadSummary; name: string; root?: string; web: () => void; open: (id: string) => void }) {
   const empty = !x.blocks.length, side = t.threads?.filter((b) => b.turn === x.id) ?? [];
   if (x.quiet && !x.prompt) return null;
@@ -107,7 +125,7 @@ function Message({ x, t, name, root, web, open }: { x: Turn; t: ThreadSummary; n
     {x.prompt && !["round", "persona"].includes(x.via ?? "") && <div class="you">{x.by ? <b>{x.by}</b> : null}<Markdown text={x.prompt} root={root} />{x.attachments.length > 0 && <span class="dim">{x.attachments.map((a) => a.name).join(", ")}</span>}</div>}
     {(!empty || x.state === "running" && !x.message) && <div class="them">
       <div class="who"><b>{x.persona?.name ?? name}</b>{x.state === "running" ? <span class="dim"> {t.waiting ? "needs your answer" : "working…"}</span> : x.state === "stopped" ? <span class="dim"> stopped</span> : x.endedAt ? <span class="dim"> {ago(x.endedAt)}</span> : null}</div>
-      {x.blocks.map((b, i) => <PartView key={"id" in b && b.id ? b.id : i} b={b} root={root} thread={t.id} web={web} />)}
+      {steps(x.blocks).map((g, i) => g.length > 2 ? <Steps key={i} all={g} running={x.state === "running"}>{g.map((b, k) => <PartView key={k} b={b} root={root} thread={t.id} web={web} />)}</Steps> : g.map((b, k) => <PartView key={"id" in b && b.id ? b.id : `${i}.${k}`} b={b} root={root} thread={t.id} web={web} />))}
     </div>}
     {side.map((s) => <button key={s.id} class="link" onClick={() => open(s.id)}>Thread: {s.title} ({s.turns})</button>)}
   </article>;
@@ -120,9 +138,9 @@ function Composer({ text, setText, onSend, busy, running, onStop, hint, children
   const long = text.length > 8000;
   return <form class="composer" onSubmit={(e) => { e.preventDefault(); onSend(); }}>
     {long && <p class="bad">Too long by {text.length - 8000} characters</p>}
-    <textarea ref={box} aria-label="Message" placeholder={hint} value={text} onInput={(e) => setText(e.currentTarget.value)}
+    <div class="box"><textarea ref={box} aria-label="Message" placeholder={hint} value={text} onInput={(e) => setText(e.currentTarget.value)}
       onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (text.trim() && !busy && !long) onSend(); } }} />
-    <div class="line">{children}<span class="grow" />{running && <button type="button" class="second" onClick={onStop}>Stop</button>}<button disabled={busy || !text.trim() || long}>{running ? "Queue" : "Send"}</button></div>
+    <div class="line">{children}<span class="grow" />{running && <button type="button" class="ico" aria-label="Stop" title="Stop" onClick={onStop}><Icon n="stop" /></button>}<button class="ico go" aria-label={running ? "Send when this reply ends" : "Send"} title={running ? "Send when this reply ends" : "Send"} disabled={busy || !text.trim() || long}><Icon n="send" /></button></div></div>
   </form>;
 }
 
@@ -156,7 +174,7 @@ function Chat({ id, spaces, agents, dev, text, setText, go }: { id: string; spac
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return <>
-    <header><button class="link" onClick={() => go({ at: "list" })}>Chats</button><b class="title" title={t?.title}>{t?.title ?? "Loading…"}</b><button class="link" onClick={web} title="Open in the browser">Browser</button></header>
+    <header><button class="ico" aria-label="All chats" title="All chats" onClick={() => go({ at: "list" })}><Icon n="back" /></button><b class="title" title={t?.title}>{t?.title ?? "Loading…"}</b><button class="ico" aria-label="Open in the browser" title="Open in the browser" onClick={web}><Icon n="out" /></button></header>
     <main ref={page} onScroll={() => { const p = page.current!; low.current = p.scrollHeight - p.scrollTop - p.clientHeight < 60; }}>
       {t?.branch && <button class="link" onClick={() => go({ at: "chat", id: t.branch!.parent })}>In the chat “{t.branch.title}”</button>}
       {t && turns.map((x) => <Message key={x.id} x={x} t={t} name={name} root={ws?.path} web={web} open={(to) => go({ at: "chat", id: to })} />)}
@@ -178,7 +196,7 @@ function NewChat({ here, agents, text, setText, go, folder }: { here?: Ws; agent
     try { const t = await call<ThreadSummary>("chat.send", { ws: here.id, agent: agent.id, prompt: text }); setText(""); go({ at: "chat", id: t.id }); } catch (e) { setError((e as Error).message); setBusy(false); }
   };
   return <>
-    <header><button class="link" onClick={() => go({ at: "list" })}>Chats</button><b class="title">New chat</b></header>
+    <header><button class="ico" aria-label="All chats" title="All chats" onClick={() => go({ at: "list" })}><Icon n="back" /></button><b class="title">New chat</b></header>
     <main class="pad">
       {!folder ? <p>Open a folder to start a chat about it.</p> : !here ? <><p><b>{folder}</b> is not in Doroko yet.</p><button onClick={() => host.postMessage({ t: "add" })}>Add this folder</button></>
         : !can.length ? <p>No agent that can chat is installed on this computer.</p> : !agent!.enabled ? <p>Agents are off on this computer. Turn them on in a terminal: <code>doroko agents on</code></p>
@@ -191,23 +209,35 @@ function NewChat({ here, agents, text, setText, go, folder }: { here?: Ws; agent
   </>;
 }
 
+/** When something was, as a person sorts it. */
+function dayOf(at: number): string {
+  const d = new Date(); d.setHours(0, 0, 0, 0); const days = Math.ceil((d.getTime() - at) / 86_400_000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? "This week" : days < 30 ? "This month" : "Older";
+}
 function List({ here, spaces, go }: { here?: Ws; spaces: Ws[]; go: (w: Where) => void }) {
-  const [all, setAll] = useState<ThreadSummary[] | null>(null), [error, setError] = useState(""), [q, setQ] = useState(""), [show, setShow] = useState<"here" | "channels" | "all">(here ? "here" : "all");
+  const [all, setAll] = useState<ThreadSummary[] | null>(null), [error, setError] = useState(""), [q, setQ] = useState(""), [wide, setWide] = useState<boolean>(!here || !!host.getState()?.wide), [more, setMore] = useState(60);
   useTick(async () => { try { setAll(await call<ThreadSummary[]>("chat.threads")); setError(""); } catch (e) { setError((e as Error).message); } return 3000; }, []);
-  const rows = (all ?? []).filter((t) => !t.branch && (show === "all" || (show === "channels" ? isChannel(t) : t.ws === here?.id)) && (q ? t.title.toLowerCase().includes(q.toLowerCase()) : !t.resolved));
+  const when = (t: ThreadSummary) => t.at ?? t.updatedAt, find = q.trim().toLowerCase(), own = (all ?? []).filter((t) => !t.branch && (find ? `${t.title} ${t.preview ?? ""}`.toLowerCase().includes(find) : !t.resolved)).sort((a, b) => when(b) - when(a));
+  const near = own.filter((t) => isChannel(t) || wide || !here || t.ws === here.id), needs = near.filter((t) => t.waiting), busy = near.filter((t) => t.running && !t.waiting && !isChannel(t)), rooms = near.filter((t) => isChannel(t) && !t.waiting), old = near.filter((t) => !isChannel(t) && !t.waiting && !t.running);
+  const days = new Map<string, ThreadSummary[]>(); for (const t of old.slice(0, more)) { const d = dayOf(when(t)); days.set(d, [...days.get(d) ?? [], t]); }
+  const row = (t: ThreadSummary, state: "needs" | "busy" | "room" | "old") => <button key={t.id} class={"row " + state} onClick={() => go({ at: "chat", id: t.id })}>
+    {state === "room" ? <Icon n="hash" /> : <span class={"dot " + (state === "needs" ? "warn" : state === "busy" ? "running" : t.last === "error" ? "error" : "none")} />}
+    <span class="text"><span class="line"><span class="title">{t.title}</span><span class="dim">{state === "busy" ? "working" : ago(when(t))}</span></span>
+      <span class="dim title">{state === "needs" ? "Needs your answer" : t.preview || (wide ? "" : "No answer yet")}{wide && !isChannel(t) ? `${t.preview ? " · " : ""}${spaces.find((w) => w.id === t.ws)?.name ?? ""}` : ""}</span></span>
+  </button>;
   return <>
-    <nav>{([...(here ? [["here", "This folder"]] : []), ["channels", "Channels"], ["all", "All"]] as [typeof show, string][]).map(([id, label]) => <button key={id} class={show === id ? "on" : ""} aria-pressed={show === id} onClick={() => setShow(id)}>{label}</button>)}</nav>
-    <div class="pad"><input type="search" aria-label="Search chats" placeholder="Search chats" value={q} onInput={(e) => setQ(e.currentTarget.value)} /></div>
+    <div class="tools"><label class="find"><Icon n="search" /><input type="search" aria-label="Search chats" placeholder="Search chats" value={q} onInput={(e) => setQ(e.currentTarget.value)} /></label>
+      {here && <button class="link" aria-pressed={wide} onClick={() => { setWide(!wide); host.setState({ ...host.getState(), wide: !wide }); }}>{wide ? `Only ${here.name}` : "All folders"}</button>}</div>
     <main>
       {error && <p class="bad pad" role="alert">{error}</p>}
       {!all && !error && <p class="dim pad">Loading…</p>}
-      {all && !rows.length && <p class="dim pad">{q ? "No chat with that title." : show === "channels" ? "No channels on this computer." : "No chats yet."}</p>}
-      {rows.slice(0, 200).map((t) => <button key={t.id} class="row" onClick={() => go({ at: "chat", id: t.id })}>
-        <span class="title">{isChannel(t) ? "# " : ""}{t.title}</span>
-        <span class="dim">{t.waiting ? <b class="needs">Needs you</b> : t.running ? "Working…" : ago(t.at ?? t.updatedAt)}{show === "all" && !isChannel(t) ? ` · ${spaces.find((w) => w.id === t.ws)?.name ?? ""}` : ""}</span>
-      </button>)}
+      {needs.length > 0 && <Fold id="needs" title="Needs you" note={needs.length}>{needs.map((t) => row(t, "needs"))}</Fold>}
+      {busy.length > 0 && <Fold id="busy" title="Working" note={busy.length}>{busy.map((t) => row(t, "busy"))}</Fold>}
+      {[...days].map(([d, list]) => <Fold key={d} id={"day " + d} title={d}>{list.map((t) => row(t, "old"))}</Fold>)}
+      {old.length > more && <button class="link pad" onClick={() => setMore(more + 100)}>Show older chats</button>}
+      {rooms.length > 0 && <Fold id="rooms" title="Channels" note={rooms.length}>{rooms.map((t) => row(t, "room"))}</Fold>}
+      {all && !near.length && <div class="pad center"><p class="dim">{find ? "Nothing found." : here && !wide ? `No chats about ${here.name} yet.` : "No chats yet."}</p>{!find && <button onClick={() => go({ at: "new" })}>New chat</button>}</div>}
     </main>
-    <div class="pad"><button class="wide" onClick={() => go({ at: "new" })}>New chat</button></div>
   </>;
 }
 
@@ -231,45 +261,63 @@ function Who({ v, of }: { v: AssistView; of: "suggestions" | "commit" }) {
   </>;
 }
 const num = (x: number) => x >= 1000 ? `${(x / 1000).toFixed(1)}k` : String(x);
-const STATE: Record<Entry["state"], string> = { asking: "Asking…", offered: "Not used", used: "Used", nothing: "No suggestion", stopped: "Stopped", failed: "Failed" };
+const STATE: Record<Entry["state"], [string, keyof typeof ICONS]> = { asking: ["Asking…", "dash"], offered: ["Not used", "dash"], used: ["Used", "check"], nothing: ["No suggestion", "dash"], stopped: ["Stopped", "x"], failed: ["Failed", "warn"] };
+/** A change as lines that go and come. */
+const Diff = ({ old, now }: { old: string; now: string }) => { const a = old.split("\n"), b = now.split("\n"); return <pre class="diff">{a.filter((l) => !b.includes(l)).map((l, i) => <span key={"a" + i} class="gone">{l || " "}</span>)}{b.filter((l) => !a.includes(l)).map((l, i) => <span key={"b" + i} class="come">{l || " "}</span>)}</pre>; };
 function Sent({ e, d }: { e: Entry; d?: Detail }) {
-  return <details class="step sent" onToggle={(x) => { if (x.currentTarget.open) host.postMessage({ t: "detail", n: e.n }); }}>
-    <summary><span class={"dot " + (e.state === "failed" ? "error" : e.state === "asking" ? "running" : e.state === "used" ? "" : "quiet")} /><b>{e.kind === "commit" ? "Commit message" : e.where}</b> <span class="dim">{STATE[e.state]}{e.ms !== undefined ? ` · ${(e.ms / 1000).toFixed(1)} s` : ""} · {ago(e.at)}</span></summary>
-    <p class="dim">{e.agent}{e.model ? `, ${e.model}` : ""}{e.kind === "code" ? e.by === "you" ? ", on the shortcut" : ", while typing" : ""}</p>
-    {e.error && <p class="bad">{e.error}</p>}
-    {e.usage && <p class="dim">{num(e.usage.input + e.usage.cached)} tokens read{e.usage.cached ? ` (${num(e.usage.cached)} from the cache)` : ""}, {num(e.usage.output)} written{e.usage.cost ? ` · about $${e.usage.cost.toFixed(4)}` : ""}</p>}
-    {e.pieces && <><h3>What it saw</h3><ul class="pieces">{e.pieces.map((p, i) => <li key={i}>{p.what}{p.path ? <>: <code>{p.path}</code></> : ""} <span class="dim">{num(p.chars)} characters</span></li>)}</ul></>}
-    {!!e.left?.length && <><h3>Left out</h3><ul class="pieces">{e.left.slice(0, 20).map((l) => <li key={l}>{l}</li>)}{e.left.length > 20 && <li>and {e.left.length - 20} more</li>}</ul></>}
-    {e.text && <><h3>The suggestion</h3><pre>{e.text}</pre></>}
-    {d && <><details class="step more"><summary>The exact text that was sent</summary><pre>{d.system}{"\n\n"}{d.prompt.slice(0, 20_000)}{d.prompt.length > 20_000 ? "\n[…]" : ""}</pre></details><details class="step more"><summary>The exact answer</summary><pre>{d.raw || "(empty)"}</pre></details>
-      <button class="link" onClick={() => host.postMessage({ t: "detail", n: e.n, open: true })}>Open all of it in the editor</button></>}
-  </details>;
+  const [open, setOpen] = useState(false), n = e.changes?.length ?? 0, [known, icon] = STATE[e.state], label = e.state === "nothing" && n ? "Did not fit any more" : known;
+  const first = (e.text || e.changes?.[0]?.new || "").split("\n").find((l) => l.trim())?.trim();
+  return <div class={"sent " + e.state}>
+    <button class="row" aria-expanded={open} title={label} onClick={() => { setOpen(!open); if (!open) host.postMessage({ t: "detail", n: e.n }); }}>
+      <Icon n={e.kind === "commit" && e.state === "used" ? "pen" : icon} />
+      <span class="text">{first ? <code class="title">{first}</code> : <span class="title dim">{e.error ?? label}</span>}
+        <span class="dim title">{e.kind === "commit" ? "Commit message" : e.where.split("/").at(-1)}{n ? ` · ${n} ${n === 1 ? "change" : "changes"} elsewhere` : ""}{e.ms !== undefined ? ` · ${(e.ms / 1000).toFixed(1)} s` : ""}</span></span>
+      <Icon n="down" c={open ? "" : "shut"} /></button>
+    {open && <div class="inside">
+      <p class="dim">{label} · {e.agent}{e.model ? `, ${e.model}` : ""}{e.kind === "code" ? e.by === "you" ? " · on the shortcut" : " · while typing" : ""} · {new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
+      {e.error && <p class="bad">{e.error}</p>}
+      {e.text && <pre class="diff"><span class="come">{e.text}</span></pre>}
+      {e.changes?.map((c, i) => <Diff key={i} old={c.old} now={c.new} />)}
+      {e.kind === "code" && <button class="link" onClick={() => host.postMessage({ t: "goto", n: e.n })}>Go to {e.where}</button>}
+      {e.pieces && <><h3>What it saw</h3><ul class="pieces">{e.pieces.map((p, i) => <li key={i}><span class="title">{p.what}{p.path ? <>: <code>{p.path}</code></> : ""}</span><span class="dim">{num(p.chars)}</span></li>)}</ul></>}
+      {!!e.left?.length && <><h3>Left out</h3><ul class="pieces">{e.left.slice(0, 20).map((l) => <li key={l}>{l}</li>)}{e.left.length > 20 && <li>and {e.left.length - 20} more</li>}</ul></>}
+      {e.usage && <p class="dim">{num(e.usage.input + e.usage.cached)} tokens read{e.usage.cached ? ` (${num(e.usage.cached)} from the cache)` : ""}, {num(e.usage.output)} written{e.usage.cost ? ` · about $${e.usage.cost.toFixed(4)}` : ""}</p>}
+      {d && <><details class="step more"><summary>The exact text that was sent</summary><pre>{d.system}{"\n\n"}{d.prompt.slice(0, 20_000)}{d.prompt.length > 20_000 ? "\n[…]" : ""}</pre></details><details class="step more"><summary>The exact answer</summary><pre>{d.raw || "(empty)"}</pre></details>
+        <button class="link" onClick={() => host.postMessage({ t: "detail", n: e.n, open: true })}>Open all of it in the editor</button></>}
+    </div>}
+  </div>;
 }
 function Assist({ v, details, go }: { v: AssistView | null; details: Map<number, Detail>; go: (w: Where) => void }) {
-  const head = <header><button class="link" onClick={() => go({ at: "list" })}>Chats</button><b class="title">Suggestions</b></header>;
+  const head = <header><button class="ico" aria-label="All chats" title="All chats" onClick={() => go({ at: "list" })}><Icon n="back" /></button><b class="title">Suggestions</b></header>;
   if (!v) return <>{head}<p class="dim pad">Loading…</p></>;
   const s = v.settings, mode = s["suggestions.mode"] as string, off = s["suggestions.languagesOff"] as string[], auto = mode === "automatic";
   const number = (k: Setting, label: string, min: number, max: number, unit: string) => <label class="field"><span>{label}</span><span class="line"><input type="number" min={min} max={max} value={s[k]} onChange={(e) => { const x = Number(e.currentTarget.value); if (Number.isFinite(x)) SET(k, Math.min(max, Math.max(min, Math.round(x)))); }} /><span class="dim">{unit}</span></span></label>;
-  const check = (k: Setting, label: string) => <label class="check"><input type="checkbox" checked={s[k]} onChange={(e) => SET(k, e.currentTarget.checked)} /> {label}</label>;
+  const check = (on: boolean, label: string, set?: (on: boolean) => void) => <label class="check"><span class="title">{label}</span><input type="checkbox" role="switch" checked={on} disabled={!set} onChange={(e) => set?.(e.currentTarget.checked)} /></label>, sees = (k: Setting, label: string) => check(s[k], label, (on) => SET(k, on));
+  const modes = [["automatic", "While I type", "after a pause"], ["shortcut", "On the shortcut", "Ctrl+Alt+Space"], ["off", "Off", ""]] as const, used = v.entries.filter((e) => e.state === "used").length;
   return <>{head}
-    <nav aria-label="When it suggests">{([["off", "Off"], ["shortcut", "On the shortcut"], ["automatic", "While I type"]] as const).map(([id, label]) => <button key={id} class={mode === id ? "on" : ""} aria-pressed={mode === id} onClick={() => SET("suggestions.mode", id)}>{label}</button>)}</nav>
-    <main class="pad">
-      <p class="dim">{mode === "off" ? "No code is suggested. Commit messages still work." : <>Press <b>Ctrl+Alt+Space</b> for a suggestion at the cursor, and Tab to take it.{auto ? " It also suggests after a pause." : ""} Each one counts towards your plan.</>}</p>
-      {auto && v.paused && <p class="note">Paused while you type: {v.paused}.</p>}
-      <h2>Who suggests</h2><Who v={v} of="suggestions" />
-      <label class="field"><span>Length</span><select value={s["suggestions.length"]} onChange={(e) => SET("suggestions.length", e.currentTarget.value)}><option value="line">Rest of the line</option><option value="block">Up to 12 lines</option><option value="long">Up to 40 lines</option></select></label>
-      {auto && <><h2>While I type</h2>
-        {number("suggestions.delay", "Wait", 200, 5000, "ms after a key")}{number("suggestions.dailyLimit", "At most", 0, 100_000, `a day (${v.today} so far)`)}{number("suggestions.pauseAt", "Pause at", 1, 100, "% of the plan")}
-        {v.lang && <label class="check"><input type="checkbox" checked={!off.includes(v.lang)} onChange={() => SET("suggestions.languagesOff", off.includes(v.lang!) ? off.filter((x) => x !== v.lang) : [...off, v.lang])} /> In {v.lang} files</label>}</>}
-      <h2>What it sees</h2>
-      <label class="check"><input type="checkbox" checked disabled /> The code around the cursor</label>
-      {check("suggestions.contextFiles", "Parts of other open files that fit")}{check("suggestions.contextEdits", "What I changed last")}{check("suggestions.contextProblems", "Errors near the cursor")}{check("suggestions.contextChat", "The chat that is open here")}
-      <p class="dim">Files with secrets, such as .env, and files Git ignores are never sent.</p>
-      <h2>Commit messages</h2><p class="dim">The button is above the message box in Source Control. It sees the changes, earlier messages, and what the last three commits changed.</p>
-      <Who v={v} of="commit" />{number("commit.history", "Earlier messages", 0, 30, "")}
-      <label class="rules"><span>My rules</span><textarea rows={3} placeholder="For example: one line, in English, with the ticket number" maxLength={2000} value={s["commit.rules"]} onChange={(e) => SET("commit.rules", e.currentTarget.value)} /></label>
-      <h2>Behind the scenes</h2>
-      {v.entries.length ? <>{v.entries.map((e) => <Sent key={e.n} e={e} d={details.get(e.n)} />)}<button class="link" onClick={() => host.postMessage({ t: "clear" })}>Clear the list</button></> : <p class="dim">Nothing was asked yet. What is sent, what comes back and what it costs will be here. The list is not saved.</p>}
+    <main>
+      <Fold id="s when" title="When" note={auto && v.paused ? "paused" : undefined}>
+        <div role="radiogroup" aria-label="When it suggests">{modes.map(([id, label, note]) => <label key={id} class="choice"><input type="radio" name="mode" checked={mode === id} onChange={() => SET("suggestions.mode", id)} /><span class="title">{label}</span><span class="dim">{note}</span></label>)}</div>
+        {auto && v.paused && <p class="note">Paused: {v.paused}.</p>}
+        {auto && v.lang && check(!off.includes(v.lang), `In ${v.lang} files`, () => SET("suggestions.languagesOff", off.includes(v.lang!) ? off.filter((x) => x !== v.lang) : [...off, v.lang]))}
+      </Fold>
+      <Fold id="s who" title="Who"><Who v={v} of="suggestions" /></Fold>
+      <Fold id="s what" title="What it suggests">
+        {number("suggestions.maxLines", "At most", 1, 300, "lines")}
+        {sees("suggestions.edits", "Changes in other lines too")}
+      </Fold>
+      <Fold id="s sees" title="What it sees">
+        {sees("suggestions.contextFiles", "Parts of other open files")}{sees("suggestions.contextEdits", "What I changed last")}{sees("suggestions.contextProblems", "Errors near the cursor")}{sees("suggestions.contextChat", "The chat open here")}
+        <p class="dim side">And the code around the cursor. Files with secrets and files Git ignores are never sent.</p>
+      </Fold>
+      {auto && <Fold id="s limits" title="Limits" note={`${v.today} today`}>{number("suggestions.delay", "Wait", 150, 5000, "ms pause")}{number("suggestions.dailyLimit", "At most", 0, 100_000, "a day, 0: any")}{number("suggestions.pauseAt", "Pause at", 1, 100, "% of the plan")}</Fold>}
+      <Fold id="s commit" title="Commit messages">
+        <Who v={v} of="commit" />{number("commit.history", "It sees", 0, 30, "earlier ones")}
+        <label class="rules"><span>My rules</span><textarea rows={3} placeholder="For example: one line, in English, with the ticket number" maxLength={2000} value={s["commit.rules"]} onChange={(e) => SET("commit.rules", e.currentTarget.value)} /></label>
+      </Fold>
+      <Fold id="s scenes" title="Behind the scenes" note={v.entries.length ? `${used} of ${v.entries.length} used` : undefined}>
+        {v.entries.length ? <>{v.entries.map((e) => <Sent key={e.n} e={e} d={details.get(e.n)} />)}<button class="link side" onClick={() => host.postMessage({ t: "clear" })}>Clear the list</button></> : <p class="dim side">Nothing was asked yet. What is sent, what comes back and what it costs will be here. The list is not saved.</p>}
+      </Fold>
     </main></>;
 }
 
@@ -298,6 +346,8 @@ function App() {
   const ready = s?.status.s === "ready";
   useEffect(() => { host.postMessage({ t: "at", ...(where.at === "chat" ? { thread: where.id } : {}), ...(where.at === "assist" ? { assist: true } : {}) }); }, [where, ready]);
   useEffect(() => { if (ready) { void call<Ws[]>("ws.list").then(setSpaces, () => {}); void call<Agent[]>("agents.detect").then(setAgents, () => {}); } }, [ready, s, where.at === "new"]);
+  const off = ready && where.at === "new" && agents.some((a) => a.installed && !a.enabled); // until they are turned on in a terminal
+  useEffect(() => { if (!off) return; const timer = setInterval(() => void call<Agent[]>("agents.detect").then(setAgents, () => {}), 3000); return () => clearInterval(timer); }, [off]);
   const norm = (p: string) => p.replaceAll("\\", "/").replace(/\/$/, "").toLowerCase(), here = s?.folder && spaces.find((w) => norm(w.path) === norm(s.folder!.path));
   if (!s) return <p class="dim pad">Loading…</p>;
   const st = s.status;

@@ -16,7 +16,7 @@ import { isRule, parsePush, parseQuiet } from "./alerts.ts";
 import { isMeetMode, parseMeet, relayList } from "./meet.ts";
 import { parseRelay } from "./turn.ts";
 import { BRIDGE_LIMITS, validateToolInput } from "./bridge.ts";
-import { ASSIST_LIMITS, isLength } from "./assist.ts";
+import { ASSIST_LIMITS, MOST_LINES } from "./assist.ts";
 import { ASK_LIMITS, validSecretValue } from "./asks.ts";
 import { AGENT_IDS, CAL_LIMITS, validTarget, validateEventInput } from "./calendar.ts";
 import { isPqEnvelope, isPqOffer } from "./pqc.ts";
@@ -302,9 +302,10 @@ export function validateRpc(method: unknown, raw: unknown): RpcParams | null {
       const who = { id: p.id, root: p.root, agent: p.agent, ...(p.model ? { model: p.model } : {}), ...(p.effort ? { effort: p.effort } : {}) };
       if (method === "assist.commit") { const history = int(p.history, 0, L.history, 15); return history !== null && text(p.draft, L.draft) && text(p.rules, L.rules) ? { ...who, history, draft: p.draft, rules: p.rules } : null; }
       const path = relPath(p.path);
-      if (!path || !isLength(p.length) || typeof p.lang !== "string" || !/^[\w.+#-]{1,40}$/.test(p.lang) || !text(p.before, L.before) || !text(p.after, L.after) || !Array.isArray(p.more) || p.more.length > L.pieces) return null;
+      const lines = int(p.lines, 1, MOST_LINES, 12); // the editor of 0.5.56 says it otherwise
+      if (!path || lines === null || typeof p.lang !== "string" || !/^[\w.+#-]{1,40}$/.test(p.lang) || !text(p.before, L.before) || !text(p.after, L.after) || !Array.isArray(p.more) || p.more.length > L.pieces) return null;
       const more = p.more.map((x: unknown) => isObj(x) && text(x.what, 60) && !CTRL.test(x.what) && text(x.text, L.piece) && (x.path === undefined || relPath(x.path)) ? { what: x.what, text: x.text, ...(x.path ? { path: x.path } : {}) } : null);
-      return more.includes(null) ? null : { ...who, path, lang: p.lang, before: p.before, after: p.after, length: p.length, more };
+      return more.includes(null) ? null : { ...who, path, lang: p.lang, before: p.before, after: p.after, lines, edits: p.edits === true, ...(p.only === true ? { only: true } : {}), more };
     }
     case "editor.set": return typeof p.pk === "string" && /^[0-9a-f]{64}$/.test(p.pk) && typeof p.trust === "boolean" ? { pk: p.pk, trust: p.trust } : null;
     case "backup.start": return [p.salt, p.part].every((x) => typeof x === "string" && /^[0-9a-f]{32}$/.test(x)) && typeof p.key === "string" && /^[0-9a-f]{64}$/.test(p.key) ? { key: p.key, salt: p.salt, part: p.part } : null;

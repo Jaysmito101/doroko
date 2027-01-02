@@ -33,7 +33,9 @@
     ],
     "keybindings": [
       { "command": "doroko.ask", "key": "ctrl+alt+d", "mac": "cmd+alt+d", "when": "editorTextFocus" },
-      { "command": "doroko.suggest", "key": "ctrl+alt+space", "mac": "ctrl+alt+space", "when": "editorTextFocus && !editorReadonly" }
+      { "command": "doroko.suggest", "key": "ctrl+alt+space", "mac": "ctrl+alt+space", "when": "editorTextFocus && !editorReadonly" },
+      { "command": "doroko.edit.take", "key": "tab", "when": "doroko.edit && editorTextFocus && !suggestWidgetVisible && !inlineSuggestionVisible && !inSnippetMode && !editorTabMovesFocus" },
+      { "command": "doroko.edit.drop", "key": "escape", "when": "doroko.edit && editorTextFocus && !suggestWidgetVisible && !inlineSuggestionVisible" }
     ],
     "menus": {
       "editor/context": [{ "command": "doroko.ask", "group": "1_doroko", "when": "resourceScheme == file" }],
@@ -53,8 +55,9 @@
         "doroko.suggestions.agent": { "scope": "application", "type": "string", "default": "", "description": "The coding agent that suggests, such as codex or claude-code. Empty: the quickest one installed." },
         "doroko.suggestions.model": { "scope": "application", "type": "string", "default": "", "description": "Its model. Empty: a small, quick one." },
         "doroko.suggestions.effort": { "scope": "application", "type": "string", "default": "", "description": "How much it thinks first. Empty: as little as possible." },
-        "doroko.suggestions.length": { "scope": "application", "type": "string", "enum": ["line", "block", "long"], "default": "block", "enumDescriptions": ["The rest of the line.", "Up to 12 lines.", "Up to 40 lines."], "description": "How long a suggestion may be." },
-        "doroko.suggestions.delay": { "scope": "application", "type": "number", "default": 500, "minimum": 200, "maximum": 5000, "description": "While you type: milliseconds without a key before it asks." },
+        "doroko.suggestions.maxLines": { "scope": "application", "type": "number", "default": 20, "minimum": 1, "maximum": 300, "description": "How many lines a suggestion may have. Long ones take longer." },
+        "doroko.suggestions.edits": { "scope": "application", "type": "boolean", "default": true, "description": "Also suggest changes in other lines of the file that follow from what you did." },
+        "doroko.suggestions.delay": { "scope": "application", "type": "number", "default": 350, "minimum": 150, "maximum": 5000, "description": "While you type: milliseconds without a key before it asks." },
         "doroko.suggestions.languagesOff": { "scope": "application", "type": "array", "items": { "type": "string" }, "default": ["plaintext", "markdown", "log"], "description": "Languages without suggestions while you type." },
         "doroko.suggestions.contextEdits": { "scope": "application", "type": "boolean", "default": true, "description": "It sees what you changed last." },
         "doroko.suggestions.contextFiles": { "scope": "application", "type": "boolean", "default": true, "description": "It sees parts of other open files that fit." },

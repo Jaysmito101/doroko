@@ -79,7 +79,7 @@ try {
   ok(await until(page), "and opens there");
   await view.ev("window.odd = []; addEventListener('message', (e) => { if (!['status', 'answer', 'insert', 'open', 'new', 'list', 'assist', 'assisted', 'detail'].includes(e.data?.t)) odd.push(JSON.stringify(e.data).slice(0, 120)); })", at);
   const text = () => view.ev("document.body.innerText", at) as Promise<string>, has = (s: string, ms?: number) => until(async () => (await text())?.includes(s), ms);
-  const press = async (label: string) => { if (!await until(() => view.ev(`(() => { const b = [...document.querySelectorAll('button')].find((b) => !b.disabled && b.textContent.trim() === ${JSON.stringify(label)}); b?.click(); return !!b; })()`, at))) throw new Error(`no button "${label}" in: ${await text()}`); };
+  const press = async (label: string) => { if (!await until(() => view.ev(`(() => { const b = [...document.querySelectorAll('button')].find((b) => !b.disabled && (b.textContent.trim() || b.ariaLabel) === ${JSON.stringify(label)}); b?.click(); return !!b; })()`, at))) throw new Error(`no button "${label}" in: ${await text()}`); };
   const type = (v: string) => view.ev(`(() => { const t = document.querySelector('textarea'); t.value = ${JSON.stringify(v)}; t.dispatchEvent(new Event('input', { bubbles: true })); })()`, at);
   ok(await has("doroko vscode"), "it says how to set it up", await text());
   await press("Connect");
@@ -89,11 +89,11 @@ try {
   ok(await has("New chat"), "approved, it connects", await text());
 
   await press("New chat"); ok(await has("with full access to it"), "a new chat is about the open folder", await text());
-  setAgents({ enabled: false }); await Bun.sleep(600);
-  await type("Look at src/area.ts"); await press("Send");
-  ok(await has("agents on", 5000), "a refusal is shown", await text()); await Bun.sleep(1500);
-  ok((await text()).includes("agents on") && await view.ev("document.querySelector('textarea')?.value === 'Look at src/area.ts'", at), "and stays, with the message", await text());
-  setAgents({ enabled: true }); await Bun.sleep(600); await press("Send");
+  await type("Look at src/area.ts"); setAgents({ enabled: false }); await Bun.sleep(600);
+  await view.ev("document.querySelector('button[aria-label=Send]:not(:disabled)')?.click()", at); // not there when the page has seen it already
+  ok(await has("agents on", 5000), "with agents off it says so", await text()); await Bun.sleep(1500); ok((await text()).includes("agents on"), "and stays", await text());
+  setAgents({ enabled: true });
+  ok(await until(() => view.ev("document.querySelector('textarea')?.value === 'Look at src/area.ts'", at), 8000), "turned on, the message is still there", await text()); await Bun.sleep(600); await press("Send");
   ok(await has("Looking at the files", 30_000), "an agent answers", await text());
   ok(await until(async () => !(await text()).includes("working…"), 20_000), "and ends", await text()); await shot("vscode-chat");
 
@@ -127,17 +127,31 @@ try {
   await main.ev(`document.querySelector('.statusbar [id*="doroko.suggestions"] a')?.click()`);
   ok(await until(() => main.ev(`/While I type/.test(document.querySelector('.quick-input-widget')?.textContent ?? '')`), 5000), "the status bar opens the controls");
   await main.send("Input.insertText", { text: "While I type" }); await Bun.sleep(300); await named("Enter", 13);
-  await editor(); await named("End", 35, ctrl); await Bun.sleep(200); await main.send("Input.insertText", { text: "\nconst again = " });
-  ok(await until(async () => /width.+height/.test(await ghost())), "while typing, it comes by itself after a pause", await ghost());
-  await main.send("Input.insertText", { text: "2 * (" }); await Bun.sleep(700);
-  ok(/width.+height/.test(await ghost()), "and stays when that is what is typed", await ghost());
-  await named("Escape", 27);
-  await main.ev(`[...document.querySelectorAll('.pane-header [aria-label^="Suggestions"], .title-actions [aria-label^="Suggestions"], [aria-label^="Suggestions: Settings"]')][0]?.click()`);
-  ok(await has("Behind the scenes"), "the side bar has the settings and what was asked", await text());
-  ok(await has("src/area.ts:6", 5000) && /Used/.test(await text()), "with both suggestions", await text()); await shot("vscode-suggestions");
-  await view.ev("(() => { const d = [...document.querySelectorAll('details.sent')].at(-1); d.open = true; d.scrollIntoView(); })()", at);
+  const count = async () => Number(await view.ev("document.querySelectorAll('.sent').length", at));
+  await main.ev(`[...document.querySelectorAll('[aria-label^="Suggestions: Settings"]')][0]?.click()`);
+  ok(await has("Behind the scenes".toUpperCase()) || await has("Behind the scenes"), "the side bar has the settings and what was asked", await text());
+  await editor(); await named("End", 35, ctrl); await Bun.sleep(200); await main.send("Input.insertText", { text: "\nconst again = " }); await Bun.sleep(700);
+  const asked = await count(); let flicker = 0, shown = false;
+  for (const c of "2 * (wid") { await main.send("Input.dispatchKeyEvent", { type: "keyDown", key: c, text: c, unmodifiedText: c }); await main.send("Input.dispatchKeyEvent", { type: "keyUp", key: c }); await Bun.sleep(220); const g = /height/.test(await ghost()); if (shown && !g) flicker++; shown ||= g; }
+  ok(await until(async () => /th.+height/.test(await ghost())), "while typing, it comes by itself and fits what was typed meanwhile", await ghost()); await shot("vscode-typing");
+  ok(!flicker, "without going away in between", flicker); ok(asked === 2 && await count() === 2, "and was asked for once", [asked, await count()]);
+  await named("Tab", 9); await Bun.sleep(300);
+  ok(await main.ev("[...document.querySelectorAll('.monaco-editor .view-line')].some((l) => l.textContent.replaceAll('\\u00a0', ' ') === 'const again = 2 * (width + height);')"), "Tab takes it, with the bracket the editor closed", await main.ev("document.querySelector('.view-lines').innerText"));
+
+  // a name is changed: what follows from it in other lines
+  const plain = () => main.ev("[...document.querySelectorAll('.monaco-editor .view-line')].sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)).map((l) => l.textContent.replaceAll('\\u00a0', ' ')).join('\\n')") as Promise<string>;
+  await editor(); await named("Home", 36); for (let i = 0; i < 26; i++) await named("ArrowRight", 39); for (let i = 0; i < 2; i++) await named("Backspace", 8); await main.send("Input.insertText", { text: "e" });
+  const marks = () => main.ev("[...document.styleSheets].flatMap((s) => { try { return [...s.cssRules]; } catch { return []; } }).some((r) => /wide/.test(r.cssText) && /::after/.test(r.selectorText ?? ''))");
+  ok(await until(marks), "a changed name brings changes in other lines", await plain()); await Bun.sleep(400); await shot("vscode-edit");
+  await named("Tab", 9); ok(await until(async () => (await plain()).includes("  return wide * height;")), "Tab takes the first", await plain()); await Bun.sleep(500); await shot("vscode-edit-lines");
+  await named("Tab", 9); ok(await until(async () => (await plain()).includes("const size = area(3, 4);\nif (size > 0) console.log(size);")), "and the next, of several lines", await plain());
+  await named("Tab", 9); await Bun.sleep(200); ok(/console\.log\(size\); +$/m.test(await plain()), "then Tab is Tab again", await plain());
+  await Bun.sleep(2000); ok(await count() === 3, "and nothing more is asked for after that", await count());
+  ok(await has("area.ts:1 · 2 changes elsewhere"), "the list says what it was", await text()); await shot("vscode-suggestions");
+  await view.ev("(() => { const d = document.querySelector('.sent .row'); d.click(); })()", at);
   ok(await has("The exact text that was sent"), "and exactly what was sent", await text());
-  ok(await view.ev("document.querySelector('details.sent details pre').textContent.includes('const around = <CURSOR>')", at), "to the letter"); await view.ev("[...document.querySelectorAll('details.sent')].at(-1).scrollIntoView()", at); await shot("vscode-sent");
+  ok(await view.ev("document.querySelector('.sent details pre').textContent.includes('- export function area(width') && document.querySelector('.sent details pre').textContent.includes('+ export function area(wide')", at), "with what was changed before", await view.ev("document.querySelector('.sent details pre').textContent.slice(-1500)", at));
+  await view.ev("document.querySelector('.sent').scrollIntoView()", at); await Bun.sleep(300); await shot("vscode-sent");
 
   // a commit message
   await named("s", 83, ctrl); await Bun.sleep(500);
@@ -147,7 +161,7 @@ try {
   ok(await until(() => main.ev(`/feat: src\\/area.ts/.test(document.querySelector('.scm-view')?.textContent.replaceAll('\\u00a0', ' ') ?? '')`)), "and the message is in its box", await main.ev("document.querySelector('.scm-view')?.textContent")); await shot("vscode-commit");
   ok(!await main.ev(`/Co-Authored/.test(document.querySelector('.scm-view')?.textContent ?? '')`), "without a co-author");
   await main.ev(`document.querySelector('.activitybar [aria-label^="Doroko"]').click()`); await Bun.sleep(800);
-  await view.ev("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Chats')?.click()", at);
+  await view.ev("document.querySelector('[aria-label^=All]')?.click()", at); await Bun.sleep(600); await shot("vscode-list");
 
   if (process.env.SHOTS) console.log("other messages:", await view.ev("JSON.stringify(window.odd)", at));
   const pk = ed.view().trusted[0]!.pk; ed.remove(pk);

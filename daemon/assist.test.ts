@@ -14,7 +14,7 @@ mkdirSync(configDir(), { recursive: true }); writeFileSync(join(configDir(), "wo
 const git = (...a: string[]) => { const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: root }); if (r.exitCode) throw new Error(r.stderr.toString()); };
 const put = (f: string, t: string) => writeFileSync(join(root, f), t);
 let n = 0; const id = () => (++n).toString(16).padStart(16, "0");
-const code = (o: object = {}) => A.complete({ id: id(), root, agent: "claude-code", model: "haiku", path: "src/a.ts", lang: "typescript", before: "const a = ", after: "\n", length: "block", more: [], ...o });
+const code = (o: object = {}) => A.complete({ id: id(), root, agent: "claude-code", model: "haiku", path: "src/a.ts", lang: "typescript", before: "const a = ", after: "\n", lines: 12, edits: false, more: [], ...o });
 const message = (o: object = {}) => A.commit({ id: id(), root, agent: "claude-code", history: 5, draft: "", rules: "", ...o });
 git("init", "-q"); put(".gitignore", "out/\n"); put("src/a.ts", "const a = 1;\n"); git("add", "-A"); git("commit", "-qm", "feat: begin\n\nSigned-off-by: Secret Person <p@example.com>");
 afterAll(async () => { A.rest(); for (let i = 0; i < 40; i++) try { rmSync(tmp, { recursive: true, force: true }); return; } catch { await Bun.sleep(100); } });
@@ -52,7 +52,7 @@ test("a commit message: what is staged, or else everything; no secrets, no names
 }, 30_000);
 test("only an editor may ask, and nothing of it is in the log", async () => {
   const said: string[] = [], log = { info: (x: string) => said.push(x), warn: (x: string) => said.push(x), error: (x: string) => said.push(x) } as never;
-  const ask = { id: id(), root, agent: "claude-code", path: "src/a.ts", lang: "typescript", before: "const hush = ", after: "", length: "block", more: [] };
+  const ask = { id: id(), root, agent: "claude-code", path: "src/a.ts", lang: "typescript", before: "const hush = ", after: "", lines: 12, edits: false, more: [] };
   for (const via of ["rtc", "server", "e2e"] as const) expect((await handleRpc(log, "assist.complete", ask, via)).ok).toBe(false);
   expect(said.join("\n")).not.toContain("hush");
   expect(readFileSync(join(configDir(), "usage-log.jsonl"), "utf8")).not.toMatch(/src|width/);

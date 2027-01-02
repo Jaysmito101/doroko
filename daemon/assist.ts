@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { commitPrompt, commitSystem, completePrompt, completeSystem, fit, fitDiff, inserted, messageOf, untrailed, type AssistAgent, type Assisted, type Choice, type CommitAsk, type CompleteAsk, type Piece } from "../shared/assist.ts";
+import { changesIn, commitPrompt, commitSystem, completePrompt, completeSystem, fit, fitDiff, inserted, messageOf, untrailed, type AssistAgent, type Assisted, type Choice, type CommitAsk, type CompleteAsk, type Piece } from "../shared/assist.ts";
 import type { AgentModelCatalog } from "../shared/agentusage.ts";
 import { DAEMON_VERSION } from "../shared/version.ts";
 import { agentEnv } from "./agentenv.ts";
@@ -191,8 +191,9 @@ export async function complete(o: CompleteAsk): Promise<Assisted> {
   const skip = await ignoredOf(root, [o.path, ...o.more.flatMap((p) => p.path ? [p.path] : [])]);
   if (skip.has(o.path)) throw new Error("Git ignores this file, so it is not sent");
   const left: string[] = [], more = o.more.filter((p) => { const why = !p.path ? "" : secret(p.path) ? "may hold secrets" : skip.has(p.path) ? "ignored by Git" : ""; if (why) left.push(`${p.path}: ${why}`); return !why; });
-  const r = await run(o.id, o, completeSystem(o.length), completePrompt(o, more), true);
-  return { ...r, text: fit(inserted(r.raw), o.before, o.after, o.length), left, pieces: [{ what: "This file", path: o.path, chars: o.before.length + o.after.length }, ...more.map(sized)] };
+  const r = await run(o.id, o, completeSystem(o), completePrompt(o, more), true);
+  const changes = o.edits || o.only ? changesIn(r.raw) : [];
+  return { ...r, text: o.only ? "" : fit(inserted(r.raw), o.before, o.after, o.lines), ...(changes.length ? { changes } : {}), left, pieces: [{ what: "This file", path: o.path, chars: o.before.length + o.after.length }, ...more.map(sized)] };
 }
 
 const CHANGES = 60_000, EARLIER = 12_000;

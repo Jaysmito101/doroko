@@ -15,7 +15,7 @@ export type ToPage =
 export type FromPage =
   | { t: "hi" } | { t: "call"; id: number; m: string; p: Record<string, unknown> } | { t: "file"; root: string; ref: string }
   | { t: "web"; hash: string } | { t: "connect" } | { t: "forget" } | { t: "setup" } | { t: "reload" } | { t: "add" }
-  | { t: "at"; thread?: string; assist?: boolean } | { t: "set"; key: Setting; value: unknown } | { t: "detail"; n: number; open?: boolean } | { t: "clear" };
+  | { t: "at"; thread?: string; assist?: boolean } | { t: "set"; key: Setting; value: unknown } | { t: "detail"; n: number; open?: boolean } | { t: "clear" } | { t: "goto"; n: number };
 
 const KEY = "doroko.key", KNOWN = "doroko.device";
 
@@ -89,6 +89,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       case "at": assist.chat(typeof m.thread === "string" ? m.thread : undefined); looking = m.assist === true; if (looking) { post({ t: "assisted", view: assist.view() }); void assist.look(); } return;
       case "set": return assist.set(m.key, m.value);
       case "clear": return assist.clear();
+      case "goto": return assist.goto(Number(m.n));
       case "detail": {
         const d = assist.detail(Number(m.n)); if (!d) return;
         if (!m.open) return post({ t: "detail", d });
