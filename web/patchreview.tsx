@@ -573,8 +573,8 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
             : <span class="pr-chip faint">#{proposal.iteration} · base <code>{proposal.baseCommit.slice(0, 8)}</code></span>)}
           {revision?.author === "reviewer" && <Badge>Edited by you</Badge>}
           <span class="pr-head-actions">
-            {revision && <button type="button" class="btn btn-sm pr-export" onClick={() => setExporting(true)} title="Copy, download, print or share this report"><Icon name="share" size={14} />Export</button>}
-            <button type="button" class="btn btn-sm btn-ghost pr-refresh" onClick={() => void detail.reload()} aria-label="Refresh"><Icon name="refresh" size={14} /></button>
+            {revision && <Button type="button" sm class="pr-export" onClick={() => setExporting(true)} title="Copy, download, print or share this report"><Icon name="share" size={14} />Export</Button>}
+            <Button type="button" sm ghost class="pr-refresh" onClick={() => void detail.reload()} aria-label="Refresh"><Icon name="refresh" size={14} /></Button>
           </span>
         </div>
         {(proposal.promptTitle || task.promptPreview) && <p class="pr-from"><span class="faint">From the prompt</span> {proposal.promptTitle || task.promptPreview}</p>}
@@ -595,7 +595,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
 
         <div class={"pr-grid" + (reviewCollapsed ? " pr-review-collapsed" : "")}>
           <main class="pr-main">
-            {reviewCollapsed && <div class="pr-review-reopen"><button type="button" class="btn btn-sm btn-ghost" aria-controls="pr-review-panel" aria-expanded="false" onClick={() => setReviewCollapsed(false)}><Icon name="chevron-left" size={14} />Show review</button></div>}
+            {reviewCollapsed && <div class="pr-review-reopen"><Button type="button" sm ghost aria-controls="pr-review-panel" aria-expanded="false" onClick={() => setReviewCollapsed(false)}><Icon name="chevron-left" size={14} />Show review</Button></div>}
             {!revision && <div class="pr-card"><b>The agent is preparing this patch.</b><p class="faint small">The explanation, the changes and any images show up here as soon as the first version is ready.</p></div>}
 
             {revision && tab === "overview" && <>
@@ -634,7 +634,7 @@ export function ContinuousPatchPage({ devId, wsId, base, route, taskId, proposal
           </main>
 
           <aside id="pr-review-panel" class="pr-side" aria-label="Review" hidden={reviewCollapsed}>
-            <div class="pr-card"><div class="pr-card-head"><h2>Review</h2><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge><button type="button" class="btn btn-sm btn-ghost pr-collapse-review" title="Collapse to give the diff more room" aria-controls="pr-review-panel" aria-expanded="true" onClick={() => setReviewCollapsed(true)}><Icon name="chevron-right" size={14} />Collapse</button></div><ReviewForm {...formProps} /></div>
+            <div class="pr-card"><div class="pr-card-head"><h2>Review</h2><Badge tone={stateTone(proposal.state)}>{stateLabel(proposal.state)}</Badge><Button type="button" sm ghost class="pr-collapse-review" title="Collapse to give the diff more room" aria-controls="pr-review-panel" aria-expanded="true" onClick={() => setReviewCollapsed(true)}><Icon name="chevron-right" size={14} />Collapse</Button></div><ReviewForm {...formProps} /></div>
           </aside>
         </div>
       </div>

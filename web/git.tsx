@@ -63,10 +63,10 @@ export function SyncBar({ devId, wsId, status: s, run, busy }: { devId: string; 
               onClick={() => run("Pull", "git.pull", { mode: "ff-only" })}>
               Pull{s.behind ? ` ${s.behind}` : ""}
             </Button>
-            <button type="button" class="btn btn-sm git-split-more" aria-label="Pull options" title="Pull options"
+            <Button type="button" sm class="git-split-more" aria-label="Pull options" title="Pull options"
               disabled={!!busy || noRemote} onClick={() => setOpts(true)}>
               <Icon name="chevron-down" size={14} />
-            </button>
+            </Button>
           </div>
           {!s.upstream && !detached
             ? <Button sm primary icon="send" disabled={!!busy || noRemote}
