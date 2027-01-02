@@ -79,6 +79,7 @@
   min-height: 44px; padding: var(--sp-2) var(--sp-3); text-align: left; background: transparent; overflow-wrap: anywhere; transition: background .1s;
 }
 .item:active { background: var(--surface-2); }
+.item:disabled:not([aria-current="true"]) { opacity: .5; cursor: default; }
 .item.sel, .item[aria-current="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
 .item-col { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
 .item-main { flex: 1; min-width: 0; }
