@@ -569,7 +569,7 @@ function QueueList({ items, running, onSend, onRemove, onEdit, onMove }: {
           <span class="queue-n faint xs">{pos(i) === 0 ? "Next" : `#${pos(i) + 1}`}</span>
           <button type="button" class="queue-text truncate" title="Edit this message" onClick={() => setEditing({ id: q.id, text: q.prompt })}>{q.images > 0 && <Icon name="attach" size={13} />}{q.prompt}</button>
           <IconButton icon="pencil" class="desk-only" label="Edit this message" onClick={() => setEditing({ id: q.id, text: q.prompt })} />
-          <button type="button" class="btn btn-ghost btn-sm queue-send" onClick={() => onSend(q.id)} title={running ? "Stop the current reply and send this message now" : "Send this message now"}>Send now</button>
+          <Button type="button" ghost sm class="queue-send" onClick={() => onSend(q.id)} title={running ? "Stop the current reply and send this message now" : "Send this message now"}>Send now</Button>
           <IconButton icon="x" label="Remove from the queue (back to the message box)" onClick={() => onRemove(q.id, q.prompt)} />
         </li>
       ))}

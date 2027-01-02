@@ -8,7 +8,7 @@ import { fmtSize, rpc, toast } from "../api.ts";
 import { Icon, type IconName } from "../icons.tsx";
 import { Menu } from "../menu.tsx";
 import { go, href } from "../router.ts";
-import { IconButton, Notice } from "../ui.tsx";
+import { Button, IconButton, Notice } from "../ui.tsx";
 import { type Part, changedFiles, describe, duration, foldWork, latestPlan, lineCounts, partsOf, previewUrls } from "./activity.ts";
 import { AskCard, MediaCard, NoticeCard, ProgressBar, ScheduledCard } from "./bridgeblocks.tsx";
 import { Lightbox, WorkspaceImage } from "./image.tsx";
@@ -177,9 +177,9 @@ function ChangeCard({ turn, files, at }: { turn: Turn; files: string[]; at: Plac
         {!u && (add > 0 || del > 0) && <span class="change-lines"><span class="add">+{add}</span> <span class="del">−{del}</span></span>}
         <span class="grow" />
         {!u && <>
-          <button type="button" class="btn btn-ghost btn-sm" onClick={() => git({ g: "changes" })}>Diff</button>
-          <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => void commit()} title="Stage these files and open the commit box">Commit…</button>
-          {turn.snapshot && <button type="button" class="btn btn-ghost btn-sm" disabled={busy} onClick={() => void undo()} title="Put these files back as they were before this reply">Undo</button>}
+          <Button type="button" ghost sm onClick={() => git({ g: "changes" })}>Diff</Button>
+          <Button type="button" ghost sm disabled={busy} onClick={() => void commit()} title="Stage these files and open the commit box">Commit…</Button>
+          {turn.snapshot && <Button type="button" ghost sm disabled={busy} onClick={() => void undo()} title="Put these files back as they were before this reply">Undo</Button>}
         </>}
       </div>
       {u && <p class="faint xs">{u.restored + u.removed} put back {new Date(u.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}{u.skipped.length ? ` · left as they were: ${u.skipped.join(", ")}` : ""}</p>}

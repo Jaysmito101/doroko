@@ -5,6 +5,7 @@ import { type Kind, type PlanItem, type Step, argsOf, describe, duration, editDi
 import { Code, Diff, Json, Shell, isDiff } from "./highlight.tsx";
 import { MediaThumb } from "./bridgeblocks.tsx";
 import { toast } from "../api.ts";
+import { Button } from "../ui.tsx";
 
 const ICON: Record<Kind, IconName> = { read: "file", search: "search", edit: "pencil", run: "terminal", web: "external", plan: "list", agent: "agent", tool: "tool" };
 const lines = (s: string) => s.replace(/\n$/, "").split("\n");
@@ -116,7 +117,7 @@ function Images({ of, root, devId }: { of: Step[]; root?: string; devId: string 
   const list = of.flatMap((s) => (s.images ?? []).map((im) => ({ im, name: describe(s, root).target.split("/").pop() || "Picture" })));
   if (!list.length) return null;
   return <div class="step-images">{(all ? list : list.slice(0, THUMBS)).map(({ im, name }) => <MediaThumb key={im.id} devId={devId} id={im.id} name={name} size={im.size} />)}
-    {!all && list.length > THUMBS && <button type="button" class="btn btn-sm" onClick={() => setAll(true)}>{list.length - THUMBS} more</button>}</div>;
+    {!all && list.length > THUMBS && <Button type="button" sm onClick={() => setAll(true)}>{list.length - THUMBS} more</Button>}</div>;
 }
 
 const TICKS = 32;

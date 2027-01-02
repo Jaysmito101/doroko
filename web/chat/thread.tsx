@@ -6,7 +6,7 @@ import { type CachedThread, readCachedThread, removeCachedThread, writeCachedThr
 import { dayKey, dayLabel } from "../calendar/model.ts";
 import { tick, useDrag } from "../gestures.ts";
 import { Icon } from "../icons.tsx";
-import { IconButton } from "../ui.tsx";
+import { Button, IconButton } from "../ui.tsx";
 import { liveActive, useLiveEvents, useWatch } from "../live.ts";
 import { type Outgoing } from "./composer.tsx";
 import { uploadFile, uploadImage } from "./images.ts";
@@ -402,7 +402,7 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
       <div class="transcript" ref={box} onScroll={onScroll} role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
         <div class="transcript-in" ref={inner}>
           {origin && drawn === 0 && <ThreadOpeningMessage message={origin} at={at} onOpen={onOrigin} />}
-          {drawn > 0 && <button type="button" class="btn btn-ghost btn-sm older" onClick={() => { follow.current = false; drawOlder(); }}>Earlier messages</button>}
+          {drawn > 0 && <Button type="button" ghost sm class="older" onClick={() => { follow.current = false; drawOlder(); }}>Earlier messages</Button>}
           <div class="transcript-turns" ref={rows}>
           {turns.slice(drawn).map((t, k) => {
             const i = k + drawn, prev = turns[i - 1], hidden = t.participating && t.quiet && !t.blocks.length;
@@ -423,7 +423,7 @@ export function Transcript({ turns, at: place, who, reading, from, origin, onOri
       {away && <button type="button" class="jump" onClick={jump} aria-label="Go to the latest message"><Icon name="arrow-down" size={16} />{fresh && <span>New</span>}</button>}
       {newCount > 0 && newShown && !(lastTurn && lastTurn.startedAt > openedAt) && <div class="since-pill" role="status">
         <span>{newCount} new {newCount === 1 ? "reply" : "replies"} since you left</span>
-        <button type="button" class="btn btn-ghost btn-sm" onClick={() => { const show = () => newMark.current?.scrollIntoView({ behavior: "smooth", block: "start" }); if (firstNew < drawn) { then.current = show; follow.current = false; drawFrom(firstNew - 2); } else show(); setNewShown(false); }}>Show</button>
+        <Button type="button" ghost sm onClick={() => { const show = () => newMark.current?.scrollIntoView({ behavior: "smooth", block: "start" }); if (firstNew < drawn) { then.current = show; follow.current = false; drawFrom(firstNew - 2); } else show(); setNewShown(false); }}>Show</Button>
         <IconButton icon="x" label="Dismiss" onClick={() => setNewShown(false)} />
       </div>}
       {quote && onQuote && <button type="button" class="quote-btn" style={{ left: quote.x + "px", top: quote.y + "px" }}

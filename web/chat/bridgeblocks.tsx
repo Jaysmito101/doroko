@@ -5,7 +5,7 @@ import { Icon, type IconName } from "../icons.tsx";
 import { everyText } from "../calendar/model.ts";
 import { loadChatMedia, type ChatMedia } from "../rawimage.ts";
 import { href } from "../router.ts";
-import { Badge } from "../ui.tsx";
+import { Badge, Button } from "../ui.tsx";
 import { LaterNote } from "./askcards.tsx";
 import { Lightbox } from "./image.tsx";
 import { TextSheet, readAs } from "./textview.tsx";
@@ -53,12 +53,12 @@ export function AskCard({ b, devId, threadId, reply, live }: { b: Ask; devId: st
       <p class="ask-q">{b.question}</p>
       {waiting ? <>
         {b.options.length > 0 && <div class="ask-opts">{b.options.map((o, i) => (
-          <button type="button" key={o} class={"btn btn-sm" + (i === 0 ? " btn-primary" : "")} disabled={!!busy} onClick={() => void send(o)}>{busy === o ? "Sending…" : o}</button>
-        ))}{canAllowAll && <button type="button" class="btn btn-sm" disabled={!!busy} title={b.scope === "shell" ? "Allow every command this agent runs on your other devices until this reply ends. Only this browser tab remembers it." : "Allow everything this agent does with your other conversations (messages, new ones, stops) until this reply ends. Only this browser tab remembers it."}
-          onClick={() => { allowAll.add(key); void send("Allow"); }}>Allow all this reply</button>}</div>}
+          <Button type="button" key={o} sm primary={i === 0} disabled={!!busy} onClick={() => void send(o)}>{busy === o ? "Sending…" : o}</Button>
+        ))}{canAllowAll && <Button type="button" sm disabled={!!busy} title={b.scope === "shell" ? "Allow every command this agent runs on your other devices until this reply ends. Only this browser tab remembers it." : "Allow everything this agent does with your other conversations (messages, new ones, stops) until this reply ends. Only this browser tab remembers it."}
+          onClick={() => { allowAll.add(key); void send("Allow"); }}>Allow all this reply</Button>}</div>}
         {b.allowText && <form class="ask-text" onSubmit={(e) => { e.preventDefault(); void send(text); }}>
           <input class="input" value={text} maxLength={4000} placeholder={b.options.length ? "Or type an answer…" : "Type your answer…"} aria-label="Your answer" onInput={(e) => setText(e.currentTarget.value)} />
-          <button type="submit" class="btn btn-sm btn-primary" disabled={!text.trim() || !!busy} aria-label="Send answer"><Icon name="send" size={14} /></button>
+          <Button type="submit" sm primary disabled={!text.trim() || !!busy} aria-label="Send answer"><Icon name="send" size={14} /></Button>
         </form>}
         {b.state === "open" && <LaterNote b={b} />}
       </> : (b.answer || sent) ? <div class="ask-answer"><Icon name="check" size={14} /><span>{b.answer ?? sent}</span></div> : null}
@@ -152,7 +152,7 @@ export function MediaCard({ b, devId }: { b: MediaB; devId: string }) {
     <figure class="bmedia">
       <div class="bmedia-head">
         {readable ? <button type="button" class="bmedia-meta bmedia-open truncate" title={`Read ${b.name}`} onClick={() => setBig(true)}>{what}</button> : <span class="bmedia-meta truncate">{what}</span>}
-        {readable && <button type="button" class="btn btn-sm bmedia-dl" onClick={() => setBig(true)}>Open</button>}
+        {readable && <Button type="button" sm class="bmedia-dl" onClick={() => setBig(true)}>Open</Button>}
         {media && !media.tooLarge && media.url && (
           <a class="btn btn-sm bmedia-dl" href={media.url} download={b.name} aria-label={`Download ${b.name}`}>
             <Icon name="download" size={13} />{b.kind === "document" && !readable && " Download"}

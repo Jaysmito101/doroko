@@ -263,8 +263,8 @@ export function SecretCard(p: P) {
         <form class="ask-text" autocomplete="off" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <input class="input mono" type={(show ? "text" : "password") as "text"} name={`doroko-secret-${b.id}`} autocomplete="new-password" spellcheck={false} autocapitalize="off" autocorrect="off"
             maxLength={ASK_LIMITS.secretValue} value={value} placeholder={`Value for ${s.name}`} aria-label={`Value for ${s.name}`} onInput={(e) => setValue(e.currentTarget.value)} />
-          <button type="button" class="btn btn-sm btn-ghost" aria-pressed={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>
-          <button type="submit" class="btn btn-sm btn-primary" disabled={!value || busy}>{busy ? "Saving…" : "Save"}</button>
+          <Button type="button" sm ghost aria-pressed={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</Button>
+          <Button type="submit" sm primary disabled={!value || busy}>{busy ? "Saving…" : "Save"}</Button>
         </form>
       ) : b.state === "answered" && s.ignored === false ? (
         <p class="acard-err" role="alert"><Icon name="alert" size={13} /> {s.file} is not ignored by git: add it to .gitignore before committing.</p>
